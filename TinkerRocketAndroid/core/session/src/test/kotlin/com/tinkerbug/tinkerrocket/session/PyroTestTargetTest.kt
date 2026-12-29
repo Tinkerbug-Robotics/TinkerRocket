@@ -1,0 +1,79 @@
+package com.tinkerbug.tinkerrocket.session
+
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+
+/**
+ * The test of a pyro channel and its page through a base station, against the
+ * cases both apps share (tests_cpp/fixtures/app_behavior/pyro_test.json, whose
+ * `_comment` is the format).  iOS twin: PyroTestTargetTests.swift.
+ */
+class PyroTestTargetTest {
+
+    private val file: JsonObject by lazy { sharedCases("pyro_test.json") }
+
+    private fun cases(key: String) = file.getValue(key).jsonArray.map { it.jsonObject }
+    private fun JsonObject.text(key: String) = this[key]?.jsonPrimitive?.contentOrNull
+
+    @Test
+    fun whyATestCannotRunNow() {
+        val cases = cases("blocks")
+        assertEquals(19, cases.size, "the file lost its cases")
+        assertEquals(PyroTestBlock.entries.map { it.text }.toSet(), cases.mapNotNull { it.text("text") }.toSet())
+        for (one in cases) {
+            fun flag(key: String, standard: Boolean) = one[key]?.jsonPrimitive?.boolean ?: standard
+            val block = PyroTestBlock.of(
+                connected = flag("connected", true),
+                relayed = flag("relay", false),
+                path = when (one.text("path")) {
+                    "file" -> PyroPathBlock.SENDING_FILE
+                    "silent" -> PyroPathBlock.NO_TELEMETRY
+                    else -> null
+                },
+                railOn = flag("power", true),
+                follows = flag("follows", true),
+                idShared = flag("shared", false),
+                heard = flag("heard", true),
+                firing = flag("firing", false),
+                state = one.text("state") ?: "READY",
+                simulated = flag("sim", false),
+            )
+            assertEquals(one.text("text"), block?.text, "$one")
+            one.text("noFire")?.let { assertEquals(it, block?.noFireText, "$one") }
+        }
+    }
+
+    @Test
+    fun whatAChannelIsSetTo() {
+        for (one in cases("settings")) {
+            val set = one["set"]?.takeIf { it != JsonNull }?.jsonObject?.let(::channel)
+            assertEquals(one.text("tile"), PyroTestText.trigger(set, units(one.text("units"))), "$one")
+            assertEquals(one.text("line"), PyroTestText.setting(set, units(one.text("units"))), "$one")
+        }
+        for (one in cases("rows")) {
+            assertEquals(
+                one.getValue("rows").jsonArray.map { it.jsonArray[0].jsonPrimitive.content to it.jsonArray[1].jsonPrimitive.content },
+                PyroTestText.rows(channel(one.getValue("stored").jsonObject), units(one.text("units"))), "$one",
+            )
+        }
+    }
+
+    @Test
+    fun theWords() {
+        assertEquals(
+            file.getValue("texts").jsonObject.mapValues { it.value.jsonPrimitive.content },
+            mapOf(
+                "button" to PyroTestText.BUTTON, "title" to PyroTestText.TITLE, "standBack" to PyroTestText.STAND_BACK,
+                "tooLongAgo" to PyroTestText.TOO_LONG_AGO, "toChange" to PyroTestText.TO_CHANGE,
+                "heading" to PyroRocket("Big Blue", boardId = 1, channels = null).target(1, UnitSystem.IMPERIAL).heading,
+            ),
+        )
+    }
+}

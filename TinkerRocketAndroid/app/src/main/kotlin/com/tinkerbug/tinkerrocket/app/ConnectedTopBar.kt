@@ -3,6 +3,7 @@ package com.tinkerbug.tinkerrocket.app
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,9 +16,11 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Air
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Straighten
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -25,6 +28,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
@@ -38,6 +42,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
+import com.tinkerbug.tinkerrocket.session.BoardPage
+import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.DisconnectPrompt
+import com.tinkerbug.tinkerrocket.session.FleetDevice
+import com.tinkerbug.tinkerrocket.session.RadioOnlyPrompt
 import com.tinkerbug.tinkerrocket.session.UnitSystem
 
 /**
@@ -46,9 +55,12 @@ import com.tinkerbug.tinkerrocket.session.UnitSystem
  * Drift Prediction (wind; user 2026-12-27: the front page's button is out of
  * reach while connected), voice toggle, Settings (gear).  Navigation mechanics
  * stay Android — the icons select tabs in place rather than pushing screens —
- * but the chevron mirrors iOS's double duty: from a tab it returns to the
- * dashboard, from the dashboard it disconnects (iOS root chevron =
- * disconnectAll).
+ * and the first button does double duty: from a tab or a tool a chevron goes
+ * back to the dashboard, on the dashboard a ✕ disconnects.  The ✕ asks first
+ * and names each board (iOS has the same ✕); with every link dropped already it
+ * just closes the page.  Files are those of the rocket on screen
+ * ([com.tinkerbug.tinkerrocket.session.barDevice]); Settings are one page for it
+ * and the base station.
  *
  * Seven buttons: each gives a little on a screen too narrow for them at full
  * size ([connectedTopBarSlot]), or the last one, Settings, would be squeezed
@@ -58,12 +70,23 @@ import com.tinkerbug.tinkerrocket.session.UnitSystem
 fun ConnectedTopBar(
     tab: Int,
     onTab: (Int) -> Unit,
-    onDisconnect: () -> Unit,
+    /** The connected boards, for the question. */
+    boards: Collection<FleetDevice<DeviceSession>>,
+    onDisconnect: (deviceId: String) -> Unit,
+    onDisconnectAll: () -> Unit,
     unitStore: UnitStore,
     container: AppContainer,
     toolOpen: Boolean = false,
     onCloseTool: () -> Unit = {},
+    /** The icon that is lit; none for a page of the base station's own, opened from its line. */
+    lit: Int? = tab,
+    /** The board on screen dropped: it has no files to open. */
+    pageIsLost: Boolean = false,
+    /** A board is connected whose settings can be opened. */
+    hasSettings: Boolean = !pageIsLost,
 ) {
+    var asking by remember { mutableStateOf(false) }
+    if (asking) DisconnectQuestion(boards, onDisconnect, onDisconnectAll, onClose = { asking = false })
     BoxWithConstraints(Modifier.fillMaxWidth()) {
     val slot = connectedTopBarSlot(maxWidth)
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides slot) {
@@ -77,39 +100,106 @@ fun ConnectedTopBar(
         // runs, so the servo-test stop or mag-cal abort never reached the
         // rocket. From a tool it now closes the tool, which is what it looks
         // like it does and what iOS does from a pushed screen.
+        val back = toolOpen || tab != 0
         IconButton(
             onClick = {
                 when {
                     toolOpen -> onCloseTool()
                     tab != 0 -> onTab(0)
-                    else -> onDisconnect()
+                    boards.isEmpty() -> onDisconnectAll()
+                    else -> asking = true
                 }
             },
         ) {
             Icon(
-                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                contentDescription = if (toolOpen || tab != 0) "Back to dashboard" else "Disconnect",
+                if (back) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.Filled.Close,
+                contentDescription = when {
+                    back -> "Back to dashboard"
+                    boards.isEmpty() -> "Close"
+                    else -> "Disconnect"
+                },
                 tint = TrTheme.colors.savedFlights,
             )
         }
         UnitsMenuButton(unitStore)
         Spacer(Modifier.weight(1f))
-        TabIcon(Icons.AutoMirrored.Filled.MenuBook, "Files", active = tab == 1) { onTab(1) }
-        TabIcon(Icons.Filled.Map, "Map", active = tab == 2) { onTab(2) }
-        TabIcon(Icons.Filled.Air, DRIFT_PREDICTION_TITLE, active = tab == DRIFT_PREDICTION_TAB) {
+        TabIcon(Icons.AutoMirrored.Filled.MenuBook, "Files", active = lit == 1, enabled = !pageIsLost) { onTab(1) }
+        TabIcon(Icons.Filled.Map, "Map", active = lit == 2) { onTab(2) }
+        TabIcon(Icons.Filled.Air, DRIFT_PREDICTION_TITLE, active = lit == DRIFT_PREDICTION_TAB) {
             onTab(DRIFT_PREDICTION_TAB)
         }
         VoiceIconButton(container, size = slot)
-        TabIcon(Icons.Filled.Settings, "Settings", active = tab == 3) { onTab(3) }
+        TabIcon(Icons.Filled.Settings, SettingsCopy.TITLE, active = lit == 3, enabled = hasSettings) { onTab(3) }
     }
     }
     }
 }
 
+/** The question of the dashboard's ✕ ([DisconnectPrompt]). */
+@Composable
+private fun DisconnectQuestion(
+    boards: Collection<FleetDevice<DeviceSession>>,
+    onDisconnect: (String) -> Unit,
+    onDisconnectAll: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val prompt = DisconnectPrompt(
+        // Its name comes with the identity.
+        boards.map { board -> board.session.identity.collectAsState().value.let { board.session.displayName } },
+    )
+
+    @Composable
+    fun Choice(text: String, onClick: () -> Unit) =
+        TextButton(onClick = { onClose(); onClick() }) { Text(text, color = MaterialTheme.colorScheme.error) }
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(prompt.title) },
+        text = { Text(DisconnectPrompt.MESSAGE) },
+        confirmButton = {
+            Column(horizontalAlignment = Alignment.End) {
+                boards.zip(prompt.buttons).forEach { (board, text) -> Choice(text) { onDisconnect(board.deviceId) } }
+                prompt.all?.let { Choice(it, onDisconnectAll) }
+                if (boards.size > 1) TextButton(onClick = onClose) { Text("Cancel") }
+            }
+        },
+        dismissButton = if (boards.size > 1) null else ({ TextButton(onClick = onClose) { Text("Cancel") } }),
+    )
+}
+
+/** The question of the bar's Files for a rocket that is only on the radio ([RadioOnlyPrompt]). */
+@Composable
+internal fun RadioOnlyQuestion(
+    prompt: RadioOnlyPrompt,
+    canConnect: Boolean,
+    onConnect: () -> Unit,
+    onBaseStation: () -> Unit,
+    onClose: () -> Unit,
+) {
+    @Composable
+    fun Choice(text: String, onClick: () -> Unit = {}) = TextButton(onClick = { onClose(); onClick() }) { Text(text) }
+
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(prompt.title) },
+        text = { Text(prompt.message) },
+        confirmButton = {
+            Column(horizontalAlignment = Alignment.End) {
+                if (canConnect) Choice(RadioOnlyPrompt.CONNECT, onConnect)
+                Choice(RadioOnlyPrompt.BASE_STATION, onBaseStation)
+                Choice("Cancel")
+            }
+        },
+    )
+}
+
+/** The connected bar's tab of a page in the menu of the base station's line. */
+internal val BoardPage.tab: Int get() = if (this == BoardPage.FILES) 1 else 3
+
 /** The connected bar's tab for Drift Prediction (0 dashboard, 1 files, 2 map, 3 settings). */
 internal const val DRIFT_PREDICTION_TAB: Int = 4
 
-/** The buttons of [ConnectedTopBar]: chevron, units, files, map, drift prediction, voice, settings. */
+/** The buttons of [ConnectedTopBar]: chevron or ✕, units, files, map, drift prediction, voice, settings. */
 private const val CONNECTED_TOP_BAR_BUTTONS: Int = 7
 
 /**
@@ -125,13 +215,12 @@ private fun TabIcon(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
     active: Boolean,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    IconButton(onClick = onClick) {
-        Icon(
-            icon, contentDescription = label,
-            tint = if (active) TrTheme.colors.savedFlights else MaterialTheme.colorScheme.onSurface,
-        )
+    IconButton(onClick = onClick, enabled = enabled) {
+        val tint = if (active) TrTheme.colors.savedFlights else MaterialTheme.colorScheme.onSurface
+        Icon(icon, contentDescription = label, tint = if (enabled) tint else tint.copy(alpha = 0.38f))
     }
 }
 

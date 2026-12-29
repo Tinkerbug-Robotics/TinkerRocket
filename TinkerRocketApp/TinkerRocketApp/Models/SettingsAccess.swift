@@ -11,7 +11,7 @@
 //  "Initializing…" overlay over everything, Firmware included, and over the
 //  rocket-off view too (a rail-off FC reads INITIALIZATION as often as not).
 //  The overlay was the bug reported 2026-10-16: an FC stuck on "Starting
-//  sensors" locked out Settings → Firmware → Update firmware…, which is the
+//  sensors" locked out Settings → Firmware, which is the
 //  one way to replace a bad FC image without opening the airframe.
 //
 //  The rule now is the one the rocket actually imposes.  The settings the

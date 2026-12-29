@@ -49,7 +49,7 @@ final class RocketPackageInbox: ObservableObject {
             pending = Received(name: url.lastPathComponent, data: data)
             notice = "Firmware for a \(Self.productName(c.bundle.product)) "
                 + "\(c.bundle.board.uppercased()) (\(c.tag)) is ready. Connect to the board "
-                + "and tap Update firmware in its Settings to install it."
+                + "and open Firmware in Settings to install it."
         }
     }
 

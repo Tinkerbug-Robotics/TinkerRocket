@@ -228,7 +228,9 @@ final class AntennaOffsetDraftTests: XCTestCase {
         await settle(0.1)
         XCTAssertEqual(syncer.syncState, .synced)
 
-        let root = await host(SettingsView(device: rocket)
+        let root = await host(NavigationStack {
+            RocketSettingsPage(group: .sensors, device: rocket, openedRocketId: nil, unitID: "BOARD1")
+        }
             .environmentObject(fleet)
             .environmentObject(store)
             .environmentObject(syncer))
@@ -238,8 +240,7 @@ final class AntennaOffsetDraftTests: XCTestCase {
     private func host<V: View>(_ view: V) async -> UIViewController {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let w = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
-        // Tall enough that every row of the General tab has a cell, the
-        // sync section on top included.
+        // Tall enough that every row has a cell.
         w.frame = CGRect(x: 0, y: 0, width: 390, height: 3200)
         let controller = UIHostingController(rootView: view)
         w.rootViewController = controller

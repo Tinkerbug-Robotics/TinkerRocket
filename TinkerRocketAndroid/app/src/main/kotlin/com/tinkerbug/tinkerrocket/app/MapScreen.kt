@@ -676,7 +676,7 @@ private fun formatFixAge(seconds: Long): String =
     if (seconds < 60) "${seconds}s" else String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
 
 /**
- * #1676: the pins for [fleet]'s dashboard rockets (the same list its sections
+ * #1676: the pins for [fleet]'s dashboard rockets (the same list its rows
  * show: scoped to the foreground base station, minus hidden ones), the one
  * [session] follows highlighted (iOS `MapView.rocketPins(now:)`).
  */
@@ -686,11 +686,15 @@ fun rememberRocketMapPins(
     session: DeviceSession?,
 ): List<RocketMapPin> {
     val devices by fleet.devices.collectAsState()
-    val roster by remember(devices) {
-        com.tinkerbug.tinkerrocket.session.FleetDashboard.rosterFlow(devices.values, fleet.knownDevices)
+    // A board that dropped keeps its pin, as it keeps its row.
+    val lost by fleet.lostLinks.collectAsState()
+    val roster by remember(devices, lost) {
+        com.tinkerbug.tinkerrocket.session.FleetDashboard.rosterFlow(devices.values, fleet.knownDevices, lost)
     }.collectAsState(
-        initial = remember(devices) {
-            com.tinkerbug.tinkerrocket.session.RocketRoster.build(devices.values, fleet.knownDevices.devices.value)
+        initial = remember(devices, lost) {
+            com.tinkerbug.tinkerrocket.session.RocketRoster.build(
+                devices.values, fleet.knownDevices.devices.value, lost,
+            )
         },
     )
     val foregroundId by fleet.foregroundBSID.collectAsState()
@@ -702,8 +706,13 @@ fun rememberRocketMapPins(
         ).collectAsState()
     val focus by (session?.focusRocketId ?: kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)).collectAsState()
     val dash = com.tinkerbug.tinkerrocket.session.FleetDashboard
-    val foreground = dash.foregroundBaseStation(devices.values, foregroundId)
-    val displayed = dash.displayed(dash.scoped(roster, foreground), hidden)
+    val heldId by fleet.heldId.collectAsState()
+    val station = dash.shownBaseStation(devices.values, foregroundId, lost, heldId)
+    val activeId by fleet.activeDeviceId.collectAsState()
+    val followed = station?.session?.focusRocketId?.collectAsState()?.value
+    val scoped = dash.scoped(roster, station)
+    val shown = dash.shown(scoped, activeId?.let { devices[it] }, station, followed, heldId)
+    val displayed = dash.displayed(scoped, hidden, shown)
     val focused = session?.let {
         com.tinkerbug.tinkerrocket.session.RocketMapPins.focusedKey(
             it.isBaseStation, identity.networkId, identity.rocketId, focus,

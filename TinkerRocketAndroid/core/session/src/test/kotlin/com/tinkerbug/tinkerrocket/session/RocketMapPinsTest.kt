@@ -69,7 +69,7 @@ class RocketMapPinsTest {
         // The map takes the dashboard's displayed list, so hiding a rocket
         // there takes its pin off the map too.
         val scoped = listOf(subject(7, 1, "Booster"), subject(7, 2, "Dart"))
-        val displayed = FleetDashboard.displayed(scoped, hidden = setOf(RocketKey(7, 2)))
+        val displayed = FleetDashboard.displayed(scoped, hidden = setOf(RocketKey(7, 2)), shown = scoped[0])
         val fixes = mapOf(RocketKey(7, 1) to fix(1, 19.1), RocketKey(7, 2) to fix(2, 19.2))
         assertEquals(listOf("Booster"), RocketMapPins.build(displayed, fixes, null).map { it.title })
     }

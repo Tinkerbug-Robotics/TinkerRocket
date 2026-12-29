@@ -745,15 +745,16 @@ repeats do not run it either. After a boot the first four answers are treated th
 `PRELAUNCH` and `LANDED` (`pad_cont_policy.h`). A reading replaces the reported one only after
 two reads in a row agree on it, so a change shows within 1 to 2 s and one spike on a pin cannot
 flip a channel. Before this, outside a fire the FC read the pins only at the `READY → PRELAUNCH`
-edge and on the app's Test Continuity, and reported that one reading for the whole pad wait:
+edge and on the app's continuity command (35), and reported that one reading for the whole pad wait:
 a lead pulled out on the rail kept showing continuity, and an e-match connected after the
-GNSS fix showed open until someone tapped Test Continuity. Both one-shot reads still land at
+GNSS fix showed open until someone asked for a reading. Both one-shot reads still land at
 once, and the reader carries on from what they found.
 
 - It runs at loop level, so it reads during ground and servo tests too.
 - It is a bare pin read with the arm down: on every board but V5 the divider runs from the
   FC's own supply (#264). V5 reads continuity only with the arm up, so it keeps the
-  `PRELAUNCH` read and Test Continuity and has no reader.
+  `PRELAUNCH` read and command 35 and has no reader. The apps send 35 only when a channel's
+  test screen opens and after its fire: the Test Continuity button is gone (2026-12-28).
 - It does not read while the arm is up or a channel is Queued, settling or firing (a channel
   mid-pulse reads open either way). In flight the `ArmSettle` read refreshes a channel as it
   fires.
@@ -769,7 +770,7 @@ once, and the reader carries on from what they found.
   it. Closed after a fire is not proof that the charge is live: a burned e-match can short.
   After a normal flight the enabled channels whose e-matches burned open read red in the apps'
   Sensor Health, where they used to keep the reading from the flight.
-- Each time it starts it gives the four pads back to plain GPIO input, as Test Continuity
+- Each time it starts it gives the four pads back to plain GPIO input, as command 35
   does before its read, and it logs each change (`[PYRO] Pad CONT chN: continuity -> open`).
 - On USB power alone every channel still reads as continuity: that comes from the hardware.
 

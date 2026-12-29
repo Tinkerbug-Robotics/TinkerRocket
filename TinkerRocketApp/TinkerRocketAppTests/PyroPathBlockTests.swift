@@ -78,7 +78,7 @@ final class PyroPathBlockTests: XCTestCase {
         d.sendPyroFire(channel: 2)
         XCTAssertTrue(sent().isEmpty, "it would go off at the end of the file")
         XCTAssertFalse(d.contTestPending(channel: 3))
-        XCTAssertEqual(PyroTestView.pathNotReadyText(d),
+        XCTAssertEqual(d.pyroNoFireText(for: nil),
                        "The board is sending a file — no fire command sent")
 
         frame(d)
@@ -148,22 +148,38 @@ final class PyroPathBlockTests: XCTestCase {
     func testT0SaysWhyNoFireWasSent() {
         let (d, _) = rocket()
         d.beginDownloadForTesting(filename: "flight.bin") { _ in }
-        XCTAssertEqual(PyroTestView.pathNotReadyText(d),
+        XCTAssertEqual(d.pyroNoFireText(for: nil),
                        "The board is sending a file — no fire command sent")
         piece(Data([0, 0, 0, 0, 0, 0, 1]), of: d)   // its end
         pass(3.1)
-        XCTAssertEqual(PyroTestView.pathNotReadyText(d),
+        XCTAssertEqual(d.pyroNoFireText(for: nil),
                        "No telemetry from the board — no fire command sent")
-        // "Link lost" is for a link that is down.
         d.isConnected = false
         XCTAssertNil(d.pyroPathBlock)
-        XCTAssertEqual(PyroTestView.pathNotReadyText(d),
-                       "Link lost before fire — no fire command sent")
+        XCTAssertEqual(d.pyroNoFireText(for: nil),
+                       "Not connected — no fire command sent")
 
         let bs = BLEDevice(peripheral: nil, name: "TR-B-Test")
         bs.isConnected = true
-        XCTAssertEqual(PyroTestView.pathNotReadyText(bs),
-                       "Rocket LoRa link not ready — no fire command sent")
+        bs.parseTelemetryData(#"{"rid":1,"st":"READY","run":"Booster"}"#.data(using: .utf8)!)
+        XCTAssertNil(bs.pyroNoFireText(for: 1))
+        XCTAssertEqual(bs.pyroNoFireText(for: 2),
+                       "The base station now follows another rocket — no fire command sent")
+        bs.remoteRockets[0].lastSeen = Date().addingTimeInterval(-3.5)
+        XCTAssertEqual(bs.pyroNoFireText(for: 1),
+                       "The base station does not hear this rocket now — no fire command sent")
+    }
+
+    /// Between the frames of a rocket that spaces them out on the pad FIRE stays
+    /// on, as the dashboard says that it is heard; the fire itself takes a frame
+    /// of the last 3 s.
+    func testARocketThatSpacesItsFramesOutIsHeardBetweenThem() {
+        let bs = BLEDevice(peripheral: nil, name: "TR-B-Test")
+        bs.isConnected = true
+        bs.parseTelemetryData(#"{"rid":1,"st":"READY","run":"Booster","lrg":14}"#.data(using: .utf8)!)   // India
+        bs.remoteRockets[0].lastSeen = Date().addingTimeInterval(-10)
+        XCTAssertNil(bs.pyroTestBlock(of: 1))
+        XCTAssertEqual(bs.pyroNoFireText(for: 1), PyroTestText.tooLongAgo)
     }
 
     func testTheTextAtADisabledButton() {

@@ -420,11 +420,9 @@ class FleetManagerTest {
         h.fleet.setFocus("bs:01", rocketId = 3)
         runCurrent()
 
-        // Unexpected drop, then the user connects again on a NEW transport
-        // (a drop no longer reconnects on its own).
+        // Unexpected drop: the app gets the base station of the page back
+        // (LinkLoss), on a NEW transport.
         h.transports.lastFor("bs:01").dropUnexpectedly()
-        runCurrent()
-        h.fleet.connect("bs:01")
         runCurrent()
 
         val dev = assertNotNull(h.fleet.devices.value["bs:01"])

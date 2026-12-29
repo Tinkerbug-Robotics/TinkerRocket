@@ -23,6 +23,18 @@ public interface TelemetryAnnouncer {
      * one about to be processed, or null if none was heard.
      */
     public fun followStream(baseline: TelemetryData?)
+
+    /** The base station the callouts come from dropped by itself, or is back. */
+    public fun baseStation(isConnected: Boolean) {}
+
+    /**
+     * The relayed rocket it was last handed a frame of, over whichever link: a
+     * base station that is back goes on with that flight, or hands over to
+     * another.
+     */
+    public var streamRocketId: Int?
+        get() = null
+        set(_) {}
 }
 
 /**
@@ -253,9 +265,21 @@ public class FlightAnnouncer(
         previous = telemetry
     }
 
+    /**
+     * Silence is otherwise all there is to hear of a lost base station.  The
+     * flight's own state stays: the callouts go on where they were.
+     */
+    override fun baseStation(isConnected: Boolean) {
+        if (!_enabled.value) return
+        announceImmediate(if (isConnected) LinkLoss.BASE_STATION_BACK_SPOKEN else LinkLoss.BASE_STATION_LOST_SPOKEN)
+    }
+
+    override var streamRocketId: Int? = null
+
     /** Reset when disconnecting or starting a new flight. */
     override fun reset() {
         resetFlightState()
+        streamRocketId = null
         speech.stop()
     }
 

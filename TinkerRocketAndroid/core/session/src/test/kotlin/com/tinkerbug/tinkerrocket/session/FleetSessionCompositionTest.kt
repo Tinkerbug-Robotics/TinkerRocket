@@ -117,12 +117,11 @@ class FleetSessionCompositionTest {
         c.fleet.setFocus("bs:01", rocketId = 3)
         runCurrent()
 
-        // Unexpected drop, then the user connects again (a drop no longer
-        // reconnects on its own) on a NEW FakeFirmware; the fresh
-        // choreography's 1.0 s config delay elapses.
+        // Unexpected drop: the app gets the base station of the page back
+        // (LinkLoss) on a NEW FakeFirmware; the fresh choreography's 1.0 s
+        // config delay elapses.
         c.transports.created.last().fireDisconnect()
         runCurrent()
-        connectBs(c)
         advanceTimeBy(1000)
         runCurrent()
 
@@ -196,7 +195,7 @@ class FleetSessionCompositionTest {
 
     /**
      * Rocket 1 (followed, first heard) sends [rocket1] while rocket 2 sits on
-     * the pad; then the link drops on the walk and the user connects again.
+     * the pad; then the link drops on the walk, and the app gets it back.
      * For a minute the base station re-pushes rocket 1's last frame, marked
      * stale (it has not heard it since), and relays the pad rocket live.
      * Returns the new session.
@@ -213,7 +212,6 @@ class FleetSessionCompositionTest {
         runCurrent()
         fw1.fireDisconnect()
         runCurrent()
-        connectBs(c)
         advanceTimeBy(1000)
         runCurrent()
         val fw2 = c.transports.created.last()
@@ -275,12 +273,10 @@ class FleetSessionCompositionTest {
         runCurrent()
         // #1040: the FLEET map moved too (before this it still said 1).
         assertEquals(2, c.fleet.focusFor("bs:01"))
-        // Link drops and the user connects again → a NEW session is seeded
-        // from the map and its choreography re-pushes cmd 45 — for rocket 2,
-        // not rocket 1.
+        // Link drops and comes back → a NEW session is seeded from the map and
+        // its choreography re-pushes cmd 45 — for rocket 2, not rocket 1.
         fw1.fireDisconnect()
         runCurrent()
-        connectBs(c)
         advanceTimeBy(1000)
         runCurrent()
         val fresh = c.transports.created.last()
@@ -401,7 +397,7 @@ class FleetSessionCompositionTest {
         val devices = c.fleet.devices.value.values
         val bs = assertNotNull(devices.singleOrNull { it.deviceId == "bs:01" })
         val subjects = FleetDashboard.displayed(
-            FleetDashboard.scoped(RocketRoster.build(devices, known = emptyList()), bs), hidden = emptySet(),
+            FleetDashboard.scoped(RocketRoster.build(devices, known = emptyList()), bs), hidden = emptySet(), shown = null,
         )
         assertEquals(listOf("Booster", "Dart"), subjects.map { it.name })
         assertTrue(subjects.all { it.isRelayOnly })

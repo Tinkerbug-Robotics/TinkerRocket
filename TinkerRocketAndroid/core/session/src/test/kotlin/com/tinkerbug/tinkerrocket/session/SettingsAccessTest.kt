@@ -86,7 +86,7 @@ class SettingsAccessTest {
         assertTrue(a.allowsOutComputerSettings, "radio, network ID and firmware stay")
         // Same words as iOS FirmwareUpdateHeldSection.
         assertEquals("Firmware update not finished", FirmwareUpdateHeldNotice.TITLE)
-        assertTrue(FirmwareUpdateHeldNotice.EXPLANATION.contains("open Firmware below"))
+        assertTrue(FirmwareUpdateHeldNotice.EXPLANATION.contains("open Firmware in Settings"))
     }
 
     @Test
@@ -110,7 +110,7 @@ class SettingsAccessTest {
     @Test
     fun theNoticeSaysTheWayOut() {
         val rescue = FlightComputerNotice.explanation(true, true)
-        assertTrue(rescue.contains("Update the flight computer from Firmware below"), rescue)
+        assertTrue(rescue.contains("Update the flight computer from Firmware in Settings"), rescue)
         assertTrue(rescue.contains("power-cycle"), rescue)
         val starting = FlightComputerNotice.explanation(true, false)
         assertTrue(starting.contains("whether the flight computer answered"), starting)
@@ -120,7 +120,7 @@ class SettingsAccessTest {
         assertTrue(noLoop.contains("over USB"), noLoop)
         assertTrue(noLoop.contains("can't reach it"), noLoop)
         for (s in listOf(starting, FlightComputerNotice.explanation(false, false))) {
-            assertTrue(s.contains("radio, network ID and firmware below"), s)
+            assertTrue(s.contains("radio, network ID and firmware still work"), s)
         }
     }
 }

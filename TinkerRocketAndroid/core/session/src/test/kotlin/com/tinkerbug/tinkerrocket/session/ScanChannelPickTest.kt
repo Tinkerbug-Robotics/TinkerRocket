@@ -190,4 +190,53 @@ class ScanChannelPickTest {
             ScanChannelPick.bandNote(250f),
         )
     }
+
+    // ── A typed frequency (iOS asserts the same) ────────────────────────
+
+    private fun code(id: String) = LoraRegionTable.profiles.first { it.id == id }.code
+
+    @Test
+    fun `a typed frequency is read with a point or a comma`() {
+        assertEquals(918.2f, ScanChannelPick.parseMHz("918.2"))
+        assertEquals(918.2f, ScanChannelPick.parseMHz(" 918,2 "))
+        assertEquals(918.2f, ScanChannelPick.parseMHz("918.20049"), "whole kHz")
+        for (text in listOf("", "abc", "9.1.8", "-915", "0", "NaN", "Infinity", "99999")) {
+            assertNull(ScanChannelPick.parseMHz(text), text)
+        }
+    }
+
+    @Test
+    fun `what may be typed is the region less half the bandwidth`() {
+        assertEquals("Frequencies at 250 kHz: 902.125–927.875 MHz.", ScanChannelPick.entryNote(250f, 0))
+        assertEquals(
+            "Frequencies for IREC at 500 kHz: 902.25–911.75, 912.25–912.75, 913.25–924.75 MHz.",
+            ScanChannelPick.entryNote(500f, code("IC")),
+        )
+        assertEquals("No frequency for IREC fits at 125 kHz.", ScanChannelPick.entryNote(125f, code("IC")))
+        assertEquals(
+            "Frequencies for Japan at 125 kHz: 922.363–928.037 MHz, every 200 kHz from 922.5 MHz.",
+            ScanChannelPick.entryNote(125f, code("JP")),
+        )
+        // Every end of every range is one that the send takes.
+        for (p in LoraRegionTable.profiles.filter { it.gridStepMHz == 0.0 }) {
+            val bw = p.maxBwKHz.toFloat()
+            for (r in ScanChannelPick.centerRanges(bw, p.code)) {
+                for (f in listOf(r.start, r.endInclusive)) {
+                    assertTrue(ScanChannelPick.fitsBand(f.toFloat(), bw, p.code), "${p.id} $f")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `why a typed frequency cannot be used`() {
+        fun problem(text: String, region: Int = 0) =
+            ScanChannelPick.entryProblem(text, if (region == 0) 250f else 500f, region, 912.6f)
+        assertEquals("Enter a frequency in MHz, such as 915.5.", problem(""))
+        assertEquals(ScanChannelPick.ALREADY_ON_CHANNEL, problem("912.6"))
+        assertEquals("868.00 MHz can’t be used here.", problem("868"))
+        assertEquals("912.00 MHz can’t be used in IREC.", problem("912", code("IC")))
+        assertNull(problem("918.2", code("IC")))
+        assertEquals("Switch to 918.20 MHz", ScanChannelPick.switchLabel(918.2f))
+    }
 }

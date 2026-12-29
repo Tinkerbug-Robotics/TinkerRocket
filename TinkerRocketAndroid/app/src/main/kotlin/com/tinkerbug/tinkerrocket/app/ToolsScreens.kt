@@ -58,7 +58,6 @@ import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.ScanChannelPick
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.max
@@ -441,7 +440,6 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
     val config by session.rocketConfig.collectAsState()
     val connected by session.isConnected.collectAsState()
     val rockets by session.remoteRockets.collectAsState()
-    val scope = rememberCoroutineScope()
 
     var startMHz by remember { mutableStateOf(prefs.getString("startMHz", "902.0")!!) }
     var stopMHz by remember { mutableStateOf(prefs.getString("stopMHz", "928.0")!!) }
@@ -454,8 +452,8 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
     // The frequency the confirm is open for (null = closed), so the dialog
     // text and the command sent cannot disagree.
     var confirmMHz by remember { mutableStateOf<Float?>(null) }
-    // Transient "Applying…" / "Done" feedback, as on iOS.
-    var applyStatus by remember { mutableStateOf<String?>(null) }
+    // What became of the last change: the base station's readback says.
+    val move by session.frequencyMove.collectAsState()
 
     // Recomputed whenever an input to the decision changes; the roster and
     // readback arrive at ~1 Hz on a live link, which keeps the beacon age
@@ -467,26 +465,6 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
             .putString("startMHz", startMHz).putString("stopMHz", stopMHz)
             .putString("stepKHz", stepKHz).putString("dwellMs", dwellMs)
             .apply()
-    }
-
-    fun applyChannel(freqMHz: Float) {
-        applyStatus = ScanChannelPick.applyingText(freqMHz)
-        val ok = session.autoApplyFrequency(freqMHz)
-        scope.launch {
-            if (!ok) {
-                applyStatus = session.loraApplyRefusal()?.let { "Failed: ${it.message}" } ?: "Failed"
-                delay(3_000)
-                applyStatus = null
-                return@launch
-            }
-            // The base station's transaction takes a few seconds (relay
-            // retries, then the verify window); the real commit or rollback
-            // shows in the next config readback.
-            delay(4_000)
-            applyStatus = "Done"
-            delay(2_000)
-            applyStatus = null
-        }
     }
 
     val start = startMHz.toDoubleOrNull() ?: 0.0
@@ -618,13 +596,14 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
                             )
                             Button(
                                 onClick = { confirmMHz = picked.freqMhz },
-                                enabled = refusal == null && !isCurrent(picked) && applyStatus == null,
+                                enabled = refusal == null && !isCurrent(picked) && move?.failed != false,
                                 modifier = Modifier.fillMaxWidth(),
                             ) { Text(ScanChannelPick.applyLabel(picked.freqMhz)) }
-                            val status = applyStatus
+                            val change = move
                             when {
-                                status != null -> ScanCaption(status)
+                                change?.failed == false -> ScanCaption(change.text(null))
                                 refusal != null -> ScanCaption(refusal.message, warn = true)
+                                change != null -> ScanCaption(change.text(config?.loraFreqMHz), warn = true)
                                 isCurrent(picked) -> ScanCaption(ScanChannelPick.ALREADY_ON_CHANNEL)
                                 else -> ScanCaption(ScanChannelPick.APPLY_HELP)
                             }
@@ -644,7 +623,7 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmMHz = null
-                    applyChannel(f)
+                    session.autoApplyFrequency(f)
                 }) { Text("Apply", color = MaterialTheme.colorScheme.error) }
             },
             dismissButton = {

@@ -276,17 +276,25 @@ enum LoraRegion {
 /// region's figures and says how to stay within them, nothing more.
 enum LoraRegionText {
 
-    static let sectionTitle = "LoRa Region"
     static let pickerLabel = "Region"
+    static let limitsTitle = "Limits"
     static let automatic = "Automatic"
 
-    static let rowInUse = "In use"
-    static let rowAirtime = "Airtime used"
+    static let rowInUse = "In Use"
+    static let rowAirtime = "Airtime Used"
 
     static let noneInUse = "None"
 
     static func optionName(_ code: UInt8) -> String {
         code == LoraRegion.none ? automatic : (LoraRegion.name(code) ?? "Region \(code)")
+    }
+
+    /// Beside "Region" on the Settings page: the pick, and with Automatic what
+    /// that came to.
+    static func rowText(picked: UInt8?, inUse: UInt8) -> String {
+        let pick = optionName(picked ?? LoraRegion.none)
+        guard (picked ?? LoraRegion.none) == LoraRegion.none, let name = LoraRegion.name(inUse) else { return pick }
+        return "\(pick) (\(name))"
     }
 
     // The limits of the region in use (user 2026-12-27: listed in place of
@@ -296,10 +304,10 @@ enum LoraRegionText {
     static let rowChannels = "Channels"
     static let rowPower = "Power"
     static let rowAirtimeLimit = "Airtime"
-    static let rowLongestSend = "Longest send"
-    static let rowListenFirst = "Listen before talk"
-    static let oneChannel = "one channel"
-    static let hopping = "hopping"
+    static let rowLongestSend = "Longest Send"
+    static let rowListenFirst = "Listen Before Talk"
+    static let oneChannel = "One Channel"
+    static let hopping = "Hopping"
     static let required = "Required"
 
     /// One line of a region's limits: what is limited, and to what.
@@ -311,8 +319,8 @@ enum LoraRegionText {
     /// What the region limits, in the order the section lists it: the band,
     /// the bandwidth and the power always, the rest only where the region has
     /// such a limit. Where the figure for hopping differs from the one for a
-    /// single channel there is a line for each ("Power, one channel", "Power,
-    /// hopping"); a region that never hops (`LoraRegion.hopBandwidthKHz`) has
+    /// single channel there is a line for each ("Power, One Channel", "Power,
+    /// Hopping"); a region that never hops (`LoraRegion.hopBandwidthKHz`) has
     /// the one line. The figures are the table's, the ones the boards run by,
     /// except the power: a region may allow more than the radio can send
     /// (`LoraRegionTable.moduleMaxDbm`), and the row never shows more than
@@ -364,18 +372,31 @@ enum LoraRegionText {
     }
 
     /// IREC: the channel this board starts on, the saved one or the region's own.
-    static let rowStartsOn = "Starts on"
+    static let rowStartsOn = "Starts On"
     static func startsOn(_ p: LoraRegionProfile, keptMHz: Double?) -> String {
         "\(mhz(keptMHz ?? p.rendezvousMHz)) MHz"
     }
     static func startsOnNote(_ p: LoraRegionProfile, keptMHz: Double?) -> String {
         keptMHz == nil
-            ? "Change the channel on the base station. Once it hears the rocket there, both start on that channel."
+            ? "Connect the base station to change the frequency. Once it hears the rocket there, both start on that channel."
             : "This board keeps its channel when it is switched off. To go back to \(mhz(p.rendezvousMHz)) MHz, pick Automatic, then \(p.name)."
     }
 
     static let footer =
         "Automatic picks the region by location. The limits are those of the region in use."
+
+    // The rows beside the region's on the Settings page, Radio Link (user
+    // 2026-12-28).
+    static let rowLinkMode = "Link Mode"
+    static let modeFixed = "Fixed Channel"
+    static let modeHopping = "Frequency Hopping"
+    static let rowFrequency = "Frequency"
+    /// In place of a frequency while the link hops.
+    static let frequencyHopping = "Hopping"
+    /// IREC, under "Starts On" with the base station connected: both boards
+    /// keep the channel.
+    static let startsOnBoth =
+        "The base station and the rocket start on the last frequency they used together."
 
     /// lrg == 0: the device keeps its transmitter off.
     static let transmitterOff =
@@ -523,7 +544,7 @@ enum LoraRegionText {
         "No channel in this scan fits the \(regionName) bands at the current bandwidth. Scan \(mhz(loMHz))\u{2013}\(mhz(hiMHz)) MHz."
     }
 
-    private static func mhz(_ v: Double) -> String {
+    static func mhz(_ v: Double) -> String {
         v == v.rounded() ? String(format: "%.0f", v) : String(format: "%g", v)
     }
 }

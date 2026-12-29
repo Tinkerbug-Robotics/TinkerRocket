@@ -518,6 +518,7 @@ public object PreflightChecklist {
                 if (noFrame != null) return PreflightAutoStatus.Waiting(noFrame)
                 val lat = t.latitude
                 val lon = t.longitude
+                val why = t.noGnssReason
                 // Same usability bar as the map's latched fix (LastValidRocketFix):
                 // a real position and enough satellites for a 3D solution.
                 if (lat != null && lon != null && !(lat == 0.0 && lon == 0.0) &&
@@ -526,6 +527,8 @@ public object PreflightChecklist {
                     PreflightAutoStatus.Satisfied
                 } else if (relayHalfHeard(ctx) || positionUnheard(t)) {
                     unheard
+                } else if (why != null && why != TelemetryData.NoGnssReason.NO_FIX) {
+                    PreflightAutoStatus.Pending(why.text)
                 } else {
                     // With "gt" the line also says what the receiver tracks, so
                     // "0 sats" before the first fix no longer reads as a dead antenna.
@@ -577,10 +580,10 @@ public object PreflightChecklist {
                 }
                 if (noFrame != null) return PreflightAutoStatus.Waiting(noFrame)
                 // Through a base station continuity rides the health word,
-                // which has not come yet: not heard is not "not tested".
+                // which has not come yet: not heard is not "not read".
                 if (relayHalfHeard(ctx)) return unheard
                 // The same reading as the pyro cards, on either link, and a
-                // channel nobody has tested is not an open one.  Only a
+                // channel that was not read is not an open one.  Only a
                 // measured open is the rocket saying the step is not met, and
                 // it is read from set bits alone, so a frame cut short cannot
                 // invent one.  The frame is already known to be live, so the
@@ -596,11 +599,11 @@ public object PreflightChecklist {
                     )
                 }
                 val open = read.filter { it.second == PyroContinuity.OPEN }.map { it.first }
-                val untested = read.filter { it.second != PyroContinuity.PRESENT }.map { it.first }
+                val unread = read.filter { it.second != PyroContinuity.PRESENT }.map { it.first }
                 when {
                     open.isNotEmpty() -> PreflightAutoStatus.Pending("Ch ${open.joinToString(", ")} open")
-                    untested.isNotEmpty() ->
-                        PreflightAutoStatus.Waiting("Ch ${untested.joinToString(", ")} not tested")
+                    unread.isNotEmpty() ->
+                        PreflightAutoStatus.Waiting("Ch ${unread.joinToString(", ")} not read")
                     // On USB power alone the hardware shows continuity on
                     // every channel, wired or not, so "present" is worth
                     // nothing without the pack.  An open one is real on

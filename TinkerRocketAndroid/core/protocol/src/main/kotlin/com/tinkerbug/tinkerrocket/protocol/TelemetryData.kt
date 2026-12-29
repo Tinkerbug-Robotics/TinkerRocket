@@ -637,21 +637,29 @@ public data class TelemetryData(
      * Why the flight computer started its navigation filter without GNSS: its
      * FCS_NO_GNSS_WHY_* code (RocketComputerTypes.h), in fs bits 11-12.
      */
-    public enum class NoGnssReason(public val raw: Int) {
+    public enum class NoGnssReason(
+        public val raw: Int,
+        /**
+         * For the banner and the checklist.  A fix can still come once the
+         * filter has started without one, and in flight it is held out, so of
+         * [NO_FIX] this says only how it started.
+         */
+        public val text: String,
+    ) {
         /**
          * The receiver does not answer: it failed its bring-up, or it has sent
          * nothing for 30 s.  The only one that means a faulty or unplugged module.
          */
-        NO_ANSWER(1),
+        NO_ANSWER(1, "The GNSS module does not answer"),
 
         /** The receiver answers and has given no usable fix. */
-        NO_FIX(2),
+        NO_FIX(2, "There was no GNSS fix in time"),
 
         /**
          * The flight computer left the receiver out of this boot (after a crash
          * restart), or its image only logs it.  Says nothing about the module.
          */
-        LEFT_OUT(3),
+        LEFT_OUT(3, "The flight computer started without its GNSS module"),
     }
 
     /**
@@ -813,33 +821,35 @@ public data class TelemetryData(
     )
 
     // Core sensors always shown; GNSS IMU, Mounting and Storage only when
-    // reported; a pyro channel only when configured for the flight (state != NA).
+    // reported; a pyro channel only when configured for the flight (state != NA),
+    // and one grey "Pyro" stands for none of them (user, 2026-12-28).
+    // What is most often wrong comes first; the IMU and the barometer almost
+    // never are, so they are last (user, 2026-12-28). PadVerdict gives its
+    // reasons in the same order.
     public val sensorHealthRows: List<SensorHealthRow>
-        get() {
-            val rows = mutableListOf(
-                SensorHealthRow("Baro", baroHealth),
-                SensorHealthRow("IMU", imuHealth),
-                SensorHealthRow("EKF", ekfHealth),
-                SensorHealthRow("GNSS", gnssHealth),
-                SensorHealthRow("Battery", battHealth),
-                SensorHealthRow("Mag", magHealth),
-            )
-            if (gnssImuHealth != SensorHealth.NA) {   // "gi": absent from older firmware / a v5 rocket or BS
-                rows.add(SensorHealthRow("GNSS IMU", gnssImuHealth, gnssImuHealthDetail(gnssImuHealth, gnssImuWhy)))
-            }
-            if (mountHealth != SensorHealth.NA) {     // "mo": absent on a manual code, off the pad, or from older firmware / BS
-                rows.add(SensorHealthRow("Mounting", mountHealth, mountHealthDetail(mountHealth)))
-            }
-            if (storageHealth != SensorHealth.NA) {
-                rows.add(SensorHealthRow("Storage", storageHealth))
-            }
+        get() = buildList {
             for (ch in 1..4) {
-                if (pyroHealth(ch) != SensorHealth.NA) {
-                    rows.add(SensorHealthRow("Pyro $ch", pyroHealth(ch)))
-                }
+                if (pyroHealth(ch) != SensorHealth.NA) add(SensorHealthRow("Pyro $ch", pyroHealth(ch)))
             }
-            return rows
+            if (isEmpty()) add(SensorHealthRow("Pyro", SensorHealth.NA))
+            add(SensorHealthRow("Battery", battHealth))
+            if (storageHealth != SensorHealth.NA) add(SensorHealthRow("Storage", storageHealth))
+            add(SensorHealthRow("GNSS", gnssHealth))
+            add(SensorHealthRow("Mag", magHealth))
+            add(SensorHealthRow("EKF", ekfHealth))
+            if (mountHealth != SensorHealth.NA) {     // "mo": absent on a manual code, off the pad, or from older firmware / BS
+                add(SensorHealthRow("Mounting", mountHealth, mountHealthDetail(mountHealth)))
+            }
+            if (gnssImuHealth != SensorHealth.NA) {   // "gi": absent from older firmware / a v5 rocket or BS
+                add(SensorHealthRow("GNSS IMU", gnssImuHealth, gnssImuHealthDetail(gnssImuHealth, gnssImuWhy)))
+            }
+            add(SensorHealthRow("IMU", imuHealth))
+            add(SensorHealthRow("Baro", baroHealth))
         }
+
+    /** LiFePO4 is set, and the pack's voltage is too high for one. */
+    public val isNotItsBatteryType: Boolean
+        get() = battHealth == SensorHealth.DEGRADED && lifepo4Charge == BatteryText.CHECK_TYPE
 
     // ── Go/no-go rollup (#303) ────────────────────────────────────────────
     public enum class FlightReadiness {
@@ -899,8 +909,7 @@ public data class TelemetryData(
             }
             return when {
                 mustBeOK.all { it == SensorHealth.OK } -> FlightReadiness.READY
-                battHealth == SensorHealth.DEGRADED && lifepo4Charge == BatteryText.CHECK_TYPE ->
-                    FlightReadiness.CHECK_BATTERY_TYPE
+                isNotItsBatteryType -> FlightReadiness.CHECK_BATTERY_TYPE
                 else -> FlightReadiness.CAUTION
             }
         }

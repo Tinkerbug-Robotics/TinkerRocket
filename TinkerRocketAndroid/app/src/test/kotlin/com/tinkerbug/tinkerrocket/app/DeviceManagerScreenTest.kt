@@ -37,6 +37,7 @@ import com.tinkerbug.tinkerrocket.session.BleAdvertisement
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BleScanner
 import com.tinkerbug.tinkerrocket.session.BleTransport
+import com.tinkerbug.tinkerrocket.session.BoardIdText
 import com.tinkerbug.tinkerrocket.session.BoardQuestion
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
@@ -485,6 +486,60 @@ class DeviceManagerScreenTest {
         )
         tap("Open Atlas")
         assertEquals(listOf(atlas), opened)
+    }
+
+    /** It goes by this number at the base station and in the transmit slots, so it changes only on Save. */
+    @Test
+    fun aBoardId_changesOnlyOnSave() {
+        show(BEETLE)
+        fun saved() = known.device(BEETLE)!!.effectiveRocketID
+        fun type(text: String) {
+            compose.onNode(hasSetTextAction()).performTextReplacement(text)
+            compose.waitForIdle()
+        }
+        tap("Change…")
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+        type("300")
+        assertEquals(1, count("Enter a number from 1 to 254."))
+        compose.onNodeWithText("Save").assertIsNotEnabled()
+        type("12")
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(3, saved())
+
+        tap("Change…")
+        assertEquals("not what was typed before", 1, compose.onAllNodes(hasSetTextAction() and hasText("3")).fetchSemanticsNodes().size)
+        type("12")
+        compose.onNodeWithText("Save").performClick()
+        assertEquals(12, saved())
+        assertEquals(1, count("ID: 12  (queued)"))
+    }
+
+    /** It can still be saved, as for two boards that swap theirs. */
+    @Test
+    fun aBoardIdThatIsTaken_isSaidBeforeItIsSaved() {
+        known.deviceDidReportIdentity("SPARE", "Spare", BleDeviceType.ROCKET, networkID = 228, rocketID = 7, pusher = null)
+        known.deviceDidReportIdentity("AWAY", "Away", BleDeviceType.ROCKET, networkID = 9, rocketID = 8, pusher = null)
+        show(BEETLE)
+        tap("Change…")
+        compose.onNode(hasSetTextAction()).performTextReplacement("8")
+        assertEquals("on another network", 0, count(BoardIdText.taken(8, listOf("Away"))))
+        compose.onNode(hasSetTextAction()).performTextReplacement("7")
+        assertEquals(1, count(BoardIdText.taken(7, listOf("Spare"))))
+        compose.onNodeWithText("Save").performClick()
+        assertEquals(7, known.device(BEETLE)!!.effectiveRocketID)
+    }
+
+    /** 0 is none: the box offers the lowest number that nobody on the network has. */
+    @Test
+    fun aBoardWithoutAnId_isOfferedAFreeOne() {
+        known.deviceDidReportIdentity("SPARE", "Spare", BleDeviceType.ROCKET, networkID = 9, rocketID = 0, pusher = null)
+        known.deviceDidReportIdentity("AWAY", "Away", BleDeviceType.ROCKET, networkID = 9, rocketID = 1, pusher = null)
+        show("SPARE")
+        assertEquals(1, count("ID: not set"))
+        tap("Change…")
+        assertEquals(1, compose.onAllNodes(hasSetTextAction() and hasText("2")).fetchSemanticsNodes().size)
+        compose.onNodeWithText("Save").performClick()
+        assertEquals(2, known.device("SPARE")!!.effectiveRocketID)
     }
 
     /** It is on its way to no board: neither to the one in the rocket, nor to the next one that is put in it. */

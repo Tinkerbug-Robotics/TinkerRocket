@@ -607,12 +607,12 @@ that can't take settings in every text below that says when they are sent, and i
   follows once a new one is connected. Footer: "Connect to a board or base station and set it up to add it here."
 - **The network, and its page (user, 2026-12-27).** The app's network is a name and an ID from 1 to 255: the boards
   use the ID, and the name is the app's label for it. First launch takes the ID from the name, as before. My Devices'
-  Network section shows "Name" and "ID", the row **Change network**, and, while a listed device differs, "Move all
+  Network section shows "Name" and "ID", the row **Change Network**, and, while a listed device differs, "Move all
   devices to ID <n>" over "<n> device(s) … on a different network ID and can't hear the others. Connected ones move
-  now; the rest at their next connect." A connected device's Settings ▸ Network shows "Your network" with the name
-  and ID (the row had no label), "This device", "Set device to …" while the two differ, and **Change network**
-  always. Its footer: "Devices only hear each other on the same network ID. If another flyer at the field uses the
-  same ID, pick another under Change network." A device's page in My Devices says "Your network" where it said "App
+  now; the rest at their next connect." Settings ▸ Network shows "Your Network" with the name
+  and ID, the ID of each connected board ("Rocket", "Base Station"; one page for both since 2026-12-28), "Set Rocket
+  to …" and "Set Base Station to …" while one differs, and **Change Network** always. Its footer: "Devices only hear each other on the same network ID. If another flyer at the field uses the
+  same ID, pick another under Change Network." A device's page in My Devices says "Your Network" where it said "App
   network". Both rows open the **Network** page (iOS `NetworkView`, pushed; Android `NetworkPage`, in place of My
   Devices, and as a full-screen dialog over Settings, which keeps its place):
   - **Name** and **ID**, and "Change name or ID…": a name field, an ID field for numbers, "Pick another ID" (a random
@@ -677,7 +677,7 @@ that can't take settings in every text below that says when they are sent, and i
     deleted, "Calibrate the board's magnetometer again in <rocket>."
   - The rocket the board is already in: "<board> flies in this rocket now.", never a move message.
 - **Setup sheet.** "Rocket ID" is **Board ID**; "Another board on this network uses ID <n>"; "1–254, unique within
-  your network. With transmit slots on, each board gets its own slot." iOS heads a flight computer's sheet "New
+  your network." iOS heads a flight computer's sheet "New
   Beetle", "New Mantis" or "New Flight Computer" with the board icon (was "New Rocket" with an airplane). The rocket
   choice's caption is "The rocket this board flies in." followed by the move message for the choice (a new rocket only
   reads). Skip is unchanged (a new rocket named after the board).
@@ -741,12 +741,11 @@ that can't take settings in every text below that says when they are sent, and i
   what belongs to the board: Calibration, Radio, Network, Firmware. While the rocket does not own `PYRO` and the flight
   computer has said that it has no pyro settings stored, the pyro section has the button "Use These Pyro Settings" too,
   under "Not set yet: the flight computer has none stored. Changing one channel sets all four as shown."
-- **A base station's settings** show whether or not a rocket is active. "Current Rocket" there is about the board its
-  radio follows, looked up as for its strip (below): that board's rocket, or "Unassigned", or no name where the strip
-  has no line. Under it: "Settings are saved per rocket. To change them, disconnect and open the rocket under
-  Rockets." The Summary is that rocket's: Control mode, Camera, IMU mounting and Gain scheduling, each only when the
-  rocket has it set and the board has it. Android has Recovery and Notes below that: the active rocket's, whose
-  numbers the landing prediction uses, so their headings name it ("Recovery · <rocket>", "Notes · <rocket>").
+- **A base station's settings** show whether or not a rocket is active, and name none (user, 2026-12-28; before that
+  they began with "Current Rocket" and a Summary of that rocket's settings). At the end: "Settings are saved per
+  rocket. To change them, disconnect and open the rocket under Rockets." Android has Recovery and Notes above that:
+  the active rocket's, whose numbers the landing prediction uses, so their headings name it ("Recovery · <rocket>",
+  "Notes · <rocket>").
 - **The dashboard's pyro sheet** (iOS) starts from the rocket's pyro settings and saves with `edit`, `PYRO` as extra
   (saving states all four channels). It and the fin test do not open for an Unassigned board, and wait like the
   settings screen until the board is matched.
@@ -762,10 +761,9 @@ that can't take settings in every text below that says when they are sent, and i
   still opens the picker. Android puts the same two lines at the top of the direct link's header ("Current Rocket:
   <name> ›", then the board, then "Network <n> · Board ID <n> · fw …"). The header of a collapsed section says
   "Current Rocket: <name>" too, as for a board heard through a base station. A section that was collapsed beside
-  another, of whatever kind, opens once it is the only one: nothing on it would open it any more. iOS's gear is that of
-  the base station in front, or else of the active one of two boards; the section of every other board that is connected
-  directly then has a row "Board Settings" under its card. (Android's gear is that of the active device, which a tap in
-  the section changes; its lines "LoRa off" and "not calibrated" open that board's settings.)
+  another, of whatever kind, opens once it is the only one: nothing on it would open it any more. The gear is that
+  of the rocket on screen (2026-12-28, #2157; before, iOS's was the base station's, with a row "Board Settings" for the
+  board's own); the base station's settings open from its name in its line.
 - **A board heard through a base station** is called by the name it sends; until that has come, by its record's name
   in My Devices, and where there is no record, or two that fit, "Board ID <n>". Its section's header says, under the
   name, "Current Rocket: <name>" or "Current Rocket: Unassigned": the rocket of the board that the one lookup finds
@@ -1141,7 +1139,7 @@ Android only: a session marks telemetry as received a moment before it publishes
 collects the two apart. `preflightFrame` therefore never counts the frame a session starts with as heard.
 
 **Pyro continuity** is read the way the pyro cards read it, on either link: the measured bits in the health
-word, which do ride LoRa. A channel nobody has tested is "Ch 2 not tested" (`waiting`), not open; only a
+word, which do ride LoRa. A channel that was not read yet is "Ch 2 not read" (`waiting`), not open; only a
 measured open takes a tick off, and it is read from set bits alone, so a cut frame cannot invent one.
 
 **It is ticked only on the flight battery** (user, 2026-12-25). With USB power alone the hardware shows continuity on
@@ -1161,7 +1159,7 @@ when the run holds nothing for it, never takes a tick off, and never hides a lap
 **A step that does not apply or can't be checked** (no pyro channels enabled, no camera on this board, a base station
 that cannot check it) is recorded in the run with its reason (`notApplicable`), so it still counts with the link gone
 and in a list that has flown. The record is dropped as soon as it is out of date: the rocket reports the step as not
-met, or a link that can check the step waits on it (a pyro channel enabled since and not tested yet; a direct link
+met, or a link that can check the step waits on it (a pyro channel enabled since and not read yet; a direct link
 where there was a base station). The row then reads what it is waiting for and no longer counts. Two waits are the
 exception, since they say nothing about whether the step applies: the LoRa region's, which comes before the board's
 settings are read, and the pyro steps' while the rocket's pyro settings are not known ("Pyro settings not known yet":
@@ -1584,16 +1582,16 @@ button stays.
   it.
 - iOS: a sheet over the dashboard, as from the front page (`DashboardSheet.driftCast(rocket:)`). Android: a tab of
   the connected bar (`DRIFT_PREDICTION_TAB`); Done and Back return to the dashboard, still connected.
-- **The toolbar has to hold one more icon.** iOS: the icons on the right are one toolbar item, and iOS 26 folds an
-  item that does not fit into a "More" button, all of them at once, the gear too. Measured in the simulator (iOS
-  26.5), six icons (a board's own link: rocket, book, map, wind, speaker, gear) at the usual 16 pt spacing fit only
-  a 440 pt page, and a base station's five not a 375 pt one. So the spacing gives way to the page's width
-  (`DashboardToolbar.spacing`: 16 pt where there is room, down to 4 pt at 375 pt with six icons). Android: seven
-  48 dp buttons need 344 dp; on a narrower screen each takes an equal share (`connectedTopBarSlot`), or Settings
-  would be squeezed out.
+- **The toolbar has to hold one more icon.** iOS folds navigation bar icons that do not fit into one "…" button, all
+  of them at once, the gear too, and that "…" opened nothing (user, 2026-12-28). When they fit depends on the
+  page's width, the iOS version and the phone's text size: a spacing measured on iOS 26 at the usual text size
+  folded on iOS 27 one text size up, on the widest phone. So since 2026-12-28 the connected dashboard has a bar of
+  its own (`DashboardBar`) and hides the navigation bar: up to eight icons, 48 pt each where there is room, else an
+  equal share. Android: seven 48 dp buttons need 344 dp; on a narrower screen each takes an equal share
+  (`connectedTopBarSlot`), or Settings would be squeezed out.
 
 Tests: iOS `DashboardTests` (the icon opens the screen on the board's rocket and on the rocket a base station
-follows; the fall-backs; the toolbar is not folded at 375 to 440 pt, with six icons and with five), Android
+follows; the fall-backs; every icon of the bar is out at 375 to 440 pt and up to the largest text), Android
 `TinkerRocketAppTest` (the same three, on a 320 dp screen).
 
 ### Rocket page and settings

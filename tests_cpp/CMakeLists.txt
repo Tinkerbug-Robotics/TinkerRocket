@@ -4175,3 +4175,34 @@ target_include_directories(test_lora_image_cal_policy PRIVATE
 )
 target_link_libraries(test_lora_image_cal_policy GTest::gtest_main)
 gtest_discover_tests(test_lora_image_cal_policy)
+
+# ---------- test_lora_tx_current_limit (#2157) ----------
+# The transmitter's current limit after begin(), a second begin(), every power
+# through reconfigure(), a rollback, hopping, a scan. The real TR_LoRa_Comms.cpp
+# over the real vendored RadioLib (only the files LLCC68 needs), on a chip model
+# behind stubs of the ESP-IDF pin and SPI headers: fakes/llcc68_host/. RadioLib
+# is third-party code we do not patch, so its warnings are off here as in
+# components/RadioLib/CMakeLists.txt.
+file(GLOB RADIOLIB_LLCC68_SOURCES
+    ${LIB_DIR}/RadioLib/src/*.cpp
+    ${LIB_DIR}/RadioLib/src/modules/SX126x/*.cpp
+    ${LIB_DIR}/RadioLib/src/modules/LLCC68/*.cpp
+    ${LIB_DIR}/RadioLib/src/protocols/PhysicalLayer/*.cpp
+    ${LIB_DIR}/RadioLib/src/utils/*.cpp
+)
+add_library(radiolib_llcc68_host STATIC ${RADIOLIB_LLCC68_SOURCES})
+target_include_directories(radiolib_llcc68_host PUBLIC ${LIB_DIR}/RadioLib/src)
+target_compile_options(radiolib_llcc68_host PRIVATE -w)
+add_executable(test_lora_tx_current_limit test_lora_tx_current_limit.cpp
+    ${LIB_DIR}/TR_LoRa_Comms/TR_LoRa_Comms.cpp
+)
+target_include_directories(test_lora_tx_current_limit PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/fakes/llcc68_host
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_LoRa_Comms
+)
+# EspHal.h overrides RadioLib's SPI hooks without saying so; GCC on the device
+# does not mind, clang on a Mac does.
+target_compile_options(test_lora_tx_current_limit PRIVATE -Wno-inconsistent-missing-override)
+target_link_libraries(test_lora_tx_current_limit radiolib_llcc68_host GTest::gtest_main)
+gtest_discover_tests(test_lora_tx_current_limit)

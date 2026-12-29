@@ -165,7 +165,7 @@ struct DeviceProvisioningSheet: View {
     }
 
     private var boardIDFooter: String {
-        "1–254, unique within your network. With transmit slots on, each board gets its own slot."
+        "1–254, unique within your network."
     }
 
     private func saveAndDismiss() {

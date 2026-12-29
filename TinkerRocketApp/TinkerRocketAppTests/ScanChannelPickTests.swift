@@ -221,6 +221,86 @@ final class ScanChannelPickTests: XCTestCase {
         }
         XCTAssertTrue(sent.isEmpty)
         XCTAssertEqual(bs.rocketConfig?.loraFreqMHz, 915.0, "a refused apply must not echo")
+        XCTAssertNil(bs.frequencyMove)
+    }
+
+    /// The base station may go back to the old channel, so the app says neither
+    /// the new frequency nor "Done" before the base station reports it.
+    func test_a_move_is_over_when_the_base_station_reports_the_new_channel() async throws {
+        let bs = liveBaseStation { _, _ in }
+        func report(_ mhz: String) {
+            bs.parseTelemetryData("""
+                {"type":"config","lf":\(mhz),"lsf":8,"lbw":250.0,"lcr":5,"lpw":12,"lhd":true}
+                """.data(using: .utf8))
+        }
+        bs.frequencyMoveTimeoutS = 0.3
+        XCTAssertTrue(bs.autoApplyFrequency(920.5))
+        XCTAssertEqual(bs.rocketConfig?.loraFreqMHz, 915.0)
+        XCTAssertEqual(bs.frequencyMove?.text(currentMHz: 915), "Applying 920.50 MHz…")
+        report("915.000")
+        XCTAssertEqual(bs.frequencyMove?.failed, false, "a report of the old channel is no answer yet")
+        report("920.500")
+        XCTAssertNil(bs.frequencyMove)
+        XCTAssertEqual(bs.rocketConfig?.loraFreqMHz, 920.5)
+
+        // The rocket does not follow: it says so, until the next try.
+        XCTAssertTrue(bs.autoApplyFrequency(925))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(bs.frequencyMove?.failed, false, "the first move's time is not this one's")
+        for _ in 0..<100 where bs.frequencyMove?.failed != true { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertEqual(bs.frequencyMove?.text(currentMHz: bs.rocketConfig?.loraFreqMHz),
+                       "Not switched: still on 920.50 MHz. Check that the rocket is on and in range, then try again.")
+        XCTAssertTrue(bs.autoApplyFrequency(926))
+        XCTAssertEqual(bs.frequencyMove, BLEDevice.FrequencyMove(targetMHz: 926))
+        bs.onDisconnect()
+        XCTAssertNil(bs.frequencyMove)
+    }
+
+    // ------------------------------------------------------------------
+    // A typed frequency (Android asserts the same)
+    // ------------------------------------------------------------------
+
+    private func code(_ id: String) -> UInt8 { LoraRegionTable.profiles.first { $0.id == id }!.code }
+
+    func test_a_typed_frequency_is_read_with_a_point_or_a_comma() {
+        XCTAssertEqual(ScanChannelPick.parseMHz("918.2"), 918.2)
+        XCTAssertEqual(ScanChannelPick.parseMHz(" 918,2 "), 918.2)
+        XCTAssertEqual(ScanChannelPick.parseMHz("918.20049"), 918.2, "whole kHz")
+        for text in ["", "abc", "9.1.8", "-915", "0", "nan", "inf", "99999"] {
+            XCTAssertNil(ScanChannelPick.parseMHz(text), text)
+        }
+    }
+
+    func test_what_may_be_typed_is_the_region_less_half_the_bandwidth() {
+        XCTAssertEqual(ScanChannelPick.entryNote(bwKHz: 250, region: 0),
+                       "Frequencies at 250 kHz: 902.125\u{2013}927.875 MHz.")
+        XCTAssertEqual(ScanChannelPick.entryNote(bwKHz: 500, region: code("IC")),
+                       "Frequencies for IREC at 500 kHz: 902.25\u{2013}911.75, 912.25\u{2013}912.75, 913.25\u{2013}924.75 MHz.")
+        XCTAssertEqual(ScanChannelPick.entryNote(bwKHz: 125, region: code("IC")),
+                       "No frequency for IREC fits at 125 kHz.")
+        XCTAssertEqual(ScanChannelPick.entryNote(bwKHz: 125, region: code("JP")),
+                       "Frequencies for Japan at 125 kHz: 922.363\u{2013}928.037 MHz, every 200 kHz from 922.5 MHz.")
+        // Every end of every range is one that the send takes.
+        for p in LoraRegionTable.profiles where p.gridStepMHz == 0 {
+            for r in ScanChannelPick.centerRanges(bwKHz: Float(p.maxBwKHz), region: p.code) {
+                for f in [r.lowerBound, r.upperBound] {
+                    XCTAssertTrue(ScanChannelPick.fitsBand(freqMHz: Float(f), bwKHz: Float(p.maxBwKHz), region: p.code),
+                                  "\(p.id) \(f)")
+                }
+            }
+        }
+    }
+
+    func test_why_a_typed_frequency_cannot_be_used() {
+        func problem(_ text: String, _ region: UInt8 = 0) -> String? {
+            ScanChannelPick.entryProblem(text, bwKHz: region == 0 ? 250 : 500, region: region, currentMHz: 912.6)
+        }
+        XCTAssertEqual(problem(""), "Enter a frequency in MHz, such as 915.5.")
+        XCTAssertEqual(problem("912.6"), ScanChannelPick.alreadyOnChannel)
+        XCTAssertEqual(problem("868"), "868.00 MHz can\u{2019}t be used here.")
+        XCTAssertEqual(problem("912", code("IC")), "912.00 MHz can\u{2019}t be used in IREC.")
+        XCTAssertNil(problem("918.2", code("IC")))
+        XCTAssertEqual(ScanChannelPick.switchLabel(918.2), "Switch to 918.20 MHz")
     }
 
     func test_apply_refuses_when_no_rocket_was_heard() {

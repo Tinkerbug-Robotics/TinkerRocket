@@ -72,21 +72,24 @@ final class StaleTelemetryTreatmentTests: XCTestCase {
 
     // MARK: - The verdict itself
 
-    func testVerdictAsserted_OnlyWhenLive() {
-        XCTAssertFalse(HealthCardView.isHeld(staleAgeSec: nil))
-        XCTAssertTrue(HealthCardView.isHeld(staleAgeSec: 4))
-        XCTAssertTrue(HealthCardView.isHeld(staleAgeSec: .infinity))
+    /// The verdict of a rocket on the pad whose newest frame is that old.
+    private func verdict(baro: Int = 1, staleAgeSec: TimeInterval?) -> PadVerdict {
+        var t = TelemetryData()
+        t.state = "PRELAUNCH"
+        // Everything OK, channel 1 enabled and with continuity.
+        t.sensor_health = baro | (1 << 2) | (1 << 4) | (1 << 8) | (1 << 10) | (1 << 12) | (1 << 20)
+        return PadVerdict.of(t, relayed: true, staleAgeSec: staleAgeSec)
     }
 
     func testReadyToFly_IsNotRestatedOnStaleData() {
         // THE regression: this is the exact string that was rendering in
         // green, at full brightness, on a rocket nobody had heard from.
         XCTAssertEqual(
-            HealthCardView.readinessLabel(.ready, staleAgeSec: nil),
+            verdict(staleAgeSec: nil).headline,
             "Ready to fly"
         )
         XCTAssertEqual(
-            HealthCardView.readinessLabel(.ready, staleAgeSec: 47),
+            verdict(staleAgeSec: 47).headline,
             "Held — data 47 s old"
         )
     }
@@ -97,40 +100,26 @@ final class StaleTelemetryTreatmentTests: XCTestCase {
         // the card quietly fail-safe in one direction and not the other —
         // which reads as a live verdict.
         XCTAssertEqual(
-            HealthCardView.readinessLabel(.notReady, staleAgeSec: 90),
+            verdict(baro: 3, staleAgeSec: 90).headline,
             "Held — data 1 min old"
         )
     }
 
     func testNeverHeard_SaysSoRatherThanShowingAnAge() {
         XCTAssertEqual(
-            HealthCardView.readinessLabel(.ready, staleAgeSec: .infinity),
+            verdict(staleAgeSec: .infinity).headline,
             "Held — no telemetry received"
         )
     }
 
-    // MARK: - The advisory line
+    // MARK: - The age in the row
 
-    func testAdvisoryRow_SilentWhileLive() {
-        // The line renders nothing when it has nothing to say — the standing
-        // rule for advisory surfaces on these dashboards.
-        XCTAssertNil(StaleTelemetryAdvisoryRow(freshness: .live).messageForTest)
-    }
-
-    func testAdvisoryRow_WordsEachTier() {
-        XCTAssertEqual(
-            StaleTelemetryAdvisoryRow(freshness: .stale(age: 47)).messageForTest,
-            "Telemetry 47 s old"
-        )
+    func testTheAgeWordsEachTier() {
         let now = Date()
-        XCTAssertEqual(
-            StaleTelemetryAdvisoryRow(freshness: .lost(lastSeen: now.addingTimeInterval(-300)),
-                                      now: now).messageForTest,
-            "Link lost — last heard 5 min ago"
-        )
-        XCTAssertEqual(
-            StaleTelemetryAdvisoryRow(freshness: .lost(lastSeen: nil)).messageForTest,
-            "No telemetry received"
-        )
+        func age(_ f: RocketFreshness) -> PinnedRow.Slot { PinnedRow.ageSlot(f, now: now) }
+        XCTAssertEqual(age(.live), .init("Live"))
+        XCTAssertEqual(age(.stale(age: 47)), .init("47 s Old", .caution))
+        XCTAssertEqual(age(.lost(lastSeen: now.addingTimeInterval(-300))), .init("Lost 5 min", .stop))
+        XCTAssertEqual(age(.lost(lastSeen: nil)), .init("Not Heard Yet", .stop))
     }
 }

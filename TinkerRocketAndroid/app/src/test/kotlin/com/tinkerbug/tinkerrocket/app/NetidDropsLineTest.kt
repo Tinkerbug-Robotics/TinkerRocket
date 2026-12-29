@@ -55,7 +55,7 @@ class NetidDropsLineTest {
         assertTrue(warn)
         assertEquals(
             "Network ID mismatch: this base station is on ID 240 and dropped 37 packets from ID 153. " +
-                "Connect to that board and tap \"Set device to …\" in its Settings ▸ Network, " +
+                "Connect to that board and tap \"Set Rocket to …\" in Settings ▸ Network, " +
                 "or tap \"Move all devices to ID 240\" in My Devices.",
             text,
         )
@@ -68,7 +68,7 @@ class NetidDropsLineTest {
         assertTrue(warn)
         assertEquals(
             "Network ID mismatch: this base station is on ID 240 and dropped 37 packets from ID 153. " +
-                "To move this base station to ID 153, tap \"Set device to …\" in Settings ▸ Network, " +
+                "To move this base station to ID 153, tap \"Set Base Station to …\" in Settings ▸ Network, " +
                 "or tap \"Move all devices to ID 153\" in My Devices.",
             text,
         )
@@ -81,7 +81,7 @@ class NetidDropsLineTest {
         assertTrue(warn)
         assertEquals(
             "Network ID mismatch: 4 packets dropped. " +
-                "Connect to the board and tap \"Set device to …\" in its Settings ▸ Network, " +
+                "Connect to the board and tap \"Set Rocket to …\" in Settings ▸ Network, " +
                 "or tap \"Move all devices to ID 240\" in My Devices.",
             text,
         )
@@ -93,7 +93,7 @@ class NetidDropsLineTest {
         val (text, _) = line(2, heard = 0, baseId = 0, appId = 240)!!
         assertEquals(
             "Network ID mismatch: this base station dropped 2 packets from ID 0. " +
-                "Connect to that board and tap \"Set device to …\" in its Settings ▸ Network, " +
+                "Connect to that board and tap \"Set Rocket to …\" in Settings ▸ Network, " +
                 "or tap \"Move all devices to ID 240\" in My Devices.",
             text,
         )
@@ -112,28 +112,47 @@ class NetidDropsLineTest {
     @Test
     fun settingsFooter_sameWordsAsIos() {
         assertEquals(
-            "This device is on a different network ID and can't hear your other devices. " +
-                "Tap \"Set device to …\" to move it to your network.",
-            NetworkCopy.settingsFooter(mismatch = true),
+            "The rocket is on a different network ID and can't hear your other devices. " +
+                "Tap \"Set Rocket to …\" to move it to your network.",
+            NetworkCopy.settingsFooter(rocketIsOff = true, stationIsOff = false),
+        )
+        assertEquals(
+            "The base station is on a different network ID and can't hear your other devices. " +
+                "Tap \"Set Base Station to …\" to move it to your network.",
+            NetworkCopy.settingsFooter(rocketIsOff = false, stationIsOff = true),
+        )
+        assertEquals(
+            "The rocket and the base station are not on your network ID. " +
+                "Tap \"Set Rocket to …\" and \"Set Base Station to …\" to move them to it.",
+            NetworkCopy.settingsFooter(rocketIsOff = true, stationIsOff = true),
         )
         assertEquals(
             "Devices only hear each other on the same network ID. " +
-                "If another flyer at the field uses the same ID, pick another under Change network.",
-            NetworkCopy.settingsFooter(mismatch = false),
+                "If another flyer at the field uses the same ID, pick another under Change Network.",
+            NetworkCopy.settingsFooter(rocketIsOff = false, stationIsOff = false),
         )
+    }
+
+    @Test
+    fun settingsRows_sameWordsAsIos() {
+        assertEquals("Tinkerbug · 153", NetworkCopy.nameAndId("Tinkerbug", 153))
+        assertEquals("ID 153", NetworkCopy.nameAndId("", 153))
+        assertEquals("Not Set", NetworkCopy.nameAndId("", 0))
+        assertEquals("Set Rocket to \"Tinkerbug\" (ID 153)", NetworkCopy.moveBoard("Rocket", "Tinkerbug", 153))
+        assertEquals("Set Base Station to ID 153", NetworkCopy.moveBoard("Base Station", "", 153))
     }
 
     // ── The Network page (user 2026-12-27) ───────────────────────────────
 
     @Test
     fun thePagesRows_sameWordsAsIos() {
-        assertEquals("Change network", NetworkCopy.CHANGE_NETWORK)
+        assertEquals("Change Network", NetworkCopy.CHANGE_NETWORK)
         assertEquals("Network", NetworkCopy.PAGE_TITLE)
         assertEquals("Name", NetworkCopy.ROW_NAME)
         assertEquals("ID", NetworkCopy.ROW_ID)
-        assertEquals("Not set", NetworkCopy.NOT_SET)
-        assertEquals("Your network", NetworkCopy.YOUR_NETWORK)
-        assertEquals("This device", NetworkCopy.THIS_DEVICE)
+        assertEquals("Not Set", NetworkCopy.NOT_SET)
+        assertEquals("Your Network", NetworkCopy.YOUR_NETWORK)
+        assertEquals("This Device", NetworkCopy.THIS_DEVICE)
         assertEquals("Change name or ID…", NetworkCopy.CHANGE_NAME_OR_ID)
         assertEquals("Pick another ID", NetworkCopy.PICK_ANOTHER_ID)
         assertEquals("The ID is a number from 1 to 255.", NetworkCopy.ID_INVALID)

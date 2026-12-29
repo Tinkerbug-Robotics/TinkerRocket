@@ -225,6 +225,19 @@ bool TR_LoRa_Comms::begin(const Config& cfg, bool debug)
         ESP_LOGE(TAG, "LoRa begin setPreambleLength(%u) failed: %d",
                  (unsigned)cfg.preamble_len, st);
     }
+    // RadioLib's begin() has just limited the transmitter to 60 mA, half of what
+    // 22 dBm takes, and its setOutputPower() writes back whatever limit it finds,
+    // over the 140 mA the chip picks when it is given a PA size.  So the limit
+    // set here, before the first setOutputPower(), is the one in force from now
+    // on.  This is the only place that runs RadioLib's begin(), so a restart of
+    // the radio sets it again.  Host-tested in test_lora_tx_current_limit.cpp.
+    if ((st = radio_->setCurrentLimit(PA_CURRENT_LIMIT_MA)) != RADIOLIB_ERR_NONE)
+    {
+        stats_.last_error = st;
+        ESP_LOGE(TAG, "LoRa begin setCurrentLimit(%.0f mA) failed: %d — high "
+                      "powers will fall short",
+                 (double)PA_CURRENT_LIMIT_MA, st);
+    }
     if ((st = radio_->setOutputPower(cfg.tx_power_dbm)) != RADIOLIB_ERR_NONE)
     {
         stats_.last_error = st;
@@ -258,7 +271,10 @@ bool TR_LoRa_Comms::begin(const Config& cfg, bool debug)
 
     if (debug_)
     {
-        ESP_LOGI(TAG, "LoRa radio initialized");
+        // The limit as read back from the chip: a register write that did not
+        // take returns no error.
+        ESP_LOGI(TAG, "LoRa radio initialized: %d dBm, transmit current limit %.1f mA",
+                 (int)cfg_tx_power_, (double)radio_->getCurrentLimit());
     }
     return true;
 }
