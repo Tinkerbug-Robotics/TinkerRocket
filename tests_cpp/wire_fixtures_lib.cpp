@@ -1539,6 +1539,7 @@ std::vector<uint8_t> bsLogGoldenStream(bool v5) {
     si.mount = 2;                   // #1755: AUTO, not confirmed lately (SH_DEGRADED)
     si.no_gnss_why = 2;             // bits 4-5: no usable fix (FCS_NO_GNSS_WHY_NO_FIX): status 0x29
     si.region = 1;                  // v7: the LoRa region, United States
+    si.pyro = LORA_PYRO_FC_CURRENT | LORA_PYRO_FAULT_TRIP | 0x05;   // v8: CH1 and CH3 fired, a fault trip: 0x35
 
     uint32_t frames = 0;
     // seq 3 is skipped on purpose so a reader has a gap to compute.
@@ -1597,24 +1598,26 @@ void buildBsLogGolden(Builder& b) {
               .u("fast_frames", 10).u("slow_frames", 2)
               .u("skipped_seq", 3).u("lora_proto", LORA_PROTO_VERSION)
               .u("slow_frame_len", SIZE_OF_LORA_SLOW).u("gnss_imu", 1).u("mount", 2)
-              .u("no_gnss_why", 2).u("region", 1)
+              .u("no_gnss_why", 2).u("region", 1).u("pyro", 0x35)
               .done(),
           "base-station binary log built with the real packers; the CSV golden "
           "generated from it lives in tests_cpp/fixtures/csv_golden/ (app "
           "output, not emitter output); slow-frame status 0x29: GNSS IMU 1 "
           "(bits 0-1), mounting 2 (bits 2-3, #1755), no usable fix (bits 4-5, "
-          "why the filter started without GNSS); v7 slow frames, 24 B, region 1 "
-          "(United States) in the last byte");
+          "why the filter started without GNSS); v8 slow frames, 25 B, region 1 "
+          "(United States) in byte 23 and pyro 0x35 (CH1 and CH3 fired, the "
+          "flight computer's word current, a fault trip) in the last byte; the "
+          "fast frames are v7's");
     b.add("csv", "bs_tiny_v5.bin", bsLogGoldenStream(true),
           Json().u("rx_records", 12).u("event_records", 1)
               .u("fast_frames", 10).u("slow_frames", 2)
               .u("skipped_seq", 3).u("lora_proto", LORA_PROTO_VERSION_V5)
               .u("slow_frame_len", SIZE_OF_LORA_SLOW_V5).u("gnss_imu", 0).u("mount", 0)
-              .u("no_gnss_why", 0).u("region", 0)
+              .u("no_gnss_why", 0).u("region", 0).i("pyro", -1)
               .done(),
           "bs_tiny.bin as a v5 rocket sent it (version 5, 22-byte slow frames "
-          "with no status byte); a v7 reader must render the same CSV, "
-          "bs_tiny.expected.csv");
+          "with no status byte); a v8 reader must render the same CSV, "
+          "bs_tiny.expected.csv; pyro -1: not reported");
 }
 
 }  // namespace

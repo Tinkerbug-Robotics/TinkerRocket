@@ -140,14 +140,16 @@ Since 2026-12-25 the beacon also says which board is sending it:
 ID is the last four bytes of the out computer's MAC, the same value the apps key My Devices
 by (`unit_id`). It sits behind a NUL because every Base Station build since the tracker was added
 copies the bytes after the header and reads them as a C string: an older Base Station sees
-the name it always did. An older rocket's beacon has at most two bytes after its first NUL
+the name it always did. A beacon without an ID has at most three bytes after its first NUL
 (the length pad), so it is never read as carrying an ID. If the ID does not fit it is left
 out, never the name. The pad that keeps a beacon off the telemetry lengths goes last.
 
 A telemetry frame from network id 190 would have `0xBE` as its first byte and parse as a
-beacon, shadowing all telemetry from that network. The disambiguator is length: beacons
-are short and telemetry is exactly `SIZE_OF_LORA_DATA`, so the beacon branch requires
-`rx_len != SIZE_OF_LORA_DATA` (#384).
+beacon, shadowing all telemetry from that network. So a frame is telemetry, not a beacon, when its
+header's version, its type and its length agree (`loraTelemetryLenOk`, #384): 55 bytes for a FAST
+frame, 22 to 25 for a SLOW one of version 5 to 8. A rocket pads its beacon past all of those
+lengths. One from before version 8 can still send a 25-byte beacon, which its version byte tells
+apart.
 
 Packets are then filtered by network id — that is the layer that keeps two users at the
 same field from seeing each other's rockets — and an SNR floor rejects noise-floor

@@ -119,6 +119,36 @@ first four bytes of HMAC-SHA256(key, `radio`). The length counts the payload onl
 The rules are in `LoraUplinkMark.h`, the sending half in `bs_uplink_queue.h`. An uplink packet is at
 most 44 bytes, of which 33 are payload.
 
+**The downlink is two frames, and only one of them grew at version 8 (#2157).** Five FAST frames
+(55 bytes: position, attitude, health) go to one SLOW frame (25 bytes: battery, maxima, rail
+currents, region, charges). Byte 5 holds the version in its high half and the frame type in its low
+half. A rocket on version 8 stamps its SLOW frames 8 and its FAST frames 7. A base station drops
+every frame of a version it does not know, so one from before version 8 loses the battery, the
+maxima and the region of such a rocket, and keeps its position, altitude and state. A base station
+on version 8 reads 5, 6, 7 and 8, so it is updated first.
+
+**Which charges fired rides in the last byte of the SLOW frame (#2157).** The rules are in
+`LoraPyroReport.h`.
+
+| Bit | Meaning |
+|---|---|
+| 0 to 3 | CH1 to CH4 fired: the flight computer sent the pulse. It does not say that the charge burned |
+| 4 | the flight computer's word is current. Without it, bits 0 to 3 are 0 and say nothing |
+| 5 | a pyro fault trip since the out computer started (not which channel, nor the current) |
+| 6, 7 | spare, 0 |
+
+- After a firing the next two frames are SLOW ones, out of turn, so the ground knows in about 1 s
+  instead of up to 3 s (`fired_first_policy.h`). A receiver takes the frame type from byte 5, never
+  from the sequence number.
+- The base station hands a rocket's last report to the phone as `"pr"`: the same byte, plus 256 when
+  the frame that brought it said `LANDED`. Without the key there is no report: the rocket runs
+  older firmware, or nothing was heard since its launch or restart. A 0 is a report and is sent. An
+  app must never show "not fired" because the key is missing, because bit 4 is 0, or because a
+  report from before the landing does not name the channel.
+- The newest report always wins, also one that takes a FIRED back. A link that goes quiet keeps the
+  last one. A launch or a restart ends it, because it then speaks of another flight's charges.
+- No app shows it yet. The base station prints every change on its console (`pyro report 0x...`).
+
 Name beacons use a distinct `0xBE` sync byte. Telemetry from network 190 would start with
 the same byte, so beacons are additionally disambiguated by length — see the
 [Base Station](base-station.md) page.

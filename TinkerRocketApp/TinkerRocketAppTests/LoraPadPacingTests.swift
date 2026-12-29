@@ -19,22 +19,22 @@ final class LoraPadPacingTests: XCTestCase {
     // MARK: - The firmware's numbers
 
     /// Printed from the firmware's own loraTimeOnAirMs / loraRegionPadGapMs
-    /// (RocketComputerTypes.h, LoraRegion.h) for the 55-byte FAST and 24-byte
+    /// (RocketComputerTypes.h, LoraRegion.h) for the 55-byte FAST and 25-byte
     /// SLOW frames, CR 4/5, 12-symbol preamble.
     func testTimeOnAir_matchesFirmware() {
         XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 8, bwKHz: 250, cr: 5), 102)
-        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 24, sf: 8, bwKHz: 250, cr: 5), 61)
+        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 25, sf: 8, bwKHz: 250, cr: 5), 61)
         XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 7, bwKHz: 125, cr: 5), 112)
-        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 24, sf: 7, bwKHz: 125, cr: 5), 66)
+        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 25, sf: 7, bwKHz: 125, cr: 5), 66)
         XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 8, bwKHz: 125, cr: 5), 203)
         XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 10, bwKHz: 250, cr: 5), 345)
-        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 24, sf: 10, bwKHz: 250, cr: 5), 202)
+        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 25, sf: 10, bwKHz: 250, cr: 5), 222)
         XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 10, bwKHz: 125, cr: 5), 690)
     }
 
     func testPadGap_matchesFirmware() {
         XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(eu), sf: 8, bwKHz: 250, cr: 5), 1211)
-        XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(eu), sf: 10, bwKHz: 250, cr: 5), 7419)
+        XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(eu), sf: 10, bwKHz: 250, cr: 5), 7513)
         XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(israel), sf: 8, bwKHz: 125, cr: 5), 81200)
         XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(israel), sf: 7, bwKHz: 125, cr: 5), 44800)
         XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(israel), sf: 10, bwKHz: 125, cr: 5), 276000)

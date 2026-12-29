@@ -103,6 +103,16 @@ public:
         // rocket's own on a direct link, the v7 SLOW frame's on a relayed one.
         // 0 = none, or a rocket from before v7 (not emitted).
         uint8_t lora_region = 0;
+        // #2157: which charges a relayed rocket fired, as its last v8 SLOW
+        // frame said, for the base station ("pr"): bits 0-3 CH1 to CH4 fired,
+        // bit 4 the flight computer's word was current, bit 5 a pyro fault
+        // trip since the out computer started (LORA_PYRO_*), bit 8 the frame
+        // that said so was a LANDED one (lora_pyro::kAppLanded). Left out when
+        // the rocket reports none (older firmware, nothing heard since the
+        // launch or a restart), and sent when it is 0: a phone must never read
+        // "not fired" out of a missing key. A direct link has "ps" and "pft".
+        bool     pyro_reported = false;
+        uint16_t pyro_report   = 0;
         // #1553: the pyro fault-current trip. Trips this boot ("pft"; 0 = none,
         // not emitted), the last trip's peak pack current in amps ("pfa"; NaN
         // = no trip; 40.9 = the INA230 clipped), and the most channels the

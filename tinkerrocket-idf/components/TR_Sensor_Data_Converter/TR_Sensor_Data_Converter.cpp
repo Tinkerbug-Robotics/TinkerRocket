@@ -517,7 +517,11 @@ void SensorConverter::packLoRaHeader(const LoRaDataSI& in, LoRaFrameHeader& out,
     out.rocket_id        = in.rocket_id;
     out.next_channel_idx = in.next_channel_idx;
     out.seq              = in.seq;
-    out.ver_type         = loraVerType(LORA_PROTO_VERSION, frame_type);
+    // v8 grew the SLOW frame only, so FAST keeps v7's number and a base station
+    // from before v8 still takes it.
+    out.ver_type         = loraVerType(frame_type == LORA_FRAME_SLOW ? LORA_PROTO_VERSION
+                                                                     : LORA_PROTO_VERSION_FAST,
+                                       frame_type);
 
     // flags + rocket_state in 1 byte. Shared by both frames so the state is
     // never more than one packet stale, whichever frame arrives.
@@ -730,6 +734,9 @@ void SensorConverter::packLoRaSlow(const LoRaDataSI& in, LoRaSlowData& out)
 
     // v7: the LoRa region the rocket transmits under.
     out.region = in.region;
+
+    // v8: which charges fired, and the pyro fault trip (LoraPyroReport.h).
+    out.pyro = in.pyro;
 }
 
 void SensorConverter::unpackLoRaSlow(const LoRaSlowData& in, LoRaDataSI& out)
@@ -758,6 +765,10 @@ void SensorConverter::unpackLoRaSlow(const LoRaSlowData& in, LoRaDataSI& out)
 
     // v7. A v6 or v5 frame reaches here with the byte 0: no region reported.
     out.region   = in.region;
+
+    // v8. An older frame reaches here with the byte 0, which is not a report:
+    // the base station goes by the frame's version (lora_pyro::Kept).
+    out.pyro     = in.pyro;
 }
 
 // --- byte-level wrappers -----------------------------------------------------
@@ -787,6 +798,13 @@ void SensorConverter::unpackLoRaSlowBytes(const uint8_t in_bytes[SIZE_OF_LORA_SL
 {
     LoRaSlowData p{};
     memcpy(&p, in_bytes, sizeof(LoRaSlowData));
+    unpackLoRaSlow(p, out);
+}
+
+void SensorConverter::unpackLoRaSlowV7Bytes(const uint8_t in_bytes[SIZE_OF_LORA_SLOW_V7], LoRaDataSI& out)
+{
+    LoRaSlowData p{};   // pyro stays 0: a v7 frame has none
+    memcpy(&p, in_bytes, SIZE_OF_LORA_SLOW_V7);
     unpackLoRaSlow(p, out);
 }
 

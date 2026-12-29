@@ -892,34 +892,39 @@ TEST_F(ActiveRegion, HopRefusedWhereTheWindowHoldsTooManyVisits)
 }
 
 // ---------------------------------------------------------------------------
-// v7 SLOW frame
+// The SLOW frame's region byte (v7), and the frame's length (v8)
 // ---------------------------------------------------------------------------
 
 TEST(LoraRegionWire, SlowFrameCarriesTheRegion)
 {
-    EXPECT_EQ(SIZE_OF_LORA_SLOW, 24u);
+    EXPECT_EQ(SIZE_OF_LORA_SLOW, 25u);
+    EXPECT_EQ(SIZE_OF_LORA_SLOW_V7, 24u);
     EXPECT_EQ(SIZE_OF_LORA_SLOW_V6, 23u);
     EXPECT_EQ(SIZE_OF_LORA_SLOW_V5, 22u);
     EXPECT_EQ(offsetof(LoRaSlowData, region), 23u);
+    EXPECT_TRUE(loraTelemetryLenOk(8, LORA_FRAME_SLOW, 25));
     EXPECT_TRUE(loraTelemetryLenOk(7, LORA_FRAME_SLOW, 24));
     EXPECT_TRUE(loraTelemetryLenOk(6, LORA_FRAME_SLOW, 23));
     EXPECT_TRUE(loraTelemetryLenOk(5, LORA_FRAME_SLOW, 22));
     EXPECT_FALSE(loraTelemetryLenOk(7, LORA_FRAME_SLOW, 23));
     EXPECT_FALSE(loraTelemetryLenOk(6, LORA_FRAME_SLOW, 24));
     EXPECT_TRUE(loraTelemetryLenOk(7, LORA_FRAME_FAST, 55));
-    EXPECT_FALSE(loraTelemetryLenOk(8, LORA_FRAME_FAST, 55));
+    EXPECT_FALSE(loraTelemetryLenOk(9, LORA_FRAME_FAST, 55));
     // A name beacon never lands on any telemetry length.
     for (size_t len = 3; len < 64; len++)
     {
         const size_t padded = len + loraBeaconPadBytes(len);
         EXPECT_NE(padded, SIZE_OF_LORA_FAST);
         EXPECT_NE(padded, SIZE_OF_LORA_SLOW);
+        EXPECT_NE(padded, SIZE_OF_LORA_SLOW_V7);
         EXPECT_NE(padded, SIZE_OF_LORA_SLOW_V6);
         EXPECT_NE(padded, SIZE_OF_LORA_SLOW_V5);
     }
-    // 23 -> 24 bytes costs no airtime at SF8/BW250 (same symbol count).
+    // 23 -> 24 -> 25 bytes costs no airtime at SF8/BW250 (same symbol count).
     EXPECT_EQ(loraTimeOnAirMs(24, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS),
               loraTimeOnAirMs(23, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS));
+    EXPECT_EQ(loraTimeOnAirMs(25, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS),
+              loraTimeOnAirMs(24, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS));
 }
 
 // What the latch counts as a fix: 3D (or GNSS + dead reckoning), five
