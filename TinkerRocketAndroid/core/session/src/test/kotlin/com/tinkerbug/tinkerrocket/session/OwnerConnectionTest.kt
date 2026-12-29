@@ -15,6 +15,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -463,6 +464,37 @@ class OwnerConnectionTest {
     }
 
     /** The board refuses it then; and nothing in flight goes by the code. */
+    /** They keep it, and the one that is connected is given no other. */
+    @Test
+    fun aForgottenCode_staysOnTheBoards() = rig {
+        val own = owners.makeOwn()!!.key
+        owners.add("AAAA0000", OwnerCodeUse.ALWAYS, "Dana")
+        val board = board("a1", own)
+        val old = board("a2")
+        known.markProvisioned("a1")
+        known.markProvisioned("a2")
+        see(board)
+        connect(board)
+        board.identify()
+        connect(old)
+        old.identify()
+        assertEquals(own, old.owner)
+        owner.forgetCode()
+        test.runCurrent()
+        board.identify()
+        old.identify()
+        owner.protectBoards()
+        test.runCurrent()
+        assertNotEquals(own, owners.own?.key)
+        assertEquals(listOf(own, own), listOf(board.owner, old.owner))
+        assertTrue(board.isOpen)
+        assertEquals(listOf("Dana"), owners.codes.value.filterNot { it.isOwn }.map { it.from })
+        drop(board)
+        see(board)
+        connect(board)
+        assertFalse(board.isOpen, "it is somebody else's from here on")
+    }
+
     @Test
     fun nothingIsChangedInFlight() = rig {
         owners.makeOwn()

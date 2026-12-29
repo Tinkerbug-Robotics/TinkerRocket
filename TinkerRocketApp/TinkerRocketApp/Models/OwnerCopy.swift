@@ -95,6 +95,7 @@ nonisolated enum OwnerCopy {
     static let noOwnCode = "Any phone with the app can connect to your boards."
     static let protectYourBoards = "Protect Your Boards"
     static let boardsHeader = "Your Boards"
+    static let boardsFooter = "As each board said when it last connected to this phone."
     static let enterACode = "Enter a Code…"
     static let givenHeader = "Codes You Were Given"
     static let givenAlways = "Always"
@@ -112,6 +113,13 @@ nonisolated enum OwnerCopy {
     static let removeWarning = "Any phone can then connect to your boards. "
         + "Each board drops the code the next time it connects."
     static let removeConfirm = "Remove Owner"
+
+    static let forgetCode = "Forget This Code…"
+    static let forgetQuestion = "Forget the owner code on this phone?"
+    /// iCloud Keychain keeps one copy for all of them.
+    static let forgetWarning = "This phone, and your other Apple devices, can't connect to your boards until you "
+        + "enter the code again. Your boards keep it."
+    static let forgetConfirm = "Forget the Code"
 
     static let damagedTitle = "Owner Code Damaged"
     static func damaged(board: String, givenAgain: Bool) -> String {

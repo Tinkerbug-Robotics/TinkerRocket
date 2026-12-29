@@ -131,6 +131,17 @@ enum NetworkCopy {
     static let collisionHint =
         "If another flyer at the field uses the same ID, pick another under \(changeNetwork)."
 
+    // MARK: The setup sheet, for a board that is on another network
+
+    static func stay(id: Int) -> String { "Stay on ID \(id)" }
+    static func move(to name: String, id: Int) -> String { "Move to \(nameAndID(name, id: id))" }
+
+    /// Under the two: what moving it does.
+    static func moveFooter(isBaseStation: Bool, from id: Int) -> String {
+        "This \(isBaseStation ? "base station" : "board") is on network ID \(id) now. "
+            + "If it moves, the devices on ID \(id) no longer hear it."
+    }
+
     // MARK: The Network page (user 2026-12-27)
     //
     // One page for the app's network, opened from My Devices and from a
@@ -175,6 +186,8 @@ enum NetworkCopy {
                              : "On ID \(from) until its next Bluetooth connection"
         case .other(let id):
             return id == 0 ? "Not on a network yet" : "On ID \(id)"
+        case .anothers(let id):
+            return id == 0 ? "Not on a network yet" : "On ID \(id), its owner's network"
         case .leaving(let to):
             return "Set to move to ID \(to) at its next Bluetooth connection"
         case .unread:

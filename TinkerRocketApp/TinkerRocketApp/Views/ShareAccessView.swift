@@ -21,6 +21,7 @@ struct ShareAccessView: View {
     @State private var entering = false
     @State private var askingForNew = false
     @State private var askingToRemove = false
+    @State private var askingToForget = false
 
     init(fleet: BLEFleet) {
         _fleet = ObservedObject(initialValue: fleet)
@@ -48,6 +49,7 @@ struct ShareAccessView: View {
             if owners.mode == .on || owners.own != nil && owners.mode == .undecided {
                 Section {
                     Button(OwnerCopy.newCode) { askingForNew = true }
+                    Button(OwnerCopy.forgetCode) { askingToForget = true }
                     Button(OwnerCopy.removeOwner, role: .destructive) { askingToRemove = true }
                 }
             }
@@ -64,12 +66,16 @@ struct ShareAccessView: View {
             Button("Cancel", role: .cancel) {}
             Button(OwnerCopy.removeConfirm, role: .destructive) { fleet.removeOwner() }
         } message: { Text(OwnerCopy.removeWarning) }
+        .alert(OwnerCopy.forgetQuestion, isPresented: $askingToForget) {
+            Button("Cancel", role: .cancel) {}
+            Button(OwnerCopy.forgetConfirm, role: .destructive) { fleet.forgetOwnerCode() }
+        } message: { Text(OwnerCopy.forgetWarning) }
         // Settings and My Devices are over the page that says these.
         .modifier(OwnerNotices(fleet: fleet))
     }
 
     private var boardsSection: some View {
-        Section(OwnerCopy.boardsHeader) {
+        Section {
             ForEach(linked) { rec in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(rec.listName.isEmpty ? rec.unitID : rec.listName)
@@ -77,7 +83,7 @@ struct ShareAccessView: View {
                 }
                 .accessibilityElement(children: .combine)
             }
-        }
+        } header: { Text(OwnerCopy.boardsHeader) } footer: { Text(OwnerCopy.boardsFooter) }
     }
 
     private var givenSection: some View {
