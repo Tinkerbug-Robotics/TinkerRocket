@@ -891,10 +891,14 @@ final class DashboardTests: XCTestCase {
         store.moveBoard(unitID, to: rocket)
     }
 
-    /// A link that came up, through the fleet.
+    /// A link that came up, through the fleet. Its clock runs an hour ahead of the
+    /// dashboard's: what the board sent counts as old after 3 s, and GitHub's Mac
+    /// can stall for longer than that between the frame and the check. A test
+    /// that wants old data says so in the frame ("age").
     private func connect(_ name: String) -> BLEDevice {
         let link = UUID()
         let device = FirmwareUpdateLiveDeviceTests.LinkedDevice(link, name: name)
+        device.nowProvider = { Date().addingTimeInterval(3600) }
         fleet.linkDidConnect(device, link: link, name: name)
         return device
     }
