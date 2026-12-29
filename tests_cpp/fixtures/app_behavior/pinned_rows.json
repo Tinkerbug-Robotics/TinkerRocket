@@ -55,7 +55,7 @@
  "notOverRadio": "Not checked over the radio: pyro fault protection, hold-up backup, calibration.",
  "cases": [
   {"name": "on the pad and ready, Bluetooth",
-   "row": {"phase": "ON PAD", "age": ["Live", "neutral"], "line2": "verdict", "verdict": "Ready to fly", "level": "ok", "more": 0,
+   "row": {"phase": "ON PAD", "age": ["Now", "neutral"], "line2": "verdict", "verdict": "Ready to fly", "level": "ok", "more": 0,
            "detail": null, "pyro": ["2/2 CONT", "neutral"], "battery": ["7.9 V", "neutral"], "gnss": ["3D · 14", "neutral"],
            "log": ["Starts at Launch", "neutral"]},
    "reasons": []},
@@ -286,7 +286,7 @@
   {"name": "the same a minute on, of a rocket that had landed", "fresh": {"lost": 75}, "powerOffSent": true, "away": [130, 45], "frame": {"st": "LANDED", "fs": 1617}, "row": {"phase": "—", "age": ["Lost 1 min", "stop"], "line2": "verdict", "verdict": "Power Off Sent", "pyro": ["Not Known", "caution"]}},
   {"name": "lost in flight, the phone's place unknown", "relayed": true, "fresh": {"lost": 185}, "frame": {"st": "INFLIGHT", "fs": 1601}, "row": {"line2": "flight"}},
   {"name": "landed, both charges fired", "away": [560, 45], "frame": {"st": "LANDED", "fs": 1681, "ps": 20},
-   "row": {"phase": "LANDED", "line2": "recovery", "verdict": "Do not fly — LANDED", "level": "caution", "detail": "Do not fly — LANDED: power-cycle to re-arm", "pyro": ["Locked", "neutral"], "log": ["Ended", "neutral"]},
+   "row": {"phase": "LANDED", "line2": "recovery", "verdict": "Do not fly — LANDED", "level": "caution", "detail": "Do not fly — LANDED: power-cycle to re-arm", "pyro": ["2/2 FIRED", "neutral"], "log": ["Ended", "neutral"]},
    "reasons": []},
   {"name": "landed with a live charge", "frame": {"st": "LANDED", "fs": 1617, "ps": 4},
    "row": {"line2": "verdict", "verdict": "Do not fly — CH2 not fired", "level": "stop", "more": 0, "detail": "Do not fly — LANDED: power-cycle to re-arm", "pyro": ["CH2 Not Fired", "stop"]},

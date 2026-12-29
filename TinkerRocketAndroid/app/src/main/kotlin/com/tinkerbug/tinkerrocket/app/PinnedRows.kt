@@ -194,7 +194,9 @@ internal fun PinnedRows(
                             else -> null
                         },
                         onTap = { tap(named) },
-                        onHide = named.rocket.key?.takeIf { !isShown }?.let { { fleet.hideRocket(it) } },
+                        // Not the one in the air: its row is how it is followed down.
+                        onHide = named.rocket.key?.takeIf { !isShown && !named.row.phase.inFlight }
+                            ?.let { { fleet.hideRocket(it) } },
                         onDisconnect = named.rocket.direct?.let { { fleet.disconnect(it.deviceId) } },
                         onRemove = named.rocket.lost?.let { { fleet.forget(it.deviceId) } },
                     ) {
