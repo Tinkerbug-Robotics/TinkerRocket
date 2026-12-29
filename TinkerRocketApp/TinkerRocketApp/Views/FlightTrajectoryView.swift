@@ -97,16 +97,24 @@ struct FlightMapView: UIViewRepresentable {
     let launchPoint: TrackPoint?
     let apogeePoint: TrackPoint?
     let landingPoint: TrackPoint?
+    /// What the end of the track is.
+    var landingTitle = "Landing"
+    /// The highest point above the pad, m: the flight summary's where it has one.
+    let maxAltitudeM: Double
     let unitSystem: UnitSystem
+    var tileSource: TileSource = .appleHybrid
 
     func makeUIView(context: Context) -> MKMapView {
         let mapView = MKMapView()
         mapView.delegate = context.coordinator
-        mapView.mapType = .hybrid
+        mapView.mapType = tileSource.appleMapType
         return mapView
     }
 
     func updateUIView(_ mapView: MKMapView, context: Context) {
+        if mapView.mapType != tileSource.appleMapType { mapView.mapType = tileSource.appleMapType }
+        context.coordinator.basemap.apply(tileSource, to: mapView)
+
         let hash = "\(trackPoints.count),\(trackPoints.first?.lat ?? 0),\(trackPoints.last?.lat ?? 0),\(unitSystem.rawValue)"
         guard hash != context.coordinator.lastHash else { return }
         context.coordinator.lastHash = hash
@@ -125,20 +133,20 @@ struct FlightMapView: UIViewRepresentable {
         if let pt = apogeePoint {
             let ann = MKPointAnnotation()
             ann.coordinate = CLLocationCoordinate2D(latitude: pt.lat, longitude: pt.lon)
-            ann.title = "Apogee · " + UnitFormatter.altitude(ftToM(pt.altAglFt), system: unitSystem)
+            ann.title = "Apogee · " + UnitFormatter.altitude(maxAltitudeM, system: unitSystem)
             ann.subtitle = "apogee"
             mapView.addAnnotation(ann)
         }
         if let pt = landingPoint {
             let ann = MKPointAnnotation()
             ann.coordinate = CLLocationCoordinate2D(latitude: pt.lat, longitude: pt.lon)
-            ann.title = "Landing"
+            ann.title = landingTitle
             ann.subtitle = "landing"
             mapView.addAnnotation(ann)
         }
 
         // Polyline overlay
-        mapView.removeOverlays(mapView.overlays)
+        mapView.removeOverlays(mapView.overlays.filter { !($0 is MKTileOverlay) })
 
         if trackPoints.count > 1 {
             var coords = trackPoints.map {
@@ -173,6 +181,8 @@ struct FlightMapView: UIViewRepresentable {
         // The swiftlang/swift#87316 workaround, see BLEFleet.
         nonisolated deinit {}
 
+        /// The offline maps, as on the Rocket Map.
+        let basemap = BasemapOverlayController()
         var lastHash = ""
         var trackPoints: [TrackPoint] = []
 
@@ -183,9 +193,13 @@ struct FlightMapView: UIViewRepresentable {
             if view == nil {
                 view = MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: id)
                 view?.canShowCallout = true
+                // The map would hide one of two pins that stand close together,
+                // and a rocket often lands beside its pad.
+                view?.displayPriority = .required
             } else {
                 view?.annotation = annotation
             }
+            view?.zPriority = pointAnn.subtitle == "landing" ? .max : .defaultUnselected
 
             switch pointAnn.subtitle {
             case "launch":
@@ -204,6 +218,9 @@ struct FlightMapView: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            if let tiles = overlay as? MKTileOverlay {
+                return MKTileOverlayRenderer(tileOverlay: tiles)
+            }
             if let polyline = overlay as? MKPolyline {
                 let renderer = MKPolylineRenderer(polyline: polyline)
                 // Altitude-gradient coloring: use mid-track color for the whole line
@@ -228,6 +245,7 @@ struct FlightScene3DView: UIViewRepresentable {
     let launchPoint: TrackPoint?
     let apogeePoint: TrackPoint?
     let landingPoint: TrackPoint?
+    let maxAltitudeM: Double
     let unitSystem: UnitSystem
 
     func makeUIView(context: Context) -> SCNView {
@@ -251,7 +269,7 @@ struct FlightScene3DView: UIViewRepresentable {
             let (scene, groundNode, extent) = Self.buildScene(
                 trackPoints: scenePts,
                 launchPoint: launchPoint, apogeePoint: apogeePoint, landingPoint: landingPoint,
-                unitSystem: unitSystem
+                maxAltitudeM: maxAltitudeM, unitSystem: unitSystem
             )
             scnView.scene = scene
             scnView.pointOfView = scene.rootNode.childNode(
@@ -292,7 +310,7 @@ struct FlightScene3DView: UIViewRepresentable {
     static func buildScene(
         trackPoints: [TrackPoint],
         launchPoint: TrackPoint?, apogeePoint: TrackPoint?, landingPoint: TrackPoint?,
-        unitSystem: UnitSystem
+        maxAltitudeM: Double, unitSystem: UnitSystem
     ) -> (SCNScene, SCNNode, Float) {
         let scene = SCNScene()
         let root = scene.rootNode
@@ -416,9 +434,8 @@ struct FlightScene3DView: UIViewRepresentable {
         addLabel(to: root, text: "Apogee",
                  position: SCNVector3(apogeePos.x, apogeePos.y + Float(markerSize) * 2.5, apogeePos.z),
                  color: UIColor(red: 0.30, green: 0.67, blue: 0.97, alpha: 1), scale: labelScale)
-        if let ap = apogeePoint {
-            let aglM = ftToM(ap.altAglFt - (launchPoint?.altAglFt ?? 0))
-            let altLabel = UnitFormatter.altitude(aglM, system: unitSystem) + " AGL"
+        if apogeePoint != nil {
+            let altLabel = UnitFormatter.altitude(maxAltitudeM, system: unitSystem) + " AGL"
             addLabel(to: root, text: altLabel,
                      position: SCNVector3(apogeePos.x, apogeePos.y + Float(markerSize) * 1.0, apogeePos.z),
                      color: UIColor(white: 0.7, alpha: 1), scale: labelScale * 0.7)
@@ -577,6 +594,25 @@ struct FlightScene3DView: UIViewRepresentable {
     }
 }
 
+/// The figures under the path (#2157, T08-S9): the flight summary's, so that
+/// this screen and the flight's page agree, else what the track itself says.
+struct TrajectoryStats: Equatable {
+    /// Above the pad.
+    let maxAltitudeM: Double
+    let timeS: Double
+    let timeLabel: String
+
+    init(figures: FlightFigures, track: [TrackPoint]) {
+        let first = track.first?.altAglFt ?? 0
+        maxAltitudeM = figures.maxAltitudeM ?? ftToM((track.map(\.altAglFt).max() ?? first) - first)
+        if let flightTimeS = figures.flightTimeS {
+            (timeS, timeLabel) = (flightTimeS, "Flight Time")
+        } else {
+            (timeS, timeLabel) = ((track.last?.timeS ?? 0) - (track.first?.timeS ?? 0), "GNSS Track")
+        }
+    }
+}
+
 // MARK: - Container View
 
 struct FlightTrajectoryView: View {
@@ -590,6 +626,17 @@ struct FlightTrajectoryView: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var show3D = false
+    @ObservedObject private var network = NetworkMonitor.shared
+    /// The map the flier picked.
+    @State private var pickedSource: TileSource?
+    @State private var showOfflineMaps = false
+
+    /// With no connection, the map saved for this place (T08-S14).
+    private var tileSource: TileSource {
+        if let pickedSource { return pickedSource }
+        guard !network.isOnline, let end = landingPoint else { return .appleHybrid }
+        return OfflineRegionStore.shared.regions.source(savedAt: .init(latitude: end.lat, longitude: end.lon)) ?? .appleHybrid
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -646,18 +693,34 @@ struct FlightTrajectoryView: View {
                         launchPoint: launchPoint,
                         apogeePoint: apogeePoint,
                         landingPoint: landingPoint,
+                        maxAltitudeM: stats.maxAltitudeM,
                         unitSystem: unitSystem
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .padding(.horizontal)
                 } else {
-                    FlightMapView(
-                        trackPoints: trackPoints,
-                        launchPoint: launchPoint,
-                        apogeePoint: apogeePoint,
-                        landingPoint: landingPoint,
-                        unitSystem: unitSystem
-                    )
+                    ZStack(alignment: .topTrailing) {
+                        FlightMapView(
+                            trackPoints: trackPoints,
+                            launchPoint: launchPoint,
+                            apogeePoint: apogeePoint,
+                            landingPoint: landingPoint,
+                            landingTitle: landing.map(landingLabel) ?? "Landing",
+                            maxAltitudeM: stats.maxAltitudeM,
+                            unitSystem: unitSystem,
+                            tileSource: tileSource
+                        )
+                        OfflinePill()
+                            .padding(.top, 12)
+                            .frame(maxWidth: .infinity, alignment: .top)
+                        MapSourcePlate(tileSource: tileSource)
+                            .padding(.leading, 12)
+                            .padding(.bottom, 32)   // clear of the Apple Maps logo
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                        MapSourceMenu(tileSource: Binding(get: { tileSource }, set: { pickedSource = $0 }),
+                                      showOfflineMaps: $showOfflineMaps)
+                            .padding(12)
+                    }
                     .cornerRadius(12)
                     .padding(.horizontal)
                 }
@@ -666,6 +729,12 @@ struct FlightTrajectoryView: View {
                 statsBar
                     .padding(.horizontal)
                     .padding(.vertical, 8)
+                if let landing {
+                    LandingRow(label: landingLabel(landing), landing: landing)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                        .padding(.bottom, 8)
+                }
             }
         }
         .navigationTitle("Trajectory")
@@ -673,32 +742,46 @@ struct FlightTrajectoryView: View {
         .task {
             await loadTrajectory()
         }
+        .sheet(isPresented: $showOfflineMaps) {
+            if let end = landingPoint {
+                OfflineMapsView(suggestedCenter: .init(latitude: end.lat, longitude: end.lon))
+            }
+        }
+    }
+
+    private var figures: FlightFigures {
+        // A base station's log with one flight in it has that flight's.
+        flight.radioFlights.flatMap { $0.count == 1 ? $0.first : nil } ?? flight.figures
+    }
+
+    private var stats: TrajectoryStats { TrajectoryStats(figures: figures, track: trackPoints) }
+
+    private var landing: FlightLanding? { figures.landing }
+
+    private func landingLabel(_ landing: FlightLanding) -> String {
+        SavedFlightText.landing(landing, byRadio: flight.type == .loraLog)
     }
 
     private var statsBar: some View {
-        let groundAlt = launchPoint?.altAglFt ?? 0
-        let maxAlt = (apogeePoint?.altAglFt ?? 0) - groundAlt
-        let duration = (trackPoints.last?.timeS ?? 0) - (trackPoints.first?.timeS ?? 0)
-
-        return HStack(spacing: 20) {
+        HStack(spacing: 20) {
             VStack(spacing: 2) {
-                Text(UnitFormatter.altitude(ftToM(maxAlt), system: unitSystem))
+                Text(UnitFormatter.altitude(stats.maxAltitudeM, system: unitSystem))
                     .font(.system(.caption, design: .monospaced).bold())
                 Text("Max Alt")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
             VStack(spacing: 2) {
-                Text(String(format: "%.0f s", duration))
+                Text(SavedFlightText.duration(stats.timeS))
                     .font(.system(.caption, design: .monospaced).bold())
-                Text("Duration")
+                Text(stats.timeLabel)
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
             VStack(spacing: 2) {
                 Text("\(trackPoints.count)")
                     .font(.system(.caption, design: .monospaced).bold())
-                Text("GPS Points")
+                Text("GNSS Points")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }

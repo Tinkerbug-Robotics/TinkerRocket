@@ -152,6 +152,20 @@ nonisolated struct AppFeatures: Equatable {
         }
     }
 
+    /// The columns of a flight's CSV that its chart doesn't offer: what fin
+    /// control was told to do, and the navigation filter's own counters, which
+    /// are for development. `board` is the flight's own (CachedFlight.boardFamily),
+    /// whatever is connected.
+    var hiddenChartColumns: Set<String> {
+        finControl ? [] : [
+            "Roll Command (deg)",
+            "FC Flight Stabilization Enabled",
+            "FC Guidance Enabled",      // before the rename to flight stabilization
+            "EKF Ticks",
+            "EKF Shock Gate Trips",
+        ]
+    }
+
     /// The groups the settings screen shows.
     var shownGroups: Set<ConfigGroup> {
         Set(ConfigGroup.allCases.filter { group in

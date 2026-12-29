@@ -86,6 +86,42 @@ final class LandingLogTests: XCTestCase {
 
     // MARK: - Tests
 
+    /// T08-S11: the highest altitude and speed heard stay with the landing. The
+    /// rocket sends nothing for them once it is off, and starts from zero when
+    /// it gets ready for the next flight.
+    func testTheHighestAltitudeAndSpeedHeardAreKept() throws {
+        let log = makeLog()
+        func peaks(_ st: String, _ fs: Int, _ rest: String) { log.noteFrame(frame(#"{"st":"\#(st)","fs":\#(fs)\#(rest)}"#), key: key) }
+        log.noteFrame(pad(), key: key)
+        peaks("INFLIGHT", 1, "")
+        XCTAssertNil(log.landings.first?.maxAltitudeM, "not heard is not 0")
+        for (alt, speed) in [(200.0, 90.0), (1126, 451.1), (900, 300)] {
+            peaks("INFLIGHT", 1, ",\"malt\":\(alt),\"mspd\":\(speed)")
+        }
+        peaks("LANDED", 1545, ",\"malt\":0,\"mspd\":0")
+        peaks("LANDED", 1545, "")
+        log.flush()
+        let saved = try XCTUnwrap(makeLog().landings.first)
+        XCTAssertEqual(saved.maxAltitudeM ?? 0, 1126, accuracy: 0.01)
+        XCTAssertEqual(saved.maxSpeedMps ?? 0, 451.1, accuracy: 0.01)
+        XCTAssertEqual(SavedLandingMapContent.peakLine(saved, system: .imperial),
+                       "Apogee 3694 ft · Max Speed 1480 ft/s (Mach 1.3), heard live")
+    }
+
+    /// An entry an older app saved has neither, and still loads.
+    func testAnEntryFromAnOlderAppStillLoads() throws {
+        let log = makeLog()
+        fly(log)
+        log.flush()
+        var text = try String(contentsOf: fileURL, encoding: .utf8)
+        XCTAssertFalse(text.contains("maxAltitudeM"))
+        text = text.replacingOccurrences(of: "\"rocketName\"", with: "\"unknownKey\":1,\"rocketName\"")
+        try text.write(to: fileURL, atomically: true, encoding: .utf8)
+        let saved = try XCTUnwrap(makeLog().landings.first)
+        XCTAssertNil(saved.maxAltitudeM)
+        XCTAssertNil(SavedLandingMapContent.peakLine(saved, system: .imperial))
+    }
+
     /// THE feature: the link drops under the parachutes, the app is killed,
     /// and a relaunched app still has the last position and the prediction.
     func testAFlightSurvivesTheAppBeingKilled() throws {

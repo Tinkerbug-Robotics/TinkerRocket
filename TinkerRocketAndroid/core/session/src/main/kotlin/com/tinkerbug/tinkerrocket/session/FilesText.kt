@@ -166,6 +166,15 @@ public object FilesText {
         return if (secondsLeft == null) sizes else "$sizes · ${duration(secondsLeft)} left"
     }
 
+    /** The way from the board's files to the phone's, which work without one. */
+    public const val SAVED_ON_PHONE: String = "Flights Saved on This Phone"
+
+    /**
+     * Whose files these are: with a rocket and a base station both connected,
+     * either one's screen may be open.
+     */
+    public fun on(unitName: String): String? = if (unitName.isEmpty()) null else "On $unitName"
+
     /** That a download cannot be stopped, before one is started and while one runs. */
     public fun cannotStop(baseStation: Boolean, started: Boolean): String = when {
         !started -> "A download can't be stopped once it has started."

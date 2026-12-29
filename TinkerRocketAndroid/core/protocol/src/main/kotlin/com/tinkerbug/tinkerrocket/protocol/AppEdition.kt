@@ -136,6 +136,21 @@ public data class AppFeatures(val edition: AppEdition, val board: BoardFamily?) 
         }
 
     /**
+     * The columns of a flight's CSV that its chart doesn't offer: what fin
+     * control was told to do, and the navigation filter's own counters, which
+     * are for development. [board] is the flight's own (`SavedFlight.boardFamily`),
+     * whatever is connected.
+     */
+    public val hiddenChartColumns: Set<String>
+        get() = if (finControl) emptySet() else setOf(
+            "Roll Command (deg)",
+            "FC Flight Stabilization Enabled",
+            "FC Guidance Enabled",      // before the rename to flight stabilization
+            "EKF Ticks",
+            "EKF Shock Gate Trips",
+        )
+
+    /**
      * The picture of the board's axes, on the six-face screen and in IMU
      * Mounting's manual mode (BoardAxes). It is a picture of
      * the Beetle, so it shows where the board is one: always in the store

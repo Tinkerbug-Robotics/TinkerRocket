@@ -80,6 +80,10 @@ struct SavedLanding: Codable, Equatable, Identifiable {
     /// When the rocket first reported LANDED; nil if it never did (the link
     /// dropped first).
     var landedAt: Date?
+    /// The highest altitude and speed the rocket reported during it, as heard
+    /// (T08-S11); nil in an entry saved before the app kept them.
+    var maxAltitudeM: Double? = nil
+    var maxSpeedMps: Double? = nil
 
     var key: RocketKey { RocketKey(networkID: networkID, rocketID: rocketID) }
 }
@@ -173,6 +177,14 @@ final class LandingLog: ObservableObject {
             r.landedAt = now
             urgent = true
         }
+        // The rocket sends its own maxima, and nothing or zero once it is off
+        // or armed again: only a higher one counts.
+        func highest(_ kept: Double?, _ heard: Float?) -> Double? {
+            guard let heard, heard.isFinite, heard > 0 else { return kept }
+            return max(kept ?? Double(heard), Double(heard))
+        }
+        r.maxAltitudeM = highest(r.maxAltitudeM, t.max_alt_m)
+        r.maxSpeedMps = highest(r.maxSpeedMps, t.max_speed_mps)
         let frozen = r.landedAt.map { now.timeIntervalSince($0) > Self.landedSettleS } ?? false
         if !frozen, let fix = LastValidRocketFix.fromTelemetry(t, rocketID: key.rocketID, now: now) {
             r.lastPosition = SavedLanding.Position(

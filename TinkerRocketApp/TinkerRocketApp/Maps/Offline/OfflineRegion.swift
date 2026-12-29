@@ -79,6 +79,13 @@ extension OfflineRegion {
     }
 }
 
+extension [OfflineRegion] {
+    /// The map saved for a place; the newest, where areas overlap.
+    func source(savedAt place: CLLocationCoordinate2D) -> TileSource? {
+        let here = CLLocation(latitude: place.latitude, longitude: place.longitude)
+        return first { CLLocation(latitude: $0.lat, longitude: $0.lon).distance(from: here) <= $0.radiusMeters }?.tileSource
+    }
+}
 
 final class OfflineRegionStore: ObservableObject {
     static let shared = OfflineRegionStore()
