@@ -90,7 +90,7 @@ struct PinnedRow: Equatable {
 
     static func ageSlot(_ freshness: RocketFreshness, now: Date) -> Slot {
         switch freshness {
-        case .live:                return Slot("Live")
+        case .live:                return Slot("Now")
         case .paced(let age, _):   return Slot(RocketFreshness.ageText(age))
         case .stale(let age):      return Slot("\(RocketFreshness.ageText(age)) Old", .caution)
         case .lost(nil):           return Slot("Not Heard Yet", .stop)
@@ -135,7 +135,9 @@ struct PinnedRow: Equatable {
             if let live = PadVerdict.unfiredChannels(t, relayed: relayed).first {
                 return Slot("CH\(live) Not Fired", .stop)
             }
-            return Slot("Locked")
+            // Every one of them fired. That the board is locked too is not said here:
+            // LOCKED never stands without the charge words (docs/glossary.md).
+            return Slot("\(enabled.count)/\(enabled.count) FIRED")
         case .starting, .calibrating, .onPad, .boost, .coast, .unknown:
             break
         }

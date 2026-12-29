@@ -356,7 +356,7 @@ final class PreflightChecklistTests: XCTestCase {
 
         // "fs" came and both flags are clear: the rocket's word, and the
         // ticks come off.
-        let off = try wire(#""st":"READY","fs":0,"tr":1"#)
+        let off = try wire(#""st":"READY","fs":0,"h":1,"tr":1"#)
         XCTAssertEqual(PreflightChecklist.autoStatus(.loggingActive, in: off),
                        .pending("Not logging"))
         XCTAssertEqual(PreflightChecklist.autoStatus(.cameraRecording, in: off),
@@ -792,6 +792,27 @@ final class PreflightChecklistTests: XCTestCase {
             .loggingActive, in: connectedCtx(fs: 0x40)), .satisfied)
         XCTAssertEqual(PreflightChecklist.autoStatus(
             .loggingActive, in: connectedCtx(fs: 0)), .pending("Not logging"))
+    }
+
+    /// The log starts by itself at launch: on the pad the step asks for room.
+    func testTheFlightLogIsReadyOnThePadWhenThereIsRoomForIt() throws {
+        func step(_ keys: String, storage: Int? = 1) throws -> PreflightAutoStatus? {
+            let h = storage.map { #","h":\#(1 + $0 << 20)"# } ?? ""
+            return PreflightChecklist.autoStatus(.loggingActive, in: try wire(keys + h))
+        }
+        let pad = #""st":"PRELAUNCH","fs":16"#
+        XCTAssertEqual(try step(pad), .satisfied)
+        XCTAssertEqual(try step(pad, storage: 2), .pending("Log storage low"))
+        XCTAssertEqual(try step(pad, storage: 3), .pending("Log storage full or not working"))
+        // Recording by hand: low is no matter, not working still is.
+        let recording = #""st":"PRELAUNCH","fs":80"#
+        XCTAssertEqual(try step(recording, storage: 2), .satisfied)
+        XCTAssertEqual(try step(recording, storage: 3), .pending("Log storage full or not working"))
+        // The storage did not fit in the frame.
+        XCTAssertEqual(try step(pad + #","tr":1"#, storage: nil), .waiting("Waiting for telemetry"))
+        // Past the launch it has to run, but not in a simulated flight.
+        XCTAssertEqual(try step(#""st":"INFLIGHT","fs":1"#), .pending("Not logging"))
+        XCTAssertEqual(try step(#""st":"INFLIGHT","fs":257"#), .satisfied)
     }
 
     func testPyroContinuityChecksOnlyEnabledChannels() {
