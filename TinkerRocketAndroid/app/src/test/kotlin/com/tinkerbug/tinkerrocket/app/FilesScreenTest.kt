@@ -146,7 +146,7 @@ class FilesScreenTest : BoardTestBench() {
         FlightCache.binFileFor(context, "flight_1.bin").writeBytes(ByteArray(2000))
         FlightCache.csvFileFor(context, "flight_1.bin").writeText("t\n0\n")
         FlightCache.summaryFileFor(context, "flight_1.bin").writeText(
-            """{"summary_version":2,"max_altitude_m":356.3,"max_speed_mps":97.9,"flight_time_s":74.95,
+            """{"summary_version":3,"max_altitude_m":356.3,"max_speed_mps":97.9,"flight_time_s":74.95,
                 "landing":{"lat":40.16485,"lon":-74.08116,"landed":true}}""",
         )
         board.lists("""[{"name":"flight_1.bin","size":2000}]""")

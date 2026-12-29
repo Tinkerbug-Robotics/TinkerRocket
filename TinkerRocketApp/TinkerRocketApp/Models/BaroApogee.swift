@@ -2,7 +2,7 @@ import Foundation
 
 /// The saved flight summary's pad pressure and max altitude, by the flight
 /// report's rules (Data_Analysis/flight_report: summary.clean_baro_agl,
-/// events.CHARGE_SKIP_S, events.pyro_fires), so the number the app saves at
+/// events.CHARGE_SKIP_S, events.deployment_charges), so the number the app saves at
 /// download agrees with the report's Apogee card. Android's BaroApogee.kt is
 /// its twin.
 ///
@@ -66,24 +66,30 @@ nonisolated enum BaroApogee {
         return picked.reduce(0, +) / Double(picked.count)
     }
 
-    /// The recovery charges, in µs on the flight computer's clock: when the
-    /// flight computer first flagged a deployment, and each recovery channel's
-    /// first fired bit less its pulse. Channels set for an ascent event are
-    /// left out.
-    static func charges(nonSensor: [(time_us: UInt32, data: NonSensorDataSI)],
-                        ascentChannels: Set<Int>) -> [Int64] {
+    /// When each pyro channel (1-4) that fired did, in µs on the flight
+    /// computer's clock: its first fired bit less its pulse.
+    static func fires(nonSensor: [(time_us: UInt32, data: NonSensorDataSI)]) -> [Int: Int64] {
         let sorted = nonSensor.sorted { $0.time_us < $1.time_us }
-        var out: [Int64] = []
-        if let d = sorted.first(where: { $0.data.deployed_flag }) {
-            out.append(Int64(d.time_us))
-        }
-        let fired: [(Int, KeyPath<NonSensorDataSI, Bool>)] = [
-            (1, \.pyro1_fired), (2, \.pyro2_fired), (3, \.pyro3_fired), (4, \.pyro4_fired),
-        ]
-        for (channel, bit) in fired where !ascentChannels.contains(channel) {
+        let bits: [KeyPath<NonSensorDataSI, Bool>] = [\.pyro1_fired, \.pyro2_fired, \.pyro3_fired, \.pyro4_fired]
+        var out: [Int: Int64] = [:]
+        for (index, bit) in bits.enumerated() {
             if let f = sorted.first(where: { $0.data[keyPath: bit] }) {
-                out.append(Int64(f.time_us) - pyroPulseUs)
+                out[index + 1] = Int64(f.time_us) - pyroPulseUs
             }
+        }
+        return out
+    }
+
+    /// The recovery charges, in µs on the flight computer's clock: when the
+    /// flight computer first flagged a deployment, each recovery channel's
+    /// fire, and the motor's own charge (MotorEjection) if it came before
+    /// those fires. Channels set for an ascent event are left out.
+    static func charges(nonSensor: [(time_us: UInt32, data: NonSensorDataSI)],
+                        ascentChannels: Set<Int>, motorEjection: Int64? = nil) -> [Int64] {
+        var out = fires(nonSensor: nonSensor).filter { !ascentChannels.contains($0.key) }.map(\.value)
+        if let motorEjection, motorEjection < out.min() ?? .max { out.append(motorEjection) }
+        if let d = nonSensor.filter({ $0.data.deployed_flag }).map(\.time_us).min() {
+            out.append(Int64(d))
         }
         return out.sorted()
     }

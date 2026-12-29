@@ -79,6 +79,7 @@ nonisolated class CSVGenerator {
         var highGData: [(time_us: UInt32, data: SensorConverter.HighGDataSI)] = []  // Legacy only
         var alongData: [(time_us: UInt32, x: Double)] = []  // toward the nose, for the summary
         let thrustAxis = FlightNumbers.ThrustAxis(statusQuery(in: frames))
+        var lowGRailed = false
 
         for frame in frames {
             guard let msgType = MessageType(rawValue: frame.type) else {
@@ -99,7 +100,9 @@ nonisolated class CSVGenerator {
                         let raw = try ISM6HG256Data(from: frame.payload)
                         let si = converter.convertISM6HG256(raw)
                         imuData.append((raw.time_us, si))
-                        alongData.append((raw.time_us, thrustAxis.accel(raw, si)))
+                        let nearRail = thrustAxis.isNearRail(raw)
+                        lowGRailed = lowGRailed || nearRail
+                        alongData.append((raw.time_us, thrustAxis.accel(si, highG: nearRail)))
                     case .legacy:
                         let raw = try LegacyICM45686Data(from: frame.payload)
                         let si = converter.convertLegacyICM45686(raw)
@@ -405,12 +408,20 @@ nonisolated class CSVGenerator {
         let flightSettings: FlightSettings? = rawFlightSettings.map { FlightSettings(from: $0) }
 
         // The max altitude, by the flight report's rules: each recovery
-        // charge's pressure pulse cut out and a 0.1 s running median over the
-        // rest (BaroApogee). The plain maximum took the pulse: Monarch
-        // 2026-12-13 saved 1,233.6 m for a 1,126 m flight.
+        // charge's pressure pulse cut out, a motor's own too, and a 0.1 s
+        // running median over the rest (BaroApogee). The plain maximum took
+        // the pulse: Monarch 2026-12-13 saved 1,233.6 m for a 1,126 m flight.
         let pressures: FlightNumbers.Pressures = baroData.map { ($0.time_us, $0.data.pressure) }
-        let charges = BaroApogee.charges(nonSensor: nonSensorData,
-                                         ascentChannels: BaroApogee.ascentChannels(rawFlightSettings))
+        let ascentChannels = BaroApogee.ascentChannels(rawFlightSettings)
+        // The report doesn't read legacy logs, so there is no rule for theirs.
+        let motorEjection = deviceType == .legacy ? nil : MotorEjection.charge(
+            imu: imuData.map { thrustAxis.shock($0.data, highG: lowGRailed) },
+            launchUs: launchTimestamp.map(Int64.init),
+            landedUs: nonSensorData.first(where: { $0.data.alt_landed_flag }).map { Int64($0.time_us) },
+            ascentFires: BaroApogee.fires(nonSensor: nonSensorData)
+                .filter { ascentChannels.contains($0.key) }.map(\.value))
+        let charges = BaroApogee.charges(nonSensor: nonSensorData, ascentChannels: ascentChannels,
+                                         motorEjection: motorEjection)
         let maxPressureAlt: Double? = groundPressure.flatMap { p0 in
             BaroApogee.maxAltitude(baro: pressures, groundPressure: p0, charges: charges)
         }
@@ -467,8 +478,8 @@ nonisolated class CSVGenerator {
             if let landed {
                 summary.flight_time_s = Double(landed - launch) / 1_000_000.0
                 if let p0 = groundPressure {
-                    let rates = FlightNumbers.descentRates(baro: pressures, groundPressure: p0, launchUs: launch,
-                                                           landedUs: landed, charges: charges)
+                    let rates = FlightNumbers.descentRates(baro: pressures, gnss: gnssData, groundPressure: p0,
+                                                           launchUs: launch, landedUs: landed, charges: charges)
                     summary.descent_rate_drogue_mps = finiteOrNil(rates.drogue)
                     summary.descent_rate_main_mps = finiteOrNil(rates.main)
                 }
@@ -794,9 +805,11 @@ nonisolated struct FlightSummary: Codable, Sendable {
 
     // T08-S8 (#2157), by FlightNumbers. What the log can't support is left out.
 
-    /// Which numbers this file holds. Without a 2 it predates those below, and
-    /// the app works them out again from the kept log (FileCache.refreshSummary).
-    static let currentVersion = 2
+    /// Which numbers this file holds: from 2 on those below, from 3 on a max
+    /// altitude without the pressure pulse of a motor's own ejection charge.
+    /// The app works an older one out again from the kept log
+    /// (FileCache.refreshSummary).
+    static let currentVersion = 3
     var summary_version: Int? = nil
     /// The highest acceleration along the rocket held under thrust (m/s²).
     var max_thrust_accel_mps2: Double? = nil

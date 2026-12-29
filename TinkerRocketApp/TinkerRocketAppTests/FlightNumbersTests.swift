@@ -8,12 +8,12 @@ import XCTest
 final class FlightNumbersTests: XCTestCase {
 
     private struct File: Decodable {
-        let within: Double
+        let within, altitude_within_m: Double
         let logs: [Log]
     }
     private struct Log: Decodable {
         let log: String
-        let max_accel_g, flight_time_s, descent_main_mps: Double
+        let max_altitude_m, max_accel_g, flight_time_s, descent_main_mps: Double
         let descent_drogue_mps: Double?
         let landing: [Double]
     }
@@ -32,6 +32,7 @@ final class FlightNumbersTests: XCTestCase {
             func check(_ value: Double?, _ report: Double, _ what: String) throws {
                 XCTAssertEqual(try XCTUnwrap(value, "\(f.log): \(what)"), report, accuracy: report * file.within, "\(f.log): \(what)")
             }
+            XCTAssertEqual(try XCTUnwrap(s.max_altitude_m), f.max_altitude_m, accuracy: file.altitude_within_m, f.log)
             try check(s.descent_rate_main_mps, f.descent_main_mps, "descent")
             if let drogue = f.descent_drogue_mps {
                 try check(s.descent_rate_drogue_mps, drogue, "under the drogue")
@@ -44,7 +45,7 @@ final class FlightNumbersTests: XCTestCase {
             XCTAssertEqual(try XCTUnwrap(s.landing).lon, f.landing[1], accuracy: 1e-5, f.log)
             XCTAssertEqual(s.landing?.landed, true, f.log)
             XCTAssertEqual(s.pyro_events, [], "\(f.log): none fired, which is not the same as not known")
-            XCTAssertEqual(s.summary_version, 2)
+            XCTAssertEqual(s.summary_version, 3)
         }
     }
 
@@ -75,6 +76,29 @@ final class FlightNumbersTests: XCTestCase {
                                            landedUs: 92_000_000, charges: [12_100_000])
         XCTAssertEqual(r.drogue ?? 0, 20, accuracy: 0.5)   // the pulse outlasts the first second
         XCTAssertEqual(r.main ?? 0, 5, accuracy: 0.1)
+    }
+
+    /// The barometer's highest point can be the edge of a charge's cut.
+    func testTheGnssTimesTheApogeeIfItAgreesWithTheBarometer() throws {
+        // 10 Hz, over the top `at` seconds in; a glitch before the climb.
+        func gnss(topAt: Double) -> [(time_us: UInt32, data: GNSSDataSI)] {
+            stride(from: 0.0, to: 30, by: 0.1).map { t in
+                let climb = t < 3 ? (t == 1 ? -5 : 0) : 10 * (topAt - t) + 0.5
+                let us = UInt32((t * 1e6).rounded())
+                return (us, GNSSDataSI(time_us: us, year: 2026, month: 1, day: 1, hour: 0, minute: 0, second: 0,
+                                       milli_second: 0, fix_mode: 3, num_sats: 12, pdop: 1, lat: 40, lon: -74, alt: 0,
+                                       vel_e: 0, vel_n: 0, vel_u: climb, h_acc: 1, v_acc: 1))
+            }
+        }
+        // The barometer's top is at 12 s.
+        func rates(_ gnss: [(time_us: UInt32, data: GNSSDataSI)]) -> Double {
+            FlightNumbers.descentRates(baro: baro(), gnss: gnss, groundPressure: pad, launchUs: launchUs,
+                                       landedUs: 92_000_000, charges: []).drogue ?? 0
+        }
+        let alone = rates([])
+        XCTAssertNotEqual(rates(gnss(topAt: 13)), alone, "1 s off: the GNSS's")
+        XCTAssertEqual(rates(gnss(topAt: 14)), alone, "2 s off: the barometer's")
+        XCTAssertEqual(rates(Array(gnss(topAt: 13).prefix(5))), alone, "too few to tell")
     }
 
     func testTooShortOrTooLowAFlightHasNoRate() {
