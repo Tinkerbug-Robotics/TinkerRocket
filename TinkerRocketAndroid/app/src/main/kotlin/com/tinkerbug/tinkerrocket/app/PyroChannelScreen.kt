@@ -1,9 +1,12 @@
 package com.tinkerbug.tinkerrocket.app
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,6 +43,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -47,23 +51,30 @@ import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
+import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.PyroChannelDraft
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
 import com.tinkerbug.tinkerrocket.session.PyroDelivery
 import com.tinkerbug.tinkerrocket.session.PyroHeld
 import com.tinkerbug.tinkerrocket.session.PyroReading
+import com.tinkerbug.tinkerrocket.session.PyroRocket
+import com.tinkerbug.tinkerrocket.session.PyroTestBlock
+import com.tinkerbug.tinkerrocket.session.PyroTestTarget
+import com.tinkerbug.tinkerrocket.session.PyroTestText
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import com.tinkerbug.tinkerrocket.session.UnitSystem
 import com.tinkerbug.tinkerrocket.session.pyroDelivery
-import com.tinkerbug.tinkerrocket.session.pyroPathBlockFlow
-import com.tinkerbug.tinkerrocket.session.pyroTrigger
+import com.tinkerbug.tinkerrocket.session.pyroRocket
+import com.tinkerbug.tinkerrocket.session.pyroTestBlockFlow
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.combine
@@ -119,6 +130,7 @@ internal fun Modifier.coveredBy(page: PyroChannelPage): Modifier =
 @Composable
 internal fun PyroChannelPageHost(
     page: PyroChannelPage,
+    fleet: FleetManager<DeviceSession>,
     store: RocketProfileStore,
     syncer: ActiveRocketSyncer,
     known: KnownDeviceStore,
@@ -127,7 +139,7 @@ internal fun PyroChannelPageHost(
 ) {
     val open = page.open ?: return
     Surface(Modifier.fillMaxSize()) {
-        key(open) { PyroChannelScreen(page, open, store, syncer, known, fleetScope, open.unitId?.let(links::get)) }
+        key(open) { PyroChannelScreen(page, open, fleet, store, syncer, known, fleetScope, open.unitId?.let(links::get)) }
     }
 }
 
@@ -140,6 +152,7 @@ internal fun PyroChannelPageHost(
 private fun PyroChannelScreen(
     page: PyroChannelPage,
     open: PyroChannelPage.Open,
+    fleet: FleetManager<DeviceSession>,
     store: RocketProfileStore,
     syncer: ActiveRocketSyncer,
     known: KnownDeviceStore,
@@ -149,9 +162,11 @@ private fun PyroChannelScreen(
     val channel = open.channel
     // A test fire keeps the link it was started on: it must not go on over
     // another one (#292).
-    var test by remember { mutableStateOf<DeviceSession?>(null) }
-    test?.let {
-        Column(Modifier.fillMaxSize().statusBarsPadding()) { PyroTestFireScreen(it, channel, onClose = { test = null }) }
+    var test by remember { mutableStateOf<PyroTestRun?>(null) }
+    test?.let { run ->
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            PyroTestFireScreen(run.session, run.target, onClose = { test = null })
+        }
         return
     }
 
@@ -233,7 +248,10 @@ private fun PyroChannelScreen(
             // wait for the other.
             (1..4).firstOrNull { it != channel && channels?.get(it - 1)?.let { c -> PyroTriggerRule.anyRefused(listOf(c)) } == true }
                 ?.let { RefusedLine(PyroChannelText.otherRefused(it)) }
-            if (session != null) PyroTestControls(session, channel) { test = session }
+            // A test fires what the board holds, whatever is typed here.
+            if (session != null) {
+                PyroTestControls(session, rememberPyroRocket(fleet, session, store, syncer), channel) { test = it }
+            }
         }
     }
 
@@ -282,17 +300,12 @@ private fun rememberPyroHeld(session: DeviceSession, channel: Int, units: UnitSy
 
 // ── The fields ───────────────────────────────────────────────────────────
 
-/** The trigger menu, in `PyroTriggerMode` order: index = mode. */
-private val PYRO_TRIGGER_LABELS = listOf(
-    "Time after apogee", "Altitude on descent", "Time after launch", "Time after burnout",
-)
-
 @Composable
 private fun PyroChannelFields(draft: PyroChannelDraft, onEdit: (PyroChannelDraft) -> Unit) = PageCard {
     ToggleRow("Enabled", draft.enabled) { onEdit(draft.enabled(it)) }
     if (!draft.enabled) return@PageCard
     // Four triggers do not fit a segmented row, so a menu.
-    DropdownField("Trigger", PYRO_TRIGGER_LABELS, draft.mode, { onEdit(draft.pick(it)) }, Modifier.fillMaxWidth())
+    DropdownField("Trigger", PyroTriggerRule.MODE_NAMES, draft.mode, { onEdit(draft.pick(it)) }, Modifier.fillMaxWidth())
     val altitude = UnitFormatter.altitudeUnit(draft.units)
     val delayUnit = when (draft.mode) {
         PyroTriggerRule.MODE_TIME_AFTER_LAUNCH -> "s after launch"
@@ -413,44 +426,156 @@ internal fun rememberPyroDelivery(
     }
 }
 
+// ── Through a base station ───────────────────────────────────────────────
+
+/** The dashboard tool route of [channel]'s page through a base station. */
+internal fun pyroChannelTool(channel: Int): String = "pyrochannel:$channel"
+
+/** The channel a [pyroChannelTool] route names, or null for any other route. */
+internal fun pyroChannelOf(tool: String?): Int? =
+    tool?.takeIf { it.startsWith("pyrochannel:") }?.removePrefix("pyrochannel:")?.toIntOrNull()?.takeIf { it in 1..4 }
+
+/**
+ * The page of a channel whose rocket is on the radio, where nothing can be
+ * changed: what the board holds as far as the app knows, and the test (owner,
+ * 2026-12-28; iOS `PyroChannelInfoView`).
+ */
+@Composable
+internal fun PyroChannelInfoScreen(session: DeviceSession, rocket: PyroRocket, channel: Int, onBack: () -> Unit) {
+    val units = LocalUnitSystem.current
+    PyroToolPage(session, "${PyroChannelText.title(channel)} · ${rocket.name}", onBack) { onTest ->
+        PageCard {
+            val set = rocket.channels?.get(channel - 1)
+            if (set == null) Text(PyroTestText.UNKNOWN)
+            else PyroTestText.rows(set, units).forEach { (label, value) ->
+                Box(Modifier.semantics(mergeDescendants = true) {}) { InfoRow(label, value) }
+            }
+        }
+        SettingsCaption(rocket.note ?: PyroTestText.TO_CHANGE)
+        PyroTestControls(session, rocket, channel, onTest)
+    }
+}
+
+/** A dashboard tool of [session]'s link, and over it the test fire that it opens. */
+@Composable
+private fun PyroToolPage(
+    session: DeviceSession,
+    title: String,
+    onBack: () -> Unit,
+    content: @Composable ((PyroTestRun) -> Unit) -> Unit,
+) {
+    var test by remember(session) { mutableStateOf<PyroTestRun?>(null) }
+    test?.let { run ->
+        PyroTestFireScreen(run.session, run.target, onClose = { test = null })
+        return
+    }
+    BackHandler { onBack() }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // A long name goes under the button.
+        FlowRow(itemVerticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onBack) { Text("← Dashboard") }
+            Text(title, style = MaterialTheme.typography.titleLarge)
+        }
+        content { test = it }
+    }
+}
+
 // ── The test ─────────────────────────────────────────────────────────────
+
+/** The dashboard tool route of [PyroTestPicker]. */
+internal const val PYRO_TEST_TOOL = "pyrotest"
+
+/** A test fire, held on the link it was started on. */
+internal class PyroTestRun(val session: DeviceSession, val target: PyroTestTarget)
+
+/** Which channel to test, from the button under the tiles (iOS `PyroTestPicker`). */
+@Composable
+internal fun PyroTestPicker(session: DeviceSession, rocket: PyroRocket, onBack: () -> Unit) {
+    val units = LocalUnitSystem.current
+    val block = rememberPyroTestBlock(session, rocket.boardId)
+    PyroToolPage(session, "${PyroTestText.TITLE} · ${rocket.name}", onBack) { onTest ->
+        Rows {
+            for (channel in 1..4) {
+                val set = rocket.channels?.get(channel - 1)
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable(enabled = block == null) { onTest(PyroTestRun(session, rocket.target(channel, units))) }
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SideBySide {
+                            Text(PyroChannelText.title(channel), fontWeight = FontWeight.SemiBold)
+                            rememberPyroReading(session, rocket, channel)?.let { TrPyroContinuityBadge(it) }
+                        }
+                        SettingsCaption(PyroTestText.trigger(set, units))
+                    }
+                    Text(
+                        "Test", fontWeight = FontWeight.SemiBold,
+                        color = if (block == null) TrTheme.colors.statusWarn else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        PyroTestNote(block, relayed = session.isBaseStation)
+    }
+}
+
+/** Under a button that opens a test: why it is gray, or how far to stand. */
+@Composable
+internal fun PyroTestNote(block: PyroTestBlock?, relayed: Boolean, modifier: Modifier = Modifier) {
+    val text = block?.text ?: PyroTestText.STAND_BACK.takeIf { relayed } ?: return
+    Text(
+        text, modifier, style = MaterialTheme.typography.bodySmall,
+        color = if (block != null) TrTheme.colors.statusWarn else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+@Composable
+internal fun rememberPyroTestBlock(session: DeviceSession, boardId: Int?): PyroTestBlock? =
+    remember(session, boardId) { session.pyroTestBlockFlow(boardId) }
+        .collectAsState(initial = session.pyroTestBlock(boardId)).value
+
+/** [pyroRocket], followed: with the followed rocket, My Devices, the rockets and the board's report. */
+@Composable
+internal fun rememberPyroRocket(
+    fleet: FleetManager<DeviceSession>, session: DeviceSession, store: RocketProfileStore, syncer: ActiveRocketSyncer?,
+): PyroRocket {
+    val follows = listOf(
+        session.identity, session.rocketConfig, session.focusRocketId, session.remoteRockets, fleet.devices,
+        fleet.lostLinks, fleet.knownDevices.devices, store.rockets, store.profiles, store.boards,
+    ).map { it.collectAsState().value }
+    return remember(session, follows) { fleet.pyroRocket(session, store, syncer, System.currentTimeMillis()) }
+}
+
+/** The tile's reading ([PyroReading]) of a channel of [rocket]; none of another one that is followed since. */
+@Composable
+private fun rememberPyroReading(session: DeviceSession, rocket: PyroRocket, channel: Int): PyroReading? {
+    val enabled = rocket.channels?.get(channel - 1)?.enabled == true
+    fun read(t: TelemetryData, continuity: PyroContinuity) =
+        if (!session.reaches(rocket.boardId)) null
+        else PyroReading.of(t, channel, continuity, relayed = session.isBaseStation, enabled = enabled)
+    return remember(session, rocket.boardId, channel, enabled) {
+        combine(session.telemetry, session.pyroContinuityFlow(channel), session.focusRocketId) { t, continuity, _ ->
+            read(t, continuity)
+        }.distinctUntilChanged()
+    }.collectAsState(initial = read(session.telemetry.value, session.pyroContinuity(channel))).value
+}
 
 /**
  * iOS PyroChannelTestControls twin — a CHILD composable so telemetry-rate
- * recomposition stays contained (the #361 keyboard fix).  Direct connected
- * rocket links only.  The reading is the tile's ([PyroReading]).  The button
- * opens the full-screen test fire (#1650, [onTestFire]); a base station's test
- * fire opens from the dashboard's relay pyro tiles.
+ * recomposition stays contained (the #361 keyboard fix).  The button opens the
+ * full-screen test fire (#1650, [onTest]).
  */
 @Composable
-private fun PyroTestControls(session: DeviceSession, channel: Int, onTestFire: () -> Unit) {
-    val tr = TrTheme.colors
-    if (session.isBaseStation) return
-    val connected by session.isConnected.collectAsState()
-    if (!connected) return
-
-    val armed by remember(session) {
-        session.telemetry.map { it.pyroArmed }.distinctUntilChanged()
-    }.collectAsState(initial = false)
-    val fired by remember(session, channel) {
-        session.telemetry.map { it.pyroFired(channel) }.distinctUntilChanged()
-    }.collectAsState(initial = false)
-    val inflight by remember(session) {
-        session.telemetry.map { it.state == "INFLIGHT" }.distinctUntilChanged()
-    }.collectAsState(initial = false)
-    val config by session.rocketConfig.collectAsState()
-    val enabled = config?.pyroTrigger(channel)?.first == true
-    val reading by remember(session, channel, enabled) {
-        combine(session.telemetry, session.pyroContinuityFlow(channel)) { t, continuity ->
-            PyroReading.of(t, channel, continuity, relayed = false, enabled = enabled)
-        }.distinctUntilChanged()
-    }.collectAsState(
-        initial = PyroReading.of(
-            session.telemetry.value, channel, session.pyroContinuity(channel), relayed = false, enabled = enabled,
-        ),
-    )
-
-    reading?.let {
+private fun PyroTestControls(session: DeviceSession, rocket: PyroRocket, channel: Int, onTest: (PyroTestRun) -> Unit) {
+    val units = LocalUnitSystem.current
+    val block = rememberPyroTestBlock(session, rocket.boardId)
+    rememberPyroReading(session, rocket, channel)?.let {
         Row(
             Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -460,30 +585,8 @@ private fun PyroTestControls(session: DeviceSession, channel: Int, onTestFire: (
             TrPyroContinuityBadge(it, textStyle = MaterialTheme.typography.bodyMedium)
         }
     }
-    val blocked = armed || fired || inflight
-    if (!blocked) {
-        // Rail gate (iOS PyroChannelTestControls twin): the OC refuses cmd 36
-        // with the FC powered off, since a queued fire would go off at the
-        // next power-on, so don't offer a button that can only be refused.
-        // pwrPinOn reads false until the first telemetry frame, which fails
-        // safe to disabled (#377).
-        val railOn by remember(session) {
-            session.telemetry.map { it.pwrPinOn }.distinctUntilChanged()
-        }.collectAsState(initial = false)
-        // Nor while the rocket sends a file, or nothing at all: a test would
-        // wait there and run later.
-        val pathBlock by remember(session) { session.pyroPathBlockFlow() }
-            .collectAsState(initial = session.pyroPathBlock())
-        val canTest = railOn && pathBlock == null
-        TextButton(enabled = canTest, onClick = onTestFire) {
-            Text(PyroChannelText.TEST, color = if (canTest) tr.statusWarn else Color.Unspecified)
-        }
-        if (!canTest) {
-            Text(
-                pathBlock?.text ?: "Power on the rocket to test.",
-                style = MaterialTheme.typography.bodySmall,
-                color = tr.statusWarn,
-            )
-        }
+    TextButton(enabled = block == null, onClick = { onTest(PyroTestRun(session, rocket.target(channel, units))) }) {
+        Text(PyroChannelText.TEST, color = if (block == null) TrTheme.colors.statusWarn else Color.Unspecified)
     }
+    PyroTestNote(block, relayed = session.isBaseStation)
 }

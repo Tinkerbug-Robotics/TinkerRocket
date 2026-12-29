@@ -28,24 +28,6 @@ class PyroChannelDraftTest {
 
     private fun JsonObject.text(key: String) = this[key]?.jsonPrimitive?.contentOrNull
 
-    private fun channel(o: JsonObject): PyroChannelConfig {
-        fun number(key: String, standard: Float) = o[key]?.jsonPrimitive?.float ?: standard
-        return PyroChannelConfig(
-            enabled = o.getValue("enabled").jsonPrimitive.boolean,
-            mode = o.getValue("mode").jsonPrimitive.int,
-            value = number("value", 0f),
-            maxTiltDeg = number("tilt", 20f).toInt(),
-            maxTiltEverDeg = number("tiltEver", 60f).toInt(),
-            minHeightM = number("minHeight", 15f),
-            minClimbMps = number("minClimb", 15f),
-            untilTiltOn = o["until"]?.jsonPrimitive?.boolean ?: false,
-            untilTiltDeg = number("untilTilt", 10f).toInt(),
-            untilMaxDelayS = number("untilMax", 10f),
-        )
-    }
-
-    private fun units(name: String?) = if (name == "metric") UnitSystem.METRIC else UnitSystem.IMPERIAL
-
     @Test
     fun theSharedCases() {
         val cases = file.getValue("cases").jsonArray.map { it.jsonObject }
@@ -131,6 +113,25 @@ class PyroChannelDraftTest {
         assertEquals(file.getValue("texts").jsonObject.mapValues { it.value.jsonPrimitive.content }, words)
     }
 }
+
+/** A channel in those files: what is not given is a new channel's. */
+internal fun channel(o: JsonObject): PyroChannelConfig {
+    fun number(key: String, standard: Float) = o[key]?.jsonPrimitive?.float ?: standard
+    return PyroChannelConfig(
+        enabled = o.getValue("enabled").jsonPrimitive.boolean,
+        mode = o["mode"]?.jsonPrimitive?.int ?: 0,
+        value = number("value", 0f),
+        maxTiltDeg = number("tilt", 20f).toInt(),
+        maxTiltEverDeg = number("tiltEver", 60f).toInt(),
+        minHeightM = number("minHeight", 15f),
+        minClimbMps = number("minClimb", 15f),
+        untilTiltOn = o["until"]?.jsonPrimitive?.boolean ?: false,
+        untilTiltDeg = number("untilTilt", 10f).toInt(),
+        untilMaxDelayS = number("untilMax", 10f),
+    )
+}
+
+internal fun units(name: String?) = if (name == "metric") UnitSystem.METRIC else UnitSystem.IMPERIAL
 
 /** A file of the cases both apps share. */
 internal fun sharedCases(name: String): JsonObject {

@@ -237,6 +237,144 @@ final class PyroChannelViewTests: XCTestCase {
         XCTAssertTrue(root.labels.contains(PyroTriggerRule.notSentText(channel: 1)), "\(root.labels)")
     }
 
+    // MARK: - The test
+
+    /// The button under the tiles asks which channel, and an unused one can be
+    /// tested, too.
+    func testTheButtonUnderTheTilesAsksWhichChannel() async throws {
+        connect()
+        let root = await dashboard()
+        XCTAssertFalse(root.labels.contains(PyroTestText.standBack), "nobody stands back by radio: \(root.labels)")
+        let list = try await page(from: root, PyroTestText.button, showing: "Test Pyro Channel, Atlas")
+        XCTAssertTrue(list.labels.isSuperset(of: [
+            "CH1, Not Read, Disabled, Test", "CH2, Not Read, 300ft on descent, Test", "CH3, Not Read, Disabled, Test",
+            "CH4, Not Read, Disabled, Test",
+        ]), "\(list.labels)")
+        let test = try await page(from: list, "CH3", showing: "Atlas, CH3")
+        XCTAssertTrue(test.labels.contains("Disabled. The test fires it anyway."), "\(test.labels)")
+        XCTAssertFalse(test.labels.contains("VIA LoRa"), "\(test.labels)")
+        try await test.tap("Close")
+        await list.waitForNoSheet()
+        try await list.tap("Cancel")
+        await root.waitForNoSheet()
+    }
+
+    /// The rocket refuses these. The button stays, gray, with the reason,
+    /// wherever it is.
+    func testATestThatCannotRunSaysWhy() async throws {
+        let board = connect()
+        let root = await dashboard()
+        for (frame, why) in [
+            (#"{"st":"READY","fs":0}"#, "The flight computer is off"),
+            (#"{"st":"INFLIGHT","fs":16}"#, "The rocket is in flight"),
+            (#"{"st":"LANDED","fs":16}"#, "The rocket has landed. Restart the flight computer to test."),
+        ] {
+            board.receive(frame)
+            await settle(0.5)
+            XCTAssertTrue(root.labels.contains(why), "\(root.labels)")
+            try await root.tap(PyroTestText.button, disabled: true)
+            let page = try await openTile(on: root)
+            XCTAssertTrue(page.labels.contains(why), "\(page.labels)")
+            try await page.tap(PyroChannelText.test, disabled: true)
+            try await page.tap("Cancel")
+            await root.waitForNoSheet()
+        }
+        board.receive(BoardPower.on.rawValue)
+        await settle(0.5)
+        XCTAssertFalse(try root.element(PyroTestText.button).accessibilityTraits.contains(.notEnabled))
+    }
+
+    /// The screen names what fires: what the board holds, not what is typed.
+    func testTheTestNamesItsRocketAndChannel() async throws {
+        connect()
+        let page = try await openTile(on: await dashboard())
+        try await page.type("400", over: "300")
+        let test = try await self.page(from: page, PyroChannelText.test, showing: "Atlas, CH2")
+        XCTAssertTrue(test.labels.contains("Set to 300ft on descent"), "\(test.labels)")
+        try await test.tap("Close")
+        await page.waitForNoSheet()
+        XCTAssertEqual(page.fields, ["400"])
+    }
+
+    // MARK: - Through a base station
+
+    /// The tile looked like a setting, and opened a test fire (user, 2026-12-28).
+    func testOverTheRadioTheTileOpensThePageToLookAt() async throws {
+        overTheRadio()
+        let root = await dashboard()
+        var page = try await page(from: root, "CH 2", showing: "CH2, Atlas")
+        XCTAssertTrue(page.labels.isSuperset(of: [
+            "Enabled, Yes", "Trigger, Altitude on descent", "Altitude, 300 ft", PyroTestText.toChange, PyroTestText.standBack,
+        ]), "\(page.labels)")
+        XCTAssertFalse(page.labels.contains("Save"), "\(page.labels)")
+        XCTAssertEqual(page.fields, [])
+        let test = try await self.page(from: page, PyroChannelText.test, showing: "Atlas, CH2")
+        XCTAssertTrue(test.labels.isSuperset(of: ["Set to 300ft on descent", "VIA LoRa"]), "\(test.labels)")
+        try await test.tap("Close")
+        await page.waitForNoSheet()
+        try await page.tap("Done")
+        await root.waitForNoSheet()
+
+        page = try await self.page(from: root, "CH 3", showing: "CH3, Atlas")
+        XCTAssertTrue(page.labels.contains("Enabled, No"), "\(page.labels)")
+        XCTAssertFalse(page.labels.contains { $0.hasPrefix("Trigger") }, "\(page.labels)")
+    }
+
+    /// The app has not seen what the board of Big Blue holds, and says how it
+    /// gets that.
+    func testOverTheRadioSettingsTheAppHasNotSeenAreUnknown() async throws {
+        let station = overTheRadio()
+        hears(station, 2, "Backup")
+        station.focusRocketID = 2
+        let page = try await page(from: await dashboard(), "CH 1", showing: "CH1, Big Blue")
+        XCTAssertTrue(page.labels.isSuperset(of: [PyroTestText.unknown, PyroRocket.unknownNote]), "\(page.labels)")
+        XCTAssertFalse(page.labels.contains(PyroTestText.toChange), "\(page.labels)")
+        let test = try await self.page(from: page, PyroChannelText.test, showing: "Big Blue, CH1")
+        XCTAssertTrue(test.labels.contains(PyroTestText.unknown), "\(test.labels)")
+    }
+
+    /// The page and the test are of the rocket they were opened for, whichever
+    /// the base station follows by then.
+    func testOverTheRadioAPageStaysWithItsRocket() async throws {
+        let station = overTheRadio(), moved = "The base station now follows another rocket"
+        hears(station, 2, "Backup")
+        station.focusRocketID = 1
+        let page = try await page(from: await dashboard(), "CH 2", showing: "CH2, Atlas")
+        station.focusRocketID = 2
+        await settle(0.5)
+        XCTAssertTrue(page.labels.isSuperset(of: ["CH2, Atlas", "Altitude, 300 ft", moved]), "\(page.labels)")
+        XCTAssertFalse(page.labels.contains { $0.hasPrefix("Continuity") }, "\(page.labels)")
+        try await page.tap(PyroChannelText.test, disabled: true)
+
+        station.focusRocketID = 1
+        await settle(0.5)
+        XCTAssertFalse(page.labels.contains(moved), "\(page.labels)")
+        let test = try await self.page(from: page, PyroChannelText.test, showing: "Atlas, CH2")
+        station.focusRocketID = 2
+        await settle(0.5)
+        XCTAssertTrue(test.labels.isSuperset(of: ["Atlas, CH2", moved]), "\(test.labels)")
+        try await test.tap("FIRE", disabled: true)
+    }
+
+    func testOverTheRadioTheButtonUnderTheTiles() async throws {
+        let station = overTheRadio()
+        let root = await dashboard()
+        XCTAssertTrue(root.labels.contains(PyroTestText.standBack), "\(root.labels)")
+        let list = try await page(from: root, PyroTestText.button, showing: "Test Pyro Channel, Atlas")
+        XCTAssertTrue(list.labels.contains(PyroTestText.standBack), "\(list.labels)")
+        let test = try await page(from: list, "CH2", showing: "Atlas, CH2")
+        XCTAssertTrue(test.labels.contains("VIA LoRa"), "\(test.labels)")
+        try await test.tap("Close")
+        await list.waitForNoSheet()
+        try await list.tap("Cancel")
+        await root.waitForNoSheet()
+
+        station.receive(#"{"rid":1,"st":"READY","run":"Beetle","dup":1}"#)
+        await settle(0.5)
+        XCTAssertTrue(root.labels.contains("Two boards may be using this board ID — pyro testing is blocked"), "\(root.labels)")
+        try await root.tap(PyroTestText.button, disabled: true)
+    }
+
     // MARK: - From Settings
 
     func testTheRowsInSettings() async throws {
@@ -307,6 +445,36 @@ final class PyroChannelViewTests: XCTestCase {
         board.receive(report: "config_pyro", held)
         board.receive(report: "config_identity", ["uid": "BOARD1", "un": "Beetle", "rid": 1])
         return board
+    }
+
+    /// A base station that hears Atlas's board, and follows it. The phone knows
+    /// Big Blue's, too.
+    @discardableResult
+    private func overTheRadio() -> BLEDevice {
+        store.moveBoard("BOARD2", to: store.addRocket(name: "Big Blue").id)
+        fleet.knownDevices.deviceDidReportIdentity(unitID: "BOARD2", name: "Backup", deviceType: .rocket, networkID: 5,
+                                                   rocketID: 2, pusher: nil)
+        let link = UUID(), station = FirmwareUpdateLiveDeviceTests.LinkedDevice(link, name: "TR-B-Test")
+        station.commandTap = { _, _ in }
+        fleet.linkDidConnect(station, link: link, name: "TR-B-Test")
+        station.receive(report: "config_identity", ["uid": "BASE1", "dt": "B", "nid": 5])
+        hears(station, 1, "Beetle")
+        return station
+    }
+
+    private func hears(_ station: BLEDevice, _ boardID: Int, _ name: String) {
+        station.receive(#"{"rid":\#(boardID),"st":"READY","run":"\#(name)"}"#)
+    }
+
+    /// What `button` opens over `screen`, once it is up and says `label`.
+    private func page(from screen: UIViewController, _ button: String, showing label: String) async throws -> UIViewController {
+        for _ in 0..<40 where !screen.labels.contains(where: { $0.hasPrefix(button) }) { await settle(0.1) }
+        try await screen.tap(button)
+        for _ in 0..<60 {
+            if let page = screen.topSheet, !page.isBeingPresented, page.labels.contains(label) { return page }
+            await settle(0.1)
+        }
+        return try XCTUnwrap(nil, "no \(label): \(screen.topSheet?.labels ?? [])")
     }
 
     private func openTile(on root: UIViewController) async throws -> UIViewController {

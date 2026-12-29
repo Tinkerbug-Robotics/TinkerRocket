@@ -38,6 +38,8 @@ final class DashboardSheetLiveDeviceTests: XCTestCase {
     private let deviceSheets: [(name: String, open: (BLEDevice) -> DashboardSheet)] = [
         ("settings", DashboardSheet.settings),
         ("pyroChannel", { .pyroChannel(2, $0, unitID: "BOARD1") }),
+        ("relayedPyroChannel", { .relayedPyroChannel(2, $0, PyroRocket(name: "Atlas", boardID: 1, channels: nil)) }),
+        ("pyroTest", { .pyroTest($0, PyroRocket(name: "Atlas", boardID: 1, channels: nil)) }),
         ("files", DashboardSheet.files),
         ("simulator", DashboardSheet.simulator),
         ("servoTest", DashboardSheet.servoTest),
@@ -46,8 +48,8 @@ final class DashboardSheetLiveDeviceTests: XCTestCase {
 
     private func device(of sheet: DashboardSheet) -> BLEDevice? {
         switch sheet {
-        case .settings(let d), .pyroChannel(_, let d, _), .files(let d), .simulator(let d), .servoTest(let d),
-             .frequencyScan(let d):
+        case .settings(let d), .pyroChannel(_, let d, _), .relayedPyroChannel(_, let d, _), .pyroTest(let d, _),
+             .files(let d), .simulator(let d), .servoTest(let d), .frequencyScan(let d):
             return d
         case .driftCast, .preflight:
             return nil

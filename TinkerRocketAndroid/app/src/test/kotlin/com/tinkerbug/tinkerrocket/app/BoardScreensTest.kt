@@ -987,7 +987,7 @@ class BoardScreensTest : BoardTestBench() {
     /** Channel 1's page, opened from the tile of [board] before it has reported the limits. */
     private fun showChannel1(board: Board) = show {
         PyroChannelPageHost(
-            remember { PyroChannelPage().also { it.open(1, board.unitId) } }, store, syncer, known, scope,
+            remember { PyroChannelPage().also { it.open(1, board.unitId) } }, fleet, store, syncer, known, scope,
             mapOf(board.unitId to board.session),
         )
     }

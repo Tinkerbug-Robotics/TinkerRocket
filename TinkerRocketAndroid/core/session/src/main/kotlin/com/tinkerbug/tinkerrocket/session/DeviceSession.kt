@@ -2344,6 +2344,36 @@ public class DeviceSession(
     )
 
     /**
+     * Whether a command for the rocket on this link goes to the one a page was
+     * opened for.
+     */
+    public fun reaches(boardId: Int?): Boolean = !isBaseStation || _focusRocketId.value == boardId
+
+    /**
+     * Why the rocket on this link cannot be tested now, null when it can.
+     * [boardId]: on a base station, the rocket the test is for.
+     *
+     * A rocket that spaces its frames out on the pad counts as heard between
+     * them, as it does on the dashboard.  Whether the fire goes out is up to
+     * [pyroCommandPathReady], which takes a frame of the last 3 s.
+     */
+    public fun pyroTestBlock(boardId: Int?, nowMs: Long = clock()): PyroTestBlock? {
+        val remote = _remoteRockets.value.firstOrNull { it.rocketId == boardId }
+        val last = _telemetry.value
+        return PyroTestBlock.of(
+            connected = _isConnected.value, relayed = isBaseStation, path = pyroPathBlock(nowMs), railOn = last.pwrPinOn,
+            follows = reaches(boardId), idShared = focusedRocketIdShared(nowMs),
+            heard = remote != null &&
+                nowMs - remote.lastSeenMs <= LoraPadPacing.staleAfterMs(remote.padGapMs(_rocketConfig.value)),
+            firing = last.pyroArmed, state = last.state, simulated = last.simActive,
+        )
+    }
+
+    /** Why no fire goes out at zero, null when it does. */
+    public fun pyroNoFireText(boardId: Int?): String? =
+        pyroTestBlock(boardId)?.noFireText ?: PyroTestText.TOO_LONG_AGO.takeUnless { pyroCommandPathReady() }
+
+    /**
      * True when a pyro command sent right now will actually go out (iOS
      * `pyroCommandPathReady`). Direct link: connected, and nothing in
      * [pyroPathBlock], or the command would wait there. Base-station link:

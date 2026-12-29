@@ -29,8 +29,11 @@ import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TinkerRocketTheme
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
+import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
 import com.tinkerbug.tinkerrocket.session.PyroDelivery
+import com.tinkerbug.tinkerrocket.session.PyroRocket
+import com.tinkerbug.tinkerrocket.session.PyroTestText
 import com.tinkerbug.tinkerrocket.session.UnitSystem
 import java.util.UUID
 import org.junit.Assert.assertEquals
@@ -55,6 +58,8 @@ class PyroChannelScreenTest : BoardTestBench() {
     /** The board, while its link is up. */
     private var connected by mutableStateOf<Board?>(null)
     private var turns by mutableStateOf(0)
+    private var shown = fleet
+    private var tool by mutableStateOf<String?>(null)
     private var back: OnBackPressedDispatcher? = null
 
     private lateinit var atlas: UUID
@@ -85,7 +90,8 @@ class PyroChannelScreenTest : BoardTestBench() {
                     Box {
                         Surface(Modifier.coveredBy(page)) { content() }
                         PyroChannelPageHost(
-                            page, store, syncer, known, scope, connected?.let { mapOf(it.unitId to it.session) }.orEmpty(),
+                            page, shown, store, syncer, known, scope,
+                            connected?.let { mapOf(it.unitId to it.session) }.orEmpty(),
                         )
                     }
                 }
@@ -94,9 +100,11 @@ class PyroChannelScreenTest : BoardTestBench() {
     }
 
     private fun showTiles(board: Board) {
-        val fleet = fleetOf(board)
+        shown = fleetOf(board)
         showUnderThePage {
-            DashboardScreen(fleet, board.device, syncer = syncer, profileStore = store, onOpenSettings = {})
+            DashboardScreen(
+                shown, board.device, syncer = syncer, profileStore = store, onOpenSettings = {}, tool = tool, onTool = { tool = it },
+            )
         }
     }
 
@@ -324,8 +332,138 @@ class PyroChannelScreenTest : BoardTestBench() {
         assertEquals(1, count("Continuity"))
         tap(PyroChannelText.TEST)
         assertEquals("the test fire is up", 0, count("CH1 · Atlas"))
+        // What the board holds, not what is typed.
+        assertEquals(listOf(1, 1, 0), says("Atlas, CH1", "Set to 300ft on descent", "VIA LoRa"))
         goBack()
         assertEquals("400", field("Altitude"))
+    }
+
+    // ── The test ─────────────────────────────────────────────────────────
+
+    /** The button under the tiles asks which channel, and an unused one can be tested, too. */
+    @Test
+    fun theButtonUnderTheTiles_asksWhichChannel() {
+        showTiles(atlasWithItsBoard()!!)
+        assertEquals("on its own link nobody stands back by radio", 0, count(PyroTestText.STAND_BACK))
+        tap(PyroTestText.BUTTON)
+        assertEquals(
+            listOf(1, 1, 1, 1, 3, 4),
+            says("Test Pyro Channel · Atlas", "CH1", "CH4", "300ft on descent", "Disabled", "Test"),
+        )
+        tap("CH3")
+        assertEquals(listOf(1, 1, 1), says("Atlas, CH3", "Disabled. The test fires it anyway.", "FIRE"))
+        goBack()
+        assertEquals("back to the list", 1, count("Test Pyro Channel · Atlas"))
+        goBack()
+        assertEquals("and to the tiles", 1, count(PyroTestText.BUTTON))
+    }
+
+    /** The rocket refuses these.  The button stays, gray, with the reason, wherever it is. */
+    @Test
+    fun aTestThatCannotRun_saysWhy() {
+        val board = atlasWithItsBoard()!!
+        showTiles(board)
+        for ((frame, why) in listOf(
+            """{"st":"READY","fs":0}""" to "The flight computer is off",
+            """{"st":"INFLIGHT","fs":16}""" to "The rocket is in flight",
+            """{"st":"LANDED","fs":16}""" to "The rocket has landed. Restart the flight computer to test.",
+        )) {
+            board.says(frame)
+            assertEquals(why, 1, count(why))
+            compose.onNodeWithText(PyroTestText.BUTTON).assertIsNotEnabled()
+            tap("CH 1")
+            assertEquals("$why, on the page", 1, count(why))
+            compose.onNodeWithText(PyroChannelText.TEST).assertIsNotEnabled()
+            cancel()
+        }
+        board.telemetry()
+        compose.waitForIdle()
+        compose.onNodeWithText(PyroTestText.BUTTON).assertIsEnabled()
+    }
+
+    // ── Through a base station ───────────────────────────────────────────
+
+    /** Atlas and Big Blue are on the radio, and the base station follows Atlas. */
+    private fun overTheRadio(): Board {
+        atlasWithItsBoard(link = false)
+        rocket("Big Blue", board = "BOARD2")
+        knows("BOARD2", "Backup", fcBoard = "M2", boardId = 2)
+        val station = Board("STATION", BleDeviceType.BASE_STATION)
+        station.saysItIsABaseStation(NETWORK)
+        station.hears(boardId = 1, name = "Beetle")
+        showTiles(station)
+        return station
+    }
+
+    /** The tile looked like a setting, and opened a test fire (user, 2026-12-28). */
+    @Test
+    fun overTheRadio_theTileOpensThePage_toLookAt() {
+        overTheRadio()
+        tap("CH 1")
+        assertFalse("nothing can be changed there", page.isOpen)
+        assertEquals(
+            listOf(1, 1, 1, 1, 1, 1, 1, 0),
+            says("CH1 · Atlas", "Enabled", "Yes", "Altitude on descent", "300 ft", PyroTestText.TO_CHANGE, PyroTestText.STAND_BACK, "Save"),
+        )
+        assertEquals(0, compose.onAllNodes(isToggleable()).fetchSemanticsNodes().size)
+        tap(PyroChannelText.TEST)
+        assertEquals(listOf(1, 1, 1), says("Atlas, CH1", "Set to 300ft on descent", "VIA LoRa"))
+        goBack()
+        goBack()
+        tap("CH 3")
+        assertEquals(listOf(1, 1, 0), says("CH3 · Atlas", "No", "Trigger"))
+    }
+
+    /** The app has not seen what the board of Big Blue holds, and says how it gets that. */
+    @Test
+    fun overTheRadio_settingsTheAppHasNotSeen_areUnknown() {
+        val station = overTheRadio()
+        station.hears(boardId = 2, name = "Backup")
+        station.session.setFocusRocket(2)
+        compose.waitForIdle()
+        tap("CH 1")
+        assertEquals(
+            listOf(1, 1, 1, 0),
+            says("CH1 · Big Blue", PyroTestText.UNKNOWN, PyroRocket.UNKNOWN_NOTE, PyroTestText.TO_CHANGE),
+        )
+        tap(PyroChannelText.TEST)
+        assertEquals(listOf(1, 1), says("Big Blue, CH1", PyroTestText.UNKNOWN))
+    }
+
+    /** The page and the test are of the rocket they were opened for, whichever the base station follows by then. */
+    @Test
+    fun overTheRadio_aPageStaysWithItsRocket() {
+        val station = overTheRadio()
+        station.hears(boardId = 2, name = "Backup")
+        val moved = "The base station now follows another rocket"
+        tap("CH 1")
+        station.session.setFocusRocket(2)
+        assertEquals(listOf(1, 1, 1, 0), says("CH1 · Atlas", "300 ft", moved, "Continuity"))
+        compose.onNodeWithText(PyroChannelText.TEST).assertIsNotEnabled()
+
+        station.session.setFocusRocket(1)
+        assertEquals(0, count(moved))
+        tap(PyroChannelText.TEST)
+        station.session.setFocusRocket(2)
+        assertEquals(listOf(1, 1), says("Atlas, CH1", moved))
+        compose.onNodeWithText("FIRE").performClick()
+        assertEquals("no countdown", 1, count("FIRE"))
+    }
+
+    @Test
+    fun overTheRadio_theButtonUnderTheTiles() {
+        val station = overTheRadio()
+        assertEquals(1, count(PyroTestText.STAND_BACK))
+        tap(PyroTestText.BUTTON)
+        assertEquals(listOf(1, 1), says("Test Pyro Channel · Atlas", PyroTestText.STAND_BACK))
+        tap("CH1")
+        assertEquals(listOf(1, 1), says("Atlas, CH1", "VIA LoRa"))
+        goBack()
+        goBack()
+
+        station.hears(boardId = 1, name = "Beetle", shared = true)
+        assertEquals(1, count("Two boards may be using this board ID — pyro testing is blocked"))
+        compose.onNodeWithText(PyroTestText.BUTTON).assertIsNotEnabled()
     }
 
     // ── From Settings ────────────────────────────────────────────────────
@@ -433,6 +571,22 @@ class PyroChannelScreenTest : BoardTestBench() {
         val switches = compose.onAllNodes(isToggleable()).fetchSemanticsNodes().map { it.layoutInfo.coordinates }
             .map { it.positionInRoot().x + it.size.width }
         assertEquals("$switches", 1, switches.toSet().size)
+    }
+
+    /** Nor off the pages of a test. */
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-hdpi", fontScale = 2f)
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun theLargestText_cutsNothingOffATest() {
+        overTheRadio()
+        fun whole(page: String) = assertEquals(page, emptyList<String>(), compose.cut() + compose.broken())
+        tap("CH 1")
+        whole("the channel")
+        goBack()
+        tap(PyroTestText.BUTTON)
+        whole("which channel")
+        tap("CH1")
+        whole("the test")
     }
 
     private companion object {
