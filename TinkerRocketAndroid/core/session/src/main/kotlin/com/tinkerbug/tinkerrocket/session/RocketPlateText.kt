@@ -18,6 +18,8 @@ public object RocketPlateText {
             "${away.bearingDeg.roundToInt() % 360}°"
 
     /** What a tap copies: what a map app takes, and nothing else. */
-    public fun position(fix: LastValidRocketFix): String =
-        String.format(Locale.ROOT, "%.6f, %.6f", fix.latitude, fix.longitude)
+    public fun position(latitude: Double, longitude: Double): String =
+        String.format(Locale.ROOT, "%.6f, %.6f", latitude, longitude)
+
+    public fun position(fix: LastValidRocketFix): String = position(fix.latitude, fix.longitude)
 }

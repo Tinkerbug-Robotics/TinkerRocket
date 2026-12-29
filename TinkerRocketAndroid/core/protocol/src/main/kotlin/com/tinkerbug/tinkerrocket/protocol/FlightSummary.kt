@@ -45,14 +45,14 @@ private fun roundAwayFromZero(x: Double): Double =
     BigDecimal(x).setScale(0, RoundingMode.HALF_UP).toDouble()
 
 /** Sorted-key, absent-key-omitting object builder (mirrors iOS .sortedKeys + encodeIfPresent). */
-private fun jsonObj(vararg entries: Pair<String, JsonElement?>): JsonObject =
+internal fun jsonObj(vararg entries: Pair<String, JsonElement?>): JsonObject =
     JsonObject(
         entries.mapNotNull { (k, v) -> v?.let { k to it } }
             .sortedBy { it.first }
             .toMap(),
     )
 
-private val prettyJson = Json {
+internal val prettyJson = Json {
     prettyPrint = true
     prettyPrintIndent = "  "
 }
@@ -84,8 +84,29 @@ public data class FlightSummary(
      * null when neither knows, and for flights downloaded before this existed.
      */
     val source: FlightSource? = null,
+    // T08-S8 (#2157), by FlightNumbers. What the log can't support is left out.
+    val summaryVersion: Int? = null,
+    /** The highest acceleration along the rocket held under thrust (m/s²). */
+    val maxThrustAccelMps2: Double? = null,
+    /** Time from launch to the flight computer's landed flag (seconds). */
+    val flightTimeS: Double? = null,
+    /** The descent under a drogue (m/s), where a main slowed it later. */
+    val descentRateDrogueMps: Double? = null,
+    /** The descent under the main, or the whole way in with one parachute (m/s). */
+    val descentRateMainMps: Double? = null,
+    /** The last position in the log. */
+    val landing: FlightLanding? = null,
+    /** The pyro channels that fired after launch; empty when none did. */
+    val pyroEvents: List<FlightPyroEvent>? = null,
 ) {
     public fun toJsonObject(): JsonObject = jsonObj(
+        "summary_version" to summaryVersion?.let(::JsonPrimitive),
+        "max_thrust_accel_mps2" to maxThrustAccelMps2?.let(::JsonPrimitive),
+        "flight_time_s" to flightTimeS?.let(::JsonPrimitive),
+        "descent_rate_drogue_mps" to descentRateDrogueMps?.let(::JsonPrimitive),
+        "descent_rate_main_mps" to descentRateMainMps?.let(::JsonPrimitive),
+        "landing" to landing?.toJsonObject(),
+        "pyro_events" to pyroEvents?.let { events -> JsonArray(events.map { it.toJsonObject() }) },
         "max_altitude_m" to maxAltitudeM?.let(::JsonPrimitive),
         "max_speed_mps" to maxSpeedMps?.let(::JsonPrimitive),
         "burnout_time_s" to burnoutTimeS?.let(::JsonPrimitive),
@@ -100,29 +121,11 @@ public data class FlightSummary(
 
     public companion object {
         /**
-         * #1091 item 4: read the sidecar back. Android wrote this file on every
-         * download and never read it, so the Saved Flights row showed size and
-         * date where iOS shows Max Altitude / Max Speed / Burnout / Apogee.
-         *
-         * Headline numbers only. The nested `settings` block has grown fields
-         * over time and is deliberately NOT decoded here — a stale nested
-         * schema blanked every iOS row for two months (#1077) — so a summary
-         * with any four of these keys always renders.
+         * Which numbers this file holds. Without a 2 it predates the ones from
+         * maxThrustAccelMps2 on, and the app works them out again from the kept
+         * log (FlightCache.refreshSummary).
          */
-        public fun fromJson(text: String): FlightSummary? = try {
-            val obj = Json.parseToJsonElement(text) as? JsonObject ?: return null
-            fun d(key: String): Double? =
-                (obj[key] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() }
-            FlightSummary(
-                maxAltitudeM = d("max_altitude_m"),
-                maxSpeedMps = d("max_speed_mps"),
-                burnoutTimeS = d("burnout_time_s"),
-                apogeeTimeS = d("apogee_time_s"),
-                settings = null,
-            )
-        } catch (_: Exception) {
-            null
-        }
+        public const val CURRENT_VERSION: Int = 2
 
         /**
          * #1658: the sidecar's `source` block, read on its own like the
@@ -528,18 +531,22 @@ public data class PyroChannelSettings(
     )
 
     public companion object {
+        /**
+         * The names the flight report uses (flight_settings.py PYRO_MODES). A
+         * mode the firmware does not define reads as time after apogee, as it
+         * always has.
+         */
+        public fun modeName(mode: Int): String = when (mode) {
+            PyroTriggerRule.MODE_ALTITUDE_ON_DESCENT -> "altitude_on_descent"
+            PyroTriggerRule.MODE_TIME_AFTER_LAUNCH -> "time_after_launch"
+            PyroTriggerRule.MODE_TIME_AFTER_BURNOUT -> "time_after_burnout"
+            else -> "time_after_apogee"
+        }
+
         public fun from(enabled: Boolean, mode: Int, value: Float): PyroChannelSettings =
             PyroChannelSettings(
                 enabled = enabled,
-                // The names the flight report uses (flight_settings.py
-                // PYRO_MODES). A mode the firmware does not define reads as
-                // time after apogee, as it always has.
-                triggerMode = when (mode) {
-                    PyroTriggerRule.MODE_ALTITUDE_ON_DESCENT -> "altitude_on_descent"
-                    PyroTriggerRule.MODE_TIME_AFTER_LAUNCH -> "time_after_launch"
-                    PyroTriggerRule.MODE_TIME_AFTER_BURNOUT -> "time_after_burnout"
-                    else -> "time_after_apogee"
-                },
+                triggerMode = modeName(mode),
                 triggerValue = sigFig(value),
             )
     }

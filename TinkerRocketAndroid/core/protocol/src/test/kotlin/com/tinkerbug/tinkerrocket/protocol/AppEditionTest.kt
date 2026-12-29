@@ -182,6 +182,25 @@ class AppEditionTest {
         assertTrue(AppFeatures(AppEdition.DEV, null).antennaOffsetSetting)
     }
 
+    /** #2157, T08-S13: by the board that flew, and only names the picker has. */
+    @Test
+    fun `a flight's chart leaves out what its board doesn't have`() {
+        val hidden = AppFeatures(AppEdition.DEV, BoardFamily.BEETLE).hiddenChartColumns
+        assertEquals(
+            setOf(
+                "Roll Command (deg)", "FC Flight Stabilization Enabled", "FC Guidance Enabled",
+                "EKF Ticks", "EKF Shock Gate Trips",
+            ),
+            hidden,
+        )
+        assertEquals(emptySet(), hidden - FlightCsvData.columnGroups.flatMap { it.columns }.toSet())
+        for (board in listOf(BoardFamily.BEETLE, BoardFamily.MANTIS, null)) {
+            assertEquals(hidden, AppFeatures(AppEdition.STORE, board).hiddenChartColumns, "$board")
+        }
+        assertEquals(emptySet(), AppFeatures(AppEdition.DEV, BoardFamily.MANTIS).hiddenChartColumns)
+        assertEquals(emptySet(), AppFeatures(AppEdition.DEV, null).hiddenChartColumns)
+    }
+
     /** User 2026-11-30: no Rail Current card without a camera or fins. */
     @Test
     fun `the rail current card follows the camera and the fins`() {
