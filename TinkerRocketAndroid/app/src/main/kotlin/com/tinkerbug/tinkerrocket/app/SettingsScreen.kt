@@ -1713,7 +1713,6 @@ private fun aboveLimitText(cfg: com.tinkerbug.tinkerrocket.protocol.RocketConfig
     val bw = cfg.loraBwKHz?.toDouble()
     return LoraRegionText.aboveLimit(
         p.name, limit, LoraRegion.hoppingRaisesLimit(p, cfg.loraHopDisabled == false, bw),
-        bw?.let { LoraRegion.hopBandwidthNeeded(p, it) },
     )
 }
 
@@ -2028,9 +2027,8 @@ internal fun RadioLinkSection(
         }
         Caption(
             when {
-                // #2024: say which setting to change, or that the region never hops.
-                !hoppingAvailable -> LoraRegionText.hopUnavailable(
-                    LoraRegion.hopUnavailable(region, config?.loraBwKHz?.toDouble()), region?.name)
+                // #2024: say what helps, or that the region does not hop.
+                !hoppingAvailable -> LoraRegionText.hopUnavailable(LoraRegion.hopUnavailable(region), region?.name)
                 hopping ->
                     "Hopping across the LoRa region's channel set. Rocket follows the switching automatically. " +
                         "This is the default."
@@ -2261,11 +2259,9 @@ private fun txPowerRegionWarning(
     val reported = LoraRegion.reportedPowerDbm(cfg.loraTxPower, cfg.loraHopTxPower, hopping)
     val reportedAbove = if (sameMode) cfg.loraPowerAboveLimit else null
     if (!LoraRegion.powerAboveLimit(pickDbm, reported, reportedAbove, limit)) return null
-    // #2021: where hopping needs another bandwidth first (Argentina at 250 kHz).
+    // #2021: no advice to hop where it needs another bandwidth (Argentina).
     val bw = cfg.loraBwKHz?.toDouble()
-    return LoraRegionText.aboveLimit(
-        p.name, limit, LoraRegion.hoppingRaisesLimit(p, hopping, bw),
-        bw?.let { LoraRegion.hopBandwidthNeeded(p, it) })
+    return LoraRegionText.aboveLimit(p.name, limit, LoraRegion.hoppingRaisesLimit(p, hopping, bw))
 }
 
 /**

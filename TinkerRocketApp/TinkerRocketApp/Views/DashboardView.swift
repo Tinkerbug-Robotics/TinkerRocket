@@ -2299,11 +2299,9 @@ struct FlightEventFlagsView: View {
 /// Devices' Add Device.
 struct DevicePickerView: View {
     @ObservedObject var fleet: BLEFleet
-    /// A device was tapped, and connects.
+    /// A device was tapped: it connects, or its code is asked for.
     var onPick: () -> Void = {}
     @EnvironmentObject private var rockets: RocketProfileStore
-    /// The board that was tapped, and needs a code.
-    @State private var needsCode: OwnerCodeRequest?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -2337,13 +2335,14 @@ struct DevicePickerView: View {
                 Button(action: {
                     if alreadyConnected { return }
                     if let owner = device.owner, fleet.owners.needsCode(owner) {
-                        needsCode = OwnerCodeRequest(id: device.id, name: device.name,
-                                                     isBaseStation: row.type == .unknown ? nil : row.type == .baseStation,
-                                                     label: owner.label.hex)
+                        fleet.askForCode(OwnerCodeRequest(
+                            id: device.id, name: device.name,
+                            isBaseStation: row.type == .unknown ? nil : row.type == .baseStation,
+                            label: owner.label.hex))
                     } else {
                         fleet.connect(to: device)
-                        onPick()
                     }
+                    onPick()
                 }) {
                     ScanRowView(name: device.name, row: row, owner: fleet.owners.scanText(device.owner),
                                 rssi: device.rssi, alreadyConnected: alreadyConnected)
@@ -2384,7 +2383,6 @@ struct DevicePickerView: View {
             .buttonStyle(PlainButtonStyle())
             .disabled(fleet.virtualRocketActive)
         }
-        .sheet(item: $needsCode) { EnterOwnerCodeView(request: $0, fleet: fleet, onConnect: onPick) }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.systemGray6))

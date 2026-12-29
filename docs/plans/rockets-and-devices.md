@@ -681,6 +681,8 @@ that can't take settings in every text below that says when they are sent, and i
   Beetle", "New Mantis" or "New Flight Computer" with the board icon (was "New Rocket" with an airplane). The rocket
   choice's caption is "The rocket this board flies in." followed by the move message for the choice (a new rocket only
   reads). Skip is unchanged (a new rocket named after the board).
+  A board on another network than the app's is asked about: "Stay on ID <n>" or "Move to <name> · <n>" (2026-12-29,
+  #2157 T10-S2).
 - **"Which rocket is <board> in?"** for a known board in no rocket: the choice as in the setup sheet, "Fly Here" and
   "Not Now". It says why, when it knows: "Last in <rocket>. …" as above, or for a flight computer that lost its
   settings "This board's flight computer has no stored settings: it was erased or replaced. Put it back in <rocket>

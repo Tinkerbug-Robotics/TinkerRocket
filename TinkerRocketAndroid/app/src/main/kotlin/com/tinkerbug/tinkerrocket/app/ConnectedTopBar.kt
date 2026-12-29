@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.app
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -87,6 +88,12 @@ fun ConnectedTopBar(
 ) {
     var asking by remember { mutableStateOf(false) }
     if (asking) DisconnectQuestion(boards, onDisconnect, onDisconnectAll, onClose = { asking = false })
+    // A page or a tool goes back to the dashboard with the system's Back, too.
+    // What is open on it (a calibration, a pyro channel) comes after the bar and
+    // has its own say first.
+    val back = toolOpen || tab != 0
+    fun goBack() = if (toolOpen) onCloseTool() else onTab(0)
+    BackHandler(enabled = back) { goBack() }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
     val slot = connectedTopBarSlot(maxWidth)
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides slot) {
@@ -100,12 +107,10 @@ fun ConnectedTopBar(
         // runs, so the servo-test stop or mag-cal abort never reached the
         // rocket. From a tool it now closes the tool, which is what it looks
         // like it does and what iOS does from a pushed screen.
-        val back = toolOpen || tab != 0
         IconButton(
             onClick = {
                 when {
-                    toolOpen -> onCloseTool()
-                    tab != 0 -> onTab(0)
+                    back -> goBack()
                     boards.isEmpty() -> onDisconnectAll()
                     else -> asking = true
                 }

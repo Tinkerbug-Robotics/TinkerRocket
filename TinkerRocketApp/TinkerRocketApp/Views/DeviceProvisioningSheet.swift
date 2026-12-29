@@ -3,7 +3,8 @@
 //  TinkerRocketApp
 //
 //  Shown on first connect to a new device. Lets the user
-//  name the device, push the network ID, and — for a flight computer — set
+//  name the device, push the network ID (a board that is on another one is
+//  moved only when the user says so), and — for a flight computer — set
 //  its board ID and pick the rocket it flies in (an existing one or a new
 //  one; docs/plans/rockets-and-devices.md).
 //
@@ -23,6 +24,10 @@ struct DeviceProvisioningSheet: View {
     @State private var rocketChoice: RocketChoice = .unchosen
     @State private var newRocketName: String = ""
     @State private var rocketIDInput: Int = 1
+    /// The ID the sheet put there, which goes with the network.
+    @State private var proposedRocketID: Int = 1
+    /// nil until the user has picked (`isElsewhere`).
+    @State private var moves: Bool?
     @State private var initialized = false
 
     // #150: the app's network (from onboarding).  Pushed to the device on
@@ -85,7 +90,21 @@ struct DeviceProvisioningSheet: View {
                 // #150: Network section restored — the firmware persists
                 // nid across reboots now (with a one-time migration that
                 // guards against the #133-era silent drift).
-                if networkID > 0 {
+                if isElsewhere {
+                    Section(header: Text("Network"),
+                            footer: Text(NetworkCopy.moveFooter(isBaseStation: device.isBaseStation,
+                                                                from: Int(device.networkID)))) {
+                        Picker("Network", selection: $moves) {
+                            Text("Choose…").tag(Bool?.none)
+                            Text(NetworkCopy.stay(id: Int(device.networkID))).tag(Bool?.some(false))
+                            Text(NetworkCopy.move(to: networkName, id: networkID)).tag(Bool?.some(true))
+                        }
+                        .onChange(of: moves) { _ in
+                            // One the user has typed stays.
+                            if rocketIDInput == proposedRocketID { proposeRocketID() }
+                        }
+                    }
+                } else if networkID > 0 {
                     Section(header: Text("Network"),
                             footer: Text("Saving puts this device on your network. "
                                          + NetworkCopy.sameNetworkExplainer)) {
@@ -110,6 +129,7 @@ struct DeviceProvisioningSheet: View {
                         }
                     }
                     .disabled(nameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                              || (isElsewhere && moves == nil)
                               || (!device.isBaseStation
                                   && !rocketChoice.isMade(newName: newRocketName, store: rockets)))
                     // Not from where the centered text starts.
@@ -133,11 +153,7 @@ struct DeviceProvisioningSheet: View {
                 if !initialized {
                     // Pre-fill from device's current values
                     nameInput = device.unitName.isEmpty ? device.connectedDeviceName : device.unitName
-                    // Keep the board's own ID only while nobody else holds
-                    // it; two boards under one ID interleave on the base
-                    // station and block each other's pyro commands.
-                    rocketIDInput = Int(KnownDeviceStore.provisioningRocketID(
-                        reported: device.rocketID, taken: takenRocketIDs))
+                    proposeRocketID()
                     newRocketName = nameInput
                     // A board already in a rocket (from before rockets, say)
                     // stays there unless changed; with no rockets at all, a
@@ -153,10 +169,24 @@ struct DeviceProvisioningSheet: View {
         }
     }
 
+    /// The board is on a network that is not the app's. Its base station and its
+    /// owner's other boards are there, so Save does not move it unasked.
+    private var isElsewhere: Bool {
+        networkID > 0 && device.networkID > 0 && Int(device.networkID) != networkID
+    }
+
     /// The network this board will be on once saved: the app's, which Save
     /// pushes, else whatever the board already has.
     private var targetNetworkID: UInt8 {
-        networkID > 0 ? UInt8(clamping: networkID) : device.networkID
+        networkID > 0 && (!isElsewhere || moves == true) ? UInt8(clamping: networkID) : device.networkID
+    }
+
+    /// Keep the board's own ID only while nobody else holds it; two boards under
+    /// one ID interleave on the base station and block each other's pyro commands.
+    private func proposeRocketID() {
+        proposedRocketID = Int(KnownDeviceStore.provisioningRocketID(
+            reported: device.rocketID, taken: takenRocketIDs))
+        rocketIDInput = proposedRocketID
     }
 
     private var takenRocketIDs: Set<UInt8> {
@@ -180,7 +210,7 @@ struct DeviceProvisioningSheet: View {
         // #150: push the network ID (cmd 41) — the firmware persists it in
         // identity NVS across reboots now, so the push is durable.  The
         // Settings Network section verifies via the device's readback.
-        if networkID > 0 {
+        if networkID > 0, !isElsewhere || moves == true {
             store.setNetworkID(UInt8(clamping: networkID), for: device.unitID, pusher: device)
         }
 

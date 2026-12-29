@@ -97,6 +97,7 @@ public object OwnerCopy {
     public const val NO_OWN_CODE: String = "Any phone with the app can connect to your boards."
     public const val PROTECT_YOUR_BOARDS: String = "Protect Your Boards"
     public const val BOARDS_HEADER: String = "Your Boards"
+    public const val BOARDS_FOOTER: String = "As each board said when it last connected to this phone."
     public const val ENTER_A_CODE: String = "Enter a Code…"
     public const val GIVEN_HEADER: String = "Codes You Were Given"
     public const val GIVEN_TODAY: String = "Until Midnight"
@@ -113,6 +114,12 @@ public object OwnerCopy {
     public const val REMOVE_WARNING: String = "Any phone can then connect to your boards. " +
         "Each board drops the code the next time it connects."
     public const val REMOVE_CONFIRM: String = "Remove Owner"
+
+    public const val FORGET_CODE: String = "Forget This Code…"
+    public const val FORGET_QUESTION: String = "Forget the owner code on this phone?"
+    public const val FORGET_WARNING: String = "This phone can't connect to your boards until you " +
+        "enter the code again. Your boards keep it."
+    public const val FORGET_CONFIRM: String = "Forget the Code"
 
     public const val DAMAGED_TITLE: String = "Owner Code Damaged"
 
