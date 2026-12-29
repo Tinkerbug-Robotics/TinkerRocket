@@ -11,6 +11,7 @@ import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.ParcelUuid
+import com.tinkerbug.tinkerrocket.protocol.OwnerBroadcast
 import com.tinkerbug.tinkerrocket.session.BleAdvertisement
 import com.tinkerbug.tinkerrocket.session.BleScanner
 import com.tinkerbug.tinkerrocket.session.BleTransport
@@ -141,6 +142,9 @@ public class AndroidBleScanner(private val context: Context) : BleScanner {
                             deviceId = result.device.address,
                             advertisedName = result.scanRecord?.deviceName,
                             rssi = result.rssi,
+                            owner = OwnerBroadcast.parse(
+                                result.scanRecord?.getManufacturerSpecificData(OwnerBroadcast.COMPANY),
+                            ),
                         )
                         // Snapshot under the lock, emit outside it: trySend can
                         // run arbitrary downstream work and this is a binder
