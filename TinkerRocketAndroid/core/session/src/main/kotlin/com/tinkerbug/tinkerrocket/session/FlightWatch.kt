@@ -166,15 +166,15 @@ public fun DeviceSession.padGapMs(boardId: Int): Long =
     else remoteRockets.value.firstOrNull { it.rocketId == boardId }?.padGapMs(rocketConfig.value) ?: 0
 
 /**
- * The recovery settings of the rocket that the board [boardId] of [session] is
- * in. Null when it is not known which that is: never another rocket's.
+ * The settings of the rocket that the board [boardId] of [session] is in. Null
+ * when it is not known which that is: never another rocket's.
  */
-public fun RocketProfileStore.recoveryOf(
+public fun RocketProfileStore.settingsOf(
     session: DeviceSession,
     boardId: Int,
     knownDevices: KnownDeviceStore,
     nowMs: Long,
-): RecoveryProfile? {
+): RocketProfile? {
     val identity = session.identity.value
     val board = if (session.isBaseStation) {
         val remote = session.remoteRockets.value.firstOrNull { it.rocketId == boardId }
@@ -185,5 +185,13 @@ public fun RocketProfileStore.recoveryOf(
     } else {
         identity.unitId.ifEmpty { null }
     }
-    return board?.let(::profileBoundTo)?.let(RecoveryProfile::from)
+    return board?.let(::profileBoundTo)
 }
+
+/** Its recovery settings, as the callouts and the Flight card take them. */
+public fun RocketProfileStore.recoveryOf(
+    session: DeviceSession,
+    boardId: Int,
+    knownDevices: KnownDeviceStore,
+    nowMs: Long,
+): RecoveryProfile? = settingsOf(session, boardId, knownDevices, nowMs)?.let(RecoveryProfile::from)

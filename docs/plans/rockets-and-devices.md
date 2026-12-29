@@ -80,8 +80,8 @@ ownership in one write: iOS `Application Support/RocketSettings/<UUID>.json`, An
 nothing).
 
 The type keeps its name, and its copy of the rocket's name and recovery numbers, which `updateRocket` keeps in step
-(screens, flight records, the voice callouts, the landing predictor and Drift Cast read them off the active
-settings). These fields leave it: `rocketId`, `lastUsedUnitID`, `pendingGroups`, `boardReadAt` / `boardReadAtMs`,
+(screens, flight records, the voice callouts, the landing predictor and Drift Cast read them there; which rocket's
+is in *Other readers*). These fields leave it: `rocketId`, `lastUsedUnitID`, `pendingGroups`, `boardReadAt` / `boardReadAtMs`,
 `magCal`, `sensorCal`. There are no starting settings any more: the rocket's settings are always there.
 
 ### A board (`BoardRecord`)
@@ -581,8 +581,7 @@ Wording is the same on both platforms; where the apps already differ in button c
 **Every settings screen writes through `edit`.** None sends a config group itself: the syncer does, when the board
 can take it. Commands that are not settings (test fire, fin jog, calibration, radio, network, name, firmware) go to
 the board directly, as before. While a change is still to be written (`changesUnsaved`), the rocket's page, Rocket
-Settings, a connected board's settings and, on Android, a base station's (Recovery and Notes are changed there) say so
-at the top, in red: "The last change is not saved on this phone. Check its free storage." The note "Saved to <rocket>.
+Settings and a connected board's settings say so at the top, in red: "The last change is not saved on this phone. Check its free storage." The note "Saved to <rocket>.
 …" is not shown meanwhile. While the boards file can't be written nothing is sent, so a connected board counts as one
 that can't take settings in every text below that says when they are sent, and iOS's section headers do not say "Sent".
 
@@ -745,9 +744,8 @@ that can't take settings in every text below that says when they are sent, and i
   under "Not set yet: the flight computer has none stored. Changing one channel sets all four as shown."
 - **A base station's settings** show whether or not a rocket is active, and name none (user, 2026-12-28; before that
   they began with "Current Rocket" and a Summary of that rocket's settings). At the end: "Settings are saved per
-  rocket. To change them, disconnect and open the rocket under Rockets." Android has Recovery and Notes above that:
-  the active rocket's, whose numbers the landing prediction uses, so their headings name it ("Recovery · <rocket>",
-  "Notes · <rocket>").
+  rocket. To change them, disconnect and open the rocket under Rockets." Android had the active rocket's Recovery and
+  Notes above that; the one Settings page for both boards (2026-12-28) has them only with a rocket's own settings.
 - **The dashboard's pyro sheet** (iOS) starts from the rocket's pyro settings and saves with `edit`, `PYRO` as extra
   (saving states all four channels). It and the fin test do not open for an Unassigned board, and wait like the
   settings screen until the board is matched.
@@ -836,9 +834,12 @@ that can't take settings in every text below that says when they are sent, and i
 
 ## Other readers
 
-- Recovery (voice callouts, landing predictor, Drift Cast seed and write-back): the active rocket. With an Unassigned
+- Recovery (Drift Cast seed and write-back): the active rocket. With an Unassigned
   board connected there is none; the saved one is back when it disconnects. The recovery section of a settings screen,
   and a Reverse Drift Cast opened from its Flight stabilization section, are about the rocket whose settings are open.
+  The voice callouts, the Flight card and the live landing prediction go by the rocket of the board they are about
+  (2026-12-29); with none, or when it is not known which board it is, a parachute is only "Chute" and gets no grade,
+  and the prediction is a rough one: from the measured descent rate, once it is falling, with no radius.
 - Pre-flight: a list per board in a rocket, kept under both ids; the Preflight Checklist page lists them by rocket; a
   checklist reads the link that hears its board, never the active rocket's (*Whose telemetry*, below).
 - A board heard through a base station: its pyro tiles use its rocket's settings only when the rocket owns `PYRO` and

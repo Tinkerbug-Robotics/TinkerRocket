@@ -14,14 +14,19 @@
     { "name": "another field", "km": 40, "launch": "2026-12-29T20:00Z", "uses": false }
   ],
   "live": [
-    { "name": "in the air, imperial", "radiusM": 250, "ageS": 12, "landed": false, "winds": true, "system": "imperial",
+    { "name": "in the air, imperial", "radiusM": 250, "ageS": 12, "landed": false, "rough": false, "winds": true, "system": "imperial",
       "title": "Predicted landing, within about 820 ft", "lines": ["Updated 12 s ago"] },
-    { "name": "metric, minutes old", "radiusM": 250, "ageS": 245, "landed": false, "winds": true, "system": "metric",
+    { "name": "metric, minutes old", "radiusM": 250, "ageS": 245, "landed": false, "rough": false, "winds": true, "system": "metric",
       "title": "Predicted landing, within about 250 m", "lines": ["Updated 4 min ago"] },
-    { "name": "no winds", "radiusM": 1700, "ageS": 0, "landed": false, "winds": false, "system": "imperial",
+    { "name": "no winds", "radiusM": 1700, "ageS": 0, "landed": false, "rough": false, "winds": false, "system": "imperial",
       "title": "Predicted landing, within about 1.06 mi", "lines": ["Updated 0 s ago", "No wind data: drift is not counted"] },
-    { "name": "it landed", "radiusM": 15, "ageS": 7300, "landed": true, "winds": true, "system": "metric",
-      "title": "Predicted landing, within about 15 m", "lines": ["The last one before it landed, 121 min ago"] }
+    { "name": "it landed", "radiusM": 15, "ageS": 7300, "landed": true, "rough": false, "winds": true, "system": "metric",
+      "title": "Predicted landing, within about 15 m", "lines": ["The last one before it landed, 121 min ago"] },
+    { "name": "not known which rocket it is", "radiusM": 0, "ageS": 3, "landed": false, "rough": true, "winds": true, "system": "imperial",
+      "title": "Rough predicted landing", "lines": ["Updated 3 s ago", "Rocket settings unknown: uses the descent rate only"] },
+    { "name": "nor any winds, and it landed", "radiusM": 0, "ageS": 90, "landed": true, "rough": true, "winds": false, "system": "metric",
+      "title": "Rough predicted landing",
+      "lines": ["The last one before it landed, 1 min ago", "Rocket settings unknown: uses the descent rate only", "No wind data: drift is not counted"] }
   ],
   "share": {
     "rocket": "Atlas", "launch": "Tue, Dec 29, 1:00 PM", "forecast": "Mon, Dec 28, 9:12 PM",

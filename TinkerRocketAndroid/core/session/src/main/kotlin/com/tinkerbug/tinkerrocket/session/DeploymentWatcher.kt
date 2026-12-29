@@ -62,9 +62,9 @@ public enum class DeploymentKind {
 }
 
 /**
- * The flyer's own numbers for what a good descent looks like, from the active
- * rocket's settings. Absent when no rocket is active — the detector still
- * reports deployments, it just cannot grade them.
+ * The flyer's own numbers for what a good descent looks like, from the
+ * rocket's settings. Absent when it is not known which rocket it is — the
+ * detector still reports deployments, it just cannot grade them.
  */
 public data class RecoveryProfile(
     /** Expected descent rate under drogue, m/s. */
@@ -173,8 +173,8 @@ public class DeploymentWatcher {
      * @param altAglM barometric altitude above the pad, metres.
      * @param afterApogee the vehicle is past apogee. Nothing is detected before.
      * @param landed touchdown declared — stops the detector dead.
-     * @param profile the flyer's expected rates, or null when no profile is
-     *        active. Absent only costs the grade, never the deployment call.
+     * @param profile the flyer's expected rates, or null when the rocket is
+     *        not known. Absent only costs the grade, never the deployment call.
      */
     public fun step(
         nowMs: Long,

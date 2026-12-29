@@ -114,15 +114,27 @@ internal object FlightNumbers {
             }
         }
 
+        /** The low-g part is too close to its full scale to go by. */
+        fun isNearRail(raw: Ism6hg256Data): Boolean =
+            abs(raw.accLowX) > nearRail || abs(raw.accLowY) > nearRail || abs(raw.accLowZ) > nearRail
+
         /** The acceleration toward the nose, m/s². */
-        fun accel(raw: Ism6hg256Data, si: Ism6Hg256DataSi): Double {
-            val high = abs(raw.accLowX) > nearRail || abs(raw.accLowY) > nearRail || abs(raw.accLowZ) > nearRail
-            return if (high) {
-                (si.highGAccX - bias[0]) * toNose[0] + (si.highGAccY - bias[1]) * toNose[1] +
-                    (si.highGAccZ - bias[2]) * toNose[2]
-            } else {
-                si.lowGAccX * toNose[0] + si.lowGAccY * toNose[1] + si.lowGAccZ * toNose[2]
-            }
+        fun accel(si: Ism6Hg256DataSi, highG: Boolean): Double = if (highG) {
+            (si.highGAccX - bias[0]) * toNose[0] + (si.highGAccY - bias[1]) * toNose[1] +
+                (si.highGAccZ - bias[2]) * toNose[2]
+        } else {
+            si.lowGAccX * toNose[0] + si.lowGAccY * toNose[1] + si.lowGAccZ * toNose[2]
+        }
+
+        /**
+         * What [MotorEjection] reads. [highG]: the low-g part came near its
+         * rail somewhere in the log, so the high-g one gives the total.
+         */
+        fun shock(si: Ism6Hg256DataSi, highG: Boolean): MotorEjection.Sample {
+            val x = if (highG) si.highGAccX - bias[0] else si.lowGAccX
+            val y = if (highG) si.highGAccY - bias[1] else si.lowGAccY
+            val z = if (highG) si.highGAccZ - bias[2] else si.lowGAccZ
+            return MotorEjection.Sample(si.timeUs, accel(si, highG = false) / 9.80665, sqrt(x * x + y * y + z * z) / 9.80665)
         }
     }
 
@@ -151,11 +163,13 @@ internal object FlightNumbers {
         launchUs: Long,
         landedUs: Long,
         charges: List<Long>,
+        gnss: List<GnssDataSi> = emptyList(),
     ): Descent {
         val none = Descent(null, null)
         val heights = baro.map { it.first to BaroApogee.altitude(it.second, groundPressure) }
             .filter { it.second.isFinite() }.sortedBy { it.first }
-        val apogee = baroPeakUs(heights, launchUs, charges) ?: return none
+        val peak = baroPeakUs(heights, launchUs, charges) ?: return none
+        val apogee = climbEndUs(gnss)?.takeIf { abs(it - peak) <= APOGEE_AGREE_US } ?: peak
         if (landedUs - apogee <= 4_000_000) return none
         // The first second is the ejection, the last half second the touchdown.
         val from = apogee + 1_000_000
@@ -168,6 +182,29 @@ internal object FlightNumbers {
         }
         val overall = slope(heights, from, to)?.takeIf { it < 0 } ?: return none
         return Descent(null, -overall)
+    }
+
+    /**
+     * events._APOGEE_AGREE_S: the GNSS times the apogee if it is this close to
+     * the barometer's highest point, which can be the edge of a charge's cut.
+     */
+    const val APOGEE_AGREE_US = 1_550_000L
+
+    /**
+     * events.gnss_vertical_zero: when the GNSS's climb rate, by a median of 5,
+     * first crossed zero after the rocket had climbed at more than 10 m/s.
+     */
+    private fun climbEndUs(gnss: List<GnssDataSi>): Long? {
+        if (gnss.size < 6) return null
+        val climb = gnss.indices.map { i ->
+            val near = gnss.subList(max(i - 2, 0), min(i + 3, gnss.size)).map { it.velU }.sorted()
+            near[near.size / 2]
+        }
+        val up = climb.indexOfFirst { it > 10 }
+        if (up < 0) return null
+        val i = (up + 1 until climb.size).firstOrNull { climb[it - 1] >= 0 && climb[it] < 0 } ?: return null
+        val (before, after) = gnss[i - 1].timeUs to gnss[i].timeUs
+        return (before + climb[i - 1] / (climb[i - 1] - climb[i]) * (after - before)).toLong()
     }
 
     /**

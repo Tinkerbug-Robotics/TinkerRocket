@@ -281,12 +281,12 @@ final class LandingLogTests: XCTestCase {
         let store = RocketProfileStore(directory: tempDir.appendingPathComponent("profiles"), defaults: defaults)
         let rocketProfile = store.addRocket(name: "Fleet")
         store.moveBoard("U1", to: rocketProfile.id)
-        store.setActive(rocketProfile.id)
-        fleet.landingPredictor.profileStore = store
+        fleet.settingsOf = { store.profile(boundToUnitID: $0) }
         fleet.landingPredictor.windFetcher = { _, _, _ in throw URLError(.notConnectedToInternet) }
 
         let rocket = LandingPredictorSessionTests.LinkedDevice(UUID(), name: "TR-R-Saved")
         rocket.rocketID = 7
+        rocket.unitID = "U1"
         rocket.fleet = fleet
         fleet.devices.append(rocket)
         rocket.isConnected = true
@@ -352,6 +352,14 @@ final class LandingLogTests: XCTestCase {
         XCTAssertTrue(heard.subtitle?.contains("394 ft up") ?? false, heard.subtitle ?? "")
         XCTAssertEqual(predicted.subtitle, "±100 ft, predicted from 394 ft up")
         XCTAssertEqual(SavedLandingMapContent.circles(for: log.landings).count, 1)
+
+        // A rough one claims no radius, and says so.
+        log.notePrediction(prediction(lat: 39.006, radius: 0, fromFt: 394),
+                           from: descent(lat: 39.004, alt: 120), key: key)
+        log.flush()
+        let rough = SavedLandingMapContent.pins(for: log.landings, system: .imperial).first { $0.predicted }
+        XCTAssertEqual(rough?.subtitle, "Rough, predicted from 394 ft up")
+        XCTAssertTrue(SavedLandingMapContent.circles(for: log.landings).isEmpty)
 
         let row = SavedLandingMapContent.heardLine(log.landings[0], now: now + 720,
                                                    from: nil, system: .imperial)

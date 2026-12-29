@@ -11,17 +11,21 @@ public object DriftPredictionText {
 
     // ── The live one (#2157 `T06-S3`) ────────────────────────────────────
 
+    /** A rough one ([LandingPrediction.isRough]) has no radius. */
     public fun title(radiusM: Double, system: UnitSystem): String =
-        if (radiusM > 0) "Predicted landing, within about ${UnitFormatter.distance(radiusM, system)}" else "Predicted landing"
+        if (radiusM > 0) "Predicted landing, within about ${UnitFormatter.distance(radiusM, system)}" else "Rough predicted landing"
 
-    /** How old it is and, when it was made without winds, that. */
-    public fun lines(ageS: Long, landed: Boolean, winds: Boolean): List<String> {
+    /** How old it is and, when it was made without the rocket's settings or without winds, that. */
+    public fun lines(ageS: Long, landed: Boolean, rough: Boolean, winds: Boolean): List<String> {
         val age = if (ageS < 60) "$ageS s ago" else "${ageS / 60} min ago"
         return listOfNotNull(
             if (landed) "The last one before it landed, $age" else "Updated $age",
+            NO_SETTINGS.takeIf { rough },
             NO_WINDS.takeIf { !winds },
         )
     }
+
+    public const val NO_SETTINGS: String = "Rocket settings unknown: uses the descent rate only"
 
     public const val NO_WINDS: String = "No wind data: drift is not counted"
 

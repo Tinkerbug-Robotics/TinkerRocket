@@ -37,16 +37,21 @@ class LandingPredictorPrefetchTest {
         override fun saveActiveId(id: String?) { this.id = id }
     }
 
+    private val known = KnownDeviceStore(InMemoryKnownStorage())
+
     private fun tempStore(): RocketProfileStore {
         val dir = File.createTempFile("profiles", "").let { f -> f.delete(); File(f.path).apply { mkdirs() } }
         return RocketProfileStore(dir, MemActive()) { 1000 }
     }
 
+    /** The board that every [FakeFirmware] says it is, in a rocket. */
+    private fun storeWithItsRocket() = tempStore().apply { moveBoard("a1b2c3d4", addRocket("Atlas").id) }
+
     @Test
     fun oneFetchInFlight_furtherFramesDoNotLaunchAnother() = runTest {
         var calls = 0
         val gate = CompletableDeferred<WindProfile?>()
-        val p = LandingPredictor(backgroundScope, windFetcher = { _, _ -> calls++; gate.await() }, clock = { currentTime })
+        val p = LandingPredictor(backgroundScope, known, windFetcher = { _, _ -> calls++; gate.await() }, clock = { currentTime })
         repeat(5) { p.handleTelemetry(pad()); runCurrent() }
         assertEquals(1, calls, "#1051: one request while one is in flight")
         gate.complete(wind())
@@ -61,7 +66,7 @@ class LandingPredictorPrefetchTest {
     fun failure_backsOff_thenRetriesOnce() = runTest {
         var calls = 0
         val p = LandingPredictor(
-            backgroundScope,
+            backgroundScope, known,
             windFetcher = { _, _ -> calls++; throw IOException("no route to host") },
             clock = { currentTime },
         )
@@ -78,7 +83,7 @@ class LandingPredictorPrefetchTest {
     @Test
     fun nullResult_isSurfacedAndBackedOffLikeAFailure() = runTest {
         var calls = 0
-        val p = LandingPredictor(backgroundScope, windFetcher = { _, _ -> calls++; null }, clock = { currentTime })
+        val p = LandingPredictor(backgroundScope, known, windFetcher = { _, _ -> calls++; null }, clock = { currentTime })
         p.handleTelemetry(pad()); runCurrent()
         assertNotNull(p.windFetchError.value, "a silent parse/HTTP failure is reported")
         repeat(5) { advanceTimeBy(1_000); p.handleTelemetry(pad()); runCurrent() }
@@ -90,7 +95,7 @@ class LandingPredictorPrefetchTest {
     fun savedWinds_areUsed_andANewForecastIsStillAskedFor() = runTest {
         var calls = 0
         val evening = wind().copy(fetchedAtMs = -30 * 3_600_000L)
-        val p = LandingPredictor(backgroundScope, windFetcher = { _, _ -> calls++; evening }, clock = { currentTime })
+        val p = LandingPredictor(backgroundScope, known, windFetcher = { _, _ -> calls++; evening }, clock = { currentTime })
         p.handleTelemetry(pad()); runCurrent()
         assertEquals(evening, p.windProfile.value)
         assertNull(p.windFetchError.value)
@@ -104,14 +109,14 @@ class LandingPredictorPrefetchTest {
     @Test
     fun aPrediction_knowsWhetherItHadWinds() = runTest {
         for (winds in listOf(null, wind())) {
-            val store = tempStore()
-            store.setActive(store.addRocket("Atlas").id)
-            val p = LandingPredictor(backgroundScope, windFetcher = { _, _ -> winds }, clock = { currentTime })
+            val store = storeWithItsRocket()
+            val p = LandingPredictor(backgroundScope, known, windFetcher = { _, _ -> winds }, clock = { currentTime })
             val fw = FakeFirmware(backgroundScope)
             val s = DeviceSession(scope = backgroundScope, transport = fw, connectedDeviceName = "One", clock = { currentTime })
             s.start()
             p.attach(s, store, deviceKey = "dev:1")
             runCurrent()
+            fw.emitTelemetryJson(FakeFirmware.DEFAULT_IDENTITY_JSON)
             for (sats in 8..9) {
                 fw.emitTelemetryJson("""{"st":"READY","lat":39.0,"lon":-76.1,"nsat":$sats}""")
                 runCurrent()
@@ -123,14 +128,14 @@ class LandingPredictorPrefetchTest {
     /** The base station repeats a silent rocket's last packet: the prediction ages with it. */
     @Test
     fun aRepeatedPacket_isNoNewSample() = runTest {
-        val store = tempStore()
-        store.setActive(store.addRocket("Atlas").id)
-        val p = LandingPredictor(backgroundScope, windFetcher = { _, _ -> wind() }, clock = { currentTime })
+        val store = storeWithItsRocket()
+        val p = LandingPredictor(backgroundScope, known, windFetcher = { _, _ -> wind() }, clock = { currentTime })
         val fw = FakeFirmware(backgroundScope)
         val s = DeviceSession(scope = backgroundScope, transport = fw, connectedDeviceName = "One", clock = { currentTime })
         s.start()
         p.attach(s, store, deviceKey = "dev:1")
         runCurrent()
+        fw.emitTelemetryJson(FakeFirmware.DEFAULT_IDENTITY_JSON)
         fun falling(lat: Double, more: String = "") {
             fw.emitTelemetryJson("""{"st":"INFLIGHT","lat":$lat,"lon":-76.1,"nsat":8,"palt":300.0,"arate":-20.0$more}""")
             runCurrent()
@@ -155,7 +160,7 @@ class LandingPredictorPrefetchTest {
     fun attach_keepsTheWindAcrossASessionSwap_andResetsForAnotherDevice() = runTest {
         var calls = 0
         val store = tempStore()
-        val p = LandingPredictor(backgroundScope, windFetcher = { _, _ -> calls++; wind() }, clock = { currentTime })
+        val p = LandingPredictor(backgroundScope, known, windFetcher = { _, _ -> calls++; wind() }, clock = { currentTime })
         val fw1 = FakeFirmware(backgroundScope)
         val s1 = DeviceSession(scope = backgroundScope, transport = fw1, connectedDeviceName = "TR-R-One", clock = { currentTime })
         s1.start()

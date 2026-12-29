@@ -14,7 +14,7 @@ public object SavedLandingText {
 
     /** A place to go to or to pass on, and which one it is. */
     public data class Place(
-        /** "Last Heard" or "Predicted Landing". */
+        /** "Last Heard", "Predicted Landing" or "Rough Predicted Landing". */
         val title: String,
         val latitude: Double,
         val longitude: Double,
@@ -38,7 +38,11 @@ public object SavedLandingText {
             place("Last Heard", "last heard", it.latitude, it.longitude, it.heardAtMs)
         }
         val predicted = l.prediction?.let {
-            place("Predicted Landing", "predicted landing as of", it.latitude, it.longitude, it.madeAtMs)
+            place(
+                if (it.isRough) "Rough Predicted Landing" else "Predicted Landing",
+                if (it.isRough) "rough predicted landing as of" else "predicted landing as of",
+                it.latitude, it.longitude, it.madeAtMs,
+            )
         }
         return if (l.landed) listOfNotNull(heard, predicted) else listOfNotNull(predicted, heard)
     }
@@ -71,10 +75,10 @@ public object SavedLandingText {
     public fun peakLine(l: SavedLanding, system: UnitSystem): String? =
         SavedFlightText.heardLive(l.maxAltitudeM, l.maxSpeedMps, system)
 
-    /** "±100 ft, predicted from 394 ft up". */
+    /** "Predicted landing ±100 ft, predicted from 394 ft up", or "Rough predicted landing, …". */
     public fun predictionLine(p: SavedLanding.Prediction, system: UnitSystem): String =
-        "±${UnitFormatter.distance(p.radiusM, system)}, " +
-            "predicted from ${UnitFormatter.altitude(p.fromAltitudeM, system)} up"
+        (if (p.isRough) "Rough predicted landing" else "Predicted landing ±${UnitFormatter.distance(p.radiusM, system)}") +
+            ", predicted from ${UnitFormatter.altitude(p.fromAltitudeM, system)} up"
 
     /** "45 s", "12 min", "3 h 5 min", "2 d". */
     public fun age(ms: Long): String {

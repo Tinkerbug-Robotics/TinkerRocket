@@ -17,8 +17,8 @@ import kotlin.math.min
  * someone walked into range. No landing call was spoken until then.
  *
  * **The model.** Remaining height over the mean descent rate of the last
- * [RATE_WINDOW_MS] of live frames. When the active profile's pyro channels say
- * the rocket fires a main on descent, and it is still falling faster than
+ * [RATE_WINDOW_MS] of live frames. When the rocket's settings say that a
+ * pyro channel fires a main on descent, and it is still falling faster than
  * [MAIN_OPEN_RATIO] times the profile's main rate, the main is taken as still
  * to come: the observed rate down to the main altitude, the profile's main
  * rate below it. The main altitude comes from the pyro channels, not from the
@@ -61,7 +61,7 @@ public class TouchdownPredictor {
      *
      * @param altAglM barometric altitude above the pad, metres.
      * @param altitudeRateMps signed, negative descending — as the wire carries it.
-     * @param profile the active rocket's recovery figures, or null.
+     * @param profile the rocket's recovery figures, or null.
      */
     public fun observe(nowMs: Long, altAglM: Float?, altitudeRateMps: Float?, profile: RecoveryProfile?) {
         lastLiveMs = nowMs

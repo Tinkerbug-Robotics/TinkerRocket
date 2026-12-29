@@ -167,10 +167,12 @@ else may be the only copy of a flight, and stays.
 Beside each flight's CSV is a summary (`.json`): max altitude and speed, and since 2026-12-28
 max acceleration, descent rates, flight time, landing position and pyro times
 (`FlightNumbers`, by the flight report's rules), with the settings it flew with and where it
-came from. What a log can't give is left out. `summary_version` says how much of this a file has:
-opening the page of a flight with an older one works the numbers out again from the saved log
-and leaves the CSV alone (`FileCache.refreshSummary`). A base station's log has a summary too, with one
-entry for each flight heard in it (`RadioFlights`). `FlightFigures` reads both, and what the
+came from. The altitude leaves out the pressure pulse of each deployment charge (`BaroApogee`),
+also of a motor's own, which only shows in the accelerometer (`MotorEjection`). What a log
+can't give is left out. `summary_version` says how much of this a file has: opening the page of
+a flight with an older one works the numbers out again from the saved log and leaves the CSV
+alone (`FileCache.refreshSummary`). A base station's log has a summary too, with one entry for
+each flight heard in it (`RadioFlights`). `FlightFigures` reads both, and what the
 app says of them is in `SavedFlightText`. Android writes and reads the same files.
 
 `CSVParser` reads them back for the chart and trajectory views, and is one of the more
@@ -183,7 +185,9 @@ fires, landing) and the launch its time counts from.
 - **`FlightAnnouncer`** speaks burnout speed, altitude, apogee, drogue and main
   deployment, descent rate and distance, and landing through `AVSpeechSynthesizer` — so
   you can watch the sky instead of the screen. The dispatch logic is behind a protocol so
-  tests can substitute a spy without instantiating an audio session.
+  tests can substitute a spy without instantiating an audio session. It grades a parachute by
+  the recovery settings of the rocket it calls out (`BLEFleet.voiceRecovery`), which need not
+  be the active one.
 - **`DeploymentWatcher`** is what makes the deployment callouts possible: it reads drogue
   and main out of the descent-rate curve alone, because that is the only recovery signal
   carried on *both* the direct BLE link and the base-station relay. The flight computer
@@ -203,6 +207,8 @@ fires, landing) and the launch its time counts from.
 - **`LandingPredictor`** classifies flight phase and runs a forward drift simulation from
   the current state. The point is the failure case: if LoRa drops mid-flight, the last
   published prediction stays pinned on the map so the recovery walk still has a target.
+  Its descent rates are those of the rocket the frame is about (`BLEFleet.settingsOf`);
+  when that is not known, it is a rough one from the measured rate, with no radius.
   The algorithm mirrors the Python validation tool in `Data_Analysis/`.
 - **`DriftCastEngine`** is the reverse problem, run before the flight: given where you
   want to land, fetch a wind profile, walk upwind from the target to find the apogee
