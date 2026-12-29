@@ -678,10 +678,12 @@ struct DownloadProgressCard: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear { rate.note(ProcessInfo.processInfo.systemUptime, received: received) }
-        .onChange(of: device.downloadProgress) { _ in
-            rate.note(ProcessInfo.processInfo.systemUptime, received: received)
-        }
+        .onAppear { noteRate() }
+        .onChange(of: device.downloadProgress) { _ in noteRate() }
+    }
+
+    private func noteRate() {
+        rate.note(Double(DispatchTime.now().uptimeNanoseconds) / 1e9, received: received)
     }
 
     private var title: String {
