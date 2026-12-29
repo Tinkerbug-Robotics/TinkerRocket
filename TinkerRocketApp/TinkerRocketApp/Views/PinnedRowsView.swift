@@ -147,7 +147,8 @@ struct PinnedRowsView: View {
         .accessibilityAddTraits(isShown ? .isSelected : [])
         .accessibilityHint(hint(named, isShown: isShown))
         .contextMenu {
-            if !isShown, let key = named.rocket.key {
+            // Not the one in the air: its row is how it is followed down.
+            if !isShown, !named.row.phase.inFlight, let key = named.rocket.key {
                 Button { fleet.hiddenRocketKeys.insert(key) } label: { Label("Hide", systemImage: "eye.slash") }
             }
             if let direct = named.rocket.direct {

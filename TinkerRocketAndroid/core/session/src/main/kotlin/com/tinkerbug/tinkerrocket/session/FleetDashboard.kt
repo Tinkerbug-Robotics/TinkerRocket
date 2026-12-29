@@ -77,8 +77,9 @@ public object FleetDashboard {
 
     /**
      * iOS `dashboardRockets`: [scoped] minus the ones the user hid, one row
-     * each on the dashboard and one pin each on the map. [shown], the rocket on
-     * screen, is never hidden, and an identifying link has no key to hide by.
+     * each on the dashboard. [shown], the rocket on screen, is never hidden,
+     * and an identifying link has no key to hide by. The map takes [scoped]: a
+     * hidden rocket keeps its pin.
      */
     public fun displayed(
         scoped: List<RocketSubject>,
