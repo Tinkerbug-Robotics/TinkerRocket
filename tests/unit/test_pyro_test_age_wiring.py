@@ -187,7 +187,7 @@ def test_the_base_station_refuses_an_old_relay():
 
 def test_the_uplink_queue_keeps_the_arrival_time():
     build = between(BS, "static bool buildUplinkPacket(", "switch (res)")
-    assert "cmd, payload, payload_len, retries, millis() - age_ms);" in build
+    assert "cmd, payload, payload_len, retries, millis() - age_ms, ble_app.radioMark());" in build
 
 
 def test_the_base_station_sends_no_test_that_waited_too_long():

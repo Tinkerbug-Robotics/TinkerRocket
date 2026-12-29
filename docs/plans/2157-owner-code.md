@@ -1,7 +1,7 @@
 # Owner code: who may command a board
 
-**Status:** decided 2026-12-28. Pull request 1 is written, with host tests, and not tried on a board; the rest is not
-built. The plan was written against main at `bf99f46df`, from the code only: no phone, simulator or board was used. Part of issue 2157 (the "Who may command a board" decision). Words follow [the glossary](../glossary.md).
+**Status:** decided 2026-12-28. Pull requests 1 and 2 are written, with host tests, and not tried on a board; the rest is
+not built. The plan was written against main at `bf99f46df`, from the code only: no phone, simulator or board was used. Part of issue 2157 (the "Who may command a board" decision). Words follow [the glossary](../glossary.md).
 
 A board that has an owner code answers only to phones and base stations with the same code. The aim is to stop
 **accidents** at a shared field: a tap on the wrong row, or a base station that happens to share a network ID. It is not
@@ -97,7 +97,7 @@ component, and does not cover markers: look for a duplicate by hand before use.
 | 89 Proof | 16 bytes | On a board with an owner |
 | 90 Set owner | Key, 16 bytes | No owner yet; or after the proof; or in the take-back window |
 | 91 Remove owner | – | After the proof |
-| 92 Set radio mark | 4 bytes | After the proof, on a flight computer board |
+| 92 Set radio mark | 4 bytes; four zeros for a network whose Tinker Base has no owner | After the proof, on a flight computer board that has an owner |
 
 The board answers each with a new hello, which carries its state. Command 90 crosses the air unencrypted, once per board.
 That is accepted: it takes somebody recording at that moment, which is not an accident.
@@ -180,12 +180,16 @@ Calculated time on air for a test fire (7 bytes, then 11):
 
 These could change the design, so they come before pull request 1 or during it.
 
-1. **What the out computer reads as battery voltage on USB alone.** If USB looks like a battery, unplugging the battery with
-   USB connected is invisible. The screens already ask to unplug USB.
+1. ~~What the out computer reads as battery voltage on USB alone.~~ Settled in pull request 2 from the Beetle's board file:
+   the sensor (`U23`) sits on the battery's own wire, ahead of the pack switch (`U19`), and USB joins behind it. So
+   without a battery it reads next to nothing, with USB or without. Bench check 4 confirms it.
 2. **How long a Beetle stays awake on its capacitor with the rocket off.** Calculated at 10 to 23 minutes from a guessed
    current, not measured. The design does not depend on the number, only on the voltage reading.
 3. **The company number.** `0xFFFF` is reserved for tests and should not ship. A product needs its own from the Bluetooth SIG.
-4. **Channel hopping.** The longer commands have to fit the hop windows at SF10. `test_bs_uplink_txwin.cpp` is the place.
+4. ~~Channel hopping.~~ Settled in pull request 2 (`BsUplinkMark` in `test_bs_uplink_txwin.cpp`, calculated). At SF8/250 kHz
+   a pyro test to one of three hopping rockets still gets its repeats out in time. At SF10 the mark changes nothing: the gap
+   beside a hopping rocket is 125 ms, and a pyro test needs 140 ms already without it. The one thing that got worse is a
+   channel move to three rockets in fixed slots: up to 2.0 s instead of 1.4 s, and each rocket hears at least 4 of the 8 repeats.
 5. ~~HMAC in the firmware's crypto build.~~ Settled in pull request 1: `OwnerGate.h` makes it from two SHA-256 runs, the
    function that updates already use, so nothing in the crypto build changes.
 
@@ -196,7 +200,8 @@ No charges fitted, except where a test load is named.
 1. A board without a code: today's apps, an update and a file download work as before.
 2. A board with a code, an older app: dropped after about 10 s, no command taken, and the owner can connect right after.
 3. A wrong code: dropped, with nothing sent but the hello.
-4. Take-back with the rocket off, with it on, on USB, and on a Tinker Base. Refused with the flight computer on.
+4. Take-back with the rocket off, with it on, on USB, and on a Tinker Base. Refused with the flight computer on. Read the
+   battery voltage while the battery is out, and time how long it has to be out.
 5. Two base stations on one network ID: only the owner's can change the rocket's channel or run a pyro test (test load).
 6. Restart the out computer with the flight computer on, and update both ways between old and new firmware.
 7. First setup, then a second phone by scan, by message and by typing.

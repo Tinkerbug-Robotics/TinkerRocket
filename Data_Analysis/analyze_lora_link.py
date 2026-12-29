@@ -58,7 +58,7 @@ SIZE_OF_LORA_UPLINK = 13
 # LoRaUplinkData: time_us, rssi*10, snr*10, (MHz-900)*1000, sf, cmd, flags
 FMT_LORA_UPLINK = '<IhhHBBB'
 UL_FLAGS = [(1 << 0, 'accepted'), (1 << 1, 'snr_drop'), (1 << 2, 'nid_drop'),
-            (1 << 3, 'not_for_us'), (1 << 4, 'malformed')]
+            (1 << 3, 'not_for_us'), (1 << 4, 'malformed'), (1 << 5, 'owner_drop')]
 LORA_CMD_HEARTBEAT = 0xFE
 
 # LoRaData prefix — the routing header plus the two fields worth reporting.

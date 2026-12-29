@@ -79,8 +79,10 @@ static portMUX_TYPE s_cmd_mux = portMUX_INITIALIZER_UNLOCKED;
 // Nothing logs while holding it.
 static portMUX_TYPE s_status_mux = portMUX_INITIALIZER_UNLOCKED;
 
-// #2157: posted by loop() once an owner change is on flash, run by the host task.
+// #2157: posted by loop(), run by the host task. An owner change is on flash;
+// the board can be taken back from now on, or no longer.
 static struct ble_npl_event s_owner_stored_ev;
+static struct ble_npl_event s_take_back_ev;
 
 // ============================================================================
 // Static instance pointer (needed for C-style NimBLE callbacks)
@@ -419,6 +421,7 @@ void TR_BLE_To_APP::onConnect(uint16_t conn_handle,
     // #2157: open at once on a board without an owner, else after the proof.
     uint8_t nonce[tr_owner::kNonceBytes];
     esp_fill_random(nonce, sizeof(nonce));
+    link_no_++;
     owner_gate_.connect(nonce);
     proof_due_ms_ = owner_gate_.open()
                         ? 0 : (((uint32_t)millis() + tr_owner::kProofDeadlineMs) | 1u);
@@ -674,7 +677,11 @@ void TR_BLE_To_APP::onDisconnect(uint16_t conn_handle, int reason)
     portENTER_CRITICAL(&s_cmd_mux);
     const size_t dropped = cmd_ring_.size();
     cmd_ring_.clear();
-    owner_ask_ = OwnerChange{};   // #2157: an owner change not yet written, the same
+    if (owner_ask_.what != OwnerAsk::None)   // #2157: an owner change not yet written, the same
+    {
+        owner_ask_      = OwnerChange{};
+        owner_changing_ = false;
+    }
     portEXIT_CRITICAL(&s_cmd_mux);
     // consumed_ holds the entry loop_oc is midway through reading (the
     // file_list_page / delete_name / download_name "clears after reading"
@@ -1147,7 +1154,7 @@ void TR_BLE_To_APP::startAdvertising()
     // #2157: says whether the board has an owner, and which, so an app can mark
     // its own boards in the list. 28 of the 31 bytes are now used.
     uint8_t owner_field[tr_owner::kAdvFieldBytes];
-    owner_gate_.advField(owner_field);
+    owner_gate_.advField(owner_field, take_back_.isOpen(now_ms));
     fields.mfg_data     = owner_field;
     fields.mfg_data_len = sizeof(owner_field);
 
@@ -1247,6 +1254,12 @@ bool TR_BLE_To_APP::begin()
                            static_cast<TR_BLE_To_APP*>(ble_npl_event_get_arg(ev))->onOwnerStored();
                        },
                        this);
+    ble_npl_event_init(&s_take_back_ev,
+                       [](struct ble_npl_event* ev) {
+                           static_cast<TR_BLE_To_APP*>(ble_npl_event_get_arg(ev))->onTakeBackChanged();
+                       },
+                       this);
+    owner_events_up_ = true;
 
     // Request larger MTU (default is 23, max is 517)
     rc = ble_att_set_preferred_mtu(512);
@@ -1448,8 +1461,11 @@ void TR_BLE_To_APP::loadOwner()
     uint8_t rec[tr_owner::kRecordBytes] = {};
     const size_t len = readOwnerRecord(rec);
     owner_gate_.load(tr_owner::psaSha256, rec, len);
+    radio_mark_     = owner_gate_.mark();
+    take_back_told_ = take_back_.isOpen((uint32_t)millis());   // the first broadcast says it
     if (owner_gate_.hasOwner())
-        ESP_LOGI(BLE_TAG, "This board has an owner: a phone needs the owner's code");
+        ESP_LOGI(BLE_TAG, "This board has an owner: a phone needs the owner's code%s",
+                 take_back_told_ ? ". It can be taken back for the next two minutes" : "");
     else if (len != 0)
         ESP_LOGE(BLE_TAG, "The stored owner cannot be read: any phone may connect");
 }
@@ -1461,7 +1477,7 @@ void TR_BLE_To_APP::sendHello()
 {
     if (!device_connected_) return;
     uint8_t frame[tr_owner::kHelloBytes];
-    owner_gate_.hello(frame);
+    owner_gate_.hello(frame, take_back_.secondsLeft((uint32_t)millis()));
     struct os_mbuf* om = ble_hs_mbuf_from_flat(frame, sizeof(frame));
     const int rc = (om != nullptr)
         ? ble_gatts_notify_custom(conn_handle_, file_ops_val_handle_, om) : BLE_HS_ENOMEM;
@@ -1480,7 +1496,7 @@ void TR_BLE_To_APP::dropLink(const char* why)
     }
 }
 
-// Host task: commands 89 to 91.
+// Host task: commands 89 to 92.
 void TR_BLE_To_APP::onOwnerCommand(uint8_t cmd, const uint8_t* payload, size_t length)
 {
     using tr_owner::Gate;
@@ -1505,17 +1521,35 @@ void TR_BLE_To_APP::onOwnerCommand(uint8_t cmd, const uint8_t* payload, size_t l
         return;
     }
 
-    const bool set = cmd == tr_owner::kCmdSetOwner;
-    if (set ? !owner_gate_.maySetOwner(payload, length) : !owner_gate_.mayRemoveOwner())
+    const uint32_t now = (uint32_t)millis();
+    OwnerChange ask;
+    ask.what      = OwnerAsk::Set;
+    ask.take_back = !owner_gate_.open();
+    ask.link      = link_no_;
+    bool allowed  = false;
+    if (cmd == tr_owner::kCmdSetOwner)
     {
-        ESP_LOGW(BLE_TAG, "Owner change refused (command %u, %u bytes)",
-                 (unsigned)cmd, (unsigned)length);
+        allowed = owner_gate_.newOwner(payload, length, take_back_.isOpen(now), ask.owner);
+    }
+    else if (cmd == tr_owner::kCmdSetRadioMark)
+    {
+        allowed = takes_radio_mark_ && owner_gate_.newMark(payload, length, ask.owner);
+    }
+    else
+    {
+        ask.what = OwnerAsk::Remove;
+        allowed  = owner_gate_.mayRemoveOwner();
+    }
+    if (!allowed || owner_changing_)
+    {
+        ESP_LOGW(BLE_TAG, "Owner change refused (command %u, %u bytes)%s", (unsigned)cmd,
+                 (unsigned)length, owner_changing_ ? ": the last one is not stored yet" : "");
         sendHello();   // unchanged, which is the answer
         return;
     }
-    OwnerChange ask;
-    ask.what = set ? OwnerAsk::Set : OwnerAsk::Remove;
-    if (set) memcpy(ask.key, payload, sizeof(ask.key));
+    // Not dropped for the missing proof while its new owner is being stored.
+    if (ask.take_back) proof_due_ms_ = (now + tr_owner::kProofDeadlineMs) | 1u;
+    owner_changing_ = true;
     portENTER_CRITICAL(&s_cmd_mux);
     owner_ask_ = ask;
     portEXIT_CRITICAL(&s_cmd_mux);
@@ -1530,9 +1564,15 @@ bool TR_BLE_To_APP::storeOwner(const OwnerChange& change)
         ESP_LOGW(BLE_TAG, "Owner change refused: not while the rocket may be in flight");
         return false;
     }
+    // Asked again here: the flight computer may have been turned on since.
+    if (change.take_back && !take_back_.isOpen((uint32_t)millis()))
+    {
+        ESP_LOGW(BLE_TAG, "Owner change refused: this board can no longer be taken back");
+        return false;
+    }
     uint8_t rec[tr_owner::kRecordBytes] = {};
     const bool set = change.what == OwnerAsk::Set;
-    if (set) tr_owner::encodeRecord(change.key, rec);
+    if (set) tr_owner::encodeRecord(change.owner, rec);
     {
         Preferences store;
         if (!store.begin(kOwnerNamespace, false)) return false;
@@ -1556,6 +1596,14 @@ void TR_BLE_To_APP::serviceOwner()
         dropLink("no code from it in time");
     }
 
+    const uint32_t now = (uint32_t)millis();
+    take_back_.service(now);
+    if (take_back_.isOpen(now) != take_back_told_ && owner_events_up_)
+    {
+        take_back_told_ = !take_back_told_;
+        ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_take_back_ev);
+    }
+
     if (owner_stored_busy_) return;   // the host task has not taken the last one yet
     portENTER_CRITICAL(&s_cmd_mux);
     const OwnerChange ask = owner_ask_;
@@ -1575,6 +1623,7 @@ void TR_BLE_To_APP::onOwnerStored()
     const OwnerChange done = owner_stored_;
     owner_stored_ = OwnerChange{};
     owner_stored_busy_ = false;
+    owner_changing_    = false;
 
     if (!done.ok)
     {
@@ -1582,17 +1631,44 @@ void TR_BLE_To_APP::onOwnerStored()
     }
     else if (done.what == OwnerAsk::Set)
     {
-        owner_gate_.setOwner(done.key);
-        ESP_LOGI(BLE_TAG, "Owner set: from now on a phone needs the owner's code");
+        owner_gate_.setOwner(done.owner, device_connected_ && done.link == link_no_);
+        take_back_.close();
+        ESP_LOGI(BLE_TAG, "Owner %s: a phone needs the owner's code",
+                 done.take_back ? "taken over" : "stored");
     }
     else
     {
         owner_gate_.removeOwner();
         ESP_LOGI(BLE_TAG, "Owner removed: any phone may connect");
     }
+    radio_mark_ = owner_gate_.mark();
     if (owner_gate_.open()) proof_due_ms_ = 0;
     phone_open_ = owner_gate_.open();
-    sendHello();
+    if (device_connected_) sendHello();
+    else                   restartAdvertising();
+}
+
+// Host task: the board can be taken back from now on, or no longer.
+void TR_BLE_To_APP::onTakeBackChanged()
+{
+    if (!owner_gate_.hasOwner()) return;   // nothing to take back
+    const bool open = take_back_.isOpen((uint32_t)millis());
+    ESP_LOGI(BLE_TAG, "%s", open ? "The battery was reconnected: this board can be taken back for two minutes"
+                                 : "This board can no longer be taken back");
+    if (device_connected_)
+    {
+        sendHello();
+        return;
+    }
+    if (open) armFastAdvWindow();   // somebody stands next to it
+    restartAdvertising();
+}
+
+void TR_BLE_To_APP::restartAdvertising()
+{
+    if (!ble_hs_synced()) return;   // the next sync starts it
+    ble_gap_adv_stop();
+    startAdvertising();
 }
 
 // ============================================================================

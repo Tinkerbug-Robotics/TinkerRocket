@@ -596,7 +596,7 @@ The authoritative list is the dispatch chain itself. A few worth knowing:
 | 40–42 | Set unit name / network id / rocket id | either |
 | 68 | "LoRa off" — mute/un-mute every LoRa transmit; refused mid-`INFLIGHT` | either |
 | 70–72 | OTA begin / finish / abort, handled inside `TR_BLE_To_APP` before the chain — the OC's own image (target 0) or relayed to the FC (target 1); a self-flash is refused while `INFLIGHT` (#1106), under the same silent-FC hold as cmd 8 | off ok (self); on (FC relay) |
-| 89–91 | The owner's code: proof, set owner, remove owner, handled inside `TR_BLE_To_APP` before the chain ([Protocols](protocols.md#device--app--ble-gatt)). Setting or removing is refused under the same hold as 70 | either |
+| 89–92 | The owner's code: proof, set owner, remove owner, set radio mark, handled inside `TR_BLE_To_APP` before the chain ([Protocols](protocols.md#device--app--ble-gatt)). Setting or removing is refused under the same hold as 70 | either |
 
 Connection parameters are policy, not default: the OC explicitly requests a slow
 interval (200 ms, latency 4) while the rail is off and a fast one (30 ms) for

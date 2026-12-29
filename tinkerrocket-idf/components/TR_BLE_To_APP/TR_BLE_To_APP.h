@@ -20,6 +20,7 @@ using String = std::string;     // API-compatible subset used by callers
 #include "BleCommandRing.h"      // #517: depth for the command intake
 #include "BleAdvStatus.h"        // the once-a-minute status line
 #include "OwnerGate.h"           // #2157: which phone may command this board
+#include "OwnerTakeBack.h"       // #2157: and what happens when its code is lost
 #include "TR_OTA_Receiver.h"
 #include "TR_OTA_Backend_esp.h"
 
@@ -326,6 +327,24 @@ public:
     bool isConnected() const;
     // The same, for this component's static sender.
     static bool phoneMayHear() { return s_instance_ != nullptr && s_instance_->phone_open_; }
+
+    // The owner's four bytes behind every command by radio (#2157,
+    // LoraUplinkMark.h): a base station puts them there, a rocket wants to see
+    // them. 0 = none. Any task.
+    uint32_t radioMark() const { return radio_mark_; }
+
+    // Whether a phone may give this board the mark of another owner's network
+    // (command 92). A rocket yes: it obeys the base station whose network it is
+    // on. A base station no, the default: it always sends its own owner's. Call
+    // it before begin().
+    void setTakesRadioMark(bool takes) { takes_radio_mark_ = takes; }
+
+    // The owner code is lost (OwnerTakeBack.h): the battery was reconnected with
+    // the flight computer off, so for two minutes any phone may name a new
+    // owner. Close it when the flight computer is turned on. Loop task, or
+    // before begin().
+    void openTakeBack() { take_back_.open((uint32_t)millis()); }
+    void closeTakeBack() { take_back_.close(); }
 
     // Whether this component should request connection parameters itself on
     // connect (#503). Default true, which is what the base station wants — it has
@@ -828,25 +847,36 @@ private:
     // Naming or removing an owner writes to flash, which is the loop task's
     // work, like every other setting. So it goes round: the host task checks
     // the request and leaves it in owner_ask_, loop() writes it down, reads it
-    // back and posts owner_stored_ev_, and the host task changes the gate and
-    // tells the phone. The gate therefore never holds an owner that a restart
-    // would forget.
+    // back and posts an event, and the host task changes the gate and tells the
+    // phone. The gate therefore never holds an owner that a restart would
+    // forget. One change at a time: the next one builds on the last (command 92
+    // keeps the key), so it has to wait for the hello that ends it.
     enum class OwnerAsk : uint8_t { None, Set, Remove };
     struct OwnerChange
     {
-        OwnerAsk what = OwnerAsk::None;
-        bool     ok   = false;
-        uint8_t  key[tr_owner::kKeyBytes] = {};
+        OwnerAsk what      = OwnerAsk::None;
+        bool     ok        = false;
+        bool     take_back = false;   // asked for by a phone without the code
+        uint32_t link      = 0;       // link_no_ of the phone that asked
+        tr_owner::Owner owner{};      // Set: what to store, key and mark
     };
     tr_owner::Gate    owner_gate_;
     OwnerChange       owner_ask_{};             // under s_cmd_mux
     OwnerChange       owner_stored_{};          // loop task's while !busy, then the host task's
     volatile bool     owner_stored_busy_ = false;
     volatile uint32_t proof_due_ms_      = 0;   // 0 = no proof awaited
+    volatile uint32_t radio_mark_        = 0;   // owner_gate_.mark(), for every task
+    bool              owner_changing_    = false;   // host task: asked for, not in force yet
+    uint32_t          link_no_           = 0;   // host task: one more for each connection
+    bool              takes_radio_mark_  = false;
+    tr_owner::TakeBackWindow take_back_;
+    bool              take_back_told_    = false;   // loop task: what the host task last heard
+    bool              owner_events_up_   = false;   // begin() got as far as the events
 
     void loadOwner();
     void onOwnerCommand(uint8_t cmd, const uint8_t* payload, size_t length);
     void onOwnerStored();
+    void onTakeBackChanged();
     void serviceOwner();
     bool storeOwner(const OwnerChange& change);
     void sendHello();
@@ -859,6 +889,7 @@ private:
     // central's discovery/connect slow (each connect attempt waits for an adv
     // event) and made duty-cycled scanners (macOS) miss the boards outright.
     void startAdvertising();
+    void restartAdvertising();   // host task, nobody connected: what it says has changed
     void armFastAdvWindow();
     static constexpr uint32_t kFastAdvWindowMs = 30000;
     uint32_t fast_adv_until_ms_ = 0;   // 0 = window never armed (slow phase)

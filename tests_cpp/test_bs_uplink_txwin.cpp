@@ -292,15 +292,19 @@ struct Air
     {
         for (int i = 0; i < n; i++) out[i] = heard(i, now);
     }
-    // Does [t, t + air] overlap any rocket's frame?
+    // Does [t, t + air] overlap a frame of rocket i? It cannot hear us then.
+    bool talks(int i, uint32_t t, uint32_t air) const
+    {
+        for (int k = -1; k < 400; k++) {
+            const int64_t s = (int64_t)base + offsets[i] + (int64_t)k * 500;
+            if ((int64_t)t < s + kFast && (int64_t)t + air > s) return true;
+        }
+        return false;
+    }
+    // ...of any rocket?
     bool hits(uint32_t t, uint32_t air) const
     {
-        for (int i = 0; i < n; i++) {
-            for (int k = -1; k < 400; k++) {
-                const int64_t s = (int64_t)base + offsets[i] + (int64_t)k * 500;
-                if ((int64_t)t < s + kFast && (int64_t)t + air > s) return true;
-            }
-        }
+        for (int i = 0; i < n; i++) if (talks(i, t, air)) return true;
         return false;
     }
 };
@@ -464,7 +468,7 @@ TEST(BsUplinkGapGate, NotApplicableUsesTheFocusedGate) {
 
 namespace {
 
-struct TrainResult { int sent = 0; int gap_sends = 0; int hits = 0; uint32_t duration_ms = 0; bool fell_back = false; };
+struct TrainResult { int sent = 0; int gap_sends = 0; int hits = 0; uint32_t duration_ms = 0; bool fell_back = false; int heard[3] = {0, 0, 0}; };
 
 // One command of `retries` blind transmissions through serviceUplink's order of
 // checks: retry interval, then gateDecide over the gap gate and the focused
@@ -491,6 +495,7 @@ TrainResult runTrain(const Air& air, uint32_t len, int retries, uint32_t t0)
         GateMode m;
         if (!gateDecide(b, now, true, gap, focused, m)) continue;
         if (air.hits(now, a)) res.hits++;
+        for (int i = 0; i < air.n; i++) if (!air.talks(i, now, a)) res.heard[i]++;
         if (m == GateMode::Gap) res.gap_sends++;
         res.sent++;
         left--;
@@ -698,5 +703,73 @@ TEST(BsUplinkGapGate, ThreeHoppingRocketsShortCommandsStillGoBetweenFastFrames) 
         EXPECT_EQ(r.sent, 8);
         EXPECT_EQ(r.hits, 0) << "phase=" << phase;
         EXPECT_LT(r.duration_ms, 3000u) << "phase=" << phase;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// #2157: the owner's mark makes every command four bytes longer on a base
+// station with an owner. What that costs between the rockets' frames.
+// ---------------------------------------------------------------------------
+namespace { constexpr uint32_t kMark = LORA_UPLINK_MARK_BYTES; }
+
+TEST(BsUplinkMark, AirtimesWithTheMark) {
+    EXPECT_EQ(pkt(6 + kMark), 40u);    // heartbeat, 35 without
+    EXPECT_EQ(pkt(7 + kMark), 45u);    // pyro test, 40 without
+    EXPECT_EQ(pkt(10 + kMark), 45u);   // slot adjust, 40 without
+    EXPECT_EQ(pkt(17 + kMark), 56u);   // cmd-10 relay, 50 without
+    EXPECT_EQ(pkt(33 + kMark), 76u);   // the longest in use, 71 without
+}
+
+TEST(BsUplinkMark, ShortCommandsStillFitEverySlottedHole) {
+    Air air;
+    for (uint32_t len : {6u + kMark, 7u + kMark, 10u + kMark}) {
+        for (uint32_t phase = 0; phase < 500; phase += 37) {
+            const TrainResult r = runTrain(air, len, 8, air.base + 2000 + phase);
+            EXPECT_EQ(r.gap_sends, 8) << "len=" << len;
+            EXPECT_EQ(r.hits, 0) << "len=" << len << " phase=" << phase;
+            EXPECT_LT(r.duration_ms, 1500u) << "len=" << len << " phase=" << phase;
+        }
+    }
+}
+
+// A channel move is now 1 ms too long for the hole between three slotted
+// rockets with its margins (102 + 56 + 10 against 167), so it falls back to the
+// focused gate and costs some of the others' frames, as the simulation config
+// (22 B) always has. Every rocket still hears at least 4 of its 8, inside the
+// relay's 3 s, and the base station keeps the new channel only once all of them
+// are heard there (serviceLoRaTransaction).
+TEST(BsUplinkMark, AChannelMoveToThreeSlottedRocketsStillReachesEachOfThem) {
+    Air air;
+    for (uint32_t phase = 0; phase < 500; phase += 7) {
+        const TrainResult today = runTrain(air, 17, 8, air.base + 2000 + phase);
+        EXPECT_EQ(today.gap_sends, 8);
+        const TrainResult r = runTrain(air, 17 + kMark, 8, air.base + 2000 + phase);
+        EXPECT_EQ(r.sent, 8);
+        EXPECT_TRUE(r.fell_back);
+        for (int i = 0; i < 3; i++) EXPECT_GE(r.heard[i], 4) << "rocket " << i << " phase=" << phase;
+        EXPECT_LT(r.duration_ms, 3000u) << "phase=" << phase << ": TXN_MAX_RELAY_MS";
+    }
+}
+
+TEST(BsUplinkMark, ThreeHoppingRocketsTakeAMarkedPyroTestInTime) {
+    HopAir air;
+    for (uint32_t len : {7u, 7u + kMark}) {
+        for (uint32_t phase = 0; phase < 3000; phase += 37) {
+            const HopTrain r = runHopTrain(air, len, 6, air.base + 3000 + phase, true);
+            EXPECT_EQ(r.sent, 6) << "len=" << len;
+            EXPECT_EQ(r.hits, 0) << "len=" << len << " phase=" << phase;
+            // PyroTestAgePolicy::kRelayMaxAgeMs
+            EXPECT_LT(r.duration_ms, 3000u) << "len=" << len << " phase=" << phase;
+        }
+    }
+}
+
+TEST(BsUplinkMark, ThreeHoppingRocketsTakeTheLongestCommandWithTheMark) {
+    HopAir air;
+    for (uint32_t phase = 0; phase < 500; phase += 37) {
+        const HopTrain r = runHopTrain(air, 33 + kMark, 8, air.base + 3000 + phase, true);
+        EXPECT_EQ(r.sent, 8);
+        EXPECT_EQ(r.hits, 0) << "phase=" << phase;
+        EXPECT_LT(r.duration_ms, 8u * 1500u) << "phase=" << phase;
     }
 }
