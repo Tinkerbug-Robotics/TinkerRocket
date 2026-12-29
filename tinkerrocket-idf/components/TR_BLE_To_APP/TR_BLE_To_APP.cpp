@@ -6,6 +6,7 @@
 
 #include <esp_app_desc.h>           // esp_app_get_description for fw version in ota_status (#8)
 #include <esp_log.h>
+#include <esp_random.h>             // esp_fill_random for the hello's random number (#2157)
 #include <esp_system.h>             // esp_restart for the post-OTA reboot (#8)
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
@@ -14,7 +15,9 @@
 #include <host/ble_hs.h>
 #include <host/ble_att.h>          // ble_att_mtu — authoritative live MTU (#283)
 #include "BleChunkSize.h"          // #524: LL-fragment-aligned chunk sizing
+#include "OwnerHash.h"             // #2157: the SHA-256 behind OwnerGate.h
 #include "TelemetryJsonPacker.h"   // #282: the telemetry frame's fit rules (host-tested)
+#include "TR_NVS.h"                // #2157: where the owner is stored
 #include <host/util/util.h>
 #include <services/gap/ble_svc_gap.h>
 #include <services/gatt/ble_svc_gatt.h>
@@ -75,6 +78,9 @@ static portMUX_TYPE s_cmd_mux = portMUX_INITIALIZER_UNLOCKED;
 // the line never mixes one advertising start's phase with another's deadline.
 // Nothing logs while holding it.
 static portMUX_TYPE s_status_mux = portMUX_INITIALIZER_UNLOCKED;
+
+// #2157: posted by loop() once an owner change is on flash, run by the host task.
+static struct ble_npl_event s_owner_stored_ev;
 
 // ============================================================================
 // Static instance pointer (needed for C-style NimBLE callbacks)
@@ -380,6 +386,11 @@ int TR_BLE_To_APP::gap_event_cb(struct ble_gap_event* event, void* arg)
         // it (#224).
         if (event->subscribe.attr_handle == self->telemetry_val_handle_)
             self->telem_notify_subscribed_ = event->subscribe.cur_notify;
+        // #2157: the hello goes out as soon as the app can hear it. A board with
+        // an owner sends nothing else until the proof.
+        if (event->subscribe.attr_handle == self->file_ops_val_handle_ &&
+            event->subscribe.cur_notify)
+            self->sendHello();
         break;
 
     default:
@@ -405,6 +416,14 @@ void TR_BLE_To_APP::onConnect(uint16_t conn_handle,
     // CHANGE, so without this the initial parameters would never be recorded.
     eff_event_ms_ = (desc != nullptr) ? effFromDesc(*desc) : 30;
 
+    // #2157: open at once on a board without an owner, else after the proof.
+    uint8_t nonce[tr_owner::kNonceBytes];
+    esp_fill_random(nonce, sizeof(nonce));
+    owner_gate_.connect(nonce);
+    proof_due_ms_ = owner_gate_.open()
+                        ? 0 : (((uint32_t)millis() + tr_owner::kProofDeadlineMs) | 1u);
+    phone_open_   = owner_gate_.open();
+
     // A connection ends undirected advertising in the controller.
     portENTER_CRITICAL(&s_status_mux);
     adv_status_.adv_active         = false;
@@ -412,7 +431,8 @@ void TR_BLE_To_APP::onConnect(uint16_t conn_handle,
     adv_status_.connected_since_ms = (uint32_t)millis();
     portEXIT_CRITICAL(&s_status_mux);
 
-    ESP_LOGI(BLE_TAG, "Device connected! handle=%u", conn_handle);
+    ESP_LOGI(BLE_TAG, "Device connected! handle=%u%s", conn_handle,
+             phone_open_ ? "" : ", waiting for the owner's code");
 
     // #524: request Data Length Extension. We had never called this, so the link
     // layer stayed at its 27-byte default PDU and every 502-byte notification was
@@ -628,7 +648,10 @@ void TR_BLE_To_APP::onConnParamsUpdated(uint16_t conn_handle, int status)
 
 void TR_BLE_To_APP::onDisconnect(uint16_t conn_handle, int reason)
 {
+    phone_open_ = false;
     device_connected_ = false;
+    owner_gate_.disconnect();
+    proof_due_ms_ = 0;
     negotiated_mtu_ = 0;
     ll_tx_octets_ = 27;  // #524: DLE is per-connection; do not carry it into the next one
     telem_notify_subscribed_ = false;
@@ -651,6 +674,7 @@ void TR_BLE_To_APP::onDisconnect(uint16_t conn_handle, int reason)
     portENTER_CRITICAL(&s_cmd_mux);
     const size_t dropped = cmd_ring_.size();
     cmd_ring_.clear();
+    owner_ask_ = OwnerChange{};   // #2157: an owner change not yet written, the same
     portEXIT_CRITICAL(&s_cmd_mux);
     // consumed_ holds the entry loop_oc is midway through reading (the
     // file_list_page / delete_name / download_name "clears after reading"
@@ -750,6 +774,7 @@ int TR_BLE_To_APP::gatt_svc_access_cb(uint16_t conn_handle,
         {
             // OTA image chunks (#8). Frame: [offset:4 LE][length:2 LE][flags:1][data:N].
             // Big enough for a 512 MTU minus ATT overhead.
+            if (!self->owner_gate_.open()) return 0;   // #2157
             uint16_t om_len = OS_MBUF_PKTLEN(ctxt->om);
             if (om_len == 0) return 0;
 
@@ -783,6 +808,21 @@ void TR_BLE_To_APP::onCommandWrite(const uint8_t* data, size_t length)
     if (length == 0 || data == nullptr) return;
 
     uint8_t cmd = data[0];
+
+    // #2157: before anything else looks at it. A command from a phone without
+    // the owner's code is not run, not queued and not answered.
+    switch (owner_gate_.admit(cmd))
+    {
+    case tr_owner::Gate::Write::Pass:
+        break;
+    case tr_owner::Gate::Write::Owner:
+        onOwnerCommand(cmd, data + 1, length - 1);
+        return;
+    case tr_owner::Gate::Write::Refuse:
+        ESP_LOGW(BLE_TAG, "command %u ignored: this phone has not given the owner's code",
+                 (unsigned)cmd);
+        return;
+    }
 
     // #384: parse into locals; nothing shared is touched until the single
     // atomic commit at the end. The old per-branch writes let bs_loop observe
@@ -1104,6 +1144,13 @@ void TR_BLE_To_APP::startAdvertising()
     fields.num_uuids128 = 1;
     fields.uuids128_is_complete = 1;
 
+    // #2157: says whether the board has an owner, and which, so an app can mark
+    // its own boards in the list. 28 of the 31 bytes are now used.
+    uint8_t owner_field[tr_owner::kAdvFieldBytes];
+    owner_gate_.advField(owner_field);
+    fields.mfg_data     = owner_field;
+    fields.mfg_data_len = sizeof(owner_field);
+
     int rc = ble_gap_adv_set_fields(&fields);
     if (rc != 0)
     {
@@ -1185,6 +1232,7 @@ bool TR_BLE_To_APP::begin()
     ESP_LOGI(BLE_TAG, "Initializing BLE server (NimBLE)...");
 
     s_instance_ = this;
+    loadOwner();
 
     // Initialize the NimBLE host stack
     int rc = nimble_port_init();
@@ -1193,6 +1241,12 @@ bool TR_BLE_To_APP::begin()
         ESP_LOGE(BLE_TAG, "nimble_port_init failed, rc=%d", rc);
         return false;
     }
+    // Not before nimble_port_init(), which makes the pool events come from.
+    ble_npl_event_init(&s_owner_stored_ev,
+                       [](struct ble_npl_event* ev) {
+                           static_cast<TR_BLE_To_APP*>(ble_npl_event_get_arg(ev))->onOwnerStored();
+                       },
+                       this);
 
     // Request larger MTU (default is 23, max is 517)
     rc = ble_att_set_preferred_mtu(512);
@@ -1274,6 +1328,8 @@ void TR_BLE_To_APP::loop()
             requestConnParams();
         }
     }
+
+    serviceOwner();
 
     // BLE stack handles events via callbacks on the NimBLE host task.
     // Only OTA's deferred-restart watchdog needs poll-style handling here.
@@ -1363,7 +1419,180 @@ size_t TR_BLE_To_APP::getMaxChunkDataSize() const
 
 bool TR_BLE_To_APP::isConnected() const
 {
-    return device_connected_;
+    return phone_open_;
+}
+
+// ============================================================================
+// The owner code (#2157). The rules are in OwnerGate.h; see the members' comment
+// in the header for which task does what.
+// ============================================================================
+
+static constexpr const char* kOwnerNamespace = "owner";
+static constexpr const char* kOwnerKey       = "rec";
+
+static size_t readOwnerRecord(uint8_t rec[tr_owner::kRecordBytes])
+{
+    Preferences store;
+    if (!store.begin(kOwnerNamespace, true)) return 0;
+    const size_t held = store.getBytesLength(kOwnerKey);
+    if (held == 0) return 0;
+    // One of another size, or one that will not read, is damaged and not absent:
+    // hand back a length that says so.
+    const size_t got = held == tr_owner::kRecordBytes
+        ? store.getBytes(kOwnerKey, rec, tr_owner::kRecordBytes) : 0;
+    return got != 0 ? got : 1;
+}
+
+void TR_BLE_To_APP::loadOwner()
+{
+    uint8_t rec[tr_owner::kRecordBytes] = {};
+    const size_t len = readOwnerRecord(rec);
+    owner_gate_.load(tr_owner::psaSha256, rec, len);
+    if (owner_gate_.hasOwner())
+        ESP_LOGI(BLE_TAG, "This board has an owner: a phone needs the owner's code");
+    else if (len != 0)
+        ESP_LOGE(BLE_TAG, "The stored owner cannot be read: any phone may connect");
+}
+
+// Host task. Straight to the stack, not through notify_data(): this is the one
+// frame a closed link gets, and waiting for a full queue here would stop the
+// very task that empties it. An app that missed it asks again (89, no payload).
+void TR_BLE_To_APP::sendHello()
+{
+    if (!device_connected_) return;
+    uint8_t frame[tr_owner::kHelloBytes];
+    owner_gate_.hello(frame);
+    struct os_mbuf* om = ble_hs_mbuf_from_flat(frame, sizeof(frame));
+    const int rc = (om != nullptr)
+        ? ble_gatts_notify_custom(conn_handle_, file_ops_val_handle_, om) : BLE_HS_ENOMEM;
+    if (rc != 0) ESP_LOGW(BLE_TAG, "Hello not sent, rc=%d", rc);
+}
+
+void TR_BLE_To_APP::dropLink(const char* why)
+{
+    ESP_LOGW(BLE_TAG, "Dropping the phone: %s", why);
+    const int rc = ble_gap_terminate(conn_handle_, BLE_ERR_REM_USER_CONN_TERM);
+    if (rc != 0 && rc != BLE_HS_ENOTCONN && rc != BLE_HS_EALREADY)
+    {
+        // It holds the only connection there is, so try again.
+        ESP_LOGW(BLE_TAG, "Drop failed, rc=%d", rc);
+        proof_due_ms_ = ((uint32_t)millis() + 1000u) | 1u;
+    }
+}
+
+// Host task: commands 89 to 91.
+void TR_BLE_To_APP::onOwnerCommand(uint8_t cmd, const uint8_t* payload, size_t length)
+{
+    using tr_owner::Gate;
+
+    if (cmd == tr_owner::kCmdProof)
+    {
+        switch (owner_gate_.onProof(payload, length))
+        {
+        case Gate::Proof::Right:
+            proof_due_ms_ = 0;
+            phone_open_   = true;
+            ESP_LOGI(BLE_TAG, "The phone has the owner's code");
+            sendHello();
+            break;
+        case Gate::Proof::SendHello:
+            sendHello();
+            break;
+        case Gate::Proof::Wrong:
+            dropLink("wrong code");
+            break;
+        }
+        return;
+    }
+
+    const bool set = cmd == tr_owner::kCmdSetOwner;
+    if (set ? !owner_gate_.maySetOwner(payload, length) : !owner_gate_.mayRemoveOwner())
+    {
+        ESP_LOGW(BLE_TAG, "Owner change refused (command %u, %u bytes)",
+                 (unsigned)cmd, (unsigned)length);
+        sendHello();   // unchanged, which is the answer
+        return;
+    }
+    OwnerChange ask;
+    ask.what = set ? OwnerAsk::Set : OwnerAsk::Remove;
+    if (set) memcpy(ask.key, payload, sizeof(ask.key));
+    portENTER_CRITICAL(&s_cmd_mux);
+    owner_ask_ = ask;
+    portEXIT_CRITICAL(&s_cmd_mux);
+}
+
+// Loop task. True only when a restart would find what was asked for.
+bool TR_BLE_To_APP::storeOwner(const OwnerChange& change)
+{
+    // The same question as for an update (#1106): no flash write in flight.
+    if (!otaSelfFlashPermitted())
+    {
+        ESP_LOGW(BLE_TAG, "Owner change refused: not while the rocket may be in flight");
+        return false;
+    }
+    uint8_t rec[tr_owner::kRecordBytes] = {};
+    const bool set = change.what == OwnerAsk::Set;
+    if (set) tr_owner::encodeRecord(change.key, rec);
+    {
+        Preferences store;
+        if (!store.begin(kOwnerNamespace, false)) return false;
+        if (set) store.putBytes(kOwnerKey, rec, sizeof(rec));
+        else     store.remove(kOwnerKey);
+    }   // closes the store, which commits
+
+    uint8_t back[tr_owner::kRecordBytes] = {};
+    const size_t len = readOwnerRecord(back);
+    return set ? (len == sizeof(rec) && memcmp(back, rec, sizeof(rec)) == 0) : (len == 0);
+}
+
+// Loop task, from loop().
+void TR_BLE_To_APP::serviceOwner()
+{
+    const uint32_t due = proof_due_ms_;
+    if (due != 0 && device_connected_ && !phone_open_ &&
+        (int32_t)((uint32_t)millis() - due) >= 0)
+    {
+        proof_due_ms_ = 0;
+        dropLink("no code from it in time");
+    }
+
+    if (owner_stored_busy_) return;   // the host task has not taken the last one yet
+    portENTER_CRITICAL(&s_cmd_mux);
+    const OwnerChange ask = owner_ask_;
+    owner_ask_ = OwnerChange{};
+    portEXIT_CRITICAL(&s_cmd_mux);
+    if (ask.what == OwnerAsk::None) return;
+
+    owner_stored_      = ask;
+    owner_stored_.ok   = storeOwner(ask);
+    owner_stored_busy_ = true;
+    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_owner_stored_ev);
+}
+
+// Host task: the change is on flash, or was refused.
+void TR_BLE_To_APP::onOwnerStored()
+{
+    const OwnerChange done = owner_stored_;
+    owner_stored_ = OwnerChange{};
+    owner_stored_busy_ = false;
+
+    if (!done.ok)
+    {
+        ESP_LOGE(BLE_TAG, "Owner change not stored: nothing changed");
+    }
+    else if (done.what == OwnerAsk::Set)
+    {
+        owner_gate_.setOwner(done.key);
+        ESP_LOGI(BLE_TAG, "Owner set: from now on a phone needs the owner's code");
+    }
+    else
+    {
+        owner_gate_.removeOwner();
+        ESP_LOGI(BLE_TAG, "Owner removed: any phone may connect");
+    }
+    if (owner_gate_.open()) proof_due_ms_ = 0;
+    phone_open_ = owner_gate_.open();
+    sendHello();
 }
 
 // ============================================================================
@@ -1438,6 +1667,9 @@ static int notify_data(uint16_t conn_handle, uint16_t attr_handle,
     for (int attempt = 0; attempt < max_retries; attempt++)
     {
         if (attempts_out) *attempts_out = attempt;
+        // #2157: every try, not once: a phone without the owner's code may have
+        // connected, on the same handle, while this one waited for a free slot.
+        if (!TR_BLE_To_APP::phoneMayHear()) return BLE_HS_ENOTCONN;
         struct os_mbuf* om = ble_hs_mbuf_from_flat(data, len);
         if (!om)
         {
@@ -1493,12 +1725,12 @@ void TR_BLE_To_APP::sendTelemetry(const TelemetryData& data)
     static bool first_call = true;
     if (first_call)
     {
-        ESP_LOGI(BLE_TAG, "sendTelemetry called, device_connected_=%s",
-                 device_connected_ ? "true" : "false");
+        ESP_LOGI(BLE_TAG, "sendTelemetry called, phone_open_=%s",
+                 phone_open_ ? "true" : "false");
         first_call = false;
     }
 
-    if (!device_connected_) return;
+    if (!phone_open_) return;
 
     // Build JSON string
     String json = buildTelemetryJSON(data);
@@ -1602,7 +1834,7 @@ String TR_BLE_To_APP::getDownloadFilename()
 
 void TR_BLE_To_APP::sendConfigJSON(const String& json)
 {
-    if (!device_connected_) return;
+    if (!phone_open_) return;
 
     // Guard against MTU truncation
     size_t max_notify = maxNotifyBytes();  // #283: live MTU, 20-B floor
@@ -1623,7 +1855,7 @@ void TR_BLE_To_APP::sendConfigJSON(const String& json)
 
 void TR_BLE_To_APP::sendFileList(const String& files_json)
 {
-    if (!device_connected_) return;
+    if (!phone_open_) return;
 
     // Store JSON in member variable so it persists
     file_list_json_ = files_json;
@@ -1666,7 +1898,7 @@ void TR_BLE_To_APP::sendFileList(const String& files_json)
 void TR_BLE_To_APP::sendScanResults(float start_mhz, float step_khz,
                                      const int8_t* rssi, uint8_t n)
 {
-    if (!device_connected_ || rssi == nullptr) return;
+    if (!phone_open_ || rssi == nullptr) return;
 
     uint8_t buf[10 + 128];
     buf[0] = 0xAA;
@@ -1691,7 +1923,7 @@ void TR_BLE_To_APP::sendScanResults(float start_mhz, float step_khz,
 
 void TR_BLE_To_APP::sendMagCalStatus(const uint8_t* status_bytes, size_t len)
 {
-    if (!device_connected_ || status_bytes == nullptr || len == 0) return;
+    if (!phone_open_ || status_bytes == nullptr || len == 0) return;
     // 0xCA marker + payload.  Cap len defensively so a malformed FC frame
     // can't blow the local buffer; the real payload is fixed at 22 bytes
     // (sizeof(MagCalStatusData)).
@@ -1717,7 +1949,7 @@ void TR_BLE_To_APP::sendMagCalStatus(const uint8_t* status_bytes, size_t len)
 
 void TR_BLE_To_APP::sendSensorCalStatus(const uint8_t* status_bytes, size_t len)
 {
-    if (!device_connected_ || status_bytes == nullptr || len == 0) return;
+    if (!phone_open_ || status_bytes == nullptr || len == 0) return;
     // 0xCB marker + payload (sibling of mag cal's 0xCA).  Real payload is
     // fixed at sizeof(SensorCalStatusData); cap defensively.
     constexpr size_t MAX_PAYLOAD = 64;
@@ -1741,7 +1973,7 @@ void TR_BLE_To_APP::sendSensorCalStatus(const uint8_t* status_bytes, size_t len)
 
 void TR_BLE_To_APP::sendRawNavStatus(const uint8_t* status_bytes, size_t len)
 {
-    if (!device_connected_ || status_bytes == nullptr || len == 0) return;
+    if (!phone_open_ || status_bytes == nullptr || len == 0) return;
     // 0xD5 marker (RAW_NAV_APP_MARKER) + payload (sizeof(RawNavStatusData)); cap defensively.
     constexpr size_t MAX_PAYLOAD = 64;
     if (len > MAX_PAYLOAD) len = MAX_PAYLOAD;
@@ -1764,7 +1996,7 @@ void TR_BLE_To_APP::sendRawNavStatus(const uint8_t* status_bytes, size_t len)
 
 void TR_BLE_To_APP::sendPadCalStatus(const uint8_t* status_bytes, size_t len)
 {
-    if (!device_connected_ || status_bytes == nullptr || len == 0) return;
+    if (!phone_open_ || status_bytes == nullptr || len == 0) return;
     // 0xD0 marker + payload (sizeof(PadCalStatusData)); cap defensively.
     constexpr size_t MAX_PAYLOAD = 64;
     if (len > MAX_PAYLOAD) len = MAX_PAYLOAD;
@@ -1787,7 +2019,7 @@ void TR_BLE_To_APP::sendPadCalStatus(const uint8_t* status_bytes, size_t len)
 
 void TR_BLE_To_APP::sendAccelCalStatus(const uint8_t* status_bytes, size_t len)
 {
-    if (!device_connected_ || status_bytes == nullptr || len == 0) return;
+    if (!phone_open_ || status_bytes == nullptr || len == 0) return;
     // 0xD1 marker + payload (AccelCalStatusData, and AccelCalHighGStatus after
     // it from an FC that sends one: 114 B); cap defensively.
     constexpr size_t MAX_PAYLOAD = 128;
@@ -1811,7 +2043,7 @@ void TR_BLE_To_APP::sendAccelCalStatus(const uint8_t* status_bytes, size_t len)
 
 void TR_BLE_To_APP::sendSdrAlignStatus(const uint8_t* status_bytes, size_t len)
 {
-    if (!device_connected_ || status_bytes == nullptr || len == 0) return;
+    if (!phone_open_ || status_bytes == nullptr || len == 0) return;
     // 0xD2 marker + SdrAlignStatusData (111 B); cap defensively.
     constexpr size_t MAX_PAYLOAD = 128;
     if (len > MAX_PAYLOAD) len = MAX_PAYLOAD;
@@ -1834,7 +2066,7 @@ void TR_BLE_To_APP::sendSdrAlignStatus(const uint8_t* status_bytes, size_t len)
 
 bool TR_BLE_To_APP::sendGnssSatReport(const uint8_t* record_bytes, size_t len, uint8_t marker)
 {
-    if (!device_connected_ || record_bytes == nullptr || len == 0) return false;
+    if (!phone_open_ || record_bytes == nullptr || len == 0) return false;
     // The marker (0xD3, or 0xD4 for the L5 band) + the record as the out computer trimmed it to one
     // notification (GNSSSatData: 10 + 6 * 32 = 202 B at most); cap defensively.
     constexpr size_t MAX_PAYLOAD = 202;
@@ -1860,7 +2092,7 @@ bool TR_BLE_To_APP::sendGnssSatReport(const uint8_t* record_bytes, size_t len, u
 
 void TR_BLE_To_APP::sendStorageStats(uint8_t marker, const uint8_t* bytes, size_t len)
 {
-    if (!device_connected_ || bytes == nullptr || len == 0) return;
+    if (!phone_open_ || bytes == nullptr || len == 0) return;
     // marker (0xCC rocket / 0xCD base station) + packed struct; cap defensively.
     constexpr size_t MAX_PAYLOAD = 64;
     if (len > MAX_PAYLOAD) len = MAX_PAYLOAD;
@@ -1883,7 +2115,7 @@ void TR_BLE_To_APP::sendStorageStats(uint8_t marker, const uint8_t* bytes, size_
 
 void TR_BLE_To_APP::sendRecoveryEndResult(uint8_t result)
 {
-    if (!device_connected_) return;
+    if (!phone_open_) return;
     // 0xCF marker + the command it answers + the result. Next free
     // discriminator after 0xCA-0xCE; an unknown one is not rejected loudly on
     // the app side, it is fed to the file-list JSON parser, so the number
@@ -1902,7 +2134,7 @@ void TR_BLE_To_APP::sendRecoveryEndResult(uint8_t result)
 
 void TR_BLE_To_APP::sendPyroTestRefusal(uint8_t refused_cmd, uint8_t channel, uint8_t reason)
 {
-    if (!device_connected_) return;
+    if (!phone_open_) return;
     // 0xCE marker + refused cmd + channel + reason (sibling of 0xCA..0xCD).
     uint8_t buf[4] = { 0xCE, refused_cmd, channel, reason };
     int rc = notify_data(conn_handle_, file_ops_val_handle_, buf, sizeof(buf));
@@ -1917,7 +2149,7 @@ void TR_BLE_To_APP::sendPyroTestRefusal(uint8_t refused_cmd, uint8_t channel, ui
 
 bool TR_BLE_To_APP::sendStartRefusal(uint8_t refused_start, uint8_t reason)
 {
-    if (!device_connected_) return true;
+    if (!phone_open_) return true;
     uint8_t buf[3] = { 0xD6, refused_start, reason };
     return notify_data(conn_handle_, file_ops_val_handle_, buf, sizeof(buf)) == 0;
 }
@@ -1925,7 +2157,7 @@ bool TR_BLE_To_APP::sendStartRefusal(uint8_t refused_start, uint8_t reason)
 bool TR_BLE_To_APP::sendFileChunk(uint32_t offset, const uint8_t* data,
                                    size_t len, bool eof, bool abort)
 {
-    if (!device_connected_) return false;
+    if (!phone_open_) return false;
 
     // Build chunk packet: [offset(4)][length(2)][flags(1)][data(N)]
     const size_t header_size = 7;
@@ -2055,7 +2287,7 @@ bool TR_BLE_To_APP::sendFileChunk(uint32_t offset, const uint8_t* data,
 // function, which is still saying "stop" when this is wanted.
 bool TR_BLE_To_APP::trySendFileAbort(uint32_t offset)
 {
-    if (!device_connected_) return false;
+    if (!phone_open_) return false;
     // offset(4, LE) + length(2) = 0 + flags(1): sendFileChunk's empty EOF|ABORT.
     const uint8_t pkt[7] = {
         (uint8_t)(offset >> 0),  (uint8_t)(offset >> 8),
@@ -2499,7 +2731,7 @@ static const char* ota_err_token(TR_OTA_Receiver::Error e)
 void TR_BLE_To_APP::sendOtaStatusJSON(const char* state, const char* err,
                                        size_t bytes, const char* fw)
 {
-    if (!device_connected_) return;
+    if (!phone_open_) return;
 
     char buf[160];
     int n = 0;

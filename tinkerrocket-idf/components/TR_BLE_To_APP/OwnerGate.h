@@ -256,12 +256,13 @@ public:
         return any != 0;
     }
 
+    // Leaves the link as it is: the one that asked was open and stays open, and
+    // one that came while the record was being written gets nothing from it.
     void setOwner(const uint8_t key[kKeyBytes])
     {
         memcpy(key_, key, kKeyBytes);
         owned_   = true;
         damaged_ = false;
-        open_    = link_;    // the phone that set it has it
         refreshLabel();
     }
 

@@ -19,6 +19,7 @@ using String = std::string;     // API-compatible subset used by callers
 
 #include "BleCommandRing.h"      // #517: depth for the command intake
 #include "BleAdvStatus.h"        // the once-a-minute status line
+#include "OwnerGate.h"           // #2157: which phone may command this board
 #include "TR_OTA_Receiver.h"
 #include "TR_OTA_Backend_esp.h"
 
@@ -319,8 +320,12 @@ public:
     // quiesce storage first. ELAPSED, not merely scheduled, so the log ring
     // keeps draining for the whole pre-reboot window.
     bool otaRestartDue() const;
-    // Check if a device is connected
+    // Is a phone connected that may see and command this board? On a board with
+    // an owner that is only so after the phone's proof (OwnerGate.h): one
+    // without the owner's code counts as nobody.
     bool isConnected() const;
+    // The same, for this component's static sender.
+    static bool phoneMayHear() { return s_instance_ != nullptr && s_instance_->phone_open_; }
 
     // Whether this component should request connection parameters itself on
     // connect (#503). Default true, which is what the base station wants — it has
@@ -549,7 +554,7 @@ public:
         // the connect-time config push forever.  "> 23" (the default ATT MTU)
         // means the MTU actually grew, preserving the #224 "wait for MTU
         // before pushing" intent.
-        return device_connected_ && effectiveMtu() > 23 && telem_notify_subscribed_;
+        return phone_open_ && effectiveMtu() > 23 && telem_notify_subscribed_;
     }
 
     // Max data bytes per BLE file chunk. NOT simply "MTU minus headers" — that
@@ -637,7 +642,11 @@ private:
     // rare enough that taking the host lock for it costs nothing.
     static constexpr uint32_t kRssiSampleEveryChunks = 256;
 
-    volatile bool device_connected_;
+    volatile bool device_connected_;   // the link itself, for this component's own upkeep
+    // The link is up and its phone may see and command the board: what every
+    // sender and isConnected() go by. The same as device_connected_ on a board
+    // without an owner.
+    volatile bool phone_open_ = false;
     volatile uint16_t negotiated_mtu_;
     // #524: LL max TX payload from BLE_GAP_EVENT_DATA_LEN_CHG. 27 is the pre-DLE
     // minimum every link starts at, so it is the safe assumption until the peer
@@ -811,6 +820,37 @@ private:
     static uint32_t effFromDesc(const struct ble_gap_conn_desc& desc);
     void onConnParamsUpdated(uint16_t conn_handle, int status);
     void onCommandWrite(const uint8_t* data, size_t length);
+
+    // ---- The owner code (#2157, OwnerGate.h) -------------------------------
+    // The gate is touched on the NimBLE host task only (and by begin(), before
+    // that task runs). Its result for everybody else is phone_open_.
+    //
+    // Naming or removing an owner writes to flash, which is the loop task's
+    // work, like every other setting. So it goes round: the host task checks
+    // the request and leaves it in owner_ask_, loop() writes it down, reads it
+    // back and posts owner_stored_ev_, and the host task changes the gate and
+    // tells the phone. The gate therefore never holds an owner that a restart
+    // would forget.
+    enum class OwnerAsk : uint8_t { None, Set, Remove };
+    struct OwnerChange
+    {
+        OwnerAsk what = OwnerAsk::None;
+        bool     ok   = false;
+        uint8_t  key[tr_owner::kKeyBytes] = {};
+    };
+    tr_owner::Gate    owner_gate_;
+    OwnerChange       owner_ask_{};             // under s_cmd_mux
+    OwnerChange       owner_stored_{};          // loop task's while !busy, then the host task's
+    volatile bool     owner_stored_busy_ = false;
+    volatile uint32_t proof_due_ms_      = 0;   // 0 = no proof awaited
+
+    void loadOwner();
+    void onOwnerCommand(uint8_t cmd, const uint8_t* payload, size_t length);
+    void onOwnerStored();
+    void serviceOwner();
+    bool storeOwner(const OwnerChange& change);
+    void sendHello();
+    void dropLink(const char* why);
 
     // Start/restart BLE advertising. Two-phase since #541: FAST (152.5 ms
     // interval) for kFastAdvWindowMs after boot and after every disconnect —
