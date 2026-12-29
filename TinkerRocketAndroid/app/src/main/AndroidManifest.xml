@@ -26,8 +26,18 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
+        <!-- #2157 GAP-E4: the screen is kept, not built anew, when the phone is
+             turned, folded or put in split screen (orientation to density),
+             when dark mode comes on (uiMode; assetsPaths is the system's
+             colours, which Android 14 makes anew with it), when the text size
+             or weight is changed, and when a keyboard is attached.  Built anew
+             it opened on the dashboard, and a pyro test or a calibration that
+             was running was gone.  The screens are Compose, which follows
+             each of these by itself.  A change that is not listed here (the
+             language) still builds it anew. -->
         <activity
             android:name=".app.MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|assetsPaths|fontScale|fontWeightAdjustment|keyboard|keyboardHidden|navigation|touchscreen|colorMode"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

@@ -95,6 +95,9 @@ fun SavedFlightsScreen(onBack: () -> Unit) {
     // Select mode, to share or delete several at once (iOS FlightLogsView).
     var selection by remember { mutableStateOf<Set<String>?>(null) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
+    // To where the list was opened from, the front page or Files: from the
+    // front page the app was left (#2157 GAP-E6).  Out of Select mode first.
+    BackHandler(onBack = onBack)
     BackHandler(enabled = selection != null) { selection = null }
     val blue = TrTheme.colors.savedFlights
 
