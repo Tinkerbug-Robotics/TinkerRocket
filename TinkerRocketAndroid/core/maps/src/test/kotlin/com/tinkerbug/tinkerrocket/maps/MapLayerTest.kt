@@ -41,7 +41,7 @@ class MapLayerTest {
     @Test
     fun whatAMapOpensOn() {
         val cases = cases("opens")
-        assertEquals(11, cases.size, "the file lost its cases")
+        assertEquals(12, cases.size, "the file lost its cases")
         cases.forEach { one ->
             val place = one.getValue("place").takeIf { it != JsonNull }?.jsonArray?.map { it.jsonPrimitive.double }
             val opening = MapOpening.of(
