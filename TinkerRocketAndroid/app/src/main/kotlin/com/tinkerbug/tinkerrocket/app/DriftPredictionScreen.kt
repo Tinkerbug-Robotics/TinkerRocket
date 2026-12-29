@@ -215,7 +215,10 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit, openOn: U
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     // ── Map ──────────────────────────────────────────────────────────────
-    var basemap by remember { mutableStateOf(Basemap.USGS_IMAGERY_TOPO) }
+    fun pad(): Pair<Double, Double>? = padLat.toDoubleOrNull()?.let { la -> padLon.toDoubleOrNull()?.let { la to it } }
+    val layer = rememberMapLayer(container, pad())
+    val basemap = layer.basemap(container.googleMapsAvailable)
+    var offlineMaps by remember { mutableStateOf(false) }
     var googleAttribution by remember { mutableStateOf<String?>(null) }
     var mapRef by remember { mutableStateOf<MapLibreMap?>(null) }
     // #1615: MapLibre's setup runs in the view's own remember (see MapScreen).
@@ -292,6 +295,12 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit, openOn: U
         map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(la, lo), 13.0))
         centred = true
     }
+    // Offline with no pad yet: the saved area.
+    val savedArea by layer.area.collectAsState()
+    LaunchedEffect(mapRef, savedArea) {
+        val area = savedArea ?: return@LaunchedEffect
+        if (!centred) mapRef?.moveCamera(area.camera())
+    }
     LaunchedEffect(mapRef, forecast) {
         val map = mapRef ?: return@LaunchedEffect
         val f = forecast ?: return@LaunchedEffect
@@ -321,6 +330,10 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit, openOn: U
         rocket.apogeeAglFt > 0 && rocket.rateAboveMainFps > 0 && rocket.mainRateFps > 0 &&
         (!rocket.hasDrogue || rocket.mainDeployAltAglFt > 0)
 
+    if (offlineMaps) {
+        OfflineMapsDialog(container, around = pad() ?: phoneFix?.let { it.lat to it.lon }) { offlineMaps = false }
+    }
+
     // ── UI ───────────────────────────────────────────────────────────────
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Row(
@@ -340,7 +353,8 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit, openOn: U
             BasemapMenuButton(
                 selected = basemap,
                 options = Basemap.options(container.googleMapsAvailable),
-                onSelect = { basemap = it },
+                onSelect = { layer.pick(it.key) },
+                onManageOffline = { offlineMaps = true },
                 modifier = Modifier.align(Alignment.TopEnd).padding(TrSpacing.rowSpacing),
             )
             OfflinePill(Modifier.align(Alignment.BottomEnd).padding(8.dp))

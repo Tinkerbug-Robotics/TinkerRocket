@@ -246,11 +246,16 @@ fun DriftCastScreen(
 
     // Style install: keyed on `tr` so a light/dark flip repaints the overlay
     // tokens.  Without it the layers keep the theme they were installed with.
-    LaunchedEffect(mapRef, tr) {
+    // It has no layer menu: the one picked elsewhere if it is a USGS one.
+    val layer = rememberMapLayer(
+        container, launchLat.toDoubleOrNull()?.let { la -> launchLon.toDoubleOrNull()?.let { la to it } },
+    )
+    val source = layer.basemap(googleAvailable = false).tileSource ?: TileSource.USGS_IMAGERY_TOPO
+    LaunchedEffect(mapRef, tr, source) {
         val map = mapRef ?: return@LaunchedEffect
         map.setStyle(
             Style.Builder().fromJson(
-                driftCastStyleJson(container, TileSource.USGS_IMAGERY_TOPO),
+                driftCastStyleJson(container, source),
             ),
         ) { style ->
             installDriftCastLayers(style, tr)

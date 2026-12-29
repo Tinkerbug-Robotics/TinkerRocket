@@ -626,17 +626,9 @@ struct FlightTrajectoryView: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var show3D = false
-    @ObservedObject private var network = NetworkMonitor.shared
-    /// The map the flier picked.
-    @State private var pickedSource: TileSource?
-    @State private var showOfflineMaps = false
-
     /// With no connection, the map saved for this place (T08-S14).
-    private var tileSource: TileSource {
-        if let pickedSource { return pickedSource }
-        guard !network.isOnline, let end = landingPoint else { return .appleHybrid }
-        return OfflineRegionStore.shared.regions.source(savedAt: .init(latitude: end.lat, longitude: end.lon)) ?? .appleHybrid
-    }
+    @StateObject private var layer = MapLayer()
+    @State private var showOfflineMaps = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -708,17 +700,16 @@ struct FlightTrajectoryView: View {
                             landingTitle: landing.map(landingLabel) ?? "Landing",
                             maxAltitudeM: stats.maxAltitudeM,
                             unitSystem: unitSystem,
-                            tileSource: tileSource
+                            tileSource: layer.source
                         )
                         OfflinePill()
                             .padding(.top, 12)
                             .frame(maxWidth: .infinity, alignment: .top)
-                        MapSourcePlate(tileSource: tileSource)
+                        MapSourcePlate(tileSource: layer.source)
                             .padding(.leading, 12)
                             .padding(.bottom, 32)   // clear of the Apple Maps logo
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
-                        MapSourceMenu(tileSource: Binding(get: { tileSource }, set: { pickedSource = $0 }),
-                                      showOfflineMaps: $showOfflineMaps)
+                        MapSourceMenu(tileSource: layer.selection, showOfflineMaps: $showOfflineMaps)
                             .padding(12)
                     }
                     .cornerRadius(12)
@@ -810,6 +801,7 @@ struct FlightTrajectoryView: View {
                 self.launchPoint = landmarks?.launch
                 self.apogeePoint = landmarks?.apogee
                 self.landingPoint = landmarks?.landing
+                layer.isAbout(landmarks.map { .init(latitude: $0.landing.lat, longitude: $0.landing.lon) })
                 self.isLoading = false
             }
         } catch {
