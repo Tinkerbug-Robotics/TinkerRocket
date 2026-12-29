@@ -201,6 +201,8 @@ struct DashboardView: View {
                         )
                         // The phone's LoRa region (cmd 86) to every board.
                         .phoneRegionReportAll(fleet, locationManager)
+                        // One LoRa region for the base station and its rocket.
+                        .loraRegionSync(fleet)
                     } else {
                         // --- Not connected ---
                         LeftRocketLines(devices: fleet.knownDevices)

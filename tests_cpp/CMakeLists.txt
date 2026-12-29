@@ -1280,6 +1280,18 @@ target_include_directories(test_bs_region_follow PRIVATE
 target_link_libraries(test_bs_region_follow GTest::gtest_main)
 gtest_discover_tests(test_bs_region_follow)
 
+# ---------- test_bs_region_sweep ----------
+# How a base station with a region picked by hand looks for its rocket
+# (bs_region_sweep.h, pure): one channel at a time, reported, not followed.
+add_executable(test_bs_region_sweep test_bs_region_sweep.cpp)
+target_include_directories(test_bs_region_sweep PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_bs_region_sweep GTest::gtest_main)
+gtest_discover_tests(test_bs_region_sweep)
+
 # ---------- test_bs_hop_follow ----------
 # Several-rocket hopping, the base station's half (decided 2026-12-10): one
 # hop-follow state per rocket and the receive scheduler that retunes to each
@@ -1971,6 +1983,19 @@ target_include_directories(test_boot_cue_policy PRIVATE
 )
 target_link_libraries(test_boot_cue_policy GTest::gtest_main)
 gtest_discover_tests(test_boot_cue_policy)
+
+# ---------- test_heartbeat_policy (#2157) ----------
+# FC blue heartbeat light: two flashes a beat while waiting for launch, one in
+# every other state. Pure header in the FC project, with config.h's timing.
+add_executable(test_heartbeat_policy test_heartbeat_policy.cpp)
+target_compile_definitions(test_heartbeat_policy PRIVATE TR_BOARD_M2=1 TR_GNSS_DRIVER_PX1105R=1)
+target_include_directories(test_heartbeat_policy PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/flight_computer/main
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_heartbeat_policy GTest::gtest_main)
+gtest_discover_tests(test_heartbeat_policy)
 
 # ---------- test_runcam_probe_policy (CENJARS 2026-11-01) ----------
 # The RunCam readiness probe without waiting on the camera: the CRC, the reply

@@ -27,7 +27,8 @@
 //   SelfPoweredIdle — the OC says this session self-powered, and the FC is on
 //                     the ground with no restored flight in progress: red on,
 //                     blue at a slow 50 % blink, which nothing else produces
-//                     (the heartbeat is a 40 ms blip once a second). Shown on a
+//                     (the heartbeat is one or two 40 ms blips once a second,
+//                     heartbeat_policy.h). Shown on a
 //                     token boot the FC declined, AND after a restored flight
 //                     the interlock refuted to LANDED — which gives the
 //                     operator the live read they actually want: solid means

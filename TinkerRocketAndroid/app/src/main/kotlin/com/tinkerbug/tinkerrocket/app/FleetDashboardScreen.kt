@@ -45,6 +45,7 @@ import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
+import com.tinkerbug.tinkerrocket.session.LoraRegionSyncer
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.RocketRoster
@@ -151,6 +152,8 @@ internal fun FleetDashboardContent(
         }
     }
 
+    // Kept while the rocket on screen changes: it knows what it has sent.
+    val regions = remember { LoraRegionSyncer() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val pageHeight = maxHeight
         // Another rocket's cards start at the top.
@@ -170,6 +173,8 @@ internal fun FleetDashboardContent(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    // One LoRa region for the base station and its rocket.
+                    LoraRegionSyncNotice(devices.values.map { it.session }, regions)
                     val stations = FleetDashboard.baseStations(devices.values) +
                         lost.map { it.device }.filter { it.session.isBaseStation }
                     if (stations.size > 1) PairSwitcher(stations, station, fleet::showPair)

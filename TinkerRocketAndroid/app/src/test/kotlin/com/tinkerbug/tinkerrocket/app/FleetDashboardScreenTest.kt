@@ -34,6 +34,7 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.DashboardSection
 import com.tinkerbug.tinkerrocket.session.LoraDot
+import com.tinkerbug.tinkerrocket.session.LoraRegionTable
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RowTap
@@ -246,6 +247,37 @@ class FleetDashboardScreenTest : BoardTestBench() {
         showDashboard(station)
         assertEquals(listOf(2, 0), listOf("LoRa", "-71").map(::count))
         assertEquals(1, compose.onAllNodes(hasText(LoraDot.NAME) and hasClickAction()).fetchSemanticsNodes().size)
+    }
+
+    /**
+     * A base station and a rocket on two LoRa regions are matched, and it is said
+     * above the cards.  Another rocket on screen is no reason to send it again.
+     */
+    @Test
+    fun theRegionsOfTheBoards_areMatchedOnce_whicheverRocketIsOnScreen() {
+        fun region(id: String) = LoraRegionTable.profiles.first { it.id == id }.code
+        val board = Board("BOARD1").also { it.reports() }
+        board.says("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":$NETWORK,"rid":1}""")
+        board.says("""{"type":"config_region","lrg":${region("US")},"lro":0}""")
+        board.says("""{"st":"READY","fs":16}""")
+        station.says("""{"type":"config_region","lrg":${region("IC")},"lro":${region("IC")}}""")
+        station.hears(boardId = 2, name = "Bench 2")
+        fun picks() = board.sent(BleCommandId.SET_LORA_REGION).size
+        fun runs() {
+            compose.mainClock.advanceTimeBy(2_100)
+            compose.waitForIdle()
+        }
+        showDashboard(board, station)
+        runs()
+        assertEquals(1, picks())
+        tap("Bench 2")
+        runs()
+        tap("Bench 1")
+        runs()
+        assertEquals("sent before", 1, picks())
+        board.says("""{"type":"config_region","lrg":${region("IC")},"lro":${region("IC")}}""")
+        runs()
+        compose.onNodeWithText("Bench 1 switched to the IREC region", substring = true).assertIsDisplayed()
     }
 
     /** Two flight computers side by side: a tap brings the other one's cards, and its tools. */

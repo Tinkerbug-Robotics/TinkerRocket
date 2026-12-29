@@ -81,6 +81,7 @@
 #include <LoraKeptChannel.h>  // IREC: the assigned channel, saved through power-off
 #include <LoraRegionGrid.h>   // shared with the rocket; the base station takes its region from the rocket
 #include "bs_region_follow.h"      // #2004: rockets that disagree never flip the region
+#include "bs_region_sweep.h"       // a region picked by hand: look for the rocket elsewhere, report it
 #include "BatteryType.h"          // the charge field's codes for a pack with no percentage
 #include <UplinkAddressPolicy.h>   // #1724: never relay a pyro test to every rocket
 #include <PyroTestAgePolicy.h>     // a pyro test that waited too long is refused, not sent late
@@ -1395,9 +1396,13 @@ static void bsRegionHeard(int slot, uint8_t code)
 {
     if (code == LORA_REGION_NONE) return;
     const uint32_t now = millis();
+    const bool news    = (bs_region_heard != code);
     bs_region_heard    = code;
     bs_region_heard_ms = now;
     if (slot >= 0 && slot < MAX_TRACKED_ROCKETS) tracked_rockets[slot].region = code;
+    // With a region picked by hand nothing below changes the region in force,
+    // so nothing would tell the app: "lrr" goes out here.
+    if (news && bs_region.override_ != LORA_REGION_NONE) sendCurrentConfig();
     if (!loraRegionKnown(code)) return;           // a newer build's region: shown, not followed
     if (freqLockedForFlight()) return;
     bs_region_follow::Heard heard[MAX_TRACKED_ROCKETS];
@@ -5148,6 +5153,10 @@ static void serviceBsRegionMove()
 // A sweep starts only after three of the region's pad gaps of silence
 // (bsSweepSilenceMs), so a quiet pad in a 1 % region is not taken for a lost
 // rocket, and it listens on a hit until a SLOW frame says the region.
+//
+// With a region picked by hand it looks at one channel at a time and is home
+// in between, and a rocket heard in another region is reported to the app, not
+// followed: bs_region_sweep.h.
 enum class BsSweepState : uint8_t { IDLE, DWELL, HEARD };
 static BsSweepState bs_sweep_state = BsSweepState::IDLE;
 static LoraRendezvousPreset bs_sweep_list[LORA_RENDEZVOUS_PRESETS_MAX + 1];   // + the saved channel
@@ -5155,6 +5164,7 @@ static uint8_t  bs_sweep_n = 0, bs_sweep_idx = 0;
 static uint32_t bs_sweep_phase_ms = 0, bs_sweep_baseline_ms = 0;
 static uint32_t bs_sweep_heard_baseline_ms = 0, bs_sweep_last_end_ms = 0;
 static uint32_t bs_sweep_old_baseline_ms = 0;
+static uint8_t  bs_sweep_cursor = 0;                         // region picked by hand: the next look
 static constexpr uint32_t REGION_SWEEP_SILENCE_MS = 20000;   // no rocket for this long
 static constexpr uint32_t REGION_SWEEP_DWELL_MS   = 3000;    // per channel
 static constexpr uint32_t REGION_SWEEP_HEARD_MS   = 300000;  // after a hit: wait for a SLOW frame
@@ -5171,8 +5181,7 @@ static bool bsSweepMayRun()
 {
     return !freqLockedForFlight() && !hop_active_ &&
            lora_txn_state == LoRaTxnState::IDLE && scan_passes_remaining_ == 0 &&
-           recovery_state == RecoveryState::IDLE &&
-           bs_region.override_ == LORA_REGION_NONE && !bs_region_move_owed;
+           recovery_state == RecoveryState::IDLE && !bs_region_move_owed;
 }
 
 static void bsSweepTune(uint8_t i)
@@ -5198,6 +5207,10 @@ static void bsSweepEnd(const char* why, bool back_home)
 static void serviceRegionSweep()
 {
     const uint32_t now = millis();
+    const bool picked = (bs_region.override_ != LORA_REGION_NONE);
+    // The rocket heard here is flying: home is a channel it is not on, so
+    // stay with it (listening only) until the flight lock ends.
+    if (bs_sweep_state == BsSweepState::HEARD && freqLockedForFlight()) return;
     if (bs_sweep_state != BsSweepState::IDLE && !bsSweepMayRun() && !bs_region_move_owed)
     {
         bsSweepEnd("something else needs the radio", true);
@@ -5208,12 +5221,16 @@ static void serviceRegionSweep()
         case BsSweepState::IDLE:
         {
             if (!bsSweepMayRun()) return;
+            // The pick says where the rocket should be: a fade in flight is no
+            // reason to look elsewhere, for as long as a flight can last.
+            if (picked && freqLockedForRetune()) return;
             // Silence means "lost" only past the gap the region's airtime
             // limit puts between a pad rocket's frames (one every ~40 s in a
             // 1 % region): three of those, and never under 20 s.
             const uint32_t silent_for = last_packet_ms ? (now - last_packet_ms) : now;
             if (silent_for < bsSweepSilenceMs()) return;
-            const uint32_t repeat_ms = bsOnKeptChannel() ? BS_KEPT_SWEEP_REPEAT_MS : REGION_SWEEP_REPEAT_MS;
+            const uint32_t repeat_ms = picked ? bs_region_sweep::pickedHomeMs(bsOnKeptChannel())
+                                     : bsOnKeptChannel() ? BS_KEPT_SWEEP_REPEAT_MS : REGION_SWEEP_REPEAT_MS;
             if (bs_sweep_last_end_ms != 0 && (now - bs_sweep_last_end_ms) < repeat_ms) return;
             LoraRendezvousPreset all[LORA_RENDEZVOUS_PRESETS_MAX];
             const uint8_t n_all = loraRendezvousPresets(all, LORA_RENDEZVOUS_PRESETS_MAX);
@@ -5233,11 +5250,30 @@ static void serviceRegionSweep()
             }
             if (bs_sweep_n == 0) return;
             bs_sweep_idx       = 0;
+            if (picked)
+            {
+                // Likeliest first: the region used before this pick, then the
+                // phone's.
+                size_t at = 0;
+                for (uint8_t code : {bs_region.saved, bs_region.phone})
+                {
+                    const LoraRegionProfile* p = loraRegionProfile(code);
+                    if (p) at = bs_region_sweep::bringForward(bs_sweep_list, bs_sweep_n, at,
+                                                              p->rendezvous_mhz, p->rendezvous_bw_khz);
+                }
+                const bool home_since = last_packet_ms > bs_sweep_last_end_ms;
+                bs_sweep_idx = (uint8_t)bs_region_sweep::lookIndex(bs_sweep_cursor, bs_sweep_n, home_since);
+            }
             bs_region_sweeping = true;
             bs_sweep_state     = BsSweepState::DWELL;
-            ESP_LOGI(TAG, "[REGION] no rocket for %lu s: sweeping %u rendezvous channels, listening only",
-                     (unsigned long)(silent_for / 1000), (unsigned)bs_sweep_n);
-            bsSweepTune(0);
+            if (!picked)
+                ESP_LOGI(TAG, "[REGION] no rocket for %lu s: sweeping %u rendezvous channels, listening only",
+                         (unsigned long)(silent_for / 1000), (unsigned)bs_sweep_n);
+            else
+                ESP_LOGI(TAG, "[REGION] no rocket on %s (picked) for %lu s: a look at %.3f MHz BW%.0f, listening only",
+                         bsRegionName(g_lora_active_region), (unsigned long)(silent_for / 1000),
+                         (double)bs_sweep_list[bs_sweep_idx].mhz, (double)bs_sweep_list[bs_sweep_idx].bw_khz);
+            bsSweepTune(bs_sweep_idx);
             break;
         }
         case BsSweepState::DWELL:
@@ -5255,6 +5291,12 @@ static void serviceRegionSweep()
             }
             if ((now - bs_sweep_phase_ms) >= REGION_SWEEP_DWELL_MS)
             {
+                if (picked)
+                {
+                    bs_sweep_cursor = bs_sweep_idx + 1;
+                    bsSweepEnd("nothing on that channel", true);
+                    break;
+                }
                 if (++bs_sweep_idx >= bs_sweep_n)
                 {
                     bsSweepEnd("no rocket heard", true);
@@ -5266,6 +5308,17 @@ static void serviceRegionSweep()
         }
         case BsSweepState::HEARD:
         {
+            if (bs_region_heard_ms > bs_sweep_heard_baseline_ms &&
+                bs_region_sweep::onReport(picked, bs_region_heard, g_lora_active_region) ==
+                    bs_region_sweep::OnReport::Report)
+            {
+                // bsRegionHeard told the app ("lrr").  The pick stands.
+                bs_sweep_cursor = bs_sweep_idx;
+                ESP_LOGW(TAG, "[REGION] the rocket is on %s; this base station is on %s, picked in the app",
+                         bsRegionName(bs_region_heard), bsRegionName(g_lora_active_region));
+                bsSweepEnd("the rocket is in another region than the picked one", true);
+                break;
+            }
             if (bs_region_heard_ms > bs_sweep_heard_baseline_ms)
             {
                 // bsRegionHeard followed it.  A new region owes the move to
@@ -5293,7 +5346,7 @@ static void serviceRegionSweep()
                 break;
             }
             if (bs_region_old_slow_ms != bs_sweep_old_baseline_ms ||
-                (now - bs_sweep_phase_ms) >= REGION_SWEEP_HEARD_MS)
+                (now - bs_sweep_phase_ms) >= (picked ? bs_region_sweep::kPickedHeardMs : REGION_SWEEP_HEARD_MS))
             {
                 // A SLOW frame with no region (a rocket from before v7), or
                 // none in time.  Its channel becomes ours only if our region
@@ -5310,8 +5363,9 @@ static void serviceRegionSweep()
                     ESP_LOGW(TAG, "[REGION] a rocket with no region (older firmware) on %.3f MHz: "
                                   "staying here", (double)here.mhz);
                 }
-                else if (++bs_sweep_idx >= bs_sweep_n)
+                else if (picked || ++bs_sweep_idx >= bs_sweep_n)
                 {
+                    bs_sweep_cursor = bs_sweep_idx + 1;
                     bsSweepEnd("only a rocket with no region, on another region's channel", true);
                 }
                 else
