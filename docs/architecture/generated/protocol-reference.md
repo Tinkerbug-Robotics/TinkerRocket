@@ -216,9 +216,9 @@ that changes size fails the build rather than corrupting a log silently.
 | `FcStatusData` | 32 |
 | `HeadingFitData` | 32 |
 | `BaseStationStorageStatsData` | 26 |
+| `LoRaSlowData` | 25 |
+| `LoRaSlowData` | 25 |
 | `GnssCheckData` | 24 |
-| `LoRaSlowData` | 24 |
-| `LoRaSlowData` | 24 |
 | `PyroConfigData` | 24 |
 | `FinStatusData` | 22 |
 | `ISM6HG256Data` | 22 |
@@ -467,9 +467,13 @@ Two bits per sensor at the shifts below, each holding a `SensorHealthState`
 | `LORA_NOISE_THRESHOLD_DB` | `0x0F` (15) | skip if peak > median + this |
 | `LORA_NUM_SATS_MASK` | `0x3F` (63) |  |
 | `LORA_NVS_SCHEMA_VERSION` | `0x04` (4) |  |
-| `LORA_PROTO_VERSION` | `0x07` (7) |  |
+| `LORA_PROTO_VERSION` | `0x08` (8) | the SLOW frame's |
+| `LORA_PROTO_VERSION_FAST` | `0x07` (7) | the FAST frame's: its layout is v7's |
 | `LORA_PROTO_VERSION_V5` | `0x05` (5) | still read: see v6 above |
 | `LORA_PROTO_VERSION_V6` | `0x06` (6) | still read: no region byte |
+| `LORA_PROTO_VERSION_V7` | `0x07` (7) | still read: no pyro byte |
+| `LORA_PYRO_FAULT_TRIP` | `0x20` (32) | a pyro fault trip since the out computer started |
+| `LORA_PYRO_FC_CURRENT` | `0x10` (16) | the flight computer's word is current (0: bits 0-3 are 0) |
 | `LORA_SIM_BIT` | `0x40` (64) |  |
 | `LORA_SLOT_CYCLE` | `0x06` (6) |  |
 | `LORA_SLOW_LISTENS_MASK` | `0x40` (64) | LoRaSlowData.status bit 6: listening turns |
