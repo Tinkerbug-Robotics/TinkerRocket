@@ -91,6 +91,7 @@ import com.tinkerbug.tinkerrocket.session.DashboardCard
 import com.tinkerbug.tinkerrocket.session.DashboardSection
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DisplayPhase
+import com.tinkerbug.tinkerrocket.session.FilesText
 import com.tinkerbug.tinkerrocket.session.FirmwareStamp
 import com.tinkerbug.tinkerrocket.session.FleetDashboard
 import com.tinkerbug.tinkerrocket.session.FleetDevice
@@ -1586,12 +1587,22 @@ internal fun StorageCard(
                     legend(freeColor, "Free", free)
                 }
             }
+            // #315: when the card fills, the board deletes the oldest flights by
+            // itself. The rule always stands here; that it happened, in orange,
+            // until the board is switched off (#2157, T08-S5).
             if (autoEvicted) {
-                // #315 rolling buffer: surface that data rolled off at arm
-                // time rather than being silently dropped.
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Icon(
+                        Icons.Filled.Warning, contentDescription = null,
+                        tint = tr.orientWarn, modifier = Modifier.size(16.dp),
+                    )
+                    Text(FilesText.STORAGE_DELETED, style = MaterialTheme.typography.bodySmall, color = tr.orientWarn)
+                }
+            }
+            if (!isBaseStation) {
                 Text(
-                    "↻ Auto-reclaimed oldest flight(s) this session",
-                    style = MaterialTheme.typography.labelSmall,
+                    FilesText.STORAGE_RULE,
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }

@@ -13,6 +13,10 @@ struct FileManagerView: View {
     @ObservedObject var device: BLEDevice
     /// #1658: the downloaded flight records the rocket this board flies in.
     @EnvironmentObject private var profileStore: RocketProfileStore
+    @ObservedObject private var failures = DownloadFailures.shared
+    /// The file that was last on its way, by its cached name: a dropped
+    /// connection leaves no list to say it under.
+    @State private var lastDownload: String?
     @State private var fileToDelete: FileInfo?
     @State private var showDeleteConfirm = false
     /// #2157 E5: a download the operator has to confirm first, because the board
@@ -70,6 +74,12 @@ struct FileManagerView: View {
                 Text("Not connected")
                     .foregroundColor(.secondary)
                     .padding()
+                if let lastDownload, failures.reasons[lastDownload] == .dropped {
+                    Text(device.downloadFailureText(.dropped))
+                        .font(.subheadline)
+                        .foregroundColor(.red)
+                        .padding(.horizontal)
+                }
             } else {
                 // Flash-space usage for this device's log storage (rocket NAND
                 // on a rocket link, base-station filesystem on a BS link).
@@ -88,8 +98,8 @@ struct FileManagerView: View {
                             Text("Page \(Int(device.currentPage) + 1)")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
-                        } else {
-                            Text("\(displayedFiles.count) \(device.isBaseStation ? "logs" : "flights")")
+                        } else if emptyState == .empty {
+                            Text("\(displayedFiles.count) \(device.isBaseStation ? "log" : "flight")\(displayedFiles.count == 1 ? "" : "s")")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -115,31 +125,20 @@ struct FileManagerView: View {
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 6)
-                            .background(Color.blue)
+                            .background(emptyState == .off ? Color.gray : Color.blue)
                             .foregroundColor(.white)
                             .cornerRadius(8)
                         }
+                        .disabled(emptyState == .off)
                     }
                 }
                 .padding()
 
                 // Download progress
                 if device.isDownloading {
-                    VStack(spacing: 8) {
-                        HStack {
-                            Text("Downloading \(device.downloadingFilename ?? "file")...")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                            Spacer()
-                            Text("\(Int(device.downloadProgress * 100))%")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                        }
-                        ProgressView(value: device.downloadProgress)
-                            .progressViewStyle(LinearProgressViewStyle())
-                    }
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
+                    DownloadProgressCard(device: device)
+                        .padding(.horizontal)
+                        .padding(.bottom, 8)
                 } else if device.sendsFile {
                     Text(BLEDevice.sendsFileText)
                         .font(.caption)
@@ -212,46 +211,58 @@ struct FileManagerView: View {
                 // File list
                 if displayedFiles.isEmpty {
                     VStack(spacing: 10) {
-                        Image(systemName: "doc.text")
+                        Image(systemName: emptyState == .off ? "power" : "doc.text")
                             .font(.system(size: 48))
                             .foregroundColor(.secondary)
-                        Text(device.isBaseStation ? "No LoRa logs found" : "No flights found")
-                            .foregroundColor(.secondary)
-                        Text("Tap Refresh to load files.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
+                        Text(FilesText.emptyTitle(emptyState, baseStation: device.isBaseStation))
+                            .font(emptyState == .off ? .headline : .body)
+                            .foregroundColor(emptyState == .off ? .primary : .secondary)
+                        if let text = FilesText.emptyText(emptyState) {
+                            Text(text)
+                                .font(emptyState == .off ? .subheadline : .caption)
+                                .foregroundColor(.secondary)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     .padding()
                 } else {
                     List {
-                        ForEach(displayedFiles) { file in
-                            if isSelecting {
-                                Button {
-                                    toggleSelection(file.name)
-                                } label: {
-                                    FileRow(file: file, onDelete: {}, onDownload: {},
-                                            device: device, selectionMode: true,
-                                            isSelected: selection.contains(file.name))
+                        Section {
+                            ForEach(displayedFiles) { file in
+                                if isSelecting {
+                                    Button {
+                                        toggleSelection(file.name)
+                                    } label: {
+                                        FileRow(file: file, onDelete: {}, onDownload: {},
+                                                device: device, selectionMode: true,
+                                                isSelected: selection.contains(file.name))
+                                    }
+                                    .buttonStyle(.plain)
+                                } else {
+                                    FileRow(
+                                        file: file,
+                                        onDelete: {
+                                            fileToDelete = file
+                                            showDeleteConfirm = true
+                                        },
+                                        onDownload: {
+                                            print("Download button tapped for: \(file.name)")
+                                            if device.warnsOfLaunchDuringTransfer {
+                                                fileToDownload = file
+                                                showDownloadWarning = true
+                                            } else {
+                                                download(file)
+                                            }
+                                        },
+                                        device: device,
+                                        failure: failures.reasons[device.cachedName(for: file.name)]
+                                    )
                                 }
-                                .buttonStyle(.plain)
-                            } else {
-                                FileRow(
-                                    file: file,
-                                    onDelete: {
-                                        fileToDelete = file
-                                        showDeleteConfirm = true
-                                    },
-                                    onDownload: {
-                                        print("Download button tapped for: \(file.name)")
-                                        if device.warnsOfLaunchDuringTransfer {
-                                            fileToDownload = file
-                                            showDownloadWarning = true
-                                        } else {
-                                            download(file)
-                                        }
-                                    },
-                                    device: device
-                                )
+                            }
+                        } footer: {
+                            if !device.isDownloading, !isSelecting, displayedFiles.contains(where: { !isSaved($0.name) }) {
+                                Text(FilesText.cannotStop(baseStation: device.isBaseStation, started: false))
                             }
                         }
                     }
@@ -278,7 +289,7 @@ struct FileManagerView: View {
                         }
                     } message: {
                         if let file = fileToDelete {
-                            Text("Removes \"\(file.displayTitle)\" from the \(device.isBaseStation ? "base station" : "board"). This can't be undone.\(deleteWarning)")
+                            Text(deleteText([file.name]))
                         }
                     }
                     .alert("Delete \(selection.count) \(device.isBaseStation ? "LoRa Log" : "Flight")\(selection.count == 1 ? "" : "s")?",
@@ -286,7 +297,7 @@ struct FileManagerView: View {
                         Button("Delete", role: .destructive) { deleteSelected() }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("Removes \(selection.count) \(device.isBaseStation ? "log" : "flight")\(selection.count == 1 ? "" : "s") from the \(device.isBaseStation ? "base station" : "board"). This can't be undone.\(deleteWarning)")
+                        Text(deleteText(Array(selection)))
                     }
 
                     // Pagination — numbered page navigator so many saved files
@@ -350,7 +361,33 @@ struct FileManagerView: View {
             // Rebuild download states from cache when file list updates
             device.rebuildDownloadStates(for: files.map { $0.name })
         }
+        .onChange(of: device.downloadingFilename) { name in
+            if let name { lastDownload = device.cachedName(for: name) }
+        }
+        // The flight computer was off, or still starting, when the list was
+        // asked for.
+        .onChange(of: canList) { canList in
+            if canList, device.isConnected, device.files.isEmpty, !device.isBusyWithFile {
+                device.requestFileList()
+            }
+        }
     }
+
+    private var emptyState: FilesText.EmptyState {
+        FilesText.emptyState(baseStation: device.isBaseStation,
+                             hasReceivedTelemetry: device.hasReceivedTelemetry,
+                             railOn: device.telemetry.pwr_pin_on)
+    }
+
+    /// The rocket's flight log is up.
+    private var canList: Bool {
+        !device.isBaseStation && device.hasReceivedTelemetry && device.telemetry.pwr_pin_on
+            && device.rocketStorage?.initialized == true
+    }
+
+    /// Whether this phone has the board's file. One on a page that was never
+    /// shown counts as not saved.
+    private func isSaved(_ name: String) -> Bool { device.getDownloadState(for: name) == .completed }
 
     private func download(_ file: FileInfo) {
         let rocket = profileStore.rocketName(ofBoard: device.unitID)
@@ -359,11 +396,13 @@ struct FileManagerView: View {
         }
     }
 
-    /// #2157 E5: under the question whether to delete, on a board that would
-    /// not hear a launch meanwhile.
-    private var deleteWarning: String {
-        guard device.warnsOfLaunchDuringTransfer else { return "" }
-        return "\n\n" + TransferLaunchRisk.deleteText(armNeedsConsent: device.armNeedsConsent)
+    /// Under the question whether to delete: what this phone has of it, and on
+    /// a board that would not hear a launch meanwhile, that too (#2157 E5).
+    private func deleteText(_ names: [String]) -> String {
+        let title = names.first.map { FileInfo(name: $0, size: 0).displayTitle } ?? ""
+        let text = FilesText.delete(title: title, saved: names.map(isSaved), baseStation: device.isBaseStation)
+        guard device.warnsOfLaunchDuringTransfer else { return text }
+        return text + "\n\n" + TransferLaunchRisk.deleteText(armNeedsConsent: device.armNeedsConsent)
     }
 
     private func toggleSelection(_ name: String) {
@@ -498,6 +537,18 @@ struct FileRow: View {
     // caller wrapping this in a Button).
     var selectionMode: Bool = false
     var isSelected: Bool = false
+    /// Why its last download failed.
+    var failure: DownloadFailure? = nil
+
+    private var isSaved: Bool { device.getDownloadState(for: file.name) == .completed }
+
+    /// The size, and before it is on this phone how long that takes. How fast a
+    /// base station sends is not known beforehand.
+    private var subtitle: String {
+        let size = FilesText.size(Int(file.size))
+        guard !device.isBaseStation, !isSaved, let time = FilesText.estimate(Int(file.size)) else { return size }
+        return "\(size) · \(time)"
+    }
 
     var body: some View {
         HStack {
@@ -511,14 +562,23 @@ struct FileRow: View {
                 Text(file.displayTitle)
                     .font(.body)
 
-                Text(formatFileSize(file.size))
+                Text(subtitle)
                     .font(.caption)
                     .foregroundColor(.secondary)
+
+                if let failure, !isSaved, !device.isDownloading {
+                    Text(device.downloadFailureText(failure))
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             Spacer()
 
-            if !selectionMode {
+            if selectionMode {
+                if isSaved { savedMark }
+            } else {
                 // Download button
                 Button(action: onDownload) {
                     downloadButtonContent
@@ -530,6 +590,7 @@ struct FileRow: View {
                 Button(action: onDelete) {
                     Image(systemName: "trash")
                         .foregroundColor(device.isBusyWithFile ? .gray : .red)
+                        .accessibilityLabel("Delete")
                 }
                 .buttonStyle(BorderlessButtonStyle())
                 .disabled(device.isBusyWithFile)
@@ -548,6 +609,7 @@ struct FileRow: View {
         case .notDownloaded:
             Image(systemName: "arrow.down.circle")
                 .foregroundColor(.blue)
+                .accessibilityLabel("Download")
         case .downloading:
             ProgressView()
                 .progressViewStyle(CircularProgressViewStyle())
@@ -556,12 +618,18 @@ struct FileRow: View {
                 .progressViewStyle(CircularProgressViewStyle())
                 .tint(.orange)
         case .completed:
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundColor(.green)
+            savedMark
         case .failed:
             Image(systemName: "exclamationmark.circle")
                 .foregroundColor(.red)
+                .accessibilityLabel("Download failed. Tap to try again.")
         }
+    }
+
+    private var savedMark: some View {
+        Image(systemName: "checkmark.circle.fill")
+            .foregroundColor(.green)
+            .accessibilityLabel("Saved on this phone")
     }
 
     private var downloadButtonDisabled: Bool {
@@ -572,15 +640,54 @@ struct FileRow: View {
         let state = device.getDownloadState(for: file.name)
         return state == .downloading || state == .generatingCSV || state == .completed
     }
+}
 
-    private func formatFileSize(_ bytes: UInt32) -> String {
-        let kb = Double(bytes) / 1024.0
-        if kb < 1024 {
-            return String(format: "%.1f KB", kb)
-        } else {
-            let mb = kb / 1024.0
-            return String(format: "%.2f MB", mb)
+extension BLEDevice {
+    /// Why a download from this board failed, as its newest data has it.
+    func downloadFailureText(_ reason: DownloadFailure) -> String {
+        FilesText.failure(reason, baseStation: isBaseStation, hasReceivedTelemetry: hasReceivedTelemetry,
+                          railOn: telemetry.pwr_pin_on, state: telemetry.state)
+    }
+}
+
+/// The file on its way: how much of it is here, how long it still takes, and
+/// that it can't be stopped.
+struct DownloadProgressCard: View {
+    @ObservedObject var device: BLEDevice
+    /// It comes and goes with the card, so each file is measured on its own.
+    @State private var rate = TransferRate()
+
+    private var total: Int { device.downloadExpectedSize }
+    private var received: Int { Int((device.downloadProgress * Double(total)).rounded()) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Downloading \(title)")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+            ProgressView(value: device.downloadProgress)
+                .progressViewStyle(LinearProgressViewStyle())
+            if total > 0 {
+                Text(FilesText.progress(received: received, total: total,
+                                        secondsLeft: rate.secondsLeft(total: total)))
+                    .font(.subheadline.monospacedDigit())
+            }
+            Text(FilesText.cannotStop(baseStation: device.isBaseStation, started: true))
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear { noteRate() }
+        .onChange(of: device.downloadProgress) { _ in noteRate() }
+    }
+
+    private func noteRate() {
+        rate.note(Double(DispatchTime.now().uptimeNanoseconds) / 1e9, received: received)
+    }
+
+    private var title: String {
+        device.downloadingFilename.map { FileInfo(name: $0, size: 0).displayTitle } ?? "file"
     }
 }
 

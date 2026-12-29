@@ -1834,7 +1834,7 @@ struct StorageBarView: View {
                      subtitle: "\(s.flightCount) flight\(s.flightCount == 1 ? "" : "s")",
                      used: s.usedBytes, reserved: s.reservedBytes, free: s.freeBytes,
                      total: s.totalBytes,
-                     autoEvicted: s.autoEvicted)
+                     autoEvicted: s.autoEvicted, keepsNewest: true)
             }
 
             // #1271: OUTSIDE the `initialized` gate above, deliberately. This
@@ -1881,7 +1881,7 @@ struct StorageBarView: View {
 
     private func card(title: String, subtitle: String,
                       used: Int, reserved: Int, free: Int, total: Int,
-                      autoEvicted: Bool = false,
+                      autoEvicted: Bool = false, keepsNewest: Bool = false,
                       fallback: Bool = false, unmounted: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -1918,16 +1918,23 @@ struct StorageBarView: View {
                     Spacer()
                 }
             }
-            // #315: rolling-buffer note. When the card fills, the OC auto-deletes
-            // the oldest flight(s) at arm time to make room — surface it so the
-            // operator knows data rolled off rather than being silently dropped.
+            // #315: when the card fills, the board deletes the oldest flights by
+            // itself. The rule always stands here; that it happened, in orange,
+            // until the board is switched off (#2157, T08-S5).
             if autoEvicted {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                    Text("Auto-reclaimed oldest flight(s) this session")
+                HStack(alignment: .top, spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle")
+                    Text(FilesText.storageDeleted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                .font(.caption2)
-                .foregroundColor(.secondary)
+                .font(.caption)
+                .foregroundColor(.orange)
+            }
+            if keepsNewest {
+                Text(FilesText.storageRule)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding()

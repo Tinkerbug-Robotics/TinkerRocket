@@ -594,7 +594,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     private var simSawNonReady = false
 
     // Download state
-    private var downloadExpectedSize: Int = 0
+    /// The size the board listed for the file it sends; 0: it gave none.
+    private(set) var downloadExpectedSize: Int = 0
     private var downloadedData = Data()
     private var downloadCompletionHandler: ((URL?) -> Void)?
     private var downloadStallTimer: Timer?
@@ -670,7 +671,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // an expected size is known — otherwise it wrote the truncated bytes
         // and handed the caller a URL: a partial flight cached as a complete
         // one. Android has failed the download from its teardown since #1053.
-        if isDownloading { failDownload() }
+        if isDownloading { failDownload(.dropped) }
         setSendsFile(false)
         drainOtaReadyContinuation()
         telemetryCharacteristic = nil
@@ -864,7 +865,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     func commandWriteAnswered(failed: Bool = false) {
         let command = settingsLink.noteAnswer(failed: failed, at: nowProvider())
         // The request for a file did not get there: none will come.
-        if failed && command == 4 && isDownloading { failDownload() }
+        if failed && command == 4 && isDownloading { failDownload(.notConnected) }
         if command == 8 && powerOff.isOpen { powerOff.answered(failed: failed, at: nowProvider()) }
         commandWriteAnswers.send()
     }
@@ -2491,7 +2492,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
 
     func requestFileList(page: UInt8 = 0) {
         guard let characteristic = commandCharacteristic,
-              let peripheral = peripheral else { return }
+              let peripheral = commandPeripheral else { return }
         // #1144: [cmd][page][per_page]. A firmware predating this ignores the
         // third byte and serves its historical 5, which observedFileListPageSize
         // then picks up from the page itself.
@@ -2538,11 +2539,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // app gave up: its pieces would be taken for this one's.
         if isBusyWithFile {
             print("[DOWNLOAD] refused \(filename): \(downloadingFilename ?? "a file given up") is still transferring")
+            noteDownload(filename, failed: .busy)
             completion(nil)
             return
         }
         guard let characteristic = commandCharacteristic,
               let peripheral = commandPeripheral else {
+            noteDownload(filename, failed: .notConnected)
             completion(nil)
             return
         }
@@ -2562,6 +2565,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         setSendsFile(true)
         downloadProgress = 0.0
         downloadWarning = nil
+        noteDownload(filename, failed: nil)
         downloadExpectedSize = Int(files.first(where: { $0.name == filename })?.size ?? 0)
         limitDownload(to: Self.firstPieceLimit)
     }
@@ -2619,7 +2623,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             downloadStallTimer?.invalidate()
             downloadStallTimer = nil
             print("[DOWNLOAD] ABORTED by device after \(downloadedData.count) bytes")
-            failDownload()
+            failDownload(.stopped)
             return
         }
 
@@ -2638,12 +2642,12 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 // dropped silently, leaving a hole indistinguishable from a
                 // clean transfer.
                 print("[DOWNLOAD] short frame: len=\(length) but \(data.count) bytes — failing")
-                failDownload()
+                failDownload(.incomplete)
                 return
             }
             guard Int(offset) == downloadedData.count else {
                 print("[DOWNLOAD] GAP: chunk at offset \(offset), expected \(downloadedData.count) — failing")
-                failDownload()
+                failDownload(.incomplete)
                 return
             }
             downloadedData.append(data.subdata(in: 7..<(7 + Int(length))))
@@ -2680,7 +2684,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             // every EOF frame they built had an empty payload.
             if Int(offset) + Int(length) != received {
                 print("[DOWNLOAD] EOF says \(Int(offset) + Int(length)) bytes, have \(received) — failing")
-                failDownload()
+                failDownload(.incomplete)
                 return
             }
             completeDownload(fromStallTimer: false)
@@ -2696,7 +2700,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             guard let self = self, self.isDownloading else { return }
             if self.downloadedData.isEmpty {
                 print("[DOWNLOAD] nothing came in \(Int(seconds)) s")
-                self.failDownload()
+                self.failDownload(.noAnswer)
             } else {
                 self.completeDownload(fromStallTimer: true)
             }
@@ -2706,9 +2710,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     // #526: end a download in failure — write nothing, cache nothing, hand the
     // caller nil. Used when the device signals an abort (EOF|ABORT). Mirrors the
     // cleanup in completeDownload's failure branches so state can't leak.
-    private func failDownload() {
+    private func failDownload(_ why: DownloadFailure) {
         downloadStallTimer?.invalidate()
         downloadStallTimer = nil
+        if let f = downloadingFilename { noteDownload(f, failed: why) }
         // #1076: whatever else happens, no filename is left in .downloading
         // with no handler that will ever resolve it.
         if let f = downloadingFilename {
@@ -2722,6 +2727,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         downloadCompletionHandler = nil
         DispatchQueue.main.async { [weak self] in self?.isDownloading = false }
         handler?(nil)
+    }
+
+    /// Why this file's download failed, for the Flights list (#2157, T08-S2);
+    /// nil: it is being tried again.
+    private func noteDownload(_ filename: String, failed why: DownloadFailure?) {
+        let name = isBaseStation ? filename : FileCache.cacheName(for: filename, unitID: unitID)
+        DownloadFailures.shared.note(why, of: name)
     }
 
     private func completeDownload(fromStallTimer: Bool = false) {
@@ -2758,6 +2770,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 + "board's firmware did not send, not ones lost on the link."
             DispatchQueue.main.async { [weak self] in self?.downloadWarning = note }
         } else if downloadExpectedSize > 0 && downloadedData.count < downloadExpectedSize {
+            noteDownload(filename, failed: .incomplete)
             let handler = downloadCompletionHandler
             downloadingFilename = nil
             downloadedData = Data()
@@ -2784,6 +2797,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             }
             handler?(fileURL)
         } catch {
+            noteDownload(filename, failed: .phone)
             DispatchQueue.main.async { [weak self] in self?.isDownloading = false }
             handler?(nil)
         }
@@ -3033,6 +3047,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             do {
                 cachedBinaryURL = try cache.cacheBinary(at: binaryURL, for: cacheName)
             } catch {
+                self.noteDownload(filename, failed: .phone)
                 DispatchQueue.main.async { self.downloadStates[filename] = .failed; completion(false) }
                 return
             }
