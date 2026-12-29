@@ -161,8 +161,7 @@ struct LoraRegionWarnings: View {
         let bw = cfg.loraBwKHz.map(Double.init)
         return LoraRegionText.aboveLimit(regionName: p.name, limitDbm: limit,
                                          hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: cfg.loraHopDisabled == false,
-                                                                                 bwKHz: bw),
-                                         hopBandwidthKHz: bw.flatMap { LoraRegion.hopBandwidthNeeded(p, bwKHz: $0) })
+                                                                                 bwKHz: bw))
     }
 }
 

@@ -97,10 +97,13 @@ class BoardScreensTest : BoardTestBench() {
      */
     private fun showQuestions(
         active: Board, vararg beside: Board, moves: CoroutineScope = scope, inUse: Set<Int> = emptySet(),
+        appNetwork: Int = 0,
     ) = show {
         BoardQuestions(
             connected = listOf(active, *beside).map { it.device }, active = active.device, syncer = syncer, rockets = store,
-            knownDevices = known, appNetworkId = 0, fleetScope = moves, rocketIdsInUse = { _, _ -> inUse },
+            knownDevices = known, appNetworkId = appNetwork, fleetScope = moves,
+            rocketIdsInUse = { network, _ -> if (network == appNetwork) inUse else emptySet() },
+            networkName = "Test Field",
         )
     }
 
@@ -346,6 +349,52 @@ class BoardScreensTest : BoardTestBench() {
         known.forget("BOARD1")
         store.unassignBoard("BOARD1")
         assertEquals(listOf(0, 0), listOf(count(SET_UP), count(WHICH_ROCKET)))
+    }
+
+    /**
+     * Its base station and its owner's other boards are there: it is moved only
+     * when the user has said so, and Save waits for that.  Its ID goes with the
+     * network, unless the user has typed one.
+     */
+    @Test
+    fun aBoardOnAnotherNetwork_isMovedOnlyWhenPicked() {
+        for ((moves, typed, network, boardId) in listOf(
+            listOf(false, null, 7, 1), listOf(true, null, 5, 2), listOf(true, "9", 5, 9),
+        )) {
+            val unitId = "BOARD$moves$typed"
+            val board = connect(unitId)
+            board.saysItIs("Bench 2", fcBoard = "M2", network = 7, boardId = 1)
+            known.deviceDidReportIdentity(unitId, "Bench 2", BleDeviceType.ROCKET, 7, 1, null)
+            showQuestions(board, inUse = setOf(1), appNetwork = 5)
+            assertEquals(1, count(NetworkCopy.moveFooter(isBaseStation = false, from = 7)))
+            compose.onNodeWithText("New rocket").performScrollTo().performClick()
+            compose.onNodeWithText("Save").assertIsNotEnabled()
+            typed?.let { fill("Board ID", it as String) }
+            // Changing one's mind about it leaves nothing behind.
+            for (pick in listOf(!(moves as Boolean), moves)) {
+                compose.onNodeWithText(if (pick) "Move to Test Field · 5" else "Stay on ID 7")
+                    .performScrollTo().performClick()
+            }
+            compose.onNodeWithText("Save").performClick()
+            compose.waitForIdle()
+            assertEquals(
+                "$moves $typed", listOf(network, boardId, true),
+                known.device(unitId)!!.let { listOf(it.pendingNetworkID ?: it.networkID, it.rocketID, it.provisioned) },
+            )
+        }
+    }
+
+    @Test
+    fun aBoardOnNoNetwork_isPutOnTheAppsWithoutAQuestion() {
+        val board = connect("BOARD1")
+        board.saysItIs("Bench 2", fcBoard = "M2")
+        showQuestions(board, appNetwork = 5)
+        assertEquals(1, count("Saving puts this device on network ID 5."))
+        assertEquals(0, count("Stay on ID 0"))
+        compose.onNodeWithText("New rocket").performScrollTo().performClick()
+        compose.onNodeWithText("Save").performClick()
+        compose.waitForIdle()
+        assertEquals(5, known.device("BOARD1")!!.let { it.pendingNetworkID ?: it.networkID })
     }
 
     /** What the board is, what its ID is for, and what the rocket picked for it does to it: all before Save. */

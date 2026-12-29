@@ -112,11 +112,13 @@ fun OnboardingScreen(onContinue: (String) -> Unit) {
  * own network ID onto a factory-default board.
  *
  * Save pushes name, network ID and (flight computers only) board ID; Skip
- * pushes nothing. Either way the device is marked provisioned so it stops
- * prompting — Device Manager stays the place to change any of it later, and
- * forgetting a device there makes it "treated as new the next time it
- * connects", which that screen has always promised and could not deliver until
- * now.
+ * pushes nothing.  A board that is on another network than the app's has its
+ * base station, and its owner's other boards, there: Save moves it only when
+ * the user has said so, and waits for that.
+ *
+ * Either way the device is marked provisioned so it stops prompting — Device
+ * Manager stays the place to change any of it later, and forgetting a device
+ * there makes it "treated as new the next time it connects".
  *
  * docs/plans/rockets-and-devices.md: a flight computer is also put in a
  * rocket here — an existing one, or a new one (the default when there are
@@ -126,15 +128,16 @@ fun OnboardingScreen(onContinue: (String) -> Unit) {
  * Skip puts it in a new rocket named after it.  A board already in a rocket
  * starts on it and keeps it unless another is chosen.
  *
- * #1676: [initialRocketId] is the board's own ID only while nobody else holds
- * it (`KnownDeviceStore.provisioningRocketID`), and an ID typed over one in
+ * #1676: the ID it opens with is the board's own ([reportedRocketId]) only
+ * while nobody else holds it on the network it will be on
+ * (`KnownDeviceStore.provisioningRocketID`), and an ID typed over one in
  * [takenRocketIds] gets a warning, as on iOS.
  */
 @Composable
 fun DeviceProvisioningDialog(
     unitId: String,
     initialName: String,
-    initialRocketId: Int,
+    reportedRocketId: Int,
     isBaseStation: Boolean,
     appNetworkId: Int,
     store: KnownDeviceStore,
@@ -142,16 +145,34 @@ fun DeviceProvisioningDialog(
     onDone: () -> Unit,
     rockets: RocketProfileStore? = null,
     fleetScope: CoroutineScope? = null,
-    /** IDs other boards on the target network hold (registry + rockets heard). */
-    takenRocketIds: Set<Int> = emptySet(),
+    /** IDs the other boards on a network hold (registry + rockets heard). */
+    takenRocketIds: (networkId: Int) -> Set<Int> = { emptySet() },
+    /** The network the board is on; 0 for none. */
+    boardNetworkId: Int = 0,
+    appNetworkName: String = "",
     /** What kind of flight computer it is, once it has said. */
     family: BoardFamily? = null,
     /** It takes settings now ([rememberCanTakeSettings]). */
     canTake: Boolean = false,
 ) {
     var nameInput by remember(unitId) { mutableStateOf(initialName) }
-    var rocketIdInput by remember(unitId) {
-        mutableStateOf(if (initialRocketId > 0) initialRocketId.toString() else "1")
+    val isElsewhere = appNetworkId > 0 && boardNetworkId > 0 && boardNetworkId != appNetworkId
+    // null until the user has picked.
+    var moves by remember(unitId) { mutableStateOf<Boolean?>(null) }
+    val takesAppNetwork = appNetworkId > 0 && (!isElsewhere || moves == true)
+    val taken = takenRocketIds(if (takesAppNetwork) appNetworkId else boardNetworkId)
+    var proposedId by remember(unitId) {
+        mutableStateOf(KnownDeviceStore.provisioningRocketID(reportedRocketId, taken).toString())
+    }
+    var rocketIdInput by remember(unitId) { mutableStateOf(proposedId) }
+    fun pick(move: Boolean) {
+        moves = move
+        val next = KnownDeviceStore.provisioningRocketID(
+            reportedRocketId, takenRocketIds(if (move) appNetworkId else boardNetworkId),
+        ).toString()
+        // One the user has typed stays.
+        if (rocketIdInput == proposedId) rocketIdInput = next
+        proposedId = next
     }
     val rocketId = rocketIdInput.toIntOrNull()
     val rocketList by (
@@ -205,7 +226,9 @@ fun DeviceProvisioningDialog(
                     }
                 },
             ) {
-                SettingsCaption("First connection. Name this device and add it to your network.")
+                SettingsCaption(
+                    "First connection. Name this device" + if (isElsewhere) "." else " and add it to your network.",
+                )
                 OutlinedTextField(
                     value = nameInput,
                     onValueChange = {
@@ -227,12 +250,12 @@ fun DeviceProvisioningDialog(
                         isError = rocketId == null || rocketId !in VALID_ROCKET_IDS,
                         supportingText = {
                             Text(
-                                if (rocketId != null && rocketId in takenRocketIds) {
+                                if (rocketId != null && rocketId in taken) {
                                     "Another board on this network uses ID $rocketId"
                                 } else {
                                     "1–254, unique within your network."
                                 },
-                                color = if (rocketId != null && rocketId in takenRocketIds) {
+                                color = if (rocketId != null && rocketId in taken) {
                                     com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn
                                 } else {
                                     androidx.compose.ui.graphics.Color.Unspecified
@@ -241,7 +264,14 @@ fun DeviceProvisioningDialog(
                         },
                     )
                 }
-                if (appNetworkId > 0) SettingsCaption("Saving puts this device on network ID $appNetworkId.")
+                if (isElsewhere) {
+                    Text("Network", style = MaterialTheme.typography.titleSmall)
+                    ChoiceRow(NetworkCopy.stay(boardNetworkId), moves == false) { pick(move = false) }
+                    ChoiceRow(NetworkCopy.move(appNetworkName, appNetworkId), moves == true) { pick(move = true) }
+                    SettingsCaption(NetworkCopy.moveFooter(isBaseStation, boardNetworkId))
+                } else if (appNetworkId > 0) {
+                    SettingsCaption("Saving puts this device on network ID $appNetworkId.")
+                }
                 if (choosesRocket) {
                     Text("Rocket", style = MaterialTheme.typography.titleSmall)
                     RocketChoice(rocketList, rocketChoice, { rocketChoice = it }, currentRocket)
@@ -251,12 +281,13 @@ fun DeviceProvisioningDialog(
         confirmButton = {
             TextButton(
                 enabled = nameInput.isNotBlank() && (isBaseStation || rocketId in VALID_ROCKET_IDS) &&
+                    (!isElsewhere || moves != null) &&
                     (!choosesRocket || rocketChoice.isComplete(newRocketName)),
                 onClick = {
                     store.setName(nameInput.trim(), unitId, pusher)
                     // #150: only a real ID is pushed — 0 is the app's "unset"
                     // sentinel and the firmware's factory default at once.
-                    if (appNetworkId > 0) store.setNetworkId(appNetworkId, unitId, pusher)
+                    if (takesAppNetwork) store.setNetworkId(appNetworkId, unitId, pusher)
                     if (!isBaseStation) rocketId?.let { store.setRocketId(it, unitId, pusher) }
                     store.markProvisioned(unitId)
                     rocketChoice?.takeIf { choosesRocket }?.let { putInRocket(it, newRocketName.trim(), nameInput.trim()) }

@@ -354,6 +354,18 @@ public class FleetOwner(
         codesChanged()
     }
 
+    /**
+     * The code goes from this phone and stays on the boards.  One that is
+     * connected stays connected, and is a board of somebody else's from here on:
+     * it is not to be given a code of this phone's.
+     */
+    public fun forgetCode(): Job = scope.launch {
+        for (device in fleet().devices.value.values) {
+            if (device.session.owner.entry?.isOwn == true) device.session.owner.entry = null
+        }
+        owners.forgetOwn()
+    }
+
     public fun removeGiven(entry: OwnerEntry): Job = scope.launch { owners.remove(entry) }
 
     /** The setup dialog is done with it. */

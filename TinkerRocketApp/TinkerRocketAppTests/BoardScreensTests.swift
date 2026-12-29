@@ -2071,7 +2071,9 @@ final class BoardScreensTests: XCTestCase {
             .environmentObject(store)
             .environmentObject(syncer)
             .environmentObject(preflight)
-            .environmentObject(BLEFleet()))
+            .environmentObject(BLEFleet())
+            // Not the simulator's own network.
+            .defaultAppStorage(defaults))
         w.rootViewController = controller
         w.makeKeyAndVisible()
         window = w
