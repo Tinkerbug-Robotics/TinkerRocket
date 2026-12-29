@@ -17,7 +17,8 @@
 // them the first after a turn, and the further off frequency the more often. At
 // 10 dBm it was 0 of 322.
 //
-// So the mode is on at SF10/BW250 too. The FAST frame then takes 386 ms, just
+// So the mode is on at SF10/BW250 too: with it, 0 of 642 at 22 dBm the same
+// day, and the drift was no smaller. The FAST frame then takes 386 ms, just
 // under the 390 a channel may carry (LORA_HOP_DWELL_BUDGET_MS): one byte more in
 // that frame and hopping is gone at this setting.
 //
