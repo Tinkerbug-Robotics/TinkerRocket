@@ -76,7 +76,7 @@ final class LandingPredictorSessionTests: XCTestCase {
         WindProfile(
             layers: [WindLayer(altFt: 0, speedKts: 10, directionDeg: 250),
                      WindLayer(altFt: 2000, speedKts: 15, directionDeg: 250)],
-            groundElevFt: 0, fetchTime: "", location: (39.0, -76.1))
+            groundElevFt: 0, location: (39.0, -76.1))
     }
 
     /// A fleet whose predictor has the dashboard's hand-off (the store) and a
@@ -145,6 +145,29 @@ final class LandingPredictorSessionTests: XCTestCase {
         XCTAssertEqual(rig.fetches.n, 1, "the pad frame fetched the winds with no map open")
         XCTAssertNotNil(rig.fleet.landingPredictor.windProfile)
         XCTAssertNotNil(rig.fleet.landingPredictor.prediction, "and it predicts (the pin at the pad)")
+    }
+
+    /// #2157 `T06-S3`, C6: offline it predicts with the winds saved at home and
+    /// goes on asking for new ones; with none at all the map says so.
+    func testSavedWindsAreUsedAndNoneAtAllIsSaid() async throws {
+        let rig = makeRig()
+        let predictor = rig.fleet.landingPredictor
+        predictor.windFetcher = { _, _, _ in throw URLError(.notConnectedToInternet) }
+        rig.rocket.parseTelemetryData(padFrame())
+        await waitUntil { predictor.windFetchError != nil && predictor.prediction != nil }
+        XCTAssertEqual(try XCTUnwrap(predictor.prediction).hasWinds, false)
+
+        let other = makeRig()
+        let second = other.fleet.landingPredictor
+        var evening = wind()
+        evening.fetchedAt = Date(timeIntervalSinceNow: -30 * 3600)
+        second.windFetcher = { _, _, _ in evening }
+        other.rocket.parseTelemetryData(padFrame())
+        await waitUntil { second.windProfile != nil }
+        XCTAssertNotNil(second.windRetryNotBefore, "an old forecast does not hold off a new one for an hour")
+        other.rocket.parseTelemetryData(descentFrame(lat: 39.0))
+        await waitUntil { (second.prediction?.snapshotAltAglFt ?? 0) > 100 }
+        XCTAssertEqual(try XCTUnwrap(second.prediction).hasWinds, true)
     }
 
     /// THE regression: open the map, get a prediction, go back to the

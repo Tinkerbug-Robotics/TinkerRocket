@@ -29,7 +29,7 @@ class LandingCastTest {
             WindLayer(500.0, 8.0, 250.0),
             WindLayer(2000.0, 10.0, 250.0),
         ),
-        groundElevFt = 0.0, fetchTime = "", lat = launchLat, lon = launchLon,
+        groundElevFt = 0.0, lat = launchLat, lon = launchLon,
     )
 
     @Test
@@ -97,7 +97,7 @@ class LandingCastTest {
     @Test
     fun uncertaintyIsFractionOfMeanWindTimesDescentTime() {
         val wind = WindProfile(
-            listOf(WindLayer(0.0, 10.0, 250.0)), 0.0, "", launchLat, launchLon,
+            listOf(WindLayer(0.0, 10.0, 250.0)), 0.0, launchLat, launchLon,
         )
         val track = listOf(
             TrackPoint(launchLat, launchLon, 1000.0, 0.0),
@@ -261,7 +261,7 @@ class LandingCastTest {
     fun flightStabilizationPoint_feasibilityGate() {
         // Strong wind + low apogee → flight stabilization point far off-pad → infeasible.
         val gale = WindProfile(
-            listOf(WindLayer(0.0, 40.0, 250.0)), 0.0, "", launchLat, launchLon,
+            listOf(WindLayer(0.0, 40.0, 250.0)), 0.0, launchLat, launchLon,
         )
         val r = computeFlightStabilizationPoint(
             launchLat, launchLon, launchLat, launchLon,
@@ -274,7 +274,7 @@ class LandingCastTest {
         assertTrue(r.steeringAngleDeg > 25.0)
 
         // Zero wind: flight stabilization point IS the landing point, trivially feasible.
-        val calm = WindProfile(listOf(WindLayer(0.0, 0.0, 0.0)), 0.0, "", launchLat, launchLon)
+        val calm = WindProfile(listOf(WindLayer(0.0, 0.0, 0.0)), 0.0, launchLat, launchLon)
         val r0 = computeFlightStabilizationPoint(
             launchLat, launchLon, launchLat, launchLon,
             apogeeAglFt = 1000.0,

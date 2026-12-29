@@ -38,12 +38,14 @@ import com.tinkerbug.tinkerrocket.maps.MapLayer
 import com.tinkerbug.tinkerrocket.maps.OfflineRegion
 import com.tinkerbug.tinkerrocket.maps.TileSource
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.DriftPredictionText
 import com.tinkerbug.tinkerrocket.session.LandingPredictor
 import com.tinkerbug.tinkerrocket.session.LandingPrediction
 import com.tinkerbug.tinkerrocket.session.LandingSnapshotSource
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RocketMapPin
 import com.tinkerbug.tinkerrocket.session.SavedLanding
+import com.tinkerbug.tinkerrocket.session.UnitSystem
 import kotlinx.coroutines.delay
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraUpdate
@@ -100,6 +102,7 @@ fun MapScreen(
     session: DeviceSession?,
     /** What it shows, kept by the caller while another page covers the map ([rememberMapLayer]). */
     layer: MapLayer,
+    units: UnitSystem,
     predictor: LandingPredictor? = null,
     phoneLocation: PhoneLocationManager? = null,
     /** True when the build carries a Map Tiles API key (AppContainer). */
@@ -299,70 +302,73 @@ fun MapScreen(
         // text layer would need a glyph server, which offline fields lack.
         mapRef?.let { map -> RocketPinLabels(map, pins, cameraTick) }
 
-        // Prediction staleness badge (top-left): color-graded so a frozen
-        // prediction can't read as live; ticks once a second.
-        prediction?.let { p ->
-            var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-            LaunchedEffect(p) {
-                while (true) {
-                    nowMs = System.currentTimeMillis()
-                    delay(1000)
+        // Under each other, clear of the controls at the top right.
+        Column(
+            Modifier.align(Alignment.TopStart).padding(TrSpacing.rowSpacing).padding(end = 52.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            // Prediction staleness badge (top-left): color-graded so a frozen
+            // prediction can't read as live; ticks once a second.
+            prediction?.let { p ->
+                var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+                LaunchedEffect(p) {
+                    while (true) {
+                        nowMs = System.currentTimeMillis()
+                        delay(1000)
+                    }
+                }
+                val ageS = max(0L, (nowMs - p.sampleAtMs) / 1000)
+                val color = when {
+                    p.snapshotSource == LandingSnapshotSource.LATCHED -> tr.statusWarn
+                    ageS < 5 -> tr.statusOk
+                    ageS < 30 -> tr.statusMarginal
+                    else -> tr.statusBad
+                }
+                TrMapPlate {
+                    Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+                        Text(
+                            "⚑ " + DriftPredictionText.title(p.uncertaintyMeters, units),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = color,
+                        )
+                        DriftPredictionText.lines(
+                            ageS, landed = p.snapshotSource == LandingSnapshotSource.LATCHED, winds = p.hasWinds,
+                        ).forEach { Text(it, style = MaterialTheme.typography.labelSmall) }
+                    }
                 }
             }
-            val ageS = max(0L, (nowMs - p.sampleAtMs) / 1000)
-            val color = when {
-                p.snapshotSource == LandingSnapshotSource.LATCHED -> tr.statusWarn
-                ageS < 5 -> tr.statusOk
-                ageS < 30 -> tr.statusMarginal
-                else -> tr.statusBad
-            }
-            TrMapPlate(Modifier.align(Alignment.TopStart).padding(TrSpacing.rowSpacing)) {
-                Text(
-                    String.format(Locale.ROOT, "⚑ landing ±%.0f m · T+%ds ago", p.uncertaintyMeters, ageS),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = color,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                )
-            }
-        }
 
-        // #1068: the marker's own facts. iOS's pin opens a callout reading
-        // "N sats • Ns ago"; Android's marker is a bare 9 px circle with no
-        // callout, click listener or text layer, so a marker frozen on a fix
-        // from four minutes ago looked exactly like a live one — on the screen
-        // used to walk to a rocket. Rendered as a plate under the prediction
-        // badge rather than a MapLibre SymbolLayer (which needs a sprite and a
-        // font stack for one line of text); deliberate divergence, recorded in
-        // the ledger: the same facts, always visible instead of on a tap.
-        fix?.let { f ->
-            var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-            LaunchedEffect(f) {
-                while (true) {
-                    nowMs = System.currentTimeMillis()
-                    delay(1000)
+            // #1068: the marker's own facts. iOS's pin opens a callout reading
+            // "N sats • Ns ago"; Android's marker is a bare 9 px circle with no
+            // callout, click listener or text layer, so a marker frozen on a fix
+            // from four minutes ago looked exactly like a live one — on the screen
+            // used to walk to a rocket. Rendered as a plate under the prediction
+            // badge rather than a MapLibre SymbolLayer (which needs a sprite and a
+            // font stack for one line of text); deliberate divergence, recorded in
+            // the ledger: the same facts, always visible instead of on a tap.
+            fix?.let { f ->
+                var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+                LaunchedEffect(f) {
+                    while (true) {
+                        nowMs = System.currentTimeMillis()
+                        delay(1000)
+                    }
                 }
-            }
-            val ageS = max(0L, (nowMs - f.fixEpochMillis) / 1000)
-            TrMapPlate(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .padding(
-                        start = TrSpacing.rowSpacing,
-                        top = if (prediction != null) TrSpacing.rowSpacing * 3 else TrSpacing.rowSpacing,
-                    ),
-            ) {
-                Text(
-                    "⌖ ${f.numSats} sats · ${formatFixAge(ageS)} ago",
-                    style = MaterialTheme.typography.labelMedium,
-                    // Same staleness grading the prediction badge uses, so a
-                    // stale marker cannot read as live.
-                    color = when {
-                        ageS < 5 -> tr.statusOk
-                        ageS < 30 -> tr.statusMarginal
-                        else -> tr.statusBad
-                    },
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                )
+                val ageS = max(0L, (nowMs - f.fixEpochMillis) / 1000)
+                TrMapPlate {
+                    Text(
+                        "⌖ ${f.numSats} sats · ${formatFixAge(ageS)} ago",
+                        style = MaterialTheme.typography.labelMedium,
+                        // Same staleness grading the prediction badge uses, so a
+                        // stale marker cannot read as live.
+                        color = when {
+                            ageS < 5 -> tr.statusOk
+                            ageS < 30 -> tr.statusMarginal
+                            else -> tr.statusBad
+                        },
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    )
+                }
             }
         }
 

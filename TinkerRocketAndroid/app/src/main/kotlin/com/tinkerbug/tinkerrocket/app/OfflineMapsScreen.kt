@@ -111,6 +111,7 @@ fun MapTab(
                     proxy = container.tileProxy,
                     session = session,
                     layer = layer,
+                    units = system,
                     predictor = predictor,
                     phoneLocation = container.phoneLocation,
                     googleAvailable = container.googleMapsAvailable,
