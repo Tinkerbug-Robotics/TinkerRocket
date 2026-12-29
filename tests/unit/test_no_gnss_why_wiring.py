@@ -123,7 +123,11 @@ def test_both_apps_read_the_same_bits_and_numbers():
              for name in ("NONE", "NO_ANSWER", "NO_FIX", "LEFT_OUT")}
     assert codes == {"NONE": 0, "NO_ANSWER": 1, "NO_FIX": 2, "LEFT_OUT": 3}
     swift, kotlin = flat(code(read(SWIFT))), flat(code(read(KOTLIN)))
-    assert "enum NoGnssReason: Int { case noAnswer = 1 case noFix = 2 case leftOut = 3 }" in swift
+    reasons = swift[swift.index("enum NoGnssReason: Int {"):]
+    assert re.findall(r"\bcase (\w+) = (\d+)", reasons[:reasons.index("}")]) == \
+        [("noAnswer", "1"), ("noFix", "2"), ("leftOut", "3")]
     assert "gnssAbsentMode ? NoGnssReason(rawValue: (flight_status_bits >> 11) & 0x3) : nil" in swift
-    assert "enum class NoGnssReason(public val raw: Int) { NO_ANSWER(1), NO_FIX(2), LEFT_OUT(3), }" in kotlin
+    reasons = kotlin[kotlin.index("enum class NoGnssReason("):]
+    assert re.findall(r"\b([A-Z_]+)\((\d+),", reasons[:reasons.index("}")]) == \
+        [("NO_ANSWER", "1"), ("NO_FIX", "2"), ("LEFT_OUT", "3")]
     assert "if (!gnssAbsentMode) return null val raw = (flightStatusBits shr 11) and 0x3" in kotlin
