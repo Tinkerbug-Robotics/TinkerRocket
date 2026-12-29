@@ -157,4 +157,23 @@ class LastValidRocketFixTest {
         val fix = assertNotNull(h.fleet.recordRocketFix(telemetry(33.7, -118.4, 8), key(1)))
         assertEquals(1234L, fix.fixEpochMillis, "No wall-clock reads — virtual time only")
     }
+
+    /** The base station repeats a silent rocket's last packet every second. */
+    @Test
+    fun recordRocketFix_aRepeatIsNoNewFix() = runTest {
+        val h = fleetHarness()
+        val repeat = telemetry(33.7, -118.4, 8).copy(dataStatus = TelemetryData.DataStatus.STALE, dataAgeMs = 42_000)
+        testScheduler.advanceTimeBy(100_000)
+        assertEquals(58_000L, h.fleet.recordRocketFix(repeat, key(1))?.fixEpochMillis, "as old as it says")
+
+        // Over the direct link the rocket is heard: the repeat does not take that back.
+        h.fleet.recordRocketFix(telemetry(34.0, -118.5, 9), key(1))
+        testScheduler.advanceTimeBy(1_000)
+        assertEquals(34.0, h.fleet.recordRocketFix(repeat.copy(dataAgeMs = 43_000), key(1))?.latitude)
+        assertEquals(100_000L, h.fleet.lastValidRocketFix(key(1))?.fixEpochMillis)
+
+        // A packet the base station heard after that does.
+        testScheduler.advanceTimeBy(9_000)
+        assertEquals(33.7, h.fleet.recordRocketFix(repeat.copy(dataAgeMs = 4_000), key(1))?.latitude)
+    }
 }

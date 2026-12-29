@@ -1026,6 +1026,9 @@ class BLEFleet: NSObject, ObservableObject {
     func recordRocketFix(from telemetry: TelemetryData,
                          key: RocketKey) -> LastValidRocketFix? {
         if let fresh = LastValidRocketFix.fromTelemetry(telemetry, rocketID: key.rocketID) {
+            // A repeat of an old packet: the direct link may have heard more since.
+            if telemetry.data_status == .stale, let cached = lastValidRocketFixes[key],
+               cached.fixDate >= fresh.fixDate { return cached }
             lastValidRocketFixes[key] = fresh
             return fresh
         }

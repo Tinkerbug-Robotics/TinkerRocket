@@ -212,13 +212,22 @@ public class LandingPredictor(
             return
         }
 
+        // The base station repeats a silent rocket's last packet. It is the
+        // sample this prediction was made from, not a new one.
+        val heardAt = t.heardAtMs(now)
+        _prediction.value?.let { last ->
+            if (t.dataStatus == TelemetryData.DataStatus.STALE &&
+                last.hasWinds == (_windProfile.value != null) && heardAt - last.sampleAtMs < 1000
+            ) return
+        }
+
         // #552: the velocity check needs position and filter velocity from the
         // SAME frame, so record before any branch can return.
         if (t.velE != null && t.velN != null) {
             velocityHistory = GnssVelocityCheck.trimmed(
                 velocityHistory,
                 GnssVelocityCheck.Sample(
-                    tMs = now, latDeg = lat, lonDeg = lon,
+                    tMs = heardAt, latDeg = lat, lonDeg = lon,
                     hAccM = t.gnssHAccM,
                     velE = t.velE!!.toDouble(), velN = t.velN!!.toDouble(),
                 ),
@@ -295,7 +304,7 @@ public class LandingPredictor(
             snapshotLat = lat, snapshotLon = lon,
             snapshotAltAglFt = altAglFt,
             snapshotSource = source,
-            computedAtMs = now, sampleAtMs = now,
+            computedAtMs = now, sampleAtMs = heardAt,
             uncertaintyMeters = uncertainty,
             hasWinds = _windProfile.value != null,
         )

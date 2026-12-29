@@ -983,6 +983,11 @@ public class FleetManager<S : Any>(
     public fun recordRocketFix(telemetry: TelemetryData, key: RocketKey): LastValidRocketFix? {
         val fresh = LastValidRocketFix.fromTelemetry(telemetry, key.rocketId, nowMillis())
         if (fresh != null) {
+            // A repeat of an old packet: the direct link may have heard more since.
+            val cached = _lastValidRocketFixes.value[key]
+            if (telemetry.dataStatus == TelemetryData.DataStatus.STALE && cached != null &&
+                cached.fixEpochMillis >= fresh.fixEpochMillis
+            ) return cached
             _lastValidRocketFixes.value = _lastValidRocketFixes.value + (key to fresh)
             return fresh
         }

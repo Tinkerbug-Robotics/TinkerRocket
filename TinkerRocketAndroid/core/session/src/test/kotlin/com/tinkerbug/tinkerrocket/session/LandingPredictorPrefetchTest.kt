@@ -120,6 +120,37 @@ class LandingPredictorPrefetchTest {
         }
     }
 
+    /** The base station repeats a silent rocket's last packet: the prediction ages with it. */
+    @Test
+    fun aRepeatedPacket_isNoNewSample() = runTest {
+        val store = tempStore()
+        store.setActive(store.addRocket("Atlas").id)
+        val p = LandingPredictor(backgroundScope, windFetcher = { _, _ -> wind() }, clock = { currentTime })
+        val fw = FakeFirmware(backgroundScope)
+        val s = DeviceSession(scope = backgroundScope, transport = fw, connectedDeviceName = "One", clock = { currentTime })
+        s.start()
+        p.attach(s, store, deviceKey = "dev:1")
+        runCurrent()
+        fun falling(lat: Double, more: String = "") {
+            fw.emitTelemetryJson("""{"st":"INFLIGHT","lat":$lat,"lon":-76.1,"nsat":8,"palt":300.0,"arate":-20.0$more}""")
+            runCurrent()
+        }
+        advanceTimeBy(100_000)
+        falling(39.0, ""","ds":1,"age":30000""") // opened while the rocket was silent already
+        assertEquals(70_000L, assertNotNull(p.prediction.value).sampleAtMs, "as old as it says")
+
+        falling(39.001)
+        val made = assertNotNull(p.prediction.value)
+        assertEquals(100_000L, made.sampleAtMs)
+        for (i in 4L..8L) {
+            advanceTimeBy(if (i == 4L) 4_000 else 1_000)
+            falling(39.001, ""","ds":1,"age":${i * 1000}""")
+        }
+        assertEquals(made, p.prediction.value, "made once, and not again from each repeat")
+        falling(39.002)
+        assertEquals(108_000L, p.prediction.value?.sampleAtMs)
+    }
+
     @Test
     fun attach_keepsTheWindAcrossASessionSwap_andResetsForAnotherDevice() = runTest {
         var calls = 0
