@@ -26,7 +26,9 @@ import com.tinkerbug.tinkerrocket.session.TransportFactory
 import com.tinkerbug.tinkerrocket.session.givenNameOf
 import com.tinkerbug.tinkerrocket.session.baseStationTakingOver
 import com.tinkerbug.tinkerrocket.session.hasLostRow
+import com.tinkerbug.tinkerrocket.session.padGapMs
 import com.tinkerbug.tinkerrocket.session.pageDeviceId
+import com.tinkerbug.tinkerrocket.session.recoveryOf
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -402,7 +404,16 @@ class AppContainer(app: Application) {
                     onIdentity = { msg, pusher -> fleetRef.onIdentityReadback(deviceId, msg, pusher) },   // #1041
                     onRocketFix = { t, key ->
                         landingLog.noteFrame(t, key)
-                        fleetRef.noteRocketFrame(t, key)   // #1676 flown latch + #140 fix
+                        val link = fleetRef.devices.value[deviceId]?.session
+                        fleetRef.noteRocketFrame(   // #1676 flown latch, the Flight card + #140 fix
+                            t, key,
+                            padGapMs = { link?.padGapMs(key.rocketId) ?: 0 },
+                            recovery = {
+                                link?.let {
+                                    profileStore.recoveryOf(it, key.rocketId, knownDevices, System.currentTimeMillis())
+                                }
+                            },
+                        )
                     },
                     fixLookup = fleetRef::lastValidRocketFix,
                     hiddenRockets = { fleetRef.hiddenRocketKeys.value },

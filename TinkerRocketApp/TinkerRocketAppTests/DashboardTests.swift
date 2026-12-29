@@ -855,6 +855,32 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(root.labels.isSuperset(of: base.union(["Rocket", "77.0%", "7.91 V", "198 mA"])), "\(root.labels)")
     }
 
+    /// The clock from launch is beside "Flight", and a position that the newest
+    /// packet does not have any more says how old it is (#2157 `T07-S8`, `T06-S8`).
+    func testInFlightTheCardsHaveTheClockAndTheAgeOfTheFix() async throws {
+        let root = await host()
+        window?.frame.size.height = 1600
+        let station = connect("TR-B-Test")
+        var now = Date()
+        station.nowProvider = { now }
+        station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
+        station.receive(#"{"rid":1,"run":"Atlas","st":"PRELAUNCH","fs":16}"#)
+        await settle()
+        XCTAssertFalse(root.labels.contains { $0.hasPrefix("T+") }, "\(root.labels)")
+        now += 1
+        station.receive(#"{"rid":1,"run":"Atlas","st":"INFLIGHT","fs":17,"palt":120,"arate":80,"lat":39.0,"lon":-76.1,"nsat":9}"#)
+        await settle()
+        func said(_ prefix: String) -> Bool { root.labels.contains { $0.hasPrefix(prefix) } }
+        XCTAssertTrue(said("T+"), "\(root.labels)")
+        XCTAssertFalse(said("Last Fix"), "the packet has one: \(root.labels)")
+        XCTAssertTrue(said("39.000000, -76.100000"), "\(root.labels)")
+
+        station.receive(#"{"rid":1,"run":"Atlas","st":"INFLIGHT","fs":17,"palt":200,"arate":80}"#)
+        await settle()
+        XCTAssertTrue(said("Last Fix"), "\(root.labels)")
+        XCTAssertTrue(said("39.000000, -76.100000"), "it stands: \(root.labels)")
+    }
+
     // MARK: - Setup
 
     private func rocket(_ name: String) -> UUID { store.addRocket(name: name).id }
