@@ -28,7 +28,7 @@ class LandingPredictorPrefetchTest {
 
     private fun wind() = WindProfile(
         layers = listOf(WindLayer(0.0, 6.0, 250.0)),
-        groundElevFt = 0.0, fetchTime = "", lat = 39.0, lon = -76.1,
+        groundElevFt = 0.0, lat = 39.0, lon = -76.1,
     )
 
     private class MemActive : ActiveProfileStorage {
@@ -83,6 +83,41 @@ class LandingPredictorPrefetchTest {
         assertNotNull(p.windFetchError.value, "a silent parse/HTTP failure is reported")
         repeat(5) { advanceTimeBy(1_000); p.handleTelemetry(pad()); runCurrent() }
         assertEquals(1, calls)
+    }
+
+    /** #2157 C6: offline it predicts with the winds saved at home, and goes on asking for new ones. */
+    @Test
+    fun savedWinds_areUsed_andANewForecastIsStillAskedFor() = runTest {
+        var calls = 0
+        val evening = wind().copy(fetchedAtMs = -30 * 3_600_000L)
+        val p = LandingPredictor(backgroundScope, windFetcher = { _, _ -> calls++; evening }, clock = { currentTime })
+        p.handleTelemetry(pad()); runCurrent()
+        assertEquals(evening, p.windProfile.value)
+        assertNull(p.windFetchError.value)
+        repeat(10) { advanceTimeBy(1_000); p.handleTelemetry(pad()); runCurrent() }
+        assertEquals(1, calls, "no retry inside the 45 s backoff")
+        advanceTimeBy(40_000); p.handleTelemetry(pad()); runCurrent()
+        assertEquals(2, calls, "an old forecast does not hold off a new one for an hour")
+    }
+
+    /** `T06-S3`: the map says when no winds went into it. */
+    @Test
+    fun aPrediction_knowsWhetherItHadWinds() = runTest {
+        for (winds in listOf(null, wind())) {
+            val store = tempStore()
+            store.setActive(store.addRocket("Atlas").id)
+            val p = LandingPredictor(backgroundScope, windFetcher = { _, _ -> winds }, clock = { currentTime })
+            val fw = FakeFirmware(backgroundScope)
+            val s = DeviceSession(scope = backgroundScope, transport = fw, connectedDeviceName = "One", clock = { currentTime })
+            s.start()
+            p.attach(s, store, deviceKey = "dev:1")
+            runCurrent()
+            for (sats in 8..9) {
+                fw.emitTelemetryJson("""{"st":"READY","lat":39.0,"lon":-76.1,"nsat":$sats}""")
+                runCurrent()
+            }
+            assertEquals(winds != null, assertNotNull(p.prediction.value).hasWinds)
+        }
     }
 
     @Test

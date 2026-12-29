@@ -61,7 +61,7 @@ class LandingPredictorFollowTest {
 
     private fun wind() = WindProfile(
         layers = listOf(WindLayer(0.0, 10.0, 250.0), WindLayer(2000.0, 15.0, 250.0)),
-        groundElevFt = 0.0, fetchTime = "", lat = 39.0, lon = -76.1,
+        groundElevFt = 0.0, lat = 39.0, lon = -76.1,
     )
 
     private fun TestScope.rig(

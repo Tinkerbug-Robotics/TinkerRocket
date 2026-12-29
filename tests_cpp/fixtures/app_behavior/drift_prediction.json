@@ -1,0 +1,41 @@
+{
+  "about": "What both apps say about a landing prediction, and which saved forecast one may use. Read by WindForecastsTest.kt (Android) and WindForecastsTests.swift (iOS). Times are UTC.",
+  "days": [
+    { "name": "an afternoon launch in Colorado", "launch": "2026-12-29T20:00Z", "zone": "America/Denver", "first": "2026-12-29", "last": "2026-12-30" },
+    { "name": "a morning launch in Japan starts the day before", "launch": "2026-12-28T23:00Z", "zone": "Asia/Tokyo", "first": "2026-12-28", "last": "2026-12-29" },
+    { "name": "in UTC one day is one day", "launch": "2026-12-29T09:00Z", "zone": "UTC", "first": "2026-12-29", "last": "2026-12-29" }
+  ],
+  "kept": [
+    { "name": "another hour of the same day", "km": 0, "launch": "2026-12-29T22:59Z", "uses": true },
+    { "name": "the last hour of the last day", "km": 0, "launch": "2026-12-30T23:30Z", "uses": true },
+    { "name": "the day after is not in it", "km": 0, "launch": "2026-12-31T00:00Z", "uses": false },
+    { "name": "the day before is not in it", "km": 0, "launch": "2026-12-28T23:59Z", "uses": false },
+    { "name": "the other end of the field", "km": 5, "launch": "2026-12-29T20:00Z", "uses": true },
+    { "name": "another field", "km": 40, "launch": "2026-12-29T20:00Z", "uses": false }
+  ],
+  "live": [
+    { "name": "in the air, imperial", "radiusM": 250, "ageS": 12, "landed": false, "winds": true, "system": "imperial",
+      "title": "Predicted landing, within about 820 ft", "lines": ["Updated 12 s ago"] },
+    { "name": "metric, minutes old", "radiusM": 250, "ageS": 245, "landed": false, "winds": true, "system": "metric",
+      "title": "Predicted landing, within about 250 m", "lines": ["Updated 4 min ago"] },
+    { "name": "no winds", "radiusM": 1700, "ageS": 0, "landed": false, "winds": false, "system": "imperial",
+      "title": "Predicted landing, within about 1.06 mi", "lines": ["Updated 0 s ago", "No wind data: drift is not counted"] },
+    { "name": "it landed", "radiusM": 15, "ageS": 7300, "landed": true, "winds": true, "system": "metric",
+      "title": "Predicted landing, within about 15 m", "lines": ["The last one before it landed, 121 min ago"] }
+  ],
+  "share": {
+    "rocket": "Atlas", "launch": "Tue, Dec 29, 1:00 PM", "forecast": "Mon, Dec 28, 9:12 PM",
+    "landing": [39.12345, -105.123456], "pad": [39.12, -105.13], "distanceM": 512, "bearingDeg": 62.3,
+    "apogeeFt": 3000, "descentS": 155,
+    "imperial": "Atlas, predicted landing\nLaunch: Tue, Dec 29, 1:00 PM\nLanding: 39.123450, -105.123456\n1680 ft from the pad, 62° ENE\nPad: 39.120000, -105.130000\nApogee 3000 ft, descent 2 min 35 s\nWinds: forecast of Mon, Dec 28, 9:12 PM",
+    "metric": "Atlas, predicted landing\nLaunch: Tue, Dec 29, 1:00 PM\nLanding: 39.123450, -105.123456\n512 m from the pad, 62° ENE\nPad: 39.120000, -105.130000\nApogee 914 m, descent 2 min 35 s\nWinds: forecast of Mon, Dec 28, 9:12 PM"
+  },
+  "wind": [
+    { "kt": 10, "imperial": "12 mph", "metric": "5.1 m/s" },
+    { "kt": 0.4, "imperial": "0 mph", "metric": "0.2 m/s" }
+  ],
+  "padFar": [
+    { "m": 900, "imperial": null, "metric": null },
+    { "m": 68000, "imperial": "The pad is 42.25 mi from this phone.", "metric": "The pad is 68.0 km from this phone." }
+  ]
+}

@@ -185,6 +185,7 @@ fun SavedLandingsScreen(container: AppContainer, onBack: () -> Unit) {
                     proxy = container.tileProxy,
                     session = null,
                     layer = layer,
+                    units = system,
                     predictor = null,
                     phoneLocation = container.phoneLocation,
                     googleAvailable = container.googleMapsAvailable,

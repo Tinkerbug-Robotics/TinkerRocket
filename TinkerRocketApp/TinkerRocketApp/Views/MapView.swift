@@ -679,9 +679,16 @@ struct MapView: View {
             HStack(spacing: 6) {
                 Image(systemName: "flag.fill")
                     .foregroundColor(color)
-                Text("Predicted landing • T+\(formatAge(Int(age))) ago")
-                    .font(.caption.monospacedDigit())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(DriftPredictionText.title(radiusM: p.uncertaintyMeters, system: unitSystem))
+                        .font(.caption.weight(.semibold))
+                    ForEach(DriftPredictionText.lines(ageS: Int(age), landed: p.snapshotSource == .latched,
+                                                      winds: p.hasWinds), id: \.self) {
+                        Text($0).font(.caption2.monospacedDigit())
+                    }
+                }
             }
+            .accessibilityElement(children: .combine)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(.ultraThinMaterial)
@@ -694,10 +701,8 @@ struct MapView: View {
     private func predictedSubtitle(now: Date) -> String? {
         guard let p = landingPredictor.prediction else { return nil }
         let age = max(0, Int(now.timeIntervalSince(p.sampleAt)))
-        let basis = (p.snapshotSource == .latched) ? "latched" : "live"
-        let r = p.uncertaintyMeters
-        let radius = r > 0 ? String(format: " ±%.0f m", r) : ""
-        return "From telemetry \(formatAge(age)) ago (\(basis))\(radius)"
+        return DriftPredictionText.lines(ageS: age, landed: p.snapshotSource == .latched, winds: p.hasWinds)
+            .joined(separator: " · ")
     }
 
     /// Polyline coordinates for the predicted descent track.  The track
