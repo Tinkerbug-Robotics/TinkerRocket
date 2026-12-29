@@ -2278,6 +2278,8 @@ struct DevicePickerView: View {
     /// A device was tapped, and connects.
     var onPick: () -> Void = {}
     @EnvironmentObject private var rockets: RocketProfileStore
+    /// The board that was tapped, and needs a code.
+    @State private var needsCode: OwnerCodeRequest?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -2305,16 +2307,21 @@ struct DevicePickerView: View {
 
             ForEach(fleet.discoveredDevices) { device in
                 let alreadyConnected = fleet.devices.contains { $0.peripheral?.identifier == device.id }
+                // Asked at each redraw: a record, or its rocket, can change
+                // while the list is up.
+                let row = fleet.knownDevices.scanRow(name: device.name, rockets: rockets)
                 Button(action: {
-                    if !alreadyConnected {
+                    if alreadyConnected { return }
+                    if let owner = device.owner, fleet.owners.needsCode(owner) {
+                        needsCode = OwnerCodeRequest(id: device.id, name: device.name,
+                                                     isBaseStation: row.type == .unknown ? nil : row.type == .baseStation,
+                                                     label: owner.label.hex)
+                    } else {
                         fleet.connect(to: device)
                         onPick()
                     }
                 }) {
-                    // Asked at each redraw: a record, or its rocket, can change
-                    // while the list is up.
-                    ScanRowView(name: device.name,
-                                row: fleet.knownDevices.scanRow(name: device.name, rockets: rockets),
+                    ScanRowView(name: device.name, row: row, owner: fleet.owners.scanText(device.owner),
                                 rssi: device.rssi, alreadyConnected: alreadyConnected)
                 }
                 .buttonStyle(PlainButtonStyle())
@@ -2353,6 +2360,7 @@ struct DevicePickerView: View {
             .buttonStyle(PlainButtonStyle())
             .disabled(fleet.virtualRocketActive)
         }
+        .sheet(item: $needsCode) { EnterOwnerCodeView(request: $0, fleet: fleet, onConnect: onPick) }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color(.systemGray6))
@@ -2375,6 +2383,8 @@ extension KnownDeviceStore {
 struct ScanRowView: View {
     let name: String
     let row: BoardText.ScanRow
+    /// Whose it is (`OwnerCodeStore.scanText`).
+    var owner: String? = nil
     let rssi: Int
     let alreadyConnected: Bool
 
@@ -2393,6 +2403,11 @@ struct ScanRowView: View {
                     .foregroundColor(.secondary)
                 if let rocketLine = row.rocketLine {
                     Text(rocketLine)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                if let owner {
+                    Text(owner)
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }

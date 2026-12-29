@@ -13,6 +13,7 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
 import com.tinkerbug.tinkerrocket.session.BoardQuestion
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetDevice
+import com.tinkerbug.tinkerrocket.session.FleetOwner
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import kotlinx.coroutines.CoroutineScope
@@ -22,7 +23,8 @@ import kotlinx.coroutines.CoroutineScope
  * set it up, when this phone has not done so (#1057), and which rocket it is
  * in, when it is in none.  Each once per connection: put off, it stays away
  * until the board disconnects ([DeviceSession.asked]), or loses a rocket that
- * it was given since.
+ * it was given since.  And what there is to say about its owner code
+ * ([OwnerNotices]), once those are answered.
  *
  * The board the syncer is attached to is asked about before the [active]
  * device: with a base station active that is the flight computer connected
@@ -39,6 +41,9 @@ internal fun BoardQuestions(
     fleetScope: CoroutineScope,
     /** The board IDs the other boards on a network hold. */
     rocketIdsInUse: (networkId: Int, unitId: String) -> Set<Int>,
+    /** null for the virtual rocket, which has no owner. */
+    owner: FleetOwner? = null,
+    networkName: String = "",
 ) {
     val attachedTo by syncer.attachedTo.collectAsState()
     val askedAbout =
@@ -97,6 +102,7 @@ internal fun BoardQuestions(
             onDone = {
                 device.session.noteAsked(BoardQuestion.SET_UP)
                 if (!device.session.isBaseStation) moving = device.session
+                owner?.boardWasSetUp(device.session)
             },
             // docs/plans/rockets-and-devices.md: and which rocket it is in.
             rockets = rockets,
@@ -130,4 +136,6 @@ internal fun BoardQuestions(
             dismissLabel = "Not now",
         )
     }
+
+    owner?.let { OwnerNotices(it, networkName, isHeld = toSetUp != null || waiting != null) }
 }

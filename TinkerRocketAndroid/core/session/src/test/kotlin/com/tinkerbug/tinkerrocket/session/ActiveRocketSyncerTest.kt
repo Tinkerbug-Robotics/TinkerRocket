@@ -480,7 +480,7 @@ class ActiveRocketSyncerTest {
     @Test
     fun theCommandsThatStayInTheOutComputer() {
         assertEquals(
-            setOf(2, 3, 17, 18, 20, 23, 45, 46, 60, 68, 82) + (8..11) + (40..42) + (85..87),
+            setOf(2, 3, 17, 18, 20, 23, 45, 46, 60, 68, 82) + (8..11) + (40..42) + (85..87) + (89..92),
             BleCommandId.KEPT_BY_OUT_COMPUTER,
         )
         val settings = RocketProfile.makeDefault("Atlas", 0L)
