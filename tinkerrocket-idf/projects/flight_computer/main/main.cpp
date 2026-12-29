@@ -6684,6 +6684,12 @@ static void magCalSaveNvs(int16_t cx, int16_t cy, int16_t cz, float R_uT, float 
     prefs.end();
 }
 
+// Whether "mag_cal", open in p, holds a calibration this image can use.
+static bool magCalStored(Preferences& p)
+{
+    return p.isKey("ver") && p.getUChar("ver", 0) == MAG_CAL_NVS_SCHEMA_VERSION && p.getBool("done", false);
+}
+
 // Issue #132 — publish a one-shot status frame built from whatever the
 // "mag_cal" NVS namespace currently holds.  Used by MAG_CAL_APPLY (after
 // persisting a pushed cal) and MAG_CAL_READ (pure query) so the app sees
@@ -6697,10 +6703,7 @@ static void publishMagCalStatusFromNVS()
 
     Preferences p;
     p.begin("mag_cal", true);  // read-only
-    const bool has_cal = p.isKey("ver") &&
-                        p.getUChar("ver", 0) == MAG_CAL_NVS_SCHEMA_VERSION &&
-                        p.getBool("done", false);
-    if (has_cal)
+    if (magCalStored(p))
     {
         s.sub_type        = MAG_CAL_SUB_APPLIED;
         s.offset_x        = (int16_t)p.getShort("cx", 0);
@@ -14933,9 +14936,7 @@ static void loop_fc()
                     mag_cal_prior_cy = 0;
                     mag_cal_prior_cz = 0;
                     prefs.begin("mag_cal", true);  // read-only
-                    if (prefs.isKey("ver")
-                        && prefs.getUChar("ver", 0) == MAG_CAL_NVS_SCHEMA_VERSION
-                        && prefs.getBool("done", false))
+                    if (magCalStored(prefs))
                     {
                         mag_cal_prior_cx = (int16_t)prefs.getShort("cx", 0);
                         mag_cal_prior_cy = (int16_t)prefs.getShort("cy", 0);
@@ -15226,10 +15227,11 @@ static void loop_fc()
                     ESP_LOGI(TAG, "[MAGCAL] verify_reset: accumulators cleared, timer restarted");
                 }
             }
-            // Issue #132 — app pushes the cal it has saved for this board
-            // back into FC NVS.  Bypasses the sampling / sphere-fit flow entirely
-            // but writes the same NVS keys as MAG_CAL_ACCEPT so the boot-time
-            // load path is identical.  #1138 item 4: refused only where the
+            // Issue #132 — the app pushes the mag cal it has saved for this
+            // board, at every connect.  Stored and applied only where the board
+            // has none (sensor_cal::takesSavedCopy, #2157); then it writes the
+            // same NVS keys as MAG_CAL_ACCEPT, so the boot-time load path is
+            // identical.  #1138 item 4: refused only where the
             // stated hazard actually is — mid-flight or mid-cal, i.e.
             // isCommandLockoutState — plus post-flight.  It used to require
             // READY, which was NOT "same as MAG_CAL_START" (that admits READY,
@@ -15261,18 +15263,22 @@ static void loop_fc()
                         MagCalApplyData ap;
                         memcpy(&ap, cfg_payload, sizeof(ap));
 
+                        prefs.begin("mag_cal", true);  // read-only
+                        const bool take = sensor_cal::takesSavedCopy(magCalStored(prefs));
+                        prefs.end();
+                        if (take)
                         {
                             const bool ok = programMagOffset(ap.cx, ap.cy, ap.cz);
                             ESP_LOGI(TAG, "[MAGCAL] APPLY %s offset (%d,%d,%d) %s",
                                      magCalChipName(), (int)ap.cx, (int)ap.cy, (int)ap.cz, ok ? "OK" : "FAIL");
+                            magCalSaveNvs(ap.cx, ap.cy, ap.cz, ap.R_uT, ap.res_uT);
                         }
 
-                        magCalSaveNvs(ap.cx, ap.cy, ap.cz, ap.R_uT, ap.res_uT);
-
-                        ESP_LOGI(TAG, "[MAGCAL] APPLY+saved: cx=%d cy=%d cz=%d R=%.2fµT res=%.2fµT",
+                        ESP_LOGI(TAG, "[MAGCAL] phone's copy: cx=%d cy=%d cz=%d R=%.2fµT res=%.2fµT %s",
                                  (int)ap.cx, (int)ap.cy, (int)ap.cz,
-                                 (double)ap.R_uT, (double)ap.res_uT);
-
+                                 (double)ap.R_uT, (double)ap.res_uT,
+                                 take ? "taken+saved" : "refused, the board has its own");
+                        // What the board uses, whichever it was
                         publishMagCalStatusFromNVS();
                     }
                     else
