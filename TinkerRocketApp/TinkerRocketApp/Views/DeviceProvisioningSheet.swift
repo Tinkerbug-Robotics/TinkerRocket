@@ -192,6 +192,7 @@ struct DeviceProvisioningSheet: View {
         if !device.isBaseStation {
             rocketChoice.apply(unitID: device.unitID, newName: newRocketName, store: rockets)
         }
+        fleet?.boardWasSetUp(device)
         dismiss()
     }
 
@@ -203,6 +204,7 @@ struct DeviceProvisioningSheet: View {
         if !device.isBaseStation, rockets.rocketOfBoard(device.unitID) == nil {
             RocketChoice.new.apply(unitID: device.unitID, newName: BoardToMove(device).rocketName, store: rockets)
         }
+        fleet?.boardWasSetUp(device)
         dismiss()
     }
 }

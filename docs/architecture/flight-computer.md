@@ -729,8 +729,12 @@ filters. Now the FC takes the gyro offsets only when it has none stored, and the
 likewise (`sensor_cal::takesSavedCopy`), as after an erase. A copy only ever came from the
 board, so it is never newer. Gyro offsets that are taken go through `gyroOffsetHandOff`, but
 not in a sim, whose samples take no offset. Either way the FC answers with what it uses. To
-replace a bad calibration, run the app's Gyro Calibration again. The compass calibration is
-pushed the same way (BLE 55) and is still taken as it comes.
+replace a bad calibration, run the app's Gyro Calibration again.
+
+The magnetometer's hard-iron calibration is pushed the same way (BLE 55), and the same rule
+holds: taken only when the board has none in the format this image reads. The board never runs
+that one by itself, so the older copy there is a second phone's: it used to replace, at
+connect, the one the board got from the first. To replace a bad one, run the mag cal again.
 
 ## Pyro
 

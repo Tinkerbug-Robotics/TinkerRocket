@@ -55,6 +55,21 @@ class BLEFleet: NSObject, ObservableObject {
     /// on every config_identity readback — including for non-active devices.
     let knownDevices: KnownDeviceStore
 
+    /// The owner codes on this phone (BLEFleetOwner.swift).
+    let owners: OwnerCodeStore
+    /// A board that was connected, or tried, wants a code.
+    @Published var codeRequest: OwnerCodeRequest?
+    @Published var ownerNotice: OwnerNotice?
+    /// The link "Make It Mine" was tapped for, until its board has a new owner.
+    @Published var takingBack: UUID?
+    /// It was connected after its two minutes were over.
+    @Published var takeBackTooLate = false
+    /// What the board of `watch` broadcasts.
+    @Published private(set) var watched: OwnerBroadcast?
+    private var watchedLink: UUID?
+    /// Proofs in a row that a link ended on.
+    var wrongCodes: [UUID: Int] = [:]
+
     /// The live BLEDevice for a hardware unitID, if that device is currently
     /// connected AND has completed its identity readback.  Used by the
     /// device manager to decide push-now vs queue-for-next-connect.
@@ -706,8 +721,10 @@ class BLEFleet: NSObject, ObservableObject {
     /// registry (UserDefaults.standard); the app uses the default.  So is
     /// `landingLog`: without one a fleet keeps its saved landings in memory,
     /// and only the app's (`init()`) writes the file in Application Support.
-    init(knownDevices: KnownDeviceStore, landingLog: LandingLog? = nil) {
+    /// So are the owner codes, which the app keeps in the Keychain.
+    init(knownDevices: KnownDeviceStore, landingLog: LandingLog? = nil, owners: OwnerCodeStore? = nil) {
         self.knownDevices = knownDevices
+        self.owners = owners ?? OwnerCodeStore(storage: MemoryOwnerCodes())
         self.landingLog = landingLog ?? LandingLog(fileURL: nil)
         super.init()
         registryObserver = knownDevices.objectWillChange
@@ -743,7 +760,7 @@ class BLEFleet: NSObject, ObservableObject {
     }
 
     override convenience init() {
-        self.init(knownDevices: KnownDeviceStore(), landingLog: LandingLog())
+        self.init(knownDevices: KnownDeviceStore(), landingLog: LandingLog(), owners: .shared)
         lookLimitStore = .standard
     }
 
@@ -869,6 +886,7 @@ class BLEFleet: NSObject, ObservableObject {
                 ? "Bluetooth not ready" : bluetoothAvailability.headline
             return
         }
+        owners.reload()   // one may have come from the user's other phone
         discoveredDevices = []
         statusMessage = "Scanning..."
         isScanning = true
@@ -900,17 +918,50 @@ class BLEFleet: NSObject, ObservableObject {
 
     // MARK: - Connection
 
-    func connect(to device: DiscoveredDevice) {
+    func connect(to device: DiscoveredDevice) { connect(device.peripheral, name: device.name) }
+
+    /// The board of an owner code that was entered, or of "Make It Mine". iOS
+    /// knows its peripheral: it was in a scan.
+    func connect(link id: UUID, name: String) {
+        guard let peripheral = discoveredDevices.first(where: { $0.id == id })?.peripheral
+                ?? centralManager.retrievePeripherals(withIdentifiers: [id]).first else {
+            statusMessage = "Connection failed"
+            takeBackEnded(id)
+            return
+        }
+        connect(peripheral, name: name)
+    }
+
+    private func connect(_ peripheral: CBPeripheral, name: String) {
+        stopWatching()
         stopScanning()
-        statusMessage = "Connecting to \(device.name)..."
+        statusMessage = "Connecting to \(name)..."
         // Retain the peripheral for the duration of the connect (#173).
-        connectingPeripherals[device.peripheral.identifier] = device.peripheral
+        connectingPeripherals[peripheral.identifier] = peripheral
         // By hand, so whatever the app was doing about it is over.
-        if let i = lostLinks.firstIndex(where: { $0.id == device.peripheral.identifier }) {
-            endLookTimer(device.peripheral.identifier)
+        if let i = lostLinks.firstIndex(where: { $0.id == peripheral.identifier }) {
+            endLookTimer(peripheral.identifier)
             lostLinks[i].looking = .untilFound
         }
-        centralManager.connect(device.peripheral, options: nil)
+        centralManager.connect(peripheral, options: nil)
+    }
+
+    /// What one board broadcasts, for as long as it is asked: whether it can be
+    /// taken back changes while the page is up.
+    func watch(_ id: UUID) {
+        stopScanning()
+        watchedLink = id
+        watched = nil
+        guard centralManager.state == .poweredOn else { return }
+        centralManager.scanForPeripherals(withServices: [serviceUUID],
+                                          options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+    }
+
+    func stopWatching() {
+        guard watchedLink != nil else { return }
+        watchedLink = nil
+        watched = nil
+        if !isScanning { centralManager.stopScan() }
     }
 
     func disconnect(_ device: BLEDevice) {
@@ -1130,6 +1181,12 @@ extension BLEFleet: CBCentralManagerDelegate {
         // when present so the prefix filter works on first discovery.
         let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
         let name = advertisedName ?? peripheral.name ?? "Unknown"
+        let owner = OwnerBroadcast(advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data)
+        if let owner { owners.noteLink(peripheral.identifier, label: owner.hasOwner ? owner.label.hex : nil) }
+        if watchedLink != nil {
+            if watchedLink == peripheral.identifier, watched != owner { watched = owner }
+            return
+        }
         print("Discovered: \(name) RSSI: \(RSSI)")
 
         // No name filter here: the scan is already service-UUID-filtered
@@ -1141,6 +1198,7 @@ extension BLEFleet: CBCentralManagerDelegate {
 
         if let idx = discoveredDevices.firstIndex(where: { $0.id == peripheral.identifier }) {
             discoveredDevices[idx].rssi = RSSI.intValue
+            if let owner { discoveredDevices[idx].owner = owner }
             // Upgrade the name when a later report brings a real one. The
             // board carries its name in the SCAN RESPONSE — flags plus the
             // 128-bit service UUID leave only 8 characters of the 31-byte
@@ -1167,7 +1225,8 @@ extension BLEFleet: CBCentralManagerDelegate {
                 // Renames happen through this app, so a renamed device's
                 // advertised name matches its registry record — recover the
                 // type the name prefix no longer carries.
-                knownType: knownDevices.deviceType(forAdvertisedName: name)
+                knownType: knownDevices.deviceType(forAdvertisedName: name),
+                owner: owner
             )
             discoveredDevices.append(device)
         }
@@ -1277,7 +1336,8 @@ extension BLEFleet {
             && dropped === (onScreen?.direct ?? foregroundBaseStation)
         let wasBaseOfPage = dropped === shownBaseStation, wasVoice = dropped === voiceDevice
         let wasPoweringOff = dropped?.isPoweringOff == true
-        let byUser = userInitiatedDisconnects.consume(id)
+        // A board that does not take the code is not looked for: the app asks.
+        let byUser = userInitiatedDisconnects.consume(id) || proofFailed(dropped, link: id)
         let restarts = !byUser && rebootReconnectExpected(id)
         let now = nowProvider()
         if byUser || restarts {
@@ -1335,6 +1395,7 @@ extension BLEFleet {
         reconnectWatchdogs.removeValue(forKey: id)?.invalidate()
         userInitiatedDisconnects.forget(id)
         statusMessage = "Connection failed"
+        takeBackEnded(id)
         // #1087: a failure mid-reconnect takes the next attempt instead of
         // ending the reconnect. scheduleReconnect re-asks whether the update
         // still waits.
