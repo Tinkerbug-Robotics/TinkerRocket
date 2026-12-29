@@ -64,7 +64,10 @@ nonisolated enum OwnerCode {
     /// The code in a message or a QR code of the app (`OwnerCopy.message`), or
     /// in a text that is nothing else.
     static func find(in text: String) -> Found? {
-        let from = text.firstMatch(of: /(?im)^\s*from:[ \t]*(\S.*?)\s*$/).map { String($0.1) }
+        // On a line of its own, or behind the code: pasted in a field of one
+        // line, the message has spaces for its line breaks.
+        let from = text.firstMatch(of: /(?im)(?:^|code:\s*\S+)\s*from:[ \t]*(\S.*?)\s*(?:$|In the app, tap Scan)/)
+            .map { String($0.1) }
         if let code = parse(text) { return Found(code: code, from: from) }
         let candidates = [text.firstMatch(of: /(?i)code:\s*([0-9a-z]{4}[-\u2010\u2011\u2013\u2014 ]?[0-9a-z]{4})(?![0-9a-z])/)?.1,
                           text.firstMatch(of: /(?:^|[^0-9A-Za-z])([0-9A-Z]{4}[-\u2010\u2011\u2013\u2014][0-9A-Z]{4})(?![0-9A-Za-z])/)?.1]

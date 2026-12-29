@@ -56,7 +56,9 @@ public object OwnerCode {
     }
 
     private const val DASH = "[-\u2010\u2011\u2013\u2014]"
-    private val sender = Regex("(?im)^\\s*from:[ \\t]*(\\S.*?)\\s*$")
+
+    /** On a line of its own, or behind the code: a field of one line can have spaces for the line breaks. */
+    private val sender = Regex("(?im)(?:^|code:\\s*\\S+)\\s*from:[ \\t]*(\\S.*?)\\s*(?:$|In the app, tap Scan)")
     private val candidates = listOf(
         Regex("(?i)code:\\s*([0-9a-z]{4}(?:$DASH| )?[0-9a-z]{4})(?![0-9a-z])"),
         Regex("(?:^|[^0-9A-Za-z])([0-9A-Z]{4}$DASH[0-9A-Z]{4})(?![0-9A-Za-z])"),

@@ -87,7 +87,7 @@ final class OwnerCodeTests: XCTestCase {
     // MARK: - The shared cases
 
     func testFindingACode() throws {
-        for one in try cases("find", atLeast: 14) {
+        for one in try cases("find", atLeast: 17) {
             let text = try XCTUnwrap(one["text"] as? String), found = OwnerCode.find(in: text)
             XCTAssertEqual(found?.code, one["code"] as? String, text)
             XCTAssertEqual(found?.from, one["from"] as? String, text)
