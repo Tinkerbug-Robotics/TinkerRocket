@@ -270,7 +270,16 @@ class LandingLogTest {
             "Last heard 12 min ago, 394 ft up",
             SavedLandingText.heardLine(l, nowMs + 720_000, null, null, UnitSystem.IMPERIAL),
         )
-        assertEquals("±100 ft, predicted from 394 ft up", SavedLandingText.predictionLine(l.prediction!!, UnitSystem.IMPERIAL))
+        val p = l.prediction!!
+        assertEquals(
+            "Predicted landing ±100 ft, predicted from 394 ft up",
+            SavedLandingText.predictionLine(p, UnitSystem.IMPERIAL),
+        )
+        // A rough one claims no radius, and says so.
+        assertEquals(
+            "Rough predicted landing, predicted from 394 ft up",
+            SavedLandingText.predictionLine(p.copy(radiusM = 0.0), UnitSystem.IMPERIAL),
+        )
         assertTrue(SavedLandingText.launchLine(l, ZoneOffset.UTC).startsWith("Launched "))
         assertEquals("3 h 5 min", SavedLandingText.age((3 * 3600 + 5 * 60) * 1000L))
     }

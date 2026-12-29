@@ -746,14 +746,17 @@ class TinkerRocketAppTest {
         assertEquals("slower under Atlas's main, from 700 ft", 51.0, fall(1, lat = 39.1), 1.0)
         assertEquals(atlas, container.profileStore.activeId.value)
 
-        // A board that this phone does not know: not Atlas's landing, and none made with Atlas's settings.
+        // A board that this phone does not know: not Atlas's landing, and none made with Atlas's
+        // settings. A rough one, at the rate it falls now.
         onFleet { session("bs:01").setFocusRocket(3) }
-        station.report(
-            """{"rid":3,"run":"Bench 3","st":"INFLIGHT","fs":5,"lat":39.2,"lon":-76.1,"nsat":8,"palt":300.0,"arate":-20.0}""",
-        )
+        station.report("""{"rid":3,"run":"Bench 3","st":"READY","fs":0,"lat":39.2,"lon":-76.1,"nsat":8,"palt":0.0}""")
         waitFor("it is heard") { session("bs:01").telemetry.value.sourceRocketId == 3 }
         onFleet()
-        assertNull(container.landingPredictor.prediction.value)
+        assertNull("none on the pad", container.landingPredictor.prediction.value)
+        assertEquals("300 m at 20 m/s", 15.0, fall(3, lat = 39.2), 1.0)
+        val rough = container.landingPredictor.prediction.value!!
+        assertTrue(rough.isRough)
+        assertEquals("it claims no radius", 0.0, rough.uncertaintyMeters, 0.0)
     }
 
     /**

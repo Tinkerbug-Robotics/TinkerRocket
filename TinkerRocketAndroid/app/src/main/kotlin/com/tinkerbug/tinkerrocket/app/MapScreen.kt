@@ -82,6 +82,7 @@ import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.Geometry
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 import org.maplibre.geojson.Polygon
@@ -339,7 +340,8 @@ fun MapScreen(
                             color = color,
                         )
                         DriftPredictionText.lines(
-                            ageS, landed = p.snapshotSource == LandingSnapshotSource.LATCHED, winds = p.hasWinds,
+                            ageS, landed = p.snapshotSource == LandingSnapshotSource.LATCHED,
+                            rough = p.isRough, winds = p.hasWinds,
                         ).forEach { Text(it, style = MaterialTheme.typography.labelSmall) }
                     }
                 }
@@ -560,21 +562,33 @@ private fun installPredictionLayers(style: Style, prediction: LandingPrediction?
 }
 
 private fun updatePredictionSources(style: Style, prediction: LandingPrediction?) {
-    val p = prediction ?: return
-    style.getSourceAs<GeoJsonSource>(PRED_PIN_SOURCE)
-        ?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(p.landingLon, p.landingLat)))
-    if (p.descentTrack.size >= 2) {
-        style.getSourceAs<GeoJsonSource>(PRED_TRACK_SOURCE)?.setGeoJson(
-            Feature.fromGeometry(
-                LineString.fromLngLats(p.descentTrack.map { Point.fromLngLat(it.lon, it.lat) }),
-            ),
-        )
-    }
-    if (p.uncertaintyMeters > 0) {
-        style.getSourceAs<GeoJsonSource>(PRED_UNCERT_SOURCE)?.setGeoJson(
-            Feature.fromGeometry(uncertaintyPolygon(p.landingLat, p.landingLon, p.uncertaintyMeters)),
-        )
-    }
+    val shapes = predictionShapes(prediction)
+    style.getSourceAs<GeoJsonSource>(PRED_PIN_SOURCE)?.setGeoJson(shapes.pin)
+    style.getSourceAs<GeoJsonSource>(PRED_TRACK_SOURCE)?.setGeoJson(shapes.track)
+    style.getSourceAs<GeoJsonSource>(PRED_UNCERT_SOURCE)?.setGeoJson(shapes.circle)
+}
+
+/** What the three prediction layers draw. */
+internal class PredictionShapes(val pin: FeatureCollection, val track: FeatureCollection, val circle: FeatureCollection)
+
+/**
+ * The shapes of [p]. One it does not have is empty, not left out: a source
+ * keeps what it was last given, so the pin of the rocket followed before, or
+ * the circle of a prediction that had one, would stay on the map.
+ */
+internal fun predictionShapes(p: LandingPrediction?): PredictionShapes {
+    fun one(g: Geometry?) = FeatureCollection.fromFeatures(listOfNotNull(g?.let { Feature.fromGeometry(it) }))
+    return PredictionShapes(
+        pin = one(p?.let { Point.fromLngLat(it.landingLon, it.landingLat) }),
+        track = one(
+            p?.descentTrack?.takeIf { it.size >= 2 }
+                ?.let { track -> LineString.fromLngLats(track.map { Point.fromLngLat(it.lon, it.lat) }) },
+        ),
+        circle = one(
+            p?.takeIf { it.uncertaintyMeters > 0 }
+                ?.let { uncertaintyPolygon(it.landingLat, it.landingLon, it.uncertaintyMeters) },
+        ),
+    )
 }
 
 /** Small-angle circle polygon, fine for the ≤km radii the model produces. */

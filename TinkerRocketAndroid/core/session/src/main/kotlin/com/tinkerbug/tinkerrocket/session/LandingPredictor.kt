@@ -242,9 +242,11 @@ public class LandingPredictor(
         // The base station repeats a silent rocket's last packet. It is the
         // sample this prediction was made from, not a new one.
         val heardAt = t.heardAtMs(now)
+        val profile = settingsOf(t, now)
         _prediction.value?.let { last ->
             if (t.dataStatus == TelemetryData.DataStatus.STALE &&
-                last.hasWinds == (_windProfile.value != null) && heardAt - last.sampleAtMs < 1000
+                last.hasWinds == (_windProfile.value != null) && last.isRough == (profile == null) &&
+                heardAt - last.sampleAtMs < 1000
             ) return
         }
 
@@ -263,7 +265,6 @@ public class LandingPredictor(
 
         val vU = (t.altitudeRate ?: 0f).toDouble()
         val descending = t.pastApogee || vU <= 0.5
-        val profile = settingsOf(t, now) ?: return
 
         // pressure_alt is baro; operators tare to launch → treat as AGL.
         val altAglFt = DriftCast.mToFt((t.pressureAlt ?: 0f).toDouble())
@@ -272,7 +273,20 @@ public class LandingPredictor(
         val source: LandingSnapshotSource
         val uncertainty: Double
 
-        if (descending) {
+        if (profile == null) {
+            // It is not known which rocket this is, so neither are its descent
+            // rates. Never another rocket's: once it is falling, the rate
+            // measured now is taken all the way down.
+            if (!t.pastApogee) return
+            track = LandingCast.simulateDescentForLanding(
+                startLat = lat, startLon = lon,
+                currentAltAglFt = altAglFt,
+                observedVerticalRateMps = vU,
+                profile = null, wind = _windProfile.value,
+            )
+            source = LandingSnapshotSource.GNSS
+            uncertainty = 0.0
+        } else if (descending) {
             track = LandingCast.simulateDescentForLanding(
                 startLat = lat, startLon = lon,
                 currentAltAglFt = altAglFt,

@@ -414,11 +414,18 @@ public data class LandingPrediction(
     val computedAtMs: Long,
     /** When the underlying telemetry sample arrived — staleness = now − this. */
     val sampleAtMs: Long,
-    /** Uncertainty radius (m), FIXED at compute time (#191 item 2). */
+    /** Uncertainty radius (m), FIXED at compute time (#191 item 2). 0 when [isRough]: it claims none. */
     val uncertaintyMeters: Double,
     /** False: made without winds, straight down from where it was. */
     val hasWinds: Boolean = true,
-)
+) {
+    /**
+     * Made without the rocket's settings, from the measured descent rate
+     * alone. A main that opens later moves the landing by more than any radius
+     * would say.
+     */
+    val isRough: Boolean get() = uncertaintyMeters == 0.0
+}
 
 public object LandingCast {
 
@@ -454,13 +461,15 @@ public object LandingCast {
      * A rocket with no drogue ([RocketProfile.hasDrogue] off) has one rate all
      * the way down: the observed one when there is one, else its main rate.
      * Its main deploy altitude, which no screen shows, splits nothing.
+     * With no settings ([profile] null) the observed rate is all there is, so it
+     * holds all the way down; without one the track is empty.
      */
     public fun simulateDescentForLanding(
         startLat: Double,
         startLon: Double,
         currentAltAglFt: Double,
         observedVerticalRateMps: Double,
-        profile: RocketProfile,
+        profile: RocketProfile?,
         wind: WindProfile?,
     ): List<TrackPoint> {
         val windToUse = wind ?: WindProfile(
@@ -468,12 +477,15 @@ public object LandingCast {
             groundElevFt = 0.0, lat = startLat, lon = startLon,
         )
 
-        var drogueRate = profile.rateAboveMainFps
-        var mainRate = profile.mainRateFps
-        val mainAlt = profile.mainDeployAltAglFt
-
         val fallRateFps = -observedVerticalRateMps * 3.28084
-        if (fallRateFps > 0.5) {
+        val observed = fallRateFps > 0.5
+        if (profile == null && !observed) return emptyList()
+
+        var drogueRate = profile?.rateAboveMainFps ?: fallRateFps
+        var mainRate = profile?.mainRateFps ?: fallRateFps
+        val mainAlt = profile?.mainDeployAltAglFt ?: 0.0
+
+        if (profile != null && observed) {
             if (!profile.hasDrogue) {
                 drogueRate = fallRateFps
                 mainRate = fallRateFps

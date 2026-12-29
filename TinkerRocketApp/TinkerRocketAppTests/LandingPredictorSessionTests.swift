@@ -349,10 +349,40 @@ final class LandingPredictorSessionTests: XCTestCase {
         XCTAssertEqual(store.activeId, atlas)
 
         // A board that this phone does not know: not Atlas's landing, and none
-        // made with Atlas's settings.
+        // made with Atlas's settings.  A rough one, at the rate it falls now.
+        fleet.setFocus(baseStation: station, rocketID: 3)
+        station.receive(#"{"rid":3,"run":"Board 3","st":"READY","fs":0,"lat":39.2,"lon":-76.1,"nsat":8,"palt":0.0}"#)
+        await waitUntil { predictor.prediction == nil }
+        XCTAssertNil(predictor.prediction, "none on the pad")
         let unknown = await fall(3, lat: 39.2)
-        XCTAssertNil(unknown)
-        XCTAssertNil(predictor.prediction)
+        XCTAssertEqual(try XCTUnwrap(unknown), 15, accuracy: 1, "300 m at 20 m/s")
+        XCTAssertEqual(predictor.prediction?.isRough, true)
+        XCTAssertEqual(predictor.prediction?.uncertaintyMeters, 0, "it claims no radius")
+    }
+
+    /// The board on the link is in no rocket yet, or has not said which board
+    /// it is: rough, and only once it falls.  Then the rocket is known, and the
+    /// next frame says what it says for any rocket, a repeat of the last too.
+    func testWithNoRocket_thePredictionIsRoughUntilTheRocketIsKnown() async throws {
+        let rig = makeRig()
+        let predictor = rig.fleet.landingPredictor
+        rig.rocket.unitID = ""
+        func frame(_ lat: Double, _ rest: String) {
+            rig.rocket.parseTelemetryData(Data(
+                #"{"st":"INFLIGHT","lat":\#(lat),"lon":-76.1,"nsat":8,"palt":300.0,\#(rest)}"#.utf8))
+        }
+        frame(39.0, #""fs":513,"arate":60.0,"ve":5.0,"vn":0.0,"vu":60.0"#)
+        frame(39.1, #""fs":517,"arate":0.0"#)
+        frame(39.2, #""fs":517,"arate":-20.0"#)
+        await waitUntil { predictor.prediction != nil }
+        let rough = try XCTUnwrap(predictor.prediction)
+        XCTAssertEqual(rough.snapshot.latitude, 39.2, "none going up, and none before it falls")
+        XCTAssertTrue(rough.isRough)
+
+        rig.rocket.unitID = "U1"
+        frame(39.2, #""fs":517,"arate":-20.0,"ds":1,"age":0"#)
+        await waitUntil { predictor.prediction?.isRough == false }
+        XCTAssertGreaterThan(try XCTUnwrap(predictor.prediction).uncertaintyMeters, 0)
     }
 
     /// The board on the link is in Follow; the active rocket is another, whose

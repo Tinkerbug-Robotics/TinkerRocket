@@ -692,7 +692,7 @@ struct MapView: View {
                     Text(DriftPredictionText.title(radiusM: p.uncertaintyMeters, system: unitSystem))
                         .font(.caption.weight(.semibold))
                     ForEach(DriftPredictionText.lines(ageS: Int(age), landed: p.snapshotSource == .latched,
-                                                      winds: p.hasWinds), id: \.self) {
+                                                      rough: p.isRough, winds: p.hasWinds), id: \.self) {
                         Text($0).font(.caption2.monospacedDigit())
                     }
                 }
@@ -710,7 +710,8 @@ struct MapView: View {
     private func predictedSubtitle(now: Date) -> String? {
         guard let p = landingPredictor.prediction else { return nil }
         let age = max(0, Int(now.timeIntervalSince(p.sampleAt)))
-        return DriftPredictionText.lines(ageS: age, landed: p.snapshotSource == .latched, winds: p.hasWinds)
+        return DriftPredictionText.lines(ageS: age, landed: p.snapshotSource == .latched,
+                                         rough: p.isRough, winds: p.hasWinds)
             .joined(separator: " · ")
     }
 

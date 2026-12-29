@@ -353,6 +353,14 @@ final class LandingLogTests: XCTestCase {
         XCTAssertEqual(predicted.subtitle, "±100 ft, predicted from 394 ft up")
         XCTAssertEqual(SavedLandingMapContent.circles(for: log.landings).count, 1)
 
+        // A rough one claims no radius, and says so.
+        log.notePrediction(prediction(lat: 39.006, radius: 0, fromFt: 394),
+                           from: descent(lat: 39.004, alt: 120), key: key)
+        log.flush()
+        let rough = SavedLandingMapContent.pins(for: log.landings, system: .imperial).first { $0.predicted }
+        XCTAssertEqual(rough?.subtitle, "Rough, predicted from 394 ft up")
+        XCTAssertTrue(SavedLandingMapContent.circles(for: log.landings).isEmpty)
+
         let row = SavedLandingMapContent.heardLine(log.landings[0], now: now + 720,
                                                    from: nil, system: .imperial)
         XCTAssertEqual(row, "Last heard 12 min ago, 394 ft up")

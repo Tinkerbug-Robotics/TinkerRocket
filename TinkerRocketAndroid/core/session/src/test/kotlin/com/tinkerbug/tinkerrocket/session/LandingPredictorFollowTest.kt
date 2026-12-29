@@ -232,6 +232,37 @@ class LandingPredictorFollowTest {
         }
     }
 
+    /**
+     * The board on the link is in no rocket: rough, and only once it falls.
+     * Then it is put in one, and the next frame says what it says for any
+     * rocket, a repeat of the last too.
+     */
+    @Test
+    fun withNoRocket_thePredictionIsRoughUntilTheRocketIsKnown() = runTest {
+        val dir = tempDir()
+        try {
+            val r = rig(dir) { _, _ -> null }
+            r.store.unassignBoard("a1b2c3d4")
+            connect(r, "rocket:01", "TR-R-One")
+            val fw = r.transports.created.last()
+            fun frame(lat: Double, rest: String): LandingPrediction? {
+                fw.emitTelemetryJson("""{"st":"INFLIGHT","lat":$lat,"lon":-76.1,"nsat":8,"palt":300.0,$rest}""")
+                runCurrent()
+                return r.predictor.prediction.value
+            }
+            assertNull(frame(39.0, """"fs":513,"arate":60.0,"ve":5.0,"vn":0.0,"vu":60.0"""), "going up")
+            assertNull(frame(39.1, """"fs":517,"arate":0.0"""), "not falling yet")
+            val rough = assertNotNull(frame(39.2, """"fs":517,"arate":-20.0"""))
+            assertTrue(rough.isRough)
+            assertEquals(15.0, rough.descentTrack.last().timeS, 1.0, "300 m at 20 m/s")
+
+            r.store.moveBoard("a1b2c3d4", r.store.rockets.value.single().id)
+            assertEquals(false, frame(39.2, """"fs":517,"arate":-20.0,"ds":1,"age":0""")?.isRough)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     /** A different device is a different rocket: #1056's rule still resets. */
     @Test
     fun anotherDevice_resetsThePredictionAndTheWinds() = runTest {
