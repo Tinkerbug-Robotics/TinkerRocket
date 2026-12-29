@@ -164,6 +164,8 @@ internal fun FleetDashboardContent(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        // One LoRa region for the base station and its rocket.
+        LoraRegionSyncNotice(devices.values.map { it.session })
         if (stations.size > 1) {
             PairSwitcher(stations, foreground) { fleet.setForegroundBS(it) }
         }
