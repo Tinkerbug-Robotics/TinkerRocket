@@ -220,6 +220,44 @@ class LandingLogTest {
         assertTrue(log.landings.value.isEmpty())
     }
 
+    /**
+     * T08-S11: the highest altitude and speed heard stay with the landing. The
+     * rocket sends nothing for them once it is off, and starts from zero when
+     * it gets ready for the next flight.
+     */
+    @Test
+    fun theHighestAltitudeAndSpeedHeard_areKept() = runTest {
+        val file = tempFile()
+        val log = log(file)
+        fun peaks(st: String, fs: Int, rest: String) {
+            nowMs += 500
+            log.noteFrame(frame("{\"st\":\"$st\",\"fs\":$fs$rest}"), key)
+        }
+        log.noteFrame(pad(), key)
+        repeat(2) { peaks("INFLIGHT", 1, "") }
+        log.flush()
+        assertNull(log.landings.value.first().maxAltitudeM, "not heard is not 0")
+        for ((alt, speed) in listOf(200.0 to 90.0, 1126.0 to 451.1, 900.0 to 300.0)) {
+            peaks("INFLIGHT", 1, ",\"malt\":$alt,\"mspd\":$speed")
+        }
+        peaks("LANDED", 1545, ",\"malt\":0,\"mspd\":0")
+        peaks("LANDED", 1545, "")
+        log.flush()
+        runCurrent()
+        val saved = log(file).landings.value.first()
+        assertEquals(1126.0, saved.maxAltitudeM!!, 0.01)
+        assertEquals(451.1, saved.maxSpeedMps!!, 0.01)
+        assertEquals(
+            "Apogee 3694 ft · Max Speed 1480 ft/s (Mach 1.3), heard live",
+            SavedLandingText.peakLine(saved, UnitSystem.IMPERIAL),
+        )
+        // An entry an older app saved has neither, and still loads.
+        file.writeText(file.readText().replace(Regex("\"max(AltitudeM|SpeedMps)\":[0-9.]+,"), ""))
+        val old = log(file).landings.value.first()
+        assertNull(old.maxAltitudeM)
+        assertNull(SavedLandingText.peakLine(old, UnitSystem.IMPERIAL))
+    }
+
     /** The list's words, in feet. */
     @Test
     fun rowsRead_inFeet() = runTest {

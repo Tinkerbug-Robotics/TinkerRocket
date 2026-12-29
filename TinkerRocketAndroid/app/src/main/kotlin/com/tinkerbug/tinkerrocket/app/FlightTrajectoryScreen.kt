@@ -19,10 +19,11 @@ import androidx.compose.ui.unit.sp
 import com.tinkerbug.tinkerrocket.protocol.FlightCsvData
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
+import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
+import com.tinkerbug.tinkerrocket.protocol.ScaleBar
 import com.tinkerbug.tinkerrocket.protocol.flightTracks
+import com.tinkerbug.tinkerrocket.session.UnitSystem
 import com.tinkerbug.tinkerrocket.protocol.Trajectory3D.V3
-import java.util.Locale
 
 /**
  * FlightTrajectory 2D (plan §1: the SceneKit 3D view projects to a 2D
@@ -41,6 +42,7 @@ fun TrajectoryCanvas(data: FlightCsvData) {
     // no EKF columns at all.
     val track = tracks.primary
 
+    val imperial = LocalUnitSystem.current == UnitSystem.IMPERIAL
     val textMeasurer = rememberTextMeasurer()
     val labelColor = MaterialTheme.colorScheme.onSurfaceVariant
 
@@ -149,14 +151,13 @@ fun TrajectoryCanvas(data: FlightCsvData) {
             drawText(legend, topLeft = Offset(8.dp.toPx(), 4.dp.toPx()))
         }
 
-        // Scale bar: a round meter length ≈ a third of the width.
-        val targetM = (size.width / 3f) / scale
-        val niceM = niceRound(targetM.toDouble())
-        val barPx = (niceM * scale).toFloat()
+        // Scale bar: a round length ≈ a third of the width.
+        val bar = ScaleBar.within(((size.width / 3f) / scale).toDouble(), imperial)
+        val barPx = (bar.meters * scale).toFloat()
         val y0 = size.height - 10.dp.toPx()
         drawLine(labelColor, Offset(8.dp.toPx(), y0), Offset(8.dp.toPx() + barPx, y0), strokeWidth = 2.dp.toPx())
         val barLabel = textMeasurer.measure(
-            if (niceM >= 1000) String.format(Locale.ROOT, "%.0f km", niceM / 1000) else String.format(Locale.ROOT, "%.0f m", niceM),
+            bar.label,
             TextStyle(fontSize = 10.sp, color = labelColor),
         )
         drawText(barLabel, topLeft = Offset(8.dp.toPx(), y0 - barLabel.size.height - 2.dp.toPx()))
@@ -164,19 +165,5 @@ fun TrajectoryCanvas(data: FlightCsvData) {
         // North-up marker.
         val nLabel = textMeasurer.measure("N ↑", TextStyle(fontSize = 11.sp, color = labelColor))
         drawText(nLabel, topLeft = Offset(size.width - nLabel.size.width - 4.dp.toPx(), 4.dp.toPx()))
-    }
-}
-
-
-/** 1/2/5 × 10ⁿ round-down for the scale bar. */
-private fun niceRound(v: Double): Double {
-    if (v <= 0) return 1.0
-    val exp = kotlin.math.floor(kotlin.math.log10(v))
-    val base = 10.0.pow(exp)
-    val m = v / base
-    return when {
-        m >= 5 -> 5 * base
-        m >= 2 -> 2 * base
-        else -> base
     }
 }

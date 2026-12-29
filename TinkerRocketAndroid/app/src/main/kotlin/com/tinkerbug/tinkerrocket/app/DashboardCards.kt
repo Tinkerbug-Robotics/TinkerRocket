@@ -388,8 +388,8 @@ internal fun topSpeedText(mps: Double?, units: com.tinkerbug.tinkerrocket.sessio
 /** "34.496120, -116.959040", to read out, copy and share. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun CoordinateLine(fix: LastValidRocketFix, more: @Composable () -> Unit = {}) {
-    val text = String.format(Locale.ROOT, "%.6f, %.6f", fix.latitude, fix.longitude)
+internal fun CoordinateLine(latitude: Double, longitude: Double, more: @Composable () -> Unit = {}) {
+    val text = String.format(Locale.ROOT, "%.6f, %.6f", latitude, longitude)
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -445,7 +445,7 @@ internal fun RecoveryCard(
             )
         }
     }
-    CoordinateLine(fix) { TrCompactButton("Open map", TrTheme.colors.accent, onOpenMap, needsLink = false) }
+    CoordinateLine(fix.latitude, fix.longitude) { TrCompactButton("Open map", TrTheme.colors.accent, onOpenMap, needsLink = false) }
 }
 
 /**
@@ -472,7 +472,7 @@ internal fun PositionCard(
     )
     // Before the first fix: what the receiver hears ("gt").
     telemetry.gnssTrackingLine?.let { QuietText(it, faded) }
-    fix?.let { CoordinateLine(it) }
+    fix?.let { CoordinateLine(it.latitude, it.longitude) }
 }
 
 // ── Recording ────────────────────────────────────────────────────────────

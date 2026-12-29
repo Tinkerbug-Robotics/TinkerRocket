@@ -5,6 +5,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.clickable
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.protocol.BsLogCsvGenerator
 import com.tinkerbug.tinkerrocket.protocol.CsvGenerator
 import com.tinkerbug.tinkerrocket.protocol.FileInfo
@@ -93,9 +95,7 @@ fun FilesScreen(
     profileStore: RocketProfileStore? = null,
 ) {
     // Post-flight chart route: set = show the chart for that cached CSV.
-    var chartCsv by androidx.compose.runtime.remember {
-        androidx.compose.runtime.mutableStateOf<java.io.File?>(null)
-    }
+    var chartCsv by remember { mutableStateOf<File?>(null) }
     chartCsv?.let { csv ->
         FlightChartScreen(csvFile = csv, onBack = { chartCsv = null })
         return
@@ -109,7 +109,8 @@ fun FilesScreen(
     val sendsFile by session.sendsFile.collectAsState()
     val busy = downloadState.active || sendsFile
     val context = LocalContext.current
-    val unitId = session.identity.collectAsState().value.unitId
+    val identity by session.identity.collectAsState()
+    val unitId = identity.unitId
 
     var status by remember { mutableStateOf<String?>(null) }
 
@@ -123,6 +124,29 @@ fun FilesScreen(
     // fixes that and caches the stat, which was otherwise re-run for every
     // visible row on every recomposition.
     var csvEpoch by remember { mutableStateOf(0) }
+
+    // The phone's own copies, which need no board: the page of one downloaded
+    // flight (T08-S7), and all of them.
+    var openFlight by remember(session) { mutableStateOf<FlightCache.SavedFlight?>(null) }
+    openFlight?.let { flight ->
+        FlightDetailScreen(
+            flight = flight,
+            onBack = { openFlight = null },
+            // The board's copy stays, so its row offers the download again.
+            onDelete = {
+                FlightCache.deleteSavedFlight(context, flight)
+                openFlight = null
+                csvEpoch++
+            },
+        )
+        return
+    }
+    var showsSaved by remember(session) { mutableStateOf(false) }
+    if (showsSaved) {
+        BackHandler { showsSaved = false }
+        SavedFlightsScreen(onBack = { showsSaved = false; csvEpoch++ })
+        return
+    }
 
     // #634 multi-select, mirroring iOS FileManagerView: keyed by file NAME, not
     // index, so a selection survives paging — you can select across pages and
@@ -191,6 +215,15 @@ fun FilesScreen(
                     if (session.isBaseStation) "LoRa Logs" else "Flights",
                     style = MaterialTheme.typography.titleLarge,
                 )
+                // With a rocket and a base station both connected, either one's
+                // files may be open.
+                FilesText.on(identity.unitName)?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 val caption = when {
                     (totalPages ?: 0) > 1 -> "Page ${page + 1} of $totalPages"
                     page > 0 || hasMore -> "Page ${page + 1}"
@@ -370,7 +403,15 @@ fun FilesScreen(
             )
         }
 
-        val somethingToDownload = remember(files, csvEpoch, unitId) { files.any { !isSaved(it) } }
+        // This unit's copies of the board's files (unit-qualified cache names).
+        val saved = remember(files, csvEpoch, unitId) {
+            val onPhone = FlightCache.listSavedFlights(context)
+            files.filter(::isSaved).mapNotNull { file ->
+                val name = FlightCache.cachedName(context, file.name, unitId)
+                onPhone.firstOrNull { it.isNamed(name) }?.let { file.name to it }
+            }.toMap()
+        }
+        val somethingToDownload = files.any { it.name !in saved }
         LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(files, key = { it.name }) { file ->
                 FileRow(
@@ -388,11 +429,11 @@ fun FilesScreen(
                     onDownload = {
                         if (session.warnsOfLaunchDuringTransfer) fileToDownload = file else download(file)
                     },
-                    // This unit's copy of the board's file (unit-qualified cache name).
-                    onShare = { shareFlightFiles(context, FlightCache.cachedName(context, file.name, unitId)) },
-                    onChart = { chartCsv = csvFileFor(context, FlightCache.cachedName(context, file.name, unitId)) },
+                    onOpen = { openFlight = it },
+                    onShare = { FlightCache.share(context, it) },
+                    onChart = { chartCsv = it.csv },
                     // #854: size-aware, not existence-only
-                    hasCsv = remember(file, csvEpoch, unitId) { isSaved(file) },
+                    flight = saved[file.name],
                     selecting = selecting,
                     selected = file.name in selection,
                     onToggleSelected = {
@@ -412,6 +453,10 @@ fun FilesScreen(
                     )
                 }
             }
+        }
+        // The way there without disconnecting (T08-S7).
+        if (!selecting) {
+            TextButton(onClick = { showsSaved = true }) { Text(FilesText.SAVED_ON_PHONE, color = tr.savedFlights) }
         }
 
         // iOS FilePageNavigator: chevrons + numbered circular pills below the
@@ -547,13 +592,14 @@ private fun FilePageNavigatorBar(
 
 /** iOS FileInfo.displayTitle: the parsed flight/lora timestamp in the local
  *  zone, short date + short time; raw filename when unparseable. */
-private fun displayTitle(file: FileInfo): String {
-    val instant = file.flightDateUtc ?: return file.name
-    return java.time.format.DateTimeFormatter
+private fun displayTitle(file: FileInfo): String = file.flightDateUtc?.let(::localDateTime) ?: file.name
+
+/** "12/20/26, 9:45 AM", as the phone's language writes it. */
+internal fun localDateTime(instant: java.time.Instant): String =
+    java.time.format.DateTimeFormatter
         .ofLocalizedDateTime(java.time.format.FormatStyle.SHORT, java.time.format.FormatStyle.SHORT)
         .withZone(java.time.ZoneId.systemDefault())
         .format(instant)
-}
 
 /**
  * The file on its way: how much of it is here, how long it still takes, and
@@ -592,23 +638,30 @@ private fun FileRow(
     file: FileInfo,
     busy: Boolean,
     baseStation: Boolean,
-    hasCsv: Boolean,
+    /** This phone's copy: a tap on the row opens it. */
+    flight: FlightCache.SavedFlight?,
     /** Why its last download failed, and what to do. */
     failure: String?,
     onDownload: () -> Unit,
-    onShare: () -> Unit,
-    onChart: () -> Unit,
+    onOpen: (FlightCache.SavedFlight) -> Unit,
+    onShare: (FlightCache.SavedFlight) -> Unit,
+    onChart: (FlightCache.SavedFlight) -> Unit,
     selecting: Boolean = false,
     selected: Boolean = false,
     onToggleSelected: () -> Unit = {},
     onDelete: () -> Unit = {},
 ) {
+    val hasCsv = flight != null
     Card(
         Modifier.fillMaxWidth().let {
             // Whole row toggles while selecting — a checkbox alone is a
             // thumb-miss target, the same finding that moved the chart column
             // picker to row-click.
-            if (selecting) it.clickable(onClick = onToggleSelected) else it
+            when {
+                selecting -> it.clickable(onClick = onToggleSelected)
+                flight != null -> it.clickable { onOpen(flight) }
+                else -> it
+            }
         },
     ) {
         Row(
@@ -631,6 +684,13 @@ private fun FileRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                flight?.headline(LocalUnitSystem.current)?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (failure != null && !hasCsv) {
                     Text(
                         failure,
@@ -655,14 +715,14 @@ private fun FileRow(
                 // post-download verbs (chart + share) alongside iOS's
                 // download/trash pair.
                 val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
-                if (hasCsv) {
-                    IconButton(onClick = onChart) {
+                if (flight != null) {
+                    IconButton(onClick = { onChart(flight) }) {
                         Icon(
                             Icons.Filled.ShowChart, contentDescription = "Chart",
                             tint = tr.savedFlights,
                         )
                     }
-                    IconButton(onClick = onShare) {
+                    IconButton(onClick = { onShare(flight) }) {
                         Icon(
                             Icons.Filled.Share, contentDescription = "Share",
                             tint = tr.savedFlights,
@@ -775,8 +835,8 @@ private suspend fun save(
     }
     try {
         // #850: a base-station log is a different binary format (TRBSLOG
-        // magic) and has no flight summary — it is a packet record, not a
-        // flight. Dispatch on the magic rather than the filename so a
+        // magic): a packet record, whose summary is the flights heard in it
+        // (T08-S12). Dispatch on the magic rather than the filename so a
         // renamed file still converts correctly.
         if (BsLogCsvGenerator.isBaseStationLog(result.bytes)) {
             // The combined CSV, plus one per rocket when the log holds
@@ -809,17 +869,6 @@ private suspend fun save(
         "Saved .bin; CSV failed: ${e.message}$shortNote"
     }
 }
-
-// #1067: the .bin is what the post-flight tools read; share all three.
-private fun shareFlightFiles(context: Context, cachedName: String) =
-    FlightCache.shareFlight(
-        context,
-        listOf(
-            binFileFor(context, cachedName),
-            csvFileFor(context, cachedName),
-            FlightCache.summaryFileFor(context, cachedName),
-        ),
-    )
 
 /**
  * Under the question whether to delete: what this phone has of it, and on a

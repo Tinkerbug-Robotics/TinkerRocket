@@ -119,4 +119,12 @@ class FilesTextTest {
         assertEquals(storage.text("rule"), FilesText.STORAGE_RULE)
         assertEquals(storage.text("deleted"), FilesText.STORAGE_DELETED)
     }
+
+    @Test
+    fun thePhonesOwnFlights_andWhoseListThisIs() {
+        assertEquals(file.text("savedOnPhone"), FilesText.SAVED_ON_PHONE)
+        for (c in cases("on", 2)) {
+            assertEquals(c.getValue("expect").jsonPrimitive.contentOrNull, FilesText.on(c.text("unitName")!!))
+        }
+    }
 }

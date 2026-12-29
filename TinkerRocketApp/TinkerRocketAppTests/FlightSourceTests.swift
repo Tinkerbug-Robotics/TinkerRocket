@@ -70,7 +70,7 @@ final class FlightSourceTests: XCTestCase {
                           atomically: true, encoding: .utf8)
 
         let flight = try XCTUnwrap(cache.listCachedFlights().first)
-        XCTAssertEqual(flight.maxAltitudeM, 912.4)
+        XCTAssertEqual(flight.figures.maxAltitudeM, 912.4)
         XCTAssertEqual(flight.source?.unit_name, "Beetle")
         XCTAssertEqual(flight.source?.fc_gnss, "LC86G")
         XCTAssertEqual(flight.fcBoard, "M1")
@@ -88,10 +88,40 @@ final class FlightSourceTests: XCTestCase {
                    atomically: true, encoding: .utf8)
 
         let flight = try XCTUnwrap(cache.listCachedFlights().first)
-        XCTAssertEqual(flight.maxAltitudeM, 311.0)
+        XCTAssertEqual(flight.figures.maxAltitudeM, 311.0)
         XCTAssertNil(flight.source)
         XCTAssertNil(flight.fcBoard)
         XCTAssertNil(flight.rocketLabel)
+    }
+
+    /// Opening a flight saved before some of the numbers works them out from the
+    /// kept log, and keeps what the old summary says about its origin (T08-S8).
+    func testAnOldSummaryIsWorkedOutAgainAndKeepsItsSource() throws {
+        let cache = FileCache(documentsURL: tempDir)
+        let name = "flight_20260705_174532"
+        try FileManager.default.copyItem(at: WireFixtures.url("csv/tiny_flight.bin"),
+                                         to: tempDir.appendingPathComponent("BinaryCache/\(name).bin"))
+        try "t\n0\n".write(to: tempDir.appendingPathComponent("CSVCache/\(name).csv"), atomically: true, encoding: .utf8)
+        let json = tempDir.appendingPathComponent("CSVCache/\(name).json")
+        try #"{ "max_altitude_m" : 999.0, "source" : { "unit_name" : "Beetle", "rocket_profile" : "RIM66" } }"#
+            .write(to: json, atomically: true, encoding: .utf8)
+
+        let old = try XCTUnwrap(cache.listCachedFlights().first)
+        XCTAssertTrue(old.needsNewSummary)
+        XCTAssertTrue(cache.refreshSummary(of: old))
+        let new = try XCTUnwrap(cache.savedFlight(named: old.name))
+        XCTAssertFalse(new.needsNewSummary)
+        XCTAssertEqual(new.source, old.source)
+        XCTAssertEqual(new.figures.maxAltitudeM ?? 0, 459.6, accuracy: 0.1)
+        XCTAssertNotNil(new.figures.pyroSettings)
+        XCTAssertEqual(try String(contentsOf: new.csvURL, encoding: .utf8), "t\n0\n", "the CSV stays as it was")
+
+        // Without the log there is nothing to work from.
+        try FileManager.default.removeItem(at: try XCTUnwrap(old.binaryURL))
+        try #"{ "max_altitude_m" : 999.0 }"#.write(to: json, atomically: true, encoding: .utf8)
+        let bare = try XCTUnwrap(cache.listCachedFlights().first)
+        XCTAssertFalse(bare.needsNewSummary)
+        XCTAssertFalse(cache.refreshSummary(of: bare))
     }
 
     /// The board an old summary lacks comes from the log's first settings frame.

@@ -4,13 +4,18 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
 import java.io.File
+import java.time.Instant
 import com.tinkerbug.tinkerrocket.protocol.BsLogCsvGenerator
+import com.tinkerbug.tinkerrocket.protocol.CsvGenerator
+import com.tinkerbug.tinkerrocket.protocol.FlightFigures
 import com.tinkerbug.tinkerrocket.protocol.FlightFiles
 import com.tinkerbug.tinkerrocket.protocol.FlightSettingsData
 import com.tinkerbug.tinkerrocket.protocol.FlightSource
 import com.tinkerbug.tinkerrocket.protocol.FlightSummary
 import com.tinkerbug.tinkerrocket.protocol.MessageParser
 import com.tinkerbug.tinkerrocket.protocol.MsgType
+import com.tinkerbug.tinkerrocket.session.SavedFlightText
+import com.tinkerbug.tinkerrocket.session.UnitSystem
 
 /**
  * On-phone flight storage — the iOS FileCache mirror.
@@ -119,8 +124,14 @@ internal object FlightCache {
         val csv: File?,
         val sizeBytes: Long,
         val lastModified: Long,
-        /** #1091 item 4: the headline numbers from the `.json` sidecar, when present. */
-        val summary: FlightSummary? = null,
+        /** The numbers from the `.json` sidecar (#1091 item 4). */
+        val figures: FlightFigures = FlightFigures(),
+        /**
+         * A base station's log: the flights heard in it (of the one rocket, for
+         * a per-rocket CSV). Null when the summary predates them;
+         * [refreshSummary] works them out.
+         */
+        val radioFlights: List<FlightFigures>? = null,
         /**
          * #1658: the rocket and computer it was downloaded from (summary
          * `source`); null for flights downloaded before the app recorded it.
@@ -144,6 +155,32 @@ internal object FlightCache {
 
         /** The `.bin`-form name of the log a per-rocket CSV was split from. */
         val bsLogName: String? get() = bsLogSplit?.combined?.let { it.removeSuffix(".csv") + ".bin" }
+
+        /** What a base station heard, and not a rocket's own log. */
+        val isLoraLog: Boolean get() = name.startsWith("lora_")
+
+        /** When it flew, from its name; null when the board had no time. */
+        val flightDate: Instant? get() = FlightFiles.flightTimestampUtc(csvName)
+
+        /** By its cached name ([cachedName]): a legacy base-station log's is a CSV's. */
+        fun isNamed(cachedName: String): Boolean = name == cachedName || csvName == cachedName
+
+        private val csvName: String get() = name.removeSuffix(".bin") + ".csv"
+
+        /**
+         * Saved by an app from before some of the numbers, with the log to work
+         * them out from.
+         */
+        val needsNewSummary: Boolean get() = when {
+            bin == null || csv == null -> false
+            isLoraLog -> radioFlights == null
+            else -> (figures.version ?: 1) < FlightSummary.CURRENT_VERSION
+        }
+
+        /** Its highest altitude and speed, for a list. */
+        fun headline(system: UnitSystem): String? =
+            if (isLoraLog) radioFlights?.let { SavedFlightText.radioHeadline(it, system) }
+            else SavedFlightText.headline(figures, system)
 
         /**
          * A unit-qualified cache name reads "flight_3 · a1cae150"; one rocket's
@@ -198,7 +235,8 @@ internal object FlightCache {
                 // what a "how big was this flight" glance means.
                 sizeBytes = bin?.length() ?: csv?.length() ?: 0L,
                 lastModified = maxOf(bin?.lastModified() ?: 0L, csv?.lastModified() ?: 0L),
-                summary = summaryText?.let(FlightSummary::fromJson),
+                figures = summaryText?.let(FlightFigures::fromJson) ?: FlightFigures(),
+                radioFlights = if (name.startsWith("lora_")) summaryText?.let(FlightFigures::radioFromJson) else null,
                 source = summaryText?.let(FlightSummary::sourceFromJson),
                 fcBoard = summaryText?.let(FlightSummary::boardFromJson),
             )
@@ -206,6 +244,8 @@ internal object FlightCache {
         val splits = splitCsvs.map { csv ->
             val split = FlightFiles.bsRocketSplit(csv.name)!!
             val logBin = split.combined.removeSuffix(".csv") + ".bin"
+            // The log's summary has every rocket's flights.
+            val heard = flights.firstOrNull { it.name == logBin }?.radioFlights
             SavedFlight(
                 name = csv.name.removeSuffix(".csv") + ".bin",
                 // The log's .bin rides along on Share: the post-flight tools
@@ -217,20 +257,22 @@ internal object FlightCache {
                 sizeBytes = csv.length(),
                 lastModified = csv.lastModified(),
                 bsLogSplit = split,
+                radioFlights = heard?.filter { it.rocketId == split.rocketId },
             )
         }
         return newestFirst(flights + splits)
     }
 
     /**
-     * Newest first, with each base-station log's per-rocket CSVs right under
-     * it in rocket order. They are written a moment after the combined one,
-     * so their own dates would put them above it; they sort by the log's.
+     * The newest flight first; one whose name has no date goes by its
+     * download (iOS `listCachedFlights`). Each base-station log's per-rocket
+     * CSVs come right under it in rocket order. They are written a moment
+     * after the combined one, so their own dates would put them above it; they
+     * sort by the log's.
      */
     private fun newestFirst(all: List<SavedFlight>): List<SavedFlight> {
-        val modified = all.associate { it.name to it.lastModified }
-        fun date(f: SavedFlight): Long =
-            f.bsLogName?.let { modified[it] } ?: f.lastModified
+        val dates = all.associate { it.name to (it.flightDate?.toEpochMilli() ?: it.lastModified) }
+        fun date(f: SavedFlight): Long = dates[f.bsLogName] ?: dates.getValue(f.name)
         return all.sortedWith(
             compareByDescending<SavedFlight> { date(it) }
                 .thenBy { it.bsLogName ?: it.name }
@@ -244,12 +286,14 @@ internal object FlightCache {
      * rocket ID beside it. A single-rocket log gets no split, because it would
      * be the combined file again. Splits left by an earlier rendering of the
      * same log are removed first, so a re-download cannot leave a rocket that
-     * is no longer in it. Returns how many per-rocket CSVs were written.
+     * is no longer in it. The flights heard go beside them, in the summary
+     * file (T08-S12). Returns how many per-rocket CSVs were written.
      * iOS `FileCache.cacheBaseStationLogCSVs`.
      */
     fun cacheBaseStationCsvs(context: Context, name: String, rendered: BsLogCsvGenerator.Rendered): Int {
         val combined = csvFileFor(context, name)
         combined.writeText(rendered.combined)
+        summaryFileFor(context, name).writeText(rendered.summaryJson)
         removeBaseStationSplits(context, combined.name)
         if (rendered.byRocket.size < 2) return 0
         for (r in rendered.byRocket) {
@@ -257,6 +301,29 @@ internal object FlightCache {
         }
         return rendered.byRocket.size
     }
+
+    /**
+     * Work the summary of an older download out again from its log, for the
+     * numbers it was saved without. What the summary says about where the
+     * flight came from stays: the log doesn't know all of it. Reads the whole
+     * log, so call it off the main thread. The flight as it is now; null when
+     * the log can't be read. iOS `FileCache.refreshSummary(of:)`.
+     */
+    fun refreshSummary(context: Context, flight: SavedFlight): SavedFlight? = runCatching {
+        val bin = flight.bin?.takeIf { flight.needsNewSummary } ?: return null
+        val json = if (flight.isLoraLog) {
+            BsLogCsvGenerator().summaryJson(bin.readBytes())
+        } else {
+            val summary = CsvGenerator().summary(bin.readBytes())
+            summary.copy(source = flight.source ?: summary.source).toJson()
+        }
+        summaryFileFor(context, flight.bsLogName ?: flight.name).writeText(json)
+        savedFlight(context, flight.name)
+    }.getOrNull()
+
+    /** A saved flight by its cached name ([cachedName]). */
+    fun savedFlight(context: Context, name: String): SavedFlight? =
+        listSavedFlights(context).firstOrNull { it.isNamed(name) }
 
     private fun removeBaseStationSplits(context: Context, combinedCsvName: String) {
         csvDir(context).listFiles()
@@ -303,7 +370,12 @@ internal object FlightCache {
         ).forEach { runCatching { it.delete() } }
     }
 
-    fun shareFlight(context: Context, files: List<File?>) {
+    fun share(context: Context, flight: SavedFlight) = shareFlight(
+        context,
+        listOf(flight.bin, flight.csv, summaryFileFor(context, flight.bsLogName ?: flight.name)),
+    )
+
+    private fun shareFlight(context: Context, files: List<File?>) {
         val present = files.filterNotNull().filter { it.exists() }
         if (present.isEmpty()) return
         val uris = ArrayList(present.map {

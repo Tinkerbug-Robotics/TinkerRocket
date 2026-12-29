@@ -158,6 +158,15 @@ still be sending). At its start the app removes what earlier launches left, but 
 whose exact bytes are among the saved ones, or an unfinished CSV of a saved flight. Anything
 else may be the only copy of a flight, and stays.
 
+Beside each flight's CSV is a summary (`.json`): max altitude and speed, and since 2026-12-28
+max acceleration, descent rates, flight time, landing position and pyro times
+(`FlightNumbers`, by the flight report's rules), with the settings it flew with and where it
+came from. What a log can't give is left out. `summary_version` says how much of this a file has:
+opening the page of a flight with an older one works the numbers out again from the saved log
+and leaves the CSV alone (`FileCache.refreshSummary`). A base station's log has a summary too, with one
+entry for each flight heard in it (`RadioFlights`). `FlightFigures` reads both, and what the
+app says of them is in `SavedFlightText`. Android writes and reads the same files.
+
 `CSVParser` reads them back for the chart and trajectory views, and is one of the more
 heavily tested pieces in the app.
 

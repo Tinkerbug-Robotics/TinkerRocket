@@ -117,7 +117,7 @@ struct FlightLogsView: View {
                 }
             }
         }
-        .navigationTitle("Flight Logs")
+        .navigationTitle("Saved Flights")
         .brandedToolbar()
         .onAppear {
             cachedFlights = FileCache.shared.listCachedFlights()
@@ -182,53 +182,14 @@ struct FlightLogRow: View {
                     }
                 }
 
-                // Max altitude and max speed on the card
-                if flight.type == .rocket,
-                   flight.maxAltitudeM != nil || flight.maxSpeedMps != nil {
-                    HStack(spacing: 12) {
-                        if let alt = flight.maxAltitudeM {
-                            HStack(spacing: 3) {
-                                Image(systemName: "arrow.up")
-                                    .font(.caption2)
-                                Text(formatAltitude(alt))
-                                    .font(.caption)
-                            }
-                            .foregroundColor(.secondary)
-                        }
-                        if let spd = flight.maxSpeedMps {
-                            HStack(spacing: 3) {
-                                Image(systemName: "speedometer")
-                                    .font(.caption2)
-                                Text(formatSpeed(spd))
-                                    .font(.caption)
-                            }
-                            .foregroundColor(.secondary)
-                        }
-                    }
+                if let headline = flight.headline(system: unitSystem) {
+                    Text(headline)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 }
             }
         }
         .padding(.vertical, 4)
-    }
-
-    private func formatAltitude(_ meters: Double) -> String {
-        UnitFormatter.altitude(meters, system: unitSystem)
-    }
-
-    /// ISA speed of sound at a given altitude (meters).
-    /// T = 288.15 - 0.0065*h (valid up to 11 km), a = sqrt(1.4 * 287.058 * T).
-    private func speedOfSound(atAltitudeM h: Double) -> Double {
-        let T = max(288.15 - 0.0065 * h, 216.65)  // clamp at tropopause temp
-        return sqrt(1.4 * 287.058 * T)
-    }
-
-    private func formatSpeed(_ mps: Double) -> String {
-        let altM = flight.maxAltitudeM ?? 0
-        let a = altM > 0 ? speedOfSound(atAltitudeM: altM) : 343.0
-        if mps >= a {
-            return String(format: "Mach %.1f", mps / a)
-        }
-        return UnitFormatter.speed(mps, decimals: 0, system: unitSystem)
     }
 
     private func formatFileSize(_ bytes: UInt64) -> String {

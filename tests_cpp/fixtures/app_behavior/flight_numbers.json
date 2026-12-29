@@ -1,0 +1,32 @@
+{
+  "_comment": [
+    "The numbers both apps take from a flight's log for its summary (#2157, T08-S8), next to what",
+    "the web flight report says of the same log (Data_Analysis/flight_report). Consumed by BOTH",
+    "app test suites:",
+    "  iOS     TinkerRocketAppTests/FlightNumbersTests.swift  (CSVGenerator, FlightNumbers)",
+    "  Android core/protocol  FlightNumbersTest.kt            (CsvGenerator, FlightNumbers)",
+    "",
+    "log: a flight in this repository. max_accel_g and the descent rates are the report's;",
+    "flight_time_s counts from the launch flag to the landed flag, which the report's first motion",
+    "precedes by up to 0.2 s. landing is the log's last fix, rounded. The apogee is not here: the",
+    "report finds a motor's own ejection charge in the accelerometer and cuts its pressure pulse out,",
+    "the apps only cut the charges the flight computer fired.",
+    "within: how far off a rate may be, as a share of it. The report takes the start of the descent",
+    "from its own fit of the peak, the app from the highest point of the median."
+  ],
+  "within": 0.02,
+  "logs": [
+    { "log": "examples/flights/flight_20260705_174532.bin",
+      "max_accel_g": 8.999, "flight_time_s": 74.954,
+      "descent_drogue_mps": null, "descent_main_mps": 5.415, "landing": [40.16485, -74.08116] },
+    { "log": "examples/flights/flight_20260705_183745.bin",
+      "max_accel_g": 8.543, "flight_time_s": 21.612,
+      "descent_drogue_mps": null, "descent_main_mps": 6.113, "landing": [40.16367, -74.08127] },
+    { "log": "examples/flights/flight_20260705_191300.bin",
+      "max_accel_g": 7.897, "flight_time_s": 35.191,
+      "descent_drogue_mps": 5.347, "descent_main_mps": 2.782, "landing": [40.16334, -74.08059] },
+    { "log": "examples/flights/flight_20260705_195028.bin",
+      "max_accel_g": 5.068, "flight_time_s": 11.935,
+      "descent_drogue_mps": null, "descent_main_mps": 9.277, "landing": [40.16353, -74.08107] }
+  ]
+}
