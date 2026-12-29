@@ -106,13 +106,13 @@ extension UIViewController {
 
     /// The items of the screen's one menu, in order, and which are checked.
     func menuItems() async throws -> (titles: [String], checked: [String]) {
-        let (_, items) = try await openMenu()
+        let (_, items) = try await openMenu(0)
         return (items.map(\.title), items.filter { $0.state == .on }.map(\.title))
     }
 
-    /// Picks an item of that menu.
-    func pick(_ title: String) async throws {
-        let (button, items) = try await openMenu()
+    /// Picks an item of that menu; on a screen with more of them, of the one at `menu`.
+    func pick(_ title: String, menu: Int = 0) async throws {
+        let (button, items) = try await openMenu(menu)
         let item = try XCTUnwrap(items.first { $0.title == title }, "no \(title) in \(items.map(\.title))")
         item.performWithSender(nil, target: nil)
         button.contextMenuInteraction?.dismissMenu()
@@ -120,9 +120,12 @@ extension UIViewController {
     }
 
     /// SwiftUI fills a menu when it opens.
-    private func openMenu() async throws -> (UIButton, [UIAction]) {
+    private func openMenu(_ index: Int) async throws -> (UIButton, [UIAction]) {
         guard #available(iOS 17.4, *) else { throw XCTSkip("a test can't open a menu before iOS 17.4") }
-        let button = try XCTUnwrap(Self.views(UIButton.self, in: view!).first { $0.menu != nil }, "no menu")
+        // From the top: a list keeps its rows in any order.
+        let button = try XCTUnwrap(Self.views(UIButton.self, in: view!).filter { $0.menu != nil }
+            .sorted { $0.convert($0.bounds, to: nil).minY < $1.convert($1.bounds, to: nil).minY }
+            .dropFirst(index).first, "no menu")
         button.performPrimaryAction()
         await settle()
         return (button, button.menu.map(Self.actions) ?? [])

@@ -115,6 +115,16 @@ internal object NetworkCopy {
         else -> "$name · $id"
     }
 
+    // ── The setup dialog, for a board that is on another network ─────────
+
+    fun stay(id: Int): String = "Stay on ID $id"
+    fun move(name: String, id: Int): String = "Move to ${nameAndId(name, id)}"
+
+    /** Under the two: what moving it does. */
+    fun moveFooter(isBaseStation: Boolean, from: Int): String =
+        "This ${if (isBaseStation) "base station" else "board"} is on network ID $from now. " +
+            "If it moves, the devices on ID $from no longer hear it."
+
     // ── The Network page (user 2026-12-27) ──────────────────────────────
     //
     // One page for the app's network, opened from My Devices and from a
@@ -162,6 +172,8 @@ internal object NetworkCopy {
             if (state.from == 0) "Moves here at its next Bluetooth connection"
             else "On ID ${state.from} until its next Bluetooth connection"
         is AppNetwork.BoardState.Other -> if (state.id == 0) "Not on a network yet" else "On ID ${state.id}"
+        is AppNetwork.BoardState.Anothers ->
+            if (state.id == 0) "Not on a network yet" else "On ID ${state.id}, its owner's network"
         is AppNetwork.BoardState.Leaving -> "Set to move to ID ${state.to} at its next Bluetooth connection"
         AppNetwork.BoardState.Unread -> "Not read yet"
     }
@@ -315,7 +327,10 @@ fun DeviceManagerScreen(
     val bluetooth = rememberBluetoothAvailability()
     var adding by remember { mutableStateOf(false) }
 
-    val mismatched = if (networkId > 0) devices.filter { it.isOffNetwork(networkId) } else emptyList()
+    // A board of another owner's is not marked: it is where its owner has it.
+    val isAnothers = rememberIsAnothers()
+    fun isMismatched(rec: KnownDevice) = networkId > 0 && rec.isOffNetwork(networkId) && !isAnothers(rec.unitID)
+    val mismatched = devices.filter(::isMismatched)
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -380,7 +395,7 @@ fun DeviceManagerScreen(
                         rec = rec,
                         rocket = boards[rec.unitID]?.rocketId?.let { id -> rocketList.firstOrNull { it.id == id } }?.name,
                         connected = pusher(rec.unitID) != null,
-                        mismatch = networkId > 0 && rec.isOffNetwork(networkId),
+                        mismatch = isMismatched(rec),
                         // #1676: every other board on its network under its
                         // radio ID (iOS checks every record, as here).
                         sameIdBadge = KnownDeviceStore.sameIDBadge(

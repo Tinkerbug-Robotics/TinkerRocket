@@ -248,8 +248,14 @@ mechanisms, each catching a different failure:
   channel the rocket listens. In Taiwan and Hong Kong one command goes per turn, and with
   only 10 of the 13 channels in use none fits (`listenBudgetMs`). A rocket without the
   feature is sent nothing at these settings, as before. What waits for the landing and
-  would be refused in flight is dropped (`bs_start_relay::dropInFlight`), so that no camera
-  or logging command and no simulation starts at touchdown.
+  would be refused in flight is dropped wherever it waits in the queue
+  (`bs_start_relay::firstToDropInFlight`), so that no camera or logging command and no
+  simulation starts at touchdown. On the bench on 2026-12-29 the frames of a rocket that
+  takes listening turns came in damaged at SF10/BW250, 11 to 43 % of them, and none in
+  flight. Nearly all were the first frame after a listening turn: on the pad 78 % of those
+  when the Base Station had sent in the turn, 16 % when it had not, and 2 of 225 second
+  frames. That points to the radios' crystals, which change temperature with each
+  transmission and pause; it is not proven. No app can choose these settings.
 - **Silence recovery** — after 10 s of hearing nothing from any rocket, a two-phase hunt.
   Phase A tunes to the factory rendezvous channel and listens for 30 s. Phase B sweeps
   ±2 MHz around the NVS frequency in 21 steps of 200 kHz, dwelling one beacon cycle each.
@@ -292,6 +298,11 @@ mechanisms, each catching a different failure:
   hears from each rocket on the ground (INITIALIZATION, READY, MAG_CALIBRATION, not
   hopping) after its list changed sends that rocket the list, so both hop over the same
   channels from the hop start.
+- **A scan asked for from the app** is refused while a rocket is in flight, by the same lock
+  that refuses a channel change (`freqLockedForRetune`, up to 20 minutes after a rocket fell
+  silent in flight): it would take the radio off the flight channel for its whole length. The app
+  gets `[0xD6][60][2]` ([Protocols](protocols.md)). An update of the base station is refused by
+  the same lock (`inflight_refused`), because it ends in a restart, and so is a change of its owner.
 - **Auto-acquire** — one shot per power cycle: wait to hear a rocket, then converge on it.
 - **Resync services** — `serviceMaskDriftRepush`, `serviceHopModeResync`, and
   `serviceHopDisableDrain` each re-push a setting when received frames show the rocket

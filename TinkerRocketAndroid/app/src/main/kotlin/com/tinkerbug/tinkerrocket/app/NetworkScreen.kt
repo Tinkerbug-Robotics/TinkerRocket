@@ -62,6 +62,7 @@ internal fun NetworkPage(
     val devices = allDevices.filter { it.provisioned || boards[it.unitID]?.rocketId != null }
     val name by network.name.collectAsState()
     val id by network.id.collectAsState()
+    val isAnothers = rememberIsAnothers()
 
     var editing by remember { mutableStateOf(false) }
     var nameInput by remember { mutableStateOf("") }
@@ -139,7 +140,7 @@ internal fun NetworkPage(
         }
 
         // ── Devices ──────────────────────────────────────────────────────
-        val states = devices.map { it to AppNetwork.stateOf(it, id) }
+        val states = devices.map { it to AppNetwork.stateOf(it, id, isAnothers(it.unitID)) }
         val toMove = if (id > 0) states.filter { it.second.needsMove }.map { it.first } else emptyList()
         Card {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

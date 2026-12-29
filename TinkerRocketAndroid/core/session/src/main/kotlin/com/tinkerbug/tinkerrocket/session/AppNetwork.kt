@@ -35,7 +35,10 @@ public object AppNetwork {
      * reported and what is queued for it.
      */
     public sealed interface BoardState {
-        /** Whether "Move all devices" has something to do for it.  The same boards as [KnownDevice.isOffNetwork]. */
+        /**
+         * Whether "Move all devices" has something to do for it.  The same
+         * boards as [KnownDevice.isOffNetwork], but for another owner's.
+         */
         public val needsMove: Boolean
 
         /** On the app's ID, nothing queued. */
@@ -53,6 +56,11 @@ public object AppNetwork {
             override val needsMove: Boolean get() = true
         }
 
+        /** On this other ID, and it has another owner: it stays with theirs. */
+        public data class Anothers(val id: Int) : BoardState {
+            override val needsMove: Boolean get() = false
+        }
+
         /** On the app's ID, with a move to [to] queued from before the app's network was changed back. */
         public data class Leaving(val to: Int) : BoardState {
             override val needsMove: Boolean get() = true
@@ -64,7 +72,9 @@ public object AppNetwork {
         }
     }
 
-    public fun stateOf(rec: KnownDevice, appId: Int): BoardState {
+    /** [isAnothers]: [OwnerCodeStore.isAnothers]. */
+    public fun stateOf(rec: KnownDevice, appId: Int, isAnothers: Boolean = false): BoardState {
+        if (isAnothers && rec.isOffNetwork(appId)) return BoardState.Anothers(rec.networkID)
         val target = rec.pendingNetworkID
         return when {
             target == null -> when {

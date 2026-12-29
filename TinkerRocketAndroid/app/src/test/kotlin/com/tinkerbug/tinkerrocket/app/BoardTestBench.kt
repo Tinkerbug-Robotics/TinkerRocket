@@ -180,8 +180,8 @@ abstract class BoardTestBench {
         }
 
         /** What it is called, and which board it is. */
-        fun saysItIs(name: String, fcBoard: String) {
-            link.report("""{"type":"config_identity","uid":"$unitId","un":"$name","dt":"R"}""")
+        fun saysItIs(name: String, fcBoard: String, network: Int = 0, boardId: Int = 0) {
+            link.report("""{"type":"config_identity","uid":"$unitId","un":"$name","dt":"R","nid":$network,"rid":$boardId}""")
             link.report("""{"type":"fc_identity","fc_board":"$fcBoard"}""")
         }
 

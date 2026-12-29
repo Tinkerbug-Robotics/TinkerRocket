@@ -33,7 +33,7 @@ enum RecordingFailureStep: Equatable {
     /// screen, since there is no recording left to wait on.
     case finishPostFireWindow
     /// The window has already ended and was waiting on this recording.
-    /// Also a recording stopped by SAFE, as before.
+    /// Also a recording stopped by STOP, as before.
     case showDone
 
     static func forFailure(in state: PyroTestState,
@@ -168,6 +168,12 @@ struct PyroTestView: View {
     // What the channel read right before this run's fire. Open after it means
     // that the charge fired only if this is .present.
     @State private var continuityAtFire: BLEDevice.PyroContinuity = .noData
+    // The channel showed FIRED during this run's countdown, on its own link: it
+    // then still does after the fire, and proves nothing (`PyroDirectResult`).
+    @State private var firedBefore = false
+    // Counts runs: the clip of a stopped one is saved a while later, or when the
+    // app is back in front, and must not end the countdown that runs by then.
+    @State private var run = 0
     @State private var camera = SlowMoCameraManager()
 
     // Path-aware (#297 fail-safe included): direct link reads the "ps" cont
@@ -198,22 +204,28 @@ struct PyroTestView: View {
                 // Top bar
                 topBar
 
-                Spacer()
+                // On a small phone large text needs more room than there is, and
+                // "treat it as live" must not be what is cut off.
+                GeometryReader { room in
+                    ScrollView {
+                        centerDisplay
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, minHeight: room.size.height)
+                    }
+                }
 
-                // Center countdown
-                centerDisplay
-
-                Spacer()
-
-                // Bottom fire/safe button
+                // Bottom fire/stop button
                 bottomControls
             }
             .padding()
         }
+        // Above this the answer after a fire no longer fits over the button.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .onChange(of: ticker.tick) { _ in
             switch state {
             case .countdown:
                 secondsRemaining -= 1
+                if device.telemetry.pyroFired(channel: channel) { firedBefore = true }
                 // Start recording + logging at T-5
                 if secondsRemaining == 5 {
                     // #385: cmd 23 is a TOGGLE — the blind send used to STOP
@@ -228,13 +240,14 @@ struct PyroTestView: View {
                         device.setRocketLoggingForTest(on: true)
                         startedLoggingForTest = true
                     }
+                    let ofRun = run
                     let recordingStarted = camera.startRecording { url, error in
                         if let url = url {
-                            saveToPhotoLibrary(url: url)
+                            saveToPhotoLibrary(url: url, ofRun: ofRun)
                         } else {
                             DispatchQueue.main.async {
-                                videoOutcome = .failed
-                                errorMessage = error?.localizedDescription ?? "Recording failed"
+                                guard ofRun == run else { return }
+                                videoFailed(error?.localizedDescription ?? "Recording failed")
                                 switch RecordingFailureStep.forFailure(
                                     in: state,
                                     postFireSecondsLeft: recordSecondsRemaining) {
@@ -340,7 +353,7 @@ struct PyroTestView: View {
             // Authoritative backstop: the OC refused an actual fire command.
             // The gates above catch a rail that is off, but not every reason
             // is one the phone can see first (a pack too high for the board),
-            // so abort through the SAFE path and say why.
+            // so abort as STOP does and say why.
             guard let refusal, refusal.cmd == 36,
                   refusal.channel == UInt8(channel) else { return }
             switch state {
@@ -359,6 +372,13 @@ struct PyroTestView: View {
         .onChange(of: device.contTestRefusal) { refusal in
             if firedThisTest, refusal?.channel == UInt8(channel) { retestRefused = true }
         }
+        // The timer can run on behind a lock screen, a call or Control Center,
+        // where nobody can stop it. After the fire the window runs to its end.
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)) { _ in
+            guard state == .countdown else { return }
+            safeRocket()
+            errorMessage = PyroTestText.covered
+        }
         .onAppear {
             camera.configure()
             if device.reaches(target.boardID) { device.sendPyroContTest(channel: UInt8(channel)) }
@@ -376,6 +396,10 @@ struct PyroTestView: View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(target.heading).font(.headline.weight(.bold))
+                if let board = PyroTestText.board(relayed: device.isBaseStation, followed: target.boardID,
+                                                  own: device.rocketID) {
+                    Text(board).font(.subheadline)
+                }
                 Text(target.setting).font(.subheadline)
                 HStack(spacing: 8) {
                     // Fire path indicator: this test goes BS → LoRa → rocket, so
@@ -477,16 +501,6 @@ struct PyroTestView: View {
 
         case .done:
             VStack(spacing: 12) {
-                // Keyed off THIS run's outcome only.  nil means the save is
-                // still in flight — an abort at T-0 stops a recording that
-                // began at T-5, and its save lands a moment later.
-                Image(systemName: videoOutcome.iconName)
-                    .font(.system(size: 60))
-                    .foregroundColor(videoOutcome.tint)
-                Text(videoOutcome.headline)
-                    .font(.title2.weight(.bold))
-                    .foregroundColor(.white)
-
                 if let error = errorMessage {
                     Text(error)
                         .font(.subheadline)
@@ -494,9 +508,11 @@ struct PyroTestView: View {
                         .multilineTextAlignment(.center)
                 }
 
+                // On its own link the rocket says itself whether it fired.
+                if !device.isBaseStation && firedThisTest { directResult }
+
                 // Stand-back verdict from the post-fire continuity re-test
-                // (LoRa path only — direct-link operators are in BLE range
-                // and re-test from the settings row as before).
+                // (LoRa path only).
                 //
                 // The green "charge fired" line requires POSITIVE evidence:
                 // a live stream, the same focused rocket the test was opened
@@ -520,8 +536,29 @@ struct PyroTestView: View {
                         pyroFireVerdict
                     }
                 }
+
+                // Keyed off THIS run's outcome only.  nil means the save is
+                // still in flight — an abort at T-0 stops a recording that
+                // began at T-5, and its save lands a moment later.
+                Image(systemName: videoOutcome.iconName)
+                    .font(.system(size: 60))
+                    .foregroundColor(videoOutcome.tint)
+                Text(videoOutcome.headline)
+                    .font(.title2.weight(.bold))
+                    .foregroundColor(.white)
             }
         }
+    }
+
+    /// See `PyroDirectResult`. It follows the readings: the board measures the
+    /// channel again by itself.
+    private var directResult: some View {
+        let result = PyroDirectResult.of(was: firedBefore, now: device.telemetry.pyroFired(channel: channel),
+                                         before: continuityAtFire, after: continuity)
+        return Text(result.text(channel))
+            .font(.headline)
+            .foregroundColor(result == .fired ? .green : .orange)
+            .multilineTextAlignment(.center)
     }
 
     /// The reading the verdict may use. After a refused re-test the rocket still
@@ -580,7 +617,7 @@ struct PyroTestView: View {
 
             case .countdown:
                 Button(action: safeRocket) {
-                    Text("SAFE")
+                    Text("STOP")
                         .font(.title2.weight(.heavy))
                         .foregroundColor(.white)
                         .frame(width: 140, height: 140)
@@ -608,6 +645,8 @@ struct PyroTestView: View {
         firedThisTest = false
         retestRefused = false
         continuityAtFire = .noData
+        firedBefore = false
+        run += 1
         // Per-run, like errorMessage and firedThisTest.  Leaving this set was
         // the whole of #838 item 2: a second test that aborted still wore the
         // first one's green checkmark.
@@ -652,12 +691,19 @@ struct PyroTestView: View {
         }
     }
 
-    private func saveToPhotoLibrary(url: URL) {
+    /// The clip was lost. Why there was no fire stays on the screen if that is
+    /// what it says: leaving the app stops the countdown and can cost the clip.
+    private func videoFailed(_ why: String) {
+        videoOutcome = .failed
+        if errorMessage == nil { errorMessage = why }
+    }
+
+    private func saveToPhotoLibrary(url: URL, ofRun: Int) {
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             guard status == .authorized else {
                 DispatchQueue.main.async {
-                    videoOutcome = .failed
-                    errorMessage = "Photo library access denied"
+                    guard ofRun == run else { return }
+                    videoFailed("Photo library access denied")
                     state = .done
                 }
                 return
@@ -667,9 +713,11 @@ struct PyroTestView: View {
             } completionHandler: { success, error in
                 try? FileManager.default.removeItem(at: url)
                 DispatchQueue.main.async {
-                    videoOutcome = success ? .saved : .failed
-                    if !success {
-                        errorMessage = error?.localizedDescription ?? "Save failed"
+                    guard ofRun == run else { return }
+                    if success {
+                        videoOutcome = .saved
+                    } else {
+                        videoFailed(error?.localizedDescription ?? "Save failed")
                     }
                     state = .done
                 }

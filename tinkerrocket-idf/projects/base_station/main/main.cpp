@@ -49,6 +49,7 @@
 #include "bs_uplink_txwin.h"      // TX-in-the-RX-gap window policy (#506)
 #include "bs_dup_detect.h"        // duplicate rocket-ID flag (three-rocket support)
 #include "bs_name_cache.h"        // each rocket's last name, kept across restarts
+#include "bs_last_fix.h"          // where a rocket last had a usable fix, for a phone that comes later
 #include "bs_board_id.h"          // which board a rocket number is: its beacon's unit ID ("rui")
 #include "bs_tx_slots.h"          // base-station-run transmit slots (three-rocket support)
 #include "bs_hop_follow.h"        // several-rocket hopping: one hop follow per rocket
@@ -922,6 +923,16 @@ static inline bool freqLockedForRetune()
     return freq_lock_latch.retuneLockedAt(millis(), config::LOG_INFLIGHT_SAFETY_MS);
 }
 
+// #2157 (GAP-U2): no update of this board while a rocket is in flight: it ends
+// in a restart, and nothing is received or logged until that is over. Runs on
+// the NimBLE host task; the latch is a flag and a time stamp, each read whole.
+static const char* bsOtaVeto(void* /*ctx*/)
+{
+    if (!freqLockedForRetune()) return nullptr;
+    ESP_LOGW(TAG, "[OTA] update REFUSED: a rocket is in flight");
+    return "inflight_refused";
+}
+
 // ----------------------------------------------------------------------------
 // Per-packet channel-hop state (issues #40 / #41, phase 2a — BS side)
 // ----------------------------------------------------------------------------
@@ -1354,6 +1365,7 @@ struct TrackedRocket {
     double     last_lat_deg = NAN;
     double     last_lon_deg = NAN;
     double     last_alt_m = NAN;
+    bs_last_fix::LastFix last_fix = {};   // the last usable position (#2157, C4)
     uint32_t   last_seen_ms = 0;
     // #835 item 6 residual: last accepted TELEMETRY packet. last_seen_ms
     // above is also stamped by a NAME BEACON, which must not hold the
@@ -3323,6 +3335,17 @@ static const char* rocketStateToString(uint8_t state)
     }
 }
 
+// #2157 (C4): a relayed frame without a position says where the rocket last
+// had one, and how long ago.
+static void addLastFix(const bs_last_fix::LastFix& f, TR_BLE_To_APP::TelemetryData& out)
+{
+    out.last_fix_reported = bs_last_fix::sendWith(f, out.latitude, out.longitude, out.num_sats);
+    if (!out.last_fix_reported) return;
+    out.last_fix_lat   = f.lat_deg;
+    out.last_fix_lon   = f.lon_deg;
+    out.last_fix_age_s = bs_last_fix::ageSeconds(f, millis());
+}
+
 static void buildBLETelemetry(const LoRaDataSI& lora, float rssi, float snr,
                               double lat_deg, double lon_deg, double gnss_alt_m,
                               TR_BLE_To_APP::TelemetryData& out)
@@ -4026,6 +4049,21 @@ static void dropLateStarts()
     }
 }
 
+// And for what this rocket refuses in flight, at a setting where it hears no
+// command before it has landed (bs_start_relay.h). The app does not hear of it.
+static void dropRefusedInFlight(uint8_t rid)
+{
+    for (size_t i; (i = bs_start_relay::firstToDropInFlight(uplink_q, rid)) < uplink_q.size();)
+    {
+        const bs_uplink_queue::Entry& e = uplink_q.at(i);
+        ESP_LOGW(TAG, "[UPLINK] cmd=%u -> rid=%u dropped: the rocket is in flight and takes "
+                      "no commands at SF%u BW%.0f",
+                 (unsigned)e.cmd(), (unsigned)e.buf[2], (unsigned)lora_sf, (double)lora_bw_khz);
+        if (i == 0) popUplinkHead();
+        else        { sim_gate.leaves(e); uplink_q.removeAt(i); }
+    }
+}
+
 // Channel + modulation as one comparable key: a rocket heard under another key
 // is not on the air the radio is listening to now. kHz in the low 20 bits,
 // SF in the next 4, BW in 15.625 kHz units above that.
@@ -4322,17 +4360,11 @@ static void serviceUplink()
         if (plan.no_turns)
         {
             // Not a gap it waits for but the landing: the queue stands still,
-            // and what the rocket refuses in flight goes (bs_start_relay.h).
+            // and what the rocket refuses in flight goes, also from behind the
+            // command held here.
             uplink_moved_ms = moved_before;
-            if (tracked_rockets[plan.idx].last_data.rocket_state == INFLIGHT &&
-                bs_start_relay::dropInFlight(tx->cmd()))
-            {
-                ESP_LOGW(TAG, "[UPLINK] cmd=%u -> rid=%u dropped: the rocket is in flight and takes "
-                              "no commands at SF%u BW%.0f",
-                         (unsigned)tx->cmd(), (unsigned)tx->buf[2], (unsigned)lora_sf,
-                         (double)lora_bw_khz);
-                popUplinkHead();
-            }
+            const TrackedRocket& held = tracked_rockets[plan.idx];
+            if (held.last_data.rocket_state == INFLIGHT) dropRefusedInFlight(held.rocket_id);
         }
         return;
     }
@@ -7513,6 +7545,8 @@ static void setup_bs()
         ESP_LOGE(TAG, "LoRa startReceive FAILED — continuing without receive");
     }
 
+    // #2157 (GAP-U2): no update of this board while a rocket is in flight.
+    ble_app.setOtaVetoCallback(bsOtaVeto, nullptr);
     // Initialize BLE app interface
     if (!ble_app.begin())
     {
@@ -8298,6 +8332,8 @@ static void loop_bs()
                     tracked_rockets[slot].last_lat_deg = lat_deg;
                     tracked_rockets[slot].last_lon_deg = lon_deg;
                     tracked_rockets[slot].last_alt_m   = alt_m;
+                    bs_last_fix::onPacket(tracked_rockets[slot].last_fix, lat_deg, lon_deg,
+                                          (int)decoded.num_sats, millis());
                     tracked_rockets[slot].last_seen_ms = millis();
                     // #390: the stale re-push subject follows the FOCUSED
                     // rocket, not whichever packet arrived last — two live
@@ -8444,6 +8480,7 @@ static void loop_bs()
                     ble_telem.source_unit_id = bs_board_id::relayed(tracked_rockets[slot].board);
                     ble_telem.pyro_reported  = tracked_rockets[slot].pyro.reported();
                     ble_telem.pyro_report    = tracked_rockets[slot].pyro.appValue();
+                    addLastFix(tracked_rockets[slot].last_fix, ble_telem);
                 }
                 ble_app.sendTelemetry(ble_telem);
                 rx_sent_telem_this_iter = true;   // #289
@@ -8606,6 +8643,7 @@ static void loop_bs()
                 ble_telem.source_unit_id = bs_board_id::relayed(tr.board);
                 ble_telem.pyro_reported  = tr.pyro.reported();
                 ble_telem.pyro_report    = tr.pyro.appValue();
+                addLastFix(tr.last_fix, ble_telem);
                 const uint32_t age_ms = millis() - tr.last_seen_ms;
                 if (age_ms > config::BLE_TELEMETRY_STALE_MS)
                 {
@@ -9172,7 +9210,15 @@ static void loop_bs()
         // still drop the link, even though hop_active_ is currently false.
         const uint8_t* payload = ble_app.getCommandPayload();
         const size_t plen = ble_app.getCommandPayloadLength();
-        if (plen >= 12)
+        // #2157 (GAP-U18): a scan takes the radio off the flight channel for its
+        // whole length. The LONG window, as for a channel change: a rocket that
+        // fell silent under its parachute is still in flight.
+        if (freqLockedForRetune())
+        {
+            ESP_LOGW(TAG, "[BLE] Scan REFUSED: a rocket is in flight");
+            (void)ble_app.sendStartRefusal(BLE_BS_CMD_FREQ_SCAN, 2 /* rocket INFLIGHT */);
+        }
+        else if (plen >= 12)
         {
             float start_mhz, stop_mhz;
             uint16_t step_khz, dwell_ms;

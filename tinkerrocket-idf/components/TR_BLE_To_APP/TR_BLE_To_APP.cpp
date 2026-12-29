@@ -1559,7 +1559,7 @@ void TR_BLE_To_APP::onOwnerCommand(uint8_t cmd, const uint8_t* payload, size_t l
 bool TR_BLE_To_APP::storeOwner(const OwnerChange& change)
 {
     // The same question as for an update (#1106): no flash write in flight.
-    if (!otaSelfFlashPermitted())
+    if (otaVeto() != nullptr)
     {
         ESP_LOGW(BLE_TAG, "Owner change refused: not while the rocket may be in flight");
         return false;
@@ -2555,6 +2555,14 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     addDouble("lat", data.latitude, 5);
     addDouble("lon", data.longitude, 5);
     addInt("nsat", data.num_sats);
+    // #2157 (C4): the last usable position, from the base station's memory.
+    // Beside a missing "lat"/"lon" it costs what those would have.
+    if (data.last_fix_reported)
+    {
+        addDouble("fla", data.last_fix_lat, 5);
+        addDouble("flo", data.last_fix_lon, 5);
+        addUint("fag", data.last_fix_age_s);
+    }
     // #552: horizontal accuracy, metres. Omitted when not reported (255), so
     // a board whose receiver has no equivalent costs nothing and the app can
     // tell "no value" from "a good value". Already travels on the LoRa frame
@@ -2905,7 +2913,14 @@ void TR_BLE_To_APP::handleOtaBegin(const uint8_t* data, size_t length)
         // FC relay (#8 Phase 4). Hand off to the OC-registered delegate, which
         // stages OTA_BEGIN to the FC over I2C. Devices without a delegate (BS)
         // can't relay → bad_target.
-        if (ota_relay_begin_cb_)
+        const char* veto = ota_relay_begin_cb_ ? otaVeto() : nullptr;
+        if (veto)
+        {
+            // #2157: before any relay state is up, as for this device's own image.
+            ESP_LOGW(BLE_TAG, "OTA_BEGIN target=1 refused by the host: %s", veto);
+            sendOtaStatusJSON("verify_failed", veto, 0, nullptr);
+        }
+        else if (ota_relay_begin_cb_)
         {
             ESP_LOGI(BLE_TAG, "OTA_BEGIN target=1 (FC relay): size=%u bytes", (unsigned)total_size);
             ota_relay_active_   = true;
@@ -2932,10 +2947,10 @@ void TR_BLE_To_APP::handleOtaBegin(const uint8_t* data, size_t length)
     // chunks or OTA_FINISH the app still sends fall into the receiver's normal
     // session_not_active path. verify_failed is the state both apps already
     // treat as terminal at begin (bad_target/bad_payload use it too).
-    if (!otaSelfFlashPermitted())
+    if (const char* veto = otaVeto())
     {
-        ESP_LOGW(BLE_TAG, "OTA_BEGIN refused: host reports rocket INFLIGHT");
-        sendOtaStatusJSON("verify_failed", "inflight_refused", 0, nullptr);
+        ESP_LOGW(BLE_TAG, "OTA_BEGIN refused by the host: %s", veto);
+        sendOtaStatusJSON("verify_failed", veto, 0, nullptr);
         return;
     }
 
@@ -2978,13 +2993,13 @@ void TR_BLE_To_APP::handleOtaFinish()
     // whose status callback also clears ota_session_active_ so the host's
     // I2C gauge poll resumes. Order matters for the apps: the abort's "idle"
     // status goes out first so the terminal verify_failed is what they read.
-    if (!otaSelfFlashPermitted())
+    if (const char* veto = otaVeto())
     {
         const size_t staged = ota_receiver_.bytesWritten();
-        ESP_LOGW(BLE_TAG, "OTA_FINISH refused: host reports rocket INFLIGHT — "
-                          "staged image (%u bytes) discarded", (unsigned)staged);
+        ESP_LOGW(BLE_TAG, "OTA_FINISH refused by the host: %s — "
+                          "staged image (%u bytes) discarded", veto, (unsigned)staged);
         (void)ota_receiver_.abort();   // -> Idle -> callback clears ota_session_active_
-        sendOtaStatusJSON("verify_failed", "inflight_refused", staged, nullptr);
+        sendOtaStatusJSON("verify_failed", veto, staged, nullptr);
         return;
     }
     ESP_LOGI(BLE_TAG, "OTA_FINISH (bytes_written=%u)", (unsigned)ota_receiver_.bytesWritten());
@@ -3021,16 +3036,16 @@ void TR_BLE_To_APP::handleOtaAbort()
 }
 
 // #1106: see the header. Unset = permitted, so devices that never register
-// (base station, bench projects) keep flashing exactly as before.
-bool TR_BLE_To_APP::otaSelfFlashPermitted() const
+// (bench projects) keep flashing exactly as before.
+const char* TR_BLE_To_APP::otaVeto() const
 {
-    return !ota_permit_cb_ || ota_permit_cb_(ota_permit_ctx_);
+    return ota_veto_cb_ ? ota_veto_cb_(ota_veto_ctx_) : nullptr;
 }
 
-void TR_BLE_To_APP::setOtaPermitCallback(bool (*cb)(void* ctx), void* ctx)
+void TR_BLE_To_APP::setOtaVetoCallback(const char* (*cb)(void* ctx), void* ctx)
 {
-    ota_permit_cb_  = cb;
-    ota_permit_ctx_ = ctx;
+    ota_veto_cb_  = cb;
+    ota_veto_ctx_ = ctx;
 }
 
 void TR_BLE_To_APP::setOtaRelayDelegate(void (*begin_cb)(void*, uint32_t, const uint8_t*),
