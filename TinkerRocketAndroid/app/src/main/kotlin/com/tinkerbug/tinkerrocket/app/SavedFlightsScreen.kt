@@ -1,15 +1,24 @@
 package com.tinkerbug.tinkerrocket.app
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -25,7 +34,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
-import java.io.File
 import java.util.Locale
 
 /**
@@ -52,9 +60,9 @@ fun SavedFlightsScreen(onBack: () -> Unit) {
     var flights by remember { mutableStateOf(FlightCache.listSavedFlights(context)) }
     var flightToDelete by remember { mutableStateOf<FlightCache.SavedFlight?>(null) }
 
-    var chartCsv by remember { mutableStateOf<File?>(null) }
-    chartCsv?.let { csv ->
-        FlightChartScreen(csvFile = csv, onBack = { chartCsv = null })
+    var charted by remember { mutableStateOf<FlightCache.SavedFlight?>(null) }
+    charted?.let { flight ->
+        FlightChartScreen(flight, onBack = { charted = null })
         return
     }
 
@@ -84,13 +92,24 @@ fun SavedFlightsScreen(onBack: () -> Unit) {
         return
     }
 
+    // Select mode, to share or delete several at once (iOS FlightLogsView).
+    var selection by remember { mutableStateOf<Set<String>?>(null) }
+    var confirmBulkDelete by remember { mutableStateOf(false) }
+    BackHandler(enabled = selection != null) { selection = null }
+    val blue = TrTheme.colors.savedFlights
+
     Column(Modifier.fillMaxSize().padding(12.dp)) {
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TextButton(onClick = onBack) { Text("← Back") }
-            Text("Saved Flights", style = MaterialTheme.typography.titleMedium)
+            Text("Saved Flights", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            if (flights.isNotEmpty()) {
+                TextButton(onClick = { selection = if (selection == null) emptySet() else null }) {
+                    Text(if (selection == null) "Select" else "Cancel", color = blue)
+                }
+            }
         }
 
         if (flights.isEmpty()) {
@@ -109,17 +128,60 @@ fun SavedFlightsScreen(onBack: () -> Unit) {
             modifier = Modifier.padding(bottom = 8.dp),
         )
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(flights, key = { it.name }) { flight ->
                 SavedFlightRow(
                     flight = flight,
-                    onOpen = { openFlight = flight },
-                    onChart = { flight.csv?.let { chartCsv = it } },
-                    onShare = { FlightCache.share(context, flight) },
+                    selected = selection?.contains(flight.name),
+                    onOpen = {
+                        val chosen = selection
+                        when {
+                            chosen == null -> openFlight = flight
+                            flight.name in chosen -> selection = chosen - flight.name
+                            else -> selection = chosen + flight.name
+                        }
+                    },
+                    onChart = { charted = flight },
+                    onShare = { FlightCache.share(context, listOf(flight)) },
                     onDelete = { flightToDelete = flight },
                 )
             }
         }
+
+        selection?.let { chosen ->
+            val all = flights.map { it.name }.toSet()
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(onClick = { selection = if (chosen == all) emptySet() else all }) {
+                    Text(if (chosen == all) "Deselect all" else "Select all", color = blue)
+                }
+                Spacer(Modifier.weight(1f))
+                BulkButton("Share", chosen.size, Icons.Filled.Share, blue) {
+                    FlightCache.share(context, flights.filter { it.name in chosen })
+                }
+                BulkButton("Delete", chosen.size, Icons.Filled.Delete, TrTheme.colors.driftCast) { confirmBulkDelete = true }
+            }
+        }
+    }
+
+    selection?.takeIf { confirmBulkDelete }?.let { chosen ->
+        val s = if (chosen.size == 1) "" else "s"
+        AlertDialog(
+            onDismissRequest = { confirmBulkDelete = false },
+            title = { Text("Delete ${chosen.size} Flight$s?") },
+            text = { Text("Removes ${chosen.size} flight$s from this phone only. This cannot be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    flights.filter { it.name in chosen }.forEach { FlightCache.deleteSavedFlight(context, it) }
+                    confirmBulkDelete = false
+                    selection = null
+                    flights = FlightCache.listSavedFlights(context)
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { confirmBulkDelete = false }) { Text("Cancel") } },
+        )
     }
 
     flightToDelete?.let { doomed ->
@@ -133,6 +195,8 @@ fun SavedFlightsScreen(onBack: () -> Unit) {
 @Composable
 private fun SavedFlightRow(
     flight: FlightCache.SavedFlight,
+    /** null outside Select mode. */
+    selected: Boolean?,
     onOpen: () -> Unit,
     onChart: () -> Unit,
     onShare: () -> Unit,
@@ -144,6 +208,13 @@ private fun SavedFlightRow(
             // #1658: the rocket beside the date, so flights from several
             // rockets on one base station can be told apart in the list.
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (selected != null) {
+                    Icon(
+                        if (selected) Icons.Filled.CheckCircle else Icons.Filled.RadioButtonUnchecked,
+                        contentDescription = if (selected) "Selected" else "Not selected",
+                        tint = if (selected) tr.savedFlights else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Text(flight.title, style = MaterialTheme.typography.bodyLarge)
                 flight.source?.rocketLabel?.let { rocket ->
                     Text(
@@ -170,6 +241,8 @@ private fun SavedFlightRow(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            // A tap anywhere on the card selects it.
+            if (selected != null) return@Column
             Row(
                 Modifier.fillMaxWidth().padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

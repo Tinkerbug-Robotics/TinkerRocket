@@ -18,6 +18,15 @@ private struct FlightSummaryIdentity: Decodable {
 
 // MARK: - CachedFlight Model
 
+extension [CachedFlight] {
+    /// The files of several flights, each once: the rockets of one base station
+    /// log share its .bin and its summary.
+    var files: [URL] {
+        var seen: Set<URL> = []
+        return flatMap(\.files).filter { seen.insert($0).inserted }
+    }
+}
+
 enum CachedFlightType {
     case rocket
     case loraLog
@@ -57,10 +66,20 @@ struct CachedFlight: Identifiable {
         return type == .rocket ? (figures.version ?? 1) < FlightSummary.currentVersion : radioFlights == nil
     }
 
+    /// What sharing it sends: its CSV, its log and its summary.
+    var files: [URL] { [csvURL, binaryURL, summaryURL].compactMap { $0 } }
+
     /// Its highest altitude and speed, for a list.
     func headline(system: UnitSystem) -> String? {
         type == .rocket ? SavedFlightText.headline(figures, system: system)
             : radioFlights.flatMap { SavedFlightText.radioHeadline($0, system: system) }
+    }
+
+    /// The family of the board that flew it; nil when neither the summary nor
+    /// the log says.
+    var boardFamily: BoardFamily? {
+        BoardFamily.of(fcBoard: source?.fc_board ?? fcBoard, ocBoard: source?.oc_board,
+                       fcFirmware: source?.fc_fw, ocFirmware: source?.oc_fw)
     }
 
     /// The name the list shows beside the date: the rocket, else the

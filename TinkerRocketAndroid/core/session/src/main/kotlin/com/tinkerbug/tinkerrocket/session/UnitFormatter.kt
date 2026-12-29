@@ -116,4 +116,24 @@ public object UnitFormatter {
             UnitSystem.METRIC -> f("%.${decimals}f °C", celsius)
             UnitSystem.IMPERIAL -> f("%.${decimals}f °F", celsius * 9.0 / 5.0 + 32.0)
         }
+
+    // ── A chart's columns ────────────────────────────────────────────────
+
+    /**
+     * A plotted CSV column in the chosen units: its name, with the unit it now
+     * has, and its values. Logs are SI; the unit is the "(m)" at the end of the
+     * name. Columns with no imperial form (angles, volts, flags) stay as they
+     * are. iOS `convertSeries`.
+     */
+    public fun convertSeries(column: String, values: List<Double>, system: UnitSystem): Pair<String, List<Double>> {
+        if (system == UnitSystem.METRIC) return column to values
+        fun named(unit: String) = "${column.substringBeforeLast("(")}($unit)"
+        return when (column.substringAfterLast("(", "").substringBefore(")")) {
+            "m" -> named("ft") to values.map { it * FEET_PER_METER }
+            "m/s" -> named("ft/s") to values.map { it * FEET_PER_METER }
+            "m/s2" -> named("g") to values.map { it / STANDARD_GRAVITY }
+            "C" -> named("°F") to values.map { it * 9.0 / 5.0 + 32.0 }
+            else -> column to values
+        }
+    }
 }

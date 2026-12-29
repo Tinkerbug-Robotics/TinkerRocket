@@ -133,3 +133,15 @@ Setup: a base station, and a rocket with a flight on it that ended with its flig
 - [ ] **Units.** Switch to metric in the app's settings: the lists, the page and, on Android, the scale bar of the path screen follow.
 - [ ] **The base station's log.** Log a flight at the base station and download it: its page has a section for each flight heard, with the last position heard. Its max altitude and speed are close to the rocket's own.
 - [ ] **Saved Landings.** After that flight, with the rocket switched off, Saved Landings has its apogee and max speed, "heard live".
+
+## A flight's chart and path, and sharing several (2026-12-28, #2157 T08-S13, T08-S14, C5)
+
+What the chart marks has tests in both apps on made-up logs. No log with a charge that really fired has been charted, and no finger has been on it but the simulator's.
+
+Setup: a rocket with a flight on it, best one whose charges fired. An iPhone and a Pixel, with a map of the field saved in Offline Maps on the iPhone.
+
+- [ ] **The marks.** Open the flight's plot: Launch, Burnout, Apogee, CH1 Fired and Landing stand where the altitude line says they happened, and the labels can be read. Events hides them.
+- [ ] **A held finger.** Hold a finger on the chart, then slide it: the values follow, and the chart does not move. Pinch to zoom in, then slide at once: now the chart moves and no values show. Double tap: the whole flight again.
+- [ ] **A flight off a Beetle.** In the column list there is no Roll Command, no flight stabilization and no Diagnostics.
+- [ ] **The path at the field.** iPhone in airplane mode: the path screen says OFFLINE and opens on the saved map, with the path on it. Copy the landing position into a maps app later: it is where the rocket was.
+- [ ] **Several at once.** In Saved Flights, Select three flights and share them to a computer: every file arrives, once.

@@ -122,14 +122,7 @@ struct FlightDetailView: View {
             // Actions
             Section {
                 Button {
-                    var items: [URL] = [flight.csvURL]
-                    if let binURL = flight.binaryURL {
-                        items.append(binURL)
-                    }
-                    if let summaryURL = flight.summaryURL {
-                        items.append(summaryURL)
-                    }
-                    ShareHelper.share(items: items)
+                    ShareHelper.share(items: flight.files)
                 } label: {
                     HStack {
                         Image(systemName: "square.and.arrow.up")

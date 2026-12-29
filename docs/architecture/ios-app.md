@@ -175,6 +175,8 @@ app says of them is in `SavedFlightText`. Android writes and reads the same file
 
 `CSVParser` reads them back for the chart and trajectory views, and is one of the more
 heavily tested pieces in the app.
+`FlightTimeline` finds in a parsed log what the chart marks (launch, burnout, apogee, pyro
+fires, landing) and the launch its time counts from.
 
 ## What runs during a flight
 

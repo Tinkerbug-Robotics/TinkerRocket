@@ -158,6 +158,11 @@ final class BSLogPerRocketTests: XCTestCase {
         // All share the one .bin, so each rides the Share sheet with it.
         let bin = try XCTUnwrap(flights[0].binaryURL)
         XCTAssertTrue(flights.allSatisfy { $0.binaryURL == bin })
+        // Shared together, a file goes once (C5).
+        XCTAssertEqual(flights.files.map(\.lastPathComponent),
+                       ["lora_20261024_101500.csv", "lora_20261024_101500.bin", "lora_20261024_101500.json",
+                        "lora_20261024_101500_rocket1.csv", "lora_20261024_101500_rocket2.csv",
+                        "lora_20261024_101500_rocket3.csv"])
     }
 
     /// The flights heard go beside the log, and each rocket's entry has its own
