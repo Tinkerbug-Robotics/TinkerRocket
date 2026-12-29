@@ -84,7 +84,7 @@ TEST(RocketComputerTypes, KnownSizes) {
     EXPECT_EQ(offsetof(FcStatusData, no_gnss_why), 31u);
     EXPECT_EQ(sizeof(LoRaFrameHeader), 7u);   // #850: shared prefix, both frames
     EXPECT_EQ(sizeof(LoRaFastData),   55u);  // #850: 5-of-6 slots
-    EXPECT_EQ(sizeof(LoRaSlowData),   24u);  // #850: 1-of-6 slots; v6: + status; v7: + region
+    EXPECT_EQ(sizeof(LoRaSlowData),   25u);  // #850: 1-of-6 slots; v6: + status; v7: + region; v8: + pyro
     EXPECT_EQ(sizeof(LoRaUplinkData), 13u);  // uplink RSSI/SNR log record (0xF9)
     EXPECT_EQ(sizeof(PyroFaultTripData), 13u);  // #1553 fault-current trip log record (0x94)
     EXPECT_EQ(sizeof(SupplyStatusData), 42u);   // #1409 supply status log record (0x70)
@@ -3240,29 +3240,28 @@ TEST(LoraHopModeSendAllowed, TheBaseIsNeverLooserThanTheRocket) {
 // exactly 22 bytes: the beacon fell through to the telemetry branch, read
 // ver_type from unit_name[2], failed the protocol-version check and was logged
 // as a firmware mismatch. That rocket never appeared in the BS's list. Since
-// v6 (SLOW 23 B, v5's 22 still read) both slow sizes are padded around, and
-// since v7 (SLOW 24 B) all three.
+// v6 (SLOW 23 B, v5's 22 still read) both slow sizes are padded around, since
+// v7 (SLOW 24 B) all three, and since v8 (SLOW 25 B) all four.
 
 TEST(LoraBeaconPadBytes, NineteenCharacterNameIsThePathologicalCase) {
     // 3 + 19 == SIZE_OF_LORA_SLOW_V5: the exact reported collision; 3 + 20 is
-    // v6's and 3 + 21 v7's, so all three step past all three.
+    // v6's, 3 + 21 v7's and 3 + 22 v8's, so all four step past all four.
     ASSERT_EQ(SIZE_OF_LORA_SLOW_V5, 22u);
     ASSERT_EQ(SIZE_OF_LORA_SLOW_V6, 23u);
-    ASSERT_EQ(SIZE_OF_LORA_SLOW, 24u);
-    EXPECT_EQ(loraBeaconPadBytes(3 + 19), 3u);
-    EXPECT_EQ(loraBeaconPadBytes(3 + 20), 2u);
-    EXPECT_EQ(loraBeaconPadBytes(3 + 21), 1u);
-    EXPECT_EQ(3 + 19 + loraBeaconPadBytes(3 + 19), 25u);
-    EXPECT_EQ(3 + 20 + loraBeaconPadBytes(3 + 20), 25u);
-    EXPECT_EQ(3 + 21 + loraBeaconPadBytes(3 + 21), 25u);
+    ASSERT_EQ(SIZE_OF_LORA_SLOW_V7, 24u);
+    ASSERT_EQ(SIZE_OF_LORA_SLOW, 25u);
+    EXPECT_EQ(loraBeaconPadBytes(3 + 19), 4u);
+    EXPECT_EQ(loraBeaconPadBytes(3 + 20), 3u);
+    EXPECT_EQ(loraBeaconPadBytes(3 + 21), 2u);
+    EXPECT_EQ(loraBeaconPadBytes(3 + 22), 1u);
+    for (size_t n = 19; n <= 22; ++n) EXPECT_EQ(3 + n + loraBeaconPadBytes(3 + n), 26u) << n;
 }
 
 TEST(LoraBeaconPadBytes, OrdinaryNamesAreNotPadded) {
     // Padding costs a byte of airtime, so it must apply only where needed.
     for (size_t name_len = 1; name_len <= 20; ++name_len) {
         const size_t len = 3 + name_len;
-        if (len == SIZE_OF_LORA_SLOW || len == SIZE_OF_LORA_SLOW_V6 || len == SIZE_OF_LORA_SLOW_V5 ||
-            len == SIZE_OF_LORA_FAST) continue;
+        if (loraIsTelemetryLen(len)) continue;
         EXPECT_EQ(loraBeaconPadBytes(len), 0u) << "padded a safe name_len "
                                                << name_len;
     }
@@ -3275,6 +3274,7 @@ TEST(LoraBeaconPadBytes, NoReachableNameLengthCanCollideAfterPadding) {
         const size_t len = 3 + name_len + loraBeaconPadBytes(3 + name_len);
         EXPECT_NE(len, SIZE_OF_LORA_FAST) << "name_len " << name_len;
         EXPECT_NE(len, SIZE_OF_LORA_SLOW) << "name_len " << name_len;
+        EXPECT_NE(len, SIZE_OF_LORA_SLOW_V7) << "name_len " << name_len;
         EXPECT_NE(len, SIZE_OF_LORA_SLOW_V6) << "name_len " << name_len;
         EXPECT_NE(len, SIZE_OF_LORA_SLOW_V5) << "name_len " << name_len;
     }
@@ -3288,7 +3288,7 @@ TEST(LoraBeaconPadBytes, PaddingWouldStepPastTwoAdjacentFrameSizes) {
     const size_t len = SIZE_OF_LORA_FAST + loraBeaconPadBytes(SIZE_OF_LORA_FAST);
     EXPECT_NE(len, SIZE_OF_LORA_FAST);
     EXPECT_NE(len, SIZE_OF_LORA_SLOW);
-    // v7's three slow sizes ARE adjacent: a v5-slow-length beacon clears all three.
+    // The four slow sizes ARE adjacent: a v5-slow-length beacon clears all four.
     EXPECT_EQ(SIZE_OF_LORA_SLOW_V5 + loraBeaconPadBytes(SIZE_OF_LORA_SLOW_V5), SIZE_OF_LORA_SLOW + 1);
 }
 
@@ -3308,7 +3308,7 @@ TEST(LoraBeaconPadBytes, TheBaseStationStillReadsTheSameName) {
     memcpy(&beacon[3], nineteen, 19);
     size_t len = 3 + 19;
     len += loraBeaconPadBytes(len);          // the OC's padding, verbatim
-    ASSERT_EQ(len, 25u);
+    ASSERT_EQ(len, 26u);
 
     // The base station's extraction, verbatim.
     char received[24] = {};
@@ -3370,6 +3370,7 @@ TEST(LoraBeaconUid, EveryNameLengthRoundTripsAndFitsTheBuffer) {
         // Never a telemetry length (the base station tells them apart by it).
         EXPECT_NE(len, SIZE_OF_LORA_FAST) << n;
         EXPECT_NE(len, SIZE_OF_LORA_SLOW) << n;
+        EXPECT_NE(len, SIZE_OF_LORA_SLOW_V7) << n;
         EXPECT_NE(len, SIZE_OF_LORA_SLOW_V6) << n;
         EXPECT_NE(len, SIZE_OF_LORA_SLOW_V5) << n;
 
@@ -3400,7 +3401,7 @@ TEST(LoraBeaconUid, AnOlderBaseStationReadsTheSameName) {
 }
 
 TEST(LoraBeaconUid, AnOlderRocketsBeaconCarriesNone) {
-    // Its pad is at most three NULs, two of them behind the first: never the
+    // Its pad is at most four NULs, three of them behind the first: never the
     // five bytes an ID takes, whatever the name is.
     for (size_t n = 1; n <= LORA_BEACON_NAME_MAX; n++)
     {
@@ -3431,13 +3432,13 @@ TEST(LoraBeaconUid, WithoutAnIdTheBeaconIsTheOldOne) {
 
 TEST(LoraBeaconUid, ThePadGoesBehindTheId) {
     // A 13-character name with its ID is 22 bytes, v5's SLOW length: padded to
-    // 25, and the ID is still found, from the name's NUL and not from the end.
+    // 26, and the ID is still found, from the name's NUL and not from the end.
     uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
     const size_t len = loraBeaconBuild(beacon, sizeof(beacon), 0, 1, "ThirteenChars", kUid);
-    EXPECT_EQ(len, 25u);
+    EXPECT_EQ(len, 26u);
     EXPECT_EQ(beacon[3 + 13], 0u);
     EXPECT_EQ(beacon[3 + 13 + 1], LORA_BEACON_UID_TAG);
-    EXPECT_EQ(beacon[24], 0u);
+    for (size_t i = 22; i < 26; ++i) EXPECT_EQ(beacon[i], 0u) << i;
     LoraBeaconFields f;
     ASSERT_TRUE(loraBeaconParse(beacon, len, f));
     EXPECT_STREQ(f.name, "ThirteenChars");
@@ -3488,14 +3489,19 @@ TEST(LoraBeaconUid, WhatTheIdCostsOnTheAir) {
     EXPECT_EQ(loraTimeOnAirMs(LORA_BEACON_MAX_LEN, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS), 71u);
 }
 
-// ── LoRa v7: which frames the base station reads as telemetry ──
-// v7 frames, a v6 rocket's (the SLOW one without its region byte) and a v5
-// rocket's (without its status byte too); every other combination is a
-// beacon, corrupt, or another build.
-TEST(LoraTelemetryLenOk, V7V6AndV5FramesAndNothingElse) {
-    EXPECT_EQ(LORA_PROTO_VERSION, 7u);
+// ── LoRa v8: which frames the base station reads as telemetry ──
+// v8 frames, a v7 rocket's (the SLOW one without its pyro byte), a v6 rocket's
+// (without its region byte too) and a v5 rocket's (without its status byte
+// too); every other combination is a beacon, corrupt, or another build.
+TEST(LoraTelemetryLenOk, V8V7V6AndV5FramesAndNothingElse) {
+    EXPECT_EQ(LORA_PROTO_VERSION, 8u);
+    EXPECT_EQ(LORA_PROTO_VERSION_FAST, 7u);
+    EXPECT_EQ(LORA_PROTO_VERSION_V7, 7u);
     EXPECT_EQ(LORA_PROTO_VERSION_V6, 6u);
     EXPECT_EQ(LORA_PROTO_VERSION_V5, 5u);
+    EXPECT_TRUE(loraTelemetryLenOk(8, LORA_FRAME_SLOW, 25));
+    EXPECT_FALSE(loraTelemetryLenOk(8, LORA_FRAME_SLOW, 24));   // v8 always sends the pyro byte
+    EXPECT_FALSE(loraTelemetryLenOk(7, LORA_FRAME_SLOW, 25));
     EXPECT_TRUE(loraTelemetryLenOk(7, LORA_FRAME_FAST, 55));
     EXPECT_TRUE(loraTelemetryLenOk(7, LORA_FRAME_SLOW, 24));
     EXPECT_FALSE(loraTelemetryLenOk(7, LORA_FRAME_SLOW, 23));   // v7 always sends the region
@@ -3509,8 +3515,37 @@ TEST(LoraTelemetryLenOk, V7V6AndV5FramesAndNothingElse) {
     EXPECT_FALSE(loraTelemetryLenOk(6, LORA_FRAME_SLOW, 55));   // type and length disagree
     EXPECT_FALSE(loraTelemetryLenOk(6, LORA_FRAME_FAST, 23));
     EXPECT_FALSE(loraTelemetryLenOk(4, LORA_FRAME_FAST, 55));   // another build's
-    EXPECT_FALSE(loraTelemetryLenOk(8, LORA_FRAME_SLOW, 24));
+    EXPECT_FALSE(loraTelemetryLenOk(9, LORA_FRAME_SLOW, 25));
+    EXPECT_FALSE(loraTelemetryLenOk(9, LORA_FRAME_FAST, 55));
     EXPECT_FALSE(loraTelemetryLenOk(6, 2, 23));                 // no such frame type
+}
+
+// loraIsTelemetryLen: exactly the lengths some version sends.
+TEST(LoraTelemetryLenOk, TheTelemetryLengths) {
+    for (size_t len = 0; len <= 80; ++len) {
+        bool some_version = false;
+        for (uint8_t v = 0; v < 16; ++v)
+            for (uint8_t t : {LORA_FRAME_FAST, LORA_FRAME_SLOW})
+                some_version = some_version || loraTelemetryLenOk(v, t, len);
+        EXPECT_EQ(loraIsTelemetryLen(len), some_version) << len;
+    }
+}
+
+TEST(LoraTelemetryLenOk, AnOlderRocketsPaddedBeaconIsNotAV8SlowFrame) {
+    // A v7 rocket pads names of 19 to 21 characters to exactly 25 bytes, and a
+    // 22-character name is 25 without a pad: v8's SLOW length. The byte where a
+    // frame has its version is the name's third letter there, and none that
+    // starts a letter reads as version 8, type SLOW.
+    uint8_t beacon[25] = {};
+    beacon[0] = LORA_BEACON_SYNC;
+    beacon[2] = 7;
+    memcpy(&beacon[3], "RollyPollyTheThird!", 19);
+    for (int c = 0; c < 256; ++c) {
+        beacon[5] = (uint8_t)c;
+        const uint8_t vt = beacon[offsetof(LoRaFrameHeader, ver_type)];
+        const bool telemetry = loraTelemetryLenOk(loraFrameVersion(vt), loraFrameType(vt), sizeof(beacon));
+        EXPECT_EQ(telemetry, c == 0x81) << c;   // the second half of a letter like A with an accent
+    }
 }
 
 TEST(LoraTelemetryLenOk, AV5RocketsLongNameBeaconIsNotTelemetry) {
@@ -3546,7 +3581,15 @@ TEST(LoraSlowStatus, TheNoGnssBitsSitAboveTheMount) {
     EXPECT_EQ(LORA_SLOW_NO_GNSS_MASK, 0x30u);
     EXPECT_EQ(LORA_SLOW_NO_GNSS_MASK & (LORA_SLOW_GNSS_IMU_MASK | LORA_SLOW_MOUNT_MASK), 0u);
     EXPECT_LE(FCS_NO_GNSS_WHY_COUNT, 4u);   // every code fits the two bits
-    EXPECT_EQ(LORA_PROTO_VERSION, 7u);
+}
+
+// v8 (#2157): the pyro byte, behind everything v7 sends.
+TEST(LoraSlowPyro, TheByteIsTheLastOneAndItsBitsDoNotOverlap) {
+    EXPECT_EQ(offsetof(LoRaSlowData, pyro), 24u);
+    EXPECT_EQ(SIZE_OF_LORA_SLOW_V7, 24u);
+    EXPECT_EQ(LORA_PYRO_FIRED_MASK, 0x0Fu);
+    EXPECT_EQ(LORA_PYRO_FC_CURRENT, 0x10u);
+    EXPECT_EQ(LORA_PYRO_FAULT_TRIP, 0x20u);
 }
 
 // ============================================================================

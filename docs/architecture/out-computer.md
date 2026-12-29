@@ -494,6 +494,11 @@ name beacon so the base station can label it in the tracker. The beacon carries 
 board's hardware ID behind the name, so the base station can tell the apps which board is
 on a rocket id (see [Base Station](base-station.md), "Receiving").
 
+Five of six frames are FAST ones, the sixth is SLOW and says, among other things, which charges
+fired. After a firing the next two frames are SLOW ones, whatever their turn
+(`fired_first_policy.h`, #2157), and never more than two in a row, so that the position keeps every
+third frame while several channels fire. What that byte means is in [Protocols](protocols.md).
+
 Most of the LoRa code is not the happy path — it is recovery. Two mechanisms handle the
 case where the two ends disagree about what channel they are on:
 
