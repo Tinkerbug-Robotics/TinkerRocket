@@ -8345,7 +8345,10 @@ static void loop_bs()
                 }
                 ble_app.sendTelemetry(ble_telem);
                 rx_sent_telem_this_iter = true;   // #289
-                maybeMarkOtaValid();
+                // #2157: only with a phone that got in. An image whose Bluetooth
+                // or owner check is broken must not confirm itself on a rocket's
+                // packet: the old one has to come back at the next start.
+                if (ble_app.isConnected()) maybeMarkOtaValid();
             }
         }
         else

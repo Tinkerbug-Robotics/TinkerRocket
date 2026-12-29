@@ -1,7 +1,7 @@
 # Owner code: who may command a board
 
-**Status:** decided 2026-12-28, nothing built. Written against main at `bf99f46df`, from the code only: no phone, simulator
-or board was used. Part of issue 2157 (the "Who may command a board" decision). Words follow [the glossary](../glossary.md).
+**Status:** decided 2026-12-28. Pull request 1 is written, with host tests, and not tried on a board; the rest is not
+built. The plan was written against main at `bf99f46df`, from the code only: no phone, simulator or board was used. Part of issue 2157 (the "Who may command a board" decision). Words follow [the glossary](../glossary.md).
 
 A board that has an owner code answers only to phones and base stations with the same code. The aim is to stop
 **accidents** at a shared field: a tap on the wrong row, or a base station that happens to share a network ID. It is not
@@ -43,7 +43,7 @@ signature with a counter on radio commands (it stops deliberate copying, which i
 ### The code
 
 - Eight characters from an alphabet without look-alikes (no I, L, O, U), shown as `K7QF-2MRX`: 40 bits.
-- The phone turns the code into a 16-byte **key** with PBKDF2-HMAC-SHA256 (fixed salt, at least 100,000 rounds), once per
+- The phone turns the code into a 16-byte **key** with PBKDF2-HMAC-SHA256 (fixed salt, 200,000 rounds), once per
   code. The slow step matters: boards broadcast a value made from the key, and 40 bits alone could be searched quickly.
 - A board stores the key, never the code. So a board cannot show a lost code.
 - Two values come from the key, by HMAC with different labels: a 2-byte **scan label** for Bluetooth and the 4-byte
@@ -186,7 +186,8 @@ These could change the design, so they come before pull request 1 or during it.
    current, not measured. The design does not depend on the number, only on the voltage reading.
 3. **The company number.** `0xFFFF` is reserved for tests and should not ship. A product needs its own from the Bluetooth SIG.
 4. **Channel hopping.** The longer commands have to fit the hop windows at SF10. `test_bs_uplink_txwin.cpp` is the place.
-5. **HMAC in the firmware's crypto build.** SHA-256 is in use for updates; the keyed form is not used yet.
+5. ~~HMAC in the firmware's crypto build.~~ Settled in pull request 1: `OwnerGate.h` makes it from two SHA-256 runs, the
+   function that updates already use, so nothing in the crypto build changes.
 
 ## Bench checks
 

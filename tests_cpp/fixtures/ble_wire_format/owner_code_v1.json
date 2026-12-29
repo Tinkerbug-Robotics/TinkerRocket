@@ -1,0 +1,20 @@
+{
+  "about": "The owner code's vectors (docs/plans/2157-owner-code.md), for the firmware and both apps. Hex strings.",
+  "code": "K7QF-2MRX",
+  "kdf": "PBKDF2-HMAC-SHA256 over the code without its dash, upper case, 16 bytes out",
+  "kdf_salt": "TinkerRocket owner code 1",
+  "kdf_rounds": 200000,
+  "key": "3fb79fb31fce29c893216037fa8a8478",
+  "scan_label": "0fa1",
+  "nonce": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+  "proof": "50953e79369598dd91449cd699f36ea2",
+  "write_proof": "5950953e79369598dd91449cd699f36ea2",
+  "write_set_owner": "5a3fb79fb31fce29c893216037fa8a8478",
+  "write_remove_owner": "5b",
+  "hello_no_owner": "d7010200a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+  "hello_closed": "d7010100a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+  "hello_open": "d7010300a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+  "adv_no_owner": "ffff100000",
+  "adv_owner": "ffff110fa1",
+  "record": "4f4301003fb79fb31fce29c893216037fa8a84786ef29d62"
+}

@@ -458,6 +458,10 @@ board's image, log download and diagnosis. (Before #837 item 15
 this paragraph claimed the opposite failure — "a working boot with the wrong pin map, no
 error" — which is not what happens either: the error is always logged.)
 
+**A new image confirms itself only with a phone connected (#2157).** On a board with an owner that
+means a phone that has given the owner's code. Until then a restart brings the old image back. A
+rocket's packet used to be enough, which would have kept an image that lets no phone in.
+
 **`sdkconfig` is generated and untracked, and it overrides `sdkconfig.defaults`.** Same
 trap as the other firmwares: editing the defaults file does nothing while a stale
 `sdkconfig` sits beside it, and a symbol that no longer exists fails silently. Because

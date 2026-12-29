@@ -115,6 +115,44 @@ things: 50 is mag-cal start to the Out Computer and relay-to-rocket to the Base 
 That overlap is correct and deliberate. Uniqueness is enforced *within* each device's
 dispatch, not across them.
 
+**A board with an owner answers only a phone that has the owner's code (#2157).** This is
+there to stop accidents, a tap on somebody else's board at a shared field, and not somebody who
+sets out to take a board over. The design is in [the plan](../plans/2157-owner-code.md), the rules
+in `OwnerGate.h`, the exact bytes in `tests_cpp/fixtures/ble_wire_format/owner_code_v1.json`. Both
+boards get it from `TR_BLE_To_APP`. No app uses it yet, and a board without an owner behaves as
+it did before: every phone gets in.
+
+- **The key.** The phone makes 16 bytes from the eight-character code: PBKDF2-HMAC-SHA256 over
+  the code in upper case without its dash, salt `TinkerRocket owner code 1`, 200,000 rounds. The
+  board stores the key (NVS `owner`), never the code.
+- **The hello.** When the app subscribes to file ops, the board sends 20 bytes there:
+  `[0xD7][version 1][flags][take-back seconds][random number 16]`. Flags: 1 = has an owner,
+  2 = this phone is in, 4 = an owner was stored but cannot be read. The seconds are always 0 for
+  now. An app that does not know the marker drops it as a file list it cannot read.
+- **The proof.** On a board with an owner the app answers with command 89 and 16 bytes: the
+  first half of HMAC-SHA256(key, `proof` + random number). The random number is new at every
+  connection.
+- **Until then** the board sends nothing but the hello, ignores every other write on both
+  characteristics, and counts the phone as not connected (`isConnected()`). A wrong proof, or none
+  within 10 s, ends the link.
+
+| Command | Payload | What it does | Taken |
+|---|---|---|---|
+| 89 | proof, 16 bytes | Lets this phone in. Without a payload: send the hello again | always |
+| 90 | key, 16 bytes | Names the owner, or replaces the key | with no owner, or after the proof |
+| 91 | – | Removes the owner | the same |
+
+The board answers each with a new hello, and that is the only answer: an app reads the flags to see
+whether a change took. A change is written to flash and read back first, and the out computer
+refuses one while the rocket may be in flight, like an update. A record that is damaged, or a hash
+that cannot be computed, opens the board and never shuts it.
+
+**The broadcast says which boards have an owner.** It carries a manufacturer field:
+`[company 0xFFFF][version << 4 | has an owner][label 2]`. The label is the first two bytes of
+HMAC-SHA256(key, `scan`), so a phone can mark its own boards before it connects. An app must not
+*filter* by the field, because older firmware has none. `0xFFFF` is the Bluetooth SIG's number for
+tests: a released product needs its own.
+
 **A refused pyro test comes back with its reason.** When a board refuses a continuity test
 (35) or a test fire (36), it sends four bytes on file ops:
 `[0xCE][command][channel][reason]`. The reasons are append-only

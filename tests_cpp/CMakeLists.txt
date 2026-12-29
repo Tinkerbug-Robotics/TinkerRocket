@@ -1397,6 +1397,26 @@ target_include_directories(test_ble_adv_status PRIVATE
 target_link_libraries(test_ble_adv_status GTest::gtest_main)
 gtest_discover_tests(test_ble_adv_status)
 
+# ---------- test_owner_gate ----------
+# #2157: a board with an owner answers only a phone that has the owner's code.
+# OwnerGate.h is pure and takes its SHA-256 as a parameter; OwnerHash.h is the
+# one the firmware uses, over the PSA shim here. The bytes are checked against
+# the fixture both apps read.
+add_executable(test_owner_gate
+    test_owner_gate.cpp
+    ${SHIM_DIR}/sha256_impl.c
+    ${SHIM_DIR}/psa_crypto_impl.c
+)
+target_include_directories(test_owner_gate PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_BLE_To_APP
+)
+target_compile_definitions(test_owner_gate PRIVATE
+    TR_OWNER_CODE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ble_wire_format/owner_code_v1.json"
+)
+target_link_libraries(test_owner_gate GTest::gtest_main)
+gtest_discover_tests(test_owner_gate)
+
 # ---------- test_ble_download_chunk ----------
 # #1160 / #1155 item 2: a log frame larger than the chunk capacity used to be
 # appended and sent whole at an empty stage — an over-MTU notification NimBLE
