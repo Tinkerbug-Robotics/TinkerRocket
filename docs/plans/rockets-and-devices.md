@@ -834,9 +834,11 @@ that can't take settings in every text below that says when they are sent, and i
 
 ## Other readers
 
-- Recovery (voice callouts, landing predictor, Drift Cast seed and write-back): the active rocket. With an Unassigned
+- Recovery (landing predictor, Drift Cast seed and write-back): the active rocket. With an Unassigned
   board connected there is none; the saved one is back when it disconnects. The recovery section of a settings screen,
   and a Reverse Drift Cast opened from its Flight stabilization section, are about the rocket whose settings are open.
+  The voice callouts and the Flight card go by the rocket of the board they are about (2026-12-29); with none, or when
+  it is not known which board it is, a parachute is only "Chute" and gets no grade.
 - Pre-flight: a list per board in a rocket, kept under both ids; the Preflight Checklist page lists them by rocket; a
   checklist reads the link that hears its board, never the active rocket's (*Whose telemetry*, below).
 - A board heard through a base station: its pyro tiles use its rocket's settings only when the rocket owns `PYRO` and

@@ -37,12 +37,20 @@ protocol TelemetryAnnouncer: AnyObject {
     /// base station that is back goes on with that flight, or hands over to
     /// another.
     var streamRocketID: UInt8? { get set }
+    /// The recovery settings of the rocket whose frame it was handed, set by
+    /// the fleet. Nil when it is not known which rocket that is: a deployment
+    /// is called then, but not graded.
+    var recovery: () -> RecoveryProfile? { get set }
 }
 
 extension TelemetryAnnouncer {
     func baseStation(isConnected: Bool) {}
     var streamRocketID: UInt8? {
         get { nil }
+        set {}
+    }
+    var recovery: () -> RecoveryProfile? {
+        get { { nil } }
         set {}
     }
 }
@@ -94,18 +102,15 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
     private let now: () -> Date
     /// Read per callout so a settings change applies immediately.
     private let unitSystem: () -> UnitSystem
-    /// Test seam for the recovery expectations; production reads `profileStore`.
-    private let recoveryOverride: (() -> RecoveryProfile?)?
     /// Run an action at a moment on the announcer's clock; cancelling the
     /// returned token drops it.  The predicted landing call is the one
     /// callout that has to fire with no frame arriving.  Tests capture it.
     private let schedule: (Date, @escaping () -> Void) -> AnyCancellable
 
-    /// The active rocket's profile, for grading a deployment against what THIS
-    /// rocket is supposed to do (#813).  Set by the dashboard alongside the
-    /// announcer hand-off, same shape as `LandingPredictor.attach`.  Weak: the
-    /// store outlives the announcer and must not be retained by it.
-    weak var profileStore: RocketProfileStore?
+    /// For grading a deployment against what THIS rocket is supposed to do
+    /// (#813): the one that is called out, which need not be the active one.
+    /// Read per frame so a change applies immediately.
+    var recovery: () -> RecoveryProfile?
 
     // MARK: - Private State
 
@@ -178,14 +183,14 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
          now: @escaping () -> Date = Date.init,
          unitSystem: @escaping () -> UnitSystem = { .current },
          persistEnabled: Bool = true,
-         recovery: (() -> RecoveryProfile?)? = nil,
+         recovery: @escaping () -> RecoveryProfile? = { nil },
          schedule: @escaping (Date, @escaping () -> Void) -> AnyCancellable = FlightAnnouncer.mainQueueSchedule,
          isInFront: (() -> Bool)? = nil,
          notificationCenter: NotificationCenter = .default) {
         self.speech = speech
         self.now = now
         self.unitSystem = unitSystem
-        self.recoveryOverride = recovery
+        self.recovery = recovery
         self.schedule = schedule
         self.isInFront = isInFront ?? { UIApplication.shared.applicationState == .active }
         super.init()
@@ -469,14 +474,6 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         }
     }
 
-    /// The active recovery expectations: injected in tests, from the profile
-    /// store in production.  Nil is normal — no profile selected.
-    private func currentRecovery() -> RecoveryProfile? {
-        if let recoveryOverride { return recoveryOverride() }
-        guard let p = profileStore?.activeProfile else { return nil }
-        return RecoveryProfile(p)
-    }
-
     /// Drogue and main deployment, detected from the descent-rate curve — the
     /// only recovery signal present on BOTH the direct BLE link and the
     /// base-station relay (see `DeploymentWatcher`).
@@ -491,7 +488,7 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
             altAglM: telemetry.pressure_alt,
             afterApogee: telemetry.past_apogee,
             landed: telemetry.landed_flag || state == "LANDED",
-            profile: currentRecovery()
+            profile: recovery()
         ) else { return }
 
         switch event {
@@ -586,7 +583,7 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         }
         touchdown.observe(now: now(), altAglM: telemetry.pressure_alt,
                           altitudeRateMps: telemetry.altitude_rate,
-                          profile: currentRecovery())
+                          profile: recovery())
         lastLiveDescent = telemetry
         guard !landedAnnounced, let due = touchdown.callDueAt else { return }
         landingCallTimer = schedule(due) { [weak self] in self?.checkPredictedLanding() }

@@ -22,8 +22,8 @@ import Foundation
 /// then.
 ///
 /// **The model.**  Remaining height over the mean descent rate of the last
-/// `rateWindow` of live frames.  When the active profile's pyro channels say
-/// the rocket fires a main on descent, and it is still falling faster than
+/// `rateWindow` of live frames.  When the rocket's settings say that a pyro
+/// channel fires a main on descent, and it is still falling faster than
 /// `mainOpenRatio` times the profile's main rate, the main is taken as still
 /// to come: the observed rate down to the main altitude, the profile's main
 /// rate below it.  The main altitude comes from the pyro channels, not from
@@ -79,7 +79,7 @@ nonisolated final class TouchdownPredictor {
     /// - Parameters:
     ///   - altAglM: barometric altitude above the pad, metres.
     ///   - altitudeRateMps: signed, negative descending — as the wire carries it.
-    ///   - profile: the active rocket's recovery figures, or nil.
+    ///   - profile: the rocket's recovery figures, or nil.
     func observe(now: Date, altAglM: Float?, altitudeRateMps: Float?,
                  profile: RecoveryProfile?) {
         lastLiveAt = now

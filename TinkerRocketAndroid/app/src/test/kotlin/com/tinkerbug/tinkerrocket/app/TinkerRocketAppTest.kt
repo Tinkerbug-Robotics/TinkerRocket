@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.os.Looper
+import android.speech.tts.TextToSpeech
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.semantics.SemanticsActions
@@ -48,6 +49,7 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BleTransport
 import com.tinkerbug.tinkerrocket.session.ChecklistId
+import com.tinkerbug.tinkerrocket.session.DeploymentWatcher
 import com.tinkerbug.tinkerrocket.session.FakeFirmware
 import com.tinkerbug.tinkerrocket.session.FlightWatch
 import com.tinkerbug.tinkerrocket.session.PreflightItem
@@ -85,6 +87,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowTextToSpeech
 
 /**
  * The app as a phone starts it: the real container, the real activity, and
@@ -658,6 +661,54 @@ class TinkerRocketAppTest {
         waitFor("it left the pad") {
             FlightWatch.of(RocketKey(5, 3), container.fleet.flightsSeen.value)?.value?.launchedAtMs != null
         }
+    }
+
+    /**
+     * Atlas is the active rocket: its board is the one that is synced.  The
+     * voice calls out Comet, which the base station hears, and after it a board
+     * that this phone does not know.
+     */
+    @Test
+    fun theVoice_goesByTheSettingsOfTheRocketItFollows() {
+        val atlas = rocket("Atlas", "BOARD1")
+        val comet = rocket("Comet", "BOARD2")
+        onFleet {
+            container.profileStore.updateRocket(comet) { it.copy(hasDrogue = false) }
+            container.knownDevices.deviceDidReportIdentity("BOARD2", "Bench 2", BleDeviceType.ROCKET, 5, 2, null)
+        }
+        val station = connect("bs:01", "STATION", type = "B")
+        station.report("""{"type":"config_identity","uid":"STATION","dt":"B","nid":5}""")
+        connect("aa:01", "BOARD1").run {
+            report("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":5,"rid":1}""")
+            settingsAreRead()
+        }
+        assertEquals(atlas, container.profileStore.activeId.value)
+
+        val phone = shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        phone.onInitListener.onInit(TextToSpeech.SUCCESS)
+        fun chutesCalled() = phone.spokenTextList.filter { it.endsWith(" out.") }
+
+        /** Fast, then on a chute at 590 m, for as long as it takes to count as one. */
+        fun fall(boardId: Int) {
+            val before = chutesCalled().size
+            fun hear(alt: Int, rate: Int) {
+                station.report(
+                    """{"rid":$boardId,"run":"Bench $boardId","st":"INFLIGHT","fs":5,"palt":$alt,"arate":$rate}""",
+                )
+                waitFor("it is heard") {
+                    session("bs:01").remoteRockets.value.any { it.telemetry.pressureAlt == alt.toFloat() }
+                }
+                onFleet()
+            }
+            onFleet { session("bs:01").setFocusRocket(boardId) }
+            hear(600 + boardId, -40)
+            hear(590 + boardId, -8)
+            Thread.sleep(DeploymentWatcher.TRANSITION_HOLD_MS)
+            hear(580 + boardId, -8)
+            waitFor("its chute is called") { chutesCalled().size > before }
+        }
+        for (boardId in listOf(2, 1, 3)) fall(boardId)
+        assertEquals(listOf("Main out.", "Drogue out.", "Chute out."), chutesCalled())
     }
 
     /**

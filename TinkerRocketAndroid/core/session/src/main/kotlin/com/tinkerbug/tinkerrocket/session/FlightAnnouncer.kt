@@ -107,9 +107,9 @@ public class FlightAnnouncer(
     /** Read per callout so a future settings toggle applies immediately. */
     private val unitSystem: () -> UnitSystem = { UnitSystem.METRIC },
     /**
-     * The active rocket's expected descent rates (#813), read per event so a
-     * profile switch applies immediately. Null when no profile is selected —
-     * deployments are still announced, they just go ungraded.
+     * The recovery settings of the rocket whose frame is processed (#813), read
+     * per frame so a change applies immediately. Null when it is not known which
+     * rocket that is — deployments are still announced, they just go ungraded.
      */
     private val recovery: () -> RecoveryProfile? = { null },
     /**

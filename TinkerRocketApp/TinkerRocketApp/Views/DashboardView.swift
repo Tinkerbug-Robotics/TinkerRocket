@@ -490,12 +490,11 @@ struct DashboardView: View {
         // writes the links' first line in the audio record (#2052).
         fleet.audioEvents = .shared
         fleet.flightAnnouncer = flightAnnouncer
-        // #813: lets a deployment be graded against this rocket's own
-        // expected descent rates.  Weak on the announcer's side.
-        flightAnnouncer.profileStore = profileStore
         // #1939: the landing predictor is the fleet's and runs with the map
         // closed; it reads the active rocket's recovery settings from here.
         fleet.landingPredictor.profileStore = profileStore
+        // #813: a deployment is graded against the rocket's own expected
+        // descent rates, by the callouts and on the Flight card.
         fleet.recoveryOf = { [weak profileStore] unitID in
             profileStore?.profile(boundToUnitID: unitID).map { RecoveryProfile($0) }
         }

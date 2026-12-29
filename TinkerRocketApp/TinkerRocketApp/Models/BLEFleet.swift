@@ -122,6 +122,20 @@ class BLEFleet: NSObject, ObservableObject {
     /// in. Set by the dashboard, which has them.
     var recoveryOf: (String) -> RecoveryProfile? = { _ in nil }
 
+    /// Of the rocket that the board `boardID` of `device` is in. nil when it is
+    /// not known which that is: never another rocket's.
+    private func recovery(ofBoard boardID: UInt8, on device: BLEDevice) -> RecoveryProfile? {
+        let board = device.isBaseStation
+            ? knownDevices.heardBoard(boardID: boardID, by: device)?.unitID : device.unitID
+        return board.flatMap(recoveryOf)
+    }
+
+    /// Of the rocket that the callouts follow.
+    private var voiceRecovery: RecoveryProfile? {
+        guard let bs = voiceDevice, let rid = bs.voiceStreamRocketID else { return nil }
+        return recovery(ofBoard: rid, on: bs)
+    }
+
     func flightSeen(of key: RocketKey?) -> FlightSeen? {
         key.flatMap { flightWatches[watchKey(of: $0)] }?.seen
     }
@@ -138,11 +152,7 @@ class BLEFleet: NSObject, ObservableObject {
         watch.note(telemetry, now: device.nowProvider(), padGapMs: {
             guard device.isBaseStation else { return 0 }
             return device.remoteRockets.first { $0.rocketID == key.rocketID }?.padGapMs(baseStation: device.rocketConfig) ?? 0
-        }, recovery: {
-            let board = device.isBaseStation
-                ? knownDevices.heardBoard(boardID: key.rocketID, by: device)?.unitID : device.unitID
-            return board.flatMap(recoveryOf)
-        })
+        }, recovery: { recovery(ofBoard: key.rocketID, on: device) })
         flightWatches[known.networkID == 0 ? key : known] = watch
     }
 
@@ -555,7 +565,10 @@ class BLEFleet: NSObject, ObservableObject {
     /// with the toolbar speaker icon still green — it reports audio-session
     /// health, and the session was fine.  Nothing was wrong except the wire.
     var flightAnnouncer: (any TelemetryAnnouncer)? {
-        didSet { routeDeviceBindings() }
+        didSet {
+            flightAnnouncer?.recovery = { [weak self] in self?.voiceRecovery }
+            routeDeviceBindings()
+        }
     }
 
     /// Where the settings syncer attaches, called with nil when no direct

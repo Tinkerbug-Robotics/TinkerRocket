@@ -23,9 +23,9 @@ enum DeploymentKind {
     case chute
 }
 
-/// The flyer's own numbers for what a good descent looks like, from the active
-/// `RocketProfile`.  Absent when no profile is selected — the detector still
-/// reports deployments, it just cannot grade them.
+/// The flyer's own numbers for what a good descent looks like, from the
+/// rocket's settings.  Absent when it is not known which rocket it is — the
+/// detector still reports deployments, it just cannot grade them.
 struct RecoveryProfile {
     /// Expected descent rate under drogue, m/s.
     let drogueMps: Double
@@ -173,7 +173,7 @@ nonisolated final class DeploymentWatcher {
     ///   - altAglM: barometric altitude above the pad, metres.
     ///   - afterApogee: past apogee.  Nothing is detected before.
     ///   - landed: touchdown declared — stops the detector dead.
-    ///   - profile: expected rates, or nil when no profile is active.  Absent
+    ///   - profile: expected rates, or nil when the rocket is not known.  Absent
     ///     costs the grade, never the deployment call.
     func step(now: Date,
               altitudeRateMps: Float?,

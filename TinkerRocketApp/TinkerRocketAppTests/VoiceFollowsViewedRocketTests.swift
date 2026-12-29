@@ -266,6 +266,70 @@ final class VoiceFollowsViewedRocketTests: XCTestCase {
         XCTAssertNil(bs.voiceStreamRocketID, "a different announcer starts with no stream")
     }
 
+    // MARK: - Whose recovery settings
+
+    /// Atlas is the active rocket: its board is the one that was synced last.
+    /// The voice calls out Comet, which the base station hears, and after it a
+    /// board that this phone does not know.
+    func testTheFollowedRocketsOwnSettings_GradeItsDescent() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(defaultsSuite)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = RocketProfileStore(directory: folder, defaults: try XCTUnwrap(UserDefaults(suiteName: defaultsSuite)))
+        let atlas = store.addRocket(name: "Atlas").id, comet = store.addRocket(name: "Comet").id
+        // Two chutes, the main by its board at 200 m; and one, at 4 m/s.
+        store.edit(atlas) { $0.pyro2Enabled = true; $0.pyro2TriggerMode = 1; $0.pyro2TriggerValue = 200 }
+        store.updateRocket(comet) { $0.hasDrogue = false; $0.mainRateFps = 13 }
+        store.moveBoard("BOARD1", to: atlas)
+        store.moveBoard("BOARD2", to: comet)
+        store.setActive(atlas)
+
+        let fleet = makeFleet()
+        defer { fleet.disconnectAll() }
+        for (unit, rid) in [("BOARD1", UInt8(1)), ("BOARD2", 2)] {
+            fleet.knownDevices.deviceDidReportIdentity(unitID: unit, name: "Board \(rid)", deviceType: .rocket,
+                                                       networkID: 5, rocketID: rid, pusher: nil)
+        }
+        let speech = FlightAnnouncerPolicyTests.SpySpeech()
+        var now = Date(timeIntervalSince1970: 1_000_000)
+        var landingCall: Date?
+        let announcer = FlightAnnouncer(speech: speech, now: { now }, unitSystem: { .metric }, persistEnabled: false,
+                                        schedule: { at, _ in landingCall = at; return AnyCancellable {} })
+        announcer.isEnabled = true
+        fleet.recoveryOf = { store.profile(boundToUnitID: $0).map { RecoveryProfile($0) } }
+        fleet.flightAnnouncer = announcer
+        let link = UUID()
+        let station = FirmwareUpdateLiveDeviceTests.LinkedDevice(link, name: "TR-B-Test")
+        fleet.linkDidConnect(station, link: link, name: "TR-B-Test")
+        fleet.routeDeviceBindings()
+        station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B", "nid": 5])
+
+        /// Fast from 900 m, then 8 m/s on a chute from 600 m: what is said of
+        /// the chute, and how long after the last packet the landing is due.
+        func fall(_ rid: Int) -> (said: [String], landingIn: TimeInterval?) {
+            fleet.setFocus(baseStation: station, rocketID: UInt8(rid))
+            speech.spoken.removeAll()
+            landingCall = nil
+            func hear(_ alt: Double, _ rate: Double) {
+                now += 0.5
+                station.receive(#"{"rid":\#(rid),"run":"Board \#(rid)","st":"INFLIGHT","fs":5,"palt":\#(alt),"arate":\#(rate)}"#)
+            }
+            for n in 0..<15 { hear(900 - Double(n) * 20, -40) }
+            for n in 0..<14 { hear(600 - Double(n) * 4, -8) }
+            return (speech.texts.filter { $0.hasSuffix(" out.") || $0.hasPrefix("Good chute") || $0.hasPrefix("Descending") },
+                    landingCall?.timeIntervalSince(now))
+        }
+        let followed = fall(2)
+        XCTAssertEqual(followed.said, ["Main out.", "Descending 8 meters per second"])
+        XCTAssertEqual(followed.landingIn ?? 0, 68.5, accuracy: 1, "548 m at 8 m/s: no second chute to come")
+        let active = fall(1)
+        XCTAssertEqual(active.said, ["Drogue out.", "Good chute, descending 8 meters per second"])
+        XCTAssertEqual(active.landingIn ?? 0, 98, accuracy: 1, "slower under the main, from 200 m")
+        let unknown = fall(3)
+        XCTAssertEqual(unknown.said, ["Chute out."], "never another rocket's settings")
+        XCTAssertEqual(unknown.landingIn ?? 0, 68.5, accuracy: 1)
+        XCTAssertEqual(store.activeId, atlas)
+    }
+
     // MARK: - Announcer hand-over
 
     private func frame(_ state: String, fs: Int = 0, palt: Float = 0, mspd: Float = 0,

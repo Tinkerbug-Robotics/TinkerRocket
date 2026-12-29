@@ -183,7 +183,9 @@ fires, landing) and the launch its time counts from.
 - **`FlightAnnouncer`** speaks burnout speed, altitude, apogee, drogue and main
   deployment, descent rate and distance, and landing through `AVSpeechSynthesizer` — so
   you can watch the sky instead of the screen. The dispatch logic is behind a protocol so
-  tests can substitute a spy without instantiating an audio session.
+  tests can substitute a spy without instantiating an audio session. It grades a parachute by
+  the recovery settings of the rocket it calls out (`BLEFleet.voiceRecovery`), which need not
+  be the active one.
 - **`DeploymentWatcher`** is what makes the deployment callouts possible: it reads drogue
   and main out of the descent-rate curve alone, because that is the only recovery signal
   carried on *both* the direct BLE link and the base-station relay. The flight computer
