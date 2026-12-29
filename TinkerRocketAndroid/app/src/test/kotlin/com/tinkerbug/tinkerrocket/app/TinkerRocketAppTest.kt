@@ -536,7 +536,7 @@ class TinkerRocketAppTest {
         endsWith("A board's rocket is picked on its page", "Rockets", "Atlas")
         endsWith(PyroTriggerRule.ASCENT_EXPLANATION, "Rockets", "Atlas", "Rocket Settings", "Pyro Channels", "CH1")
         endsWith("Steps marked ⚡ are verified by the app", "Rockets", "Atlas", "13 steps")
-        endsWith("currents and firmware", connected = true)
+        endsWith("data rates and firmware", connected = true)
     }
 
     /** Turning the phone builds every screen anew, and the dashboard's tools and Settings close with their link. */
