@@ -4049,6 +4049,21 @@ static void dropLateStarts()
     }
 }
 
+// And for what this rocket refuses in flight, at a setting where it hears no
+// command before it has landed (bs_start_relay.h). The app does not hear of it.
+static void dropRefusedInFlight(uint8_t rid)
+{
+    for (size_t i; (i = bs_start_relay::firstToDropInFlight(uplink_q, rid)) < uplink_q.size();)
+    {
+        const bs_uplink_queue::Entry& e = uplink_q.at(i);
+        ESP_LOGW(TAG, "[UPLINK] cmd=%u -> rid=%u dropped: the rocket is in flight and takes "
+                      "no commands at SF%u BW%.0f",
+                 (unsigned)e.cmd(), (unsigned)e.buf[2], (unsigned)lora_sf, (double)lora_bw_khz);
+        if (i == 0) popUplinkHead();
+        else        { sim_gate.leaves(e); uplink_q.removeAt(i); }
+    }
+}
+
 // Channel + modulation as one comparable key: a rocket heard under another key
 // is not on the air the radio is listening to now. kHz in the low 20 bits,
 // SF in the next 4, BW in 15.625 kHz units above that.
@@ -4345,17 +4360,11 @@ static void serviceUplink()
         if (plan.no_turns)
         {
             // Not a gap it waits for but the landing: the queue stands still,
-            // and what the rocket refuses in flight goes (bs_start_relay.h).
+            // and what the rocket refuses in flight goes, also from behind the
+            // command held here.
             uplink_moved_ms = moved_before;
-            if (tracked_rockets[plan.idx].last_data.rocket_state == INFLIGHT &&
-                bs_start_relay::dropInFlight(tx->cmd()))
-            {
-                ESP_LOGW(TAG, "[UPLINK] cmd=%u -> rid=%u dropped: the rocket is in flight and takes "
-                              "no commands at SF%u BW%.0f",
-                         (unsigned)tx->cmd(), (unsigned)tx->buf[2], (unsigned)lora_sf,
-                         (double)lora_bw_khz);
-                popUplinkHead();
-            }
+            const TrackedRocket& held = tracked_rockets[plan.idx];
+            if (held.last_data.rocket_state == INFLIGHT) dropRefusedInFlight(held.rocket_id);
         }
         return;
     }
