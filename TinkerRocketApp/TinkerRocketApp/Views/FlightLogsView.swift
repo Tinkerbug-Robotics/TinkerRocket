@@ -10,7 +10,7 @@ import SwiftUI
 struct FlightLogsView: View {
     @State private var cachedFlights: [CachedFlight] = []
 
-    // Multi-select for bulk delete of locally cached flights (id = filename).
+    // Multi-select, to share or delete several at once (id = filename).
     @State private var isSelecting = false
     @State private var selection: Set<String> = []
     @State private var showBulkDeleteConfirm = false
@@ -87,22 +87,13 @@ struct FlightLogsView: View {
                     }
                     .listStyle(InsetGroupedListStyle())
 
-                    // Bulk delete action bar.
                     if isSelecting {
                         HStack {
-                            Spacer()
-                            Button(action: { showBulkDeleteConfirm = true }) {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "trash")
-                                    Text("Delete\(selection.isEmpty ? "" : " (\(selection.count))")")
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 8)
-                                .background(selection.isEmpty ? Color.gray : Color.red)
-                                .foregroundColor(.white)
-                                .cornerRadius(8)
+                            bulkButton("Share", icon: "square.and.arrow.up", color: .blue) {
+                                ShareHelper.share(items: selected.files)
                             }
-                            .disabled(selection.isEmpty)
+                            Spacer()
+                            bulkButton("Delete", icon: "trash", color: .red) { showBulkDeleteConfirm = true }
                         }
                         .padding(.horizontal)
                         .padding(.vertical, 8)
@@ -124,6 +115,24 @@ struct FlightLogsView: View {
         }
     }
 
+    private var selected: [CachedFlight] { cachedFlights.filter { selection.contains($0.id) } }
+
+    /// One button of the bar under the list, with how many it acts on.
+    private func bulkButton(_ title: String, icon: String, color: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                Text("\(title)\(selection.isEmpty ? "" : " (\(selection.count))")")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .background(selection.isEmpty ? Color.gray : color)
+            .foregroundColor(.white)
+            .cornerRadius(8)
+        }
+        .disabled(selection.isEmpty)
+    }
+
     private func toggleSelection(_ id: String) {
         if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
     }
@@ -134,8 +143,7 @@ struct FlightLogsView: View {
     }
 
     private func deleteSelected() {
-        let toDelete = cachedFlights.filter { selection.contains($0.id) }
-        for flight in toDelete { FileCache.shared.deleteCachedFlight(flight) }
+        for flight in selected { FileCache.shared.deleteCachedFlight(flight) }
         exitSelection()
         cachedFlights = FileCache.shared.listCachedFlights()
     }

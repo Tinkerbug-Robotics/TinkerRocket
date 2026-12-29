@@ -59,15 +59,15 @@ internal fun FlightDetailScreen(
 ) {
     val context = LocalContext.current
     var showsChart by remember(flight.name) { mutableStateOf(false) }
-    flight.csv?.takeIf { showsChart }?.let { csv ->
-        FlightChartScreen(csvFile = csv, onBack = { showsChart = false })
+    // The same flight with the numbers an older download was saved without.
+    var refreshed by remember(flight.name) { mutableStateOf<FlightCache.SavedFlight?>(null) }
+    if (showsChart) {
+        FlightChartScreen(refreshed ?: flight, onBack = { showsChart = false })
         BackHandler { showsChart = false }
         return
     }
     BackHandler(onBack = onBack)
 
-    // The same flight with the numbers an older download was saved without.
-    var refreshed by remember(flight.name) { mutableStateOf<FlightCache.SavedFlight?>(null) }
     var isReadingLog by remember(flight.name) { mutableStateOf(flight.needsNewSummary) }
     // #1658: a summary written before settings.board has no board; the log has it.
     var logBoard by remember(flight.name) { mutableStateOf<String?>(null) }
@@ -100,7 +100,7 @@ internal fun FlightDetailScreen(
                 // The chart needs the CSV; a .bin that did not convert is listed all the same.
                 TrCompactButton("Chart", color, { showsChart = true }, enabled = shown.hasCsv, needsLink = false)
                 TrCompactButton(
-                    "Share", color, { FlightCache.share(context, shown) }, enabled = shown.hasAnyFile, needsLink = false,
+                    "Share", color, { FlightCache.share(context, listOf(shown)) }, enabled = shown.hasAnyFile, needsLink = false,
                 )
                 TrCompactButton("Delete", TrTheme.colors.driftCast, { askingToDelete = true }, needsLink = false)
             }
@@ -201,8 +201,9 @@ private fun Source(flight: FlightCache.SavedFlight, logBoard: String?) {
     }
 }
 
+/** Where a log says the rocket came down, to copy and share. */
 @Composable
-private fun LandingPosition(landing: FlightLanding, byRadio: Boolean) {
+internal fun LandingPosition(landing: FlightLanding, byRadio: Boolean) {
     Text(SavedFlightText.landing(landing, byRadio), style = MaterialTheme.typography.bodyMedium)
     CoordinateLine(landing.lat, landing.lon)
 }

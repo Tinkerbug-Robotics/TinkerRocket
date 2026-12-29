@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import com.tinkerbug.tinkerrocket.protocol.FilePageNavigator
@@ -94,10 +95,10 @@ fun FilesScreen(
     /** #1658: the downloaded flight records the rocket this unit is in. */
     profileStore: RocketProfileStore? = null,
 ) {
-    // Post-flight chart route: set = show the chart for that cached CSV.
-    var chartCsv by remember { mutableStateOf<File?>(null) }
-    chartCsv?.let { csv ->
-        FlightChartScreen(csvFile = csv, onBack = { chartCsv = null })
+    // Post-flight chart route: set = show that flight's chart.
+    var charted by remember { mutableStateOf<FlightCache.SavedFlight?>(null) }
+    charted?.let { flight ->
+        FlightChartScreen(flight, onBack = { charted = null })
         return
     }
     val session = device.session
@@ -430,8 +431,8 @@ fun FilesScreen(
                         if (session.warnsOfLaunchDuringTransfer) fileToDownload = file else download(file)
                     },
                     onOpen = { openFlight = it },
-                    onShare = { FlightCache.share(context, it) },
-                    onChart = { chartCsv = it.csv },
+                    onShare = { FlightCache.share(context, listOf(it)) },
+                    onChart = { charted = it },
                     // #854: size-aware, not existence-only
                     flight = saved[file.name],
                     selecting = selecting,
@@ -491,30 +492,33 @@ fun FilesScreen(
                     )
                 }
                 Box(Modifier.weight(1f))
-                val deleteEnabled = selection.isNotEmpty() && !busy
-                Row(
-                    Modifier
-                        .background(
-                            if (deleteEnabled) tr.driftCast else tr.statusIdle,
-                            RoundedCornerShape(8.dp),
-                        )
-                        .let { if (deleteEnabled) it.clickable { confirmBulkDelete = true } else it }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        Icons.Filled.Delete, contentDescription = null,
-                        tint = Color.White, modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        if (selection.isEmpty()) "Delete" else "Delete (${selection.size})",
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                }
+                BulkButton(
+                    "Delete", selection.size, Icons.Filled.Delete, tr.driftCast, enabled = !busy,
+                ) { confirmBulkDelete = true }
             }
         }
+    }
+}
+
+/** One button of the bar under a list in Select mode, with how many it acts on. */
+@Composable
+internal fun BulkButton(
+    title: String, count: Int, icon: ImageVector, color: Color, enabled: Boolean = true, onClick: () -> Unit,
+) {
+    val on = enabled && count > 0
+    Row(
+        Modifier
+            .background(if (on) color else com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusIdle, RoundedCornerShape(8.dp))
+            .clickable(enabled = on, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+        Text(
+            if (count == 0) title else "$title ($count)",
+            color = Color.White, style = MaterialTheme.typography.bodyMedium,
+        )
     }
 }
 
