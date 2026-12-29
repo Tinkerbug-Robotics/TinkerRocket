@@ -1,5 +1,6 @@
 #include "TR_LoRa_Comms.h"
 #include "LoRaDio1Policy.h"   // #1155 item 7: who a DIO1 edge belongs to
+#include "LoraLowDataRate.h"   // the settings that use the low data rate mode
 #include <esp_log.h>
 #include <esp_timer.h>
 #include <esp_private/spi_common_internal.h>   // spi_bus_get_attr()
@@ -180,7 +181,7 @@ bool TR_LoRa_Comms::begin(const Config& cfg, bool debug)
     }
     cfg_bw_khz_ = cfg.bandwidth_khz;
 
-    st = radio_->setSpreadingFactor(cfg.spreading_factor);
+    st = setSpreadingFactorRadioLib(cfg.spreading_factor, cfg.bandwidth_khz);
     if (st != RADIOLIB_ERR_NONE)
     {
         stats_.last_error = st;
@@ -643,6 +644,19 @@ void TR_LoRa_Comms::serviceTxWatchdog()
 // Runtime reconfiguration
 // ============================================================================
 
+// The spreading factor, and the low data rate mode that goes with it at this
+// bandwidth. RadioLib would switch the mode by the chip maker's rule alone, which
+// never applies on an LLCC68; loraLowDataRate() is ours, and the airtime is
+// counted by it too. Set the bandwidth first (lora_modulation_policy.h). A radio
+// with the wrong mode hears frames and decodes none, so a refusal counts like a
+// refused spreading factor.
+int16_t TR_LoRa_Comms::setSpreadingFactorRadioLib(uint8_t sf, float bw_khz)
+{
+    const int16_t st = radio_->setSpreadingFactor(sf);
+    if (st != RADIOLIB_ERR_NONE) return st;
+    return radio_->forceLDRO(loraLowDataRate(sf, bw_khz));
+}
+
 // Every retune but the hop: RadioLib's setFrequency(), which recalibrates the
 // image on a jump of 20 MHz or more.  The band hopToFrequencyMHz() knows the
 // chip to be calibrated for survives it only while the radio stays inside
@@ -749,7 +763,7 @@ bool TR_LoRa_Comms::reconfigure(float freq_mhz, uint8_t sf, float bw_khz, uint8_
     }
     steps_done = 1;
 
-    LORA_STALL_INSTR("reconfigure setSpreadingFactor", st = radio_->setSpreadingFactor(sf));
+    LORA_STALL_INSTR("reconfigure setSpreadingFactor", st = setSpreadingFactorRadioLib(sf, bw_khz));
     if (st != RADIOLIB_ERR_NONE)
     {
         stats_.last_error = st;
@@ -826,11 +840,14 @@ rollback:
     // runs in: (old_bw, new_sf) is an intermediate the chip accepts because
     // setBandwidth does not validate SF, and old_sf is by construction legal
     // against old_bw — it was the live pair on entry.
+    //
+    // The spreading factor goes back even when the step that failed was its own:
+    // the chip may have taken it and refused the low data rate mode after it.
     if (debug_) ESP_LOGW(TAG, "LoRa reconfigure rolling back %d steps", steps_done);
     if (steps_done >= 4) rollbackStep("setCodingRate", radio_->setCodingRate(old_cr));
     if (steps_done >= 3) rollbackStep("setFrequency", setFrequencyRadioLib(old_freq));
     if (steps_done >= 1) rollbackStep("setBandwidth", radio_->setBandwidth(old_bw));
-    if (steps_done >= 2) rollbackStep("setSpreadingFactor", radio_->setSpreadingFactor(old_sf));
+    if (steps_done >= 1) rollbackStep("setSpreadingFactor", setSpreadingFactorRadioLib(old_sf, old_bw));
     if (was_rx) (void)startReceive();   // #1146 item 2
     return false;
 }

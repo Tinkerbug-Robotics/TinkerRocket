@@ -2,6 +2,7 @@ package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.RocketConfig
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import kotlin.math.abs
 
 /**
  * How far apart a relayed rocket's frames come while it is on the ground in a
@@ -43,6 +44,13 @@ public object LoraPadPacing {
     // ── The firmware's arithmetic ───────────────────────────────────────
 
     /**
+     * Whether the radios use the low data rate mode at a setting, which makes
+     * frames longer: the firmware's `loraLowDataRate` (LoraLowDataRate.h).
+     */
+    internal fun lowDataRate(sf: Int, bwKHz: Float): Boolean =
+        (1 shl sf).toFloat() / bwKHz >= 16f || (sf == 10 && abs(bwKHz - 250f) < 0.5f)
+
+    /**
      * Semtech AN1200.13 time on air, as `loraTimeOnAirMs` computes it, in
      * 32-bit float so the rounding matches. [cr] is 5..8 for 4/5..4/8.
      */
@@ -58,7 +66,7 @@ public object LoraPadPacing {
         val crIdx = (cr - 4).coerceIn(1, 4)
         val tsMs = (1 shl s).toFloat() / bw
         val preambleMs = (preambleSymbols.toFloat() + 4.25f) * tsMs
-        val de = if (tsMs >= 16f) 1 else 0
+        val de = if (lowDataRate(s, bw)) 1 else 0
         val num = 8 * payloadLen - 4 * s + 28 + 16
         val den = 4 * (s - 2 * de)
         var nPayload = 0

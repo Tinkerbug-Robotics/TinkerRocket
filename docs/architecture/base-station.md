@@ -254,8 +254,16 @@ mechanisms, each catching a different failure:
   takes listening turns came in damaged at SF10/BW250, 11 to 43 % of them, and none in
   flight. Nearly all were the first frame after a listening turn: on the pad 78 % of those
   when the Base Station had sent in the turn, 16 % when it had not, and 2 of 225 second
-  frames. That points to the radios' crystals, which change temperature with each
-  transmission and pause; it is not proven. No app can choose these settings.
+  frames. The cause is heat: the radios drift off frequency as they cool in a pause and warm
+  up in the next transmission. A second bench the same day, at 22 dBm on both ends, had
+  109 of 639 frames damaged, the further off frequency the more often, and at 10 dBm 0 of
+  322. So at SF10/BW250 the radios now use LoRa's low data rate mode, which puts up with that
+  drift (`LoraLowDataRate.h`): the same bench with it had 0 of 642 damaged at 22 dBm, and the
+  drift was no smaller. Every board needs it, a LoRa daughterboard too: with an older one the two ends do not hear each other at that setting,
+  and nothing says why. SF9/BW125 and SF11/BW500 stay without it, because the longer frame
+  would end hopping at the first and leave no pause for a heartbeat on one channel at the
+  second; the same damage is likely there, but not measured. No app can choose these
+  settings.
 - **Silence recovery** — after 10 s of hearing nothing from any rocket, a two-phase hunt.
   Phase A tunes to the factory rendezvous channel and listens for 30 s. Phase B sweeps
   ±2 MHz around the NVS frequency in 21 steps of 200 kHz, dwelling one beacon cycle each.

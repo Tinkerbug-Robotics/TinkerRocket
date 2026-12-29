@@ -27,14 +27,16 @@ final class LoraPadPacingTests: XCTestCase {
         XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 7, bwKHz: 125, cr: 5), 112)
         XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 25, sf: 7, bwKHz: 125, cr: 5), 66)
         XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 8, bwKHz: 125, cr: 5), 203)
-        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 10, bwKHz: 250, cr: 5), 345)
-        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 25, sf: 10, bwKHz: 250, cr: 5), 222)
+        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 10, bwKHz: 250, cr: 5), 386)
+        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 25, sf: 10, bwKHz: 250, cr: 5), 243)
+        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 11, bwKHz: 500, cr: 5), 304)
+        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 9, bwKHz: 125, cr: 5), 366)
         XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 10, bwKHz: 125, cr: 5), 690)
     }
 
     func testPadGap_matchesFirmware() {
         XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(eu), sf: 8, bwKHz: 250, cr: 5), 1211)
-        XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(eu), sf: 10, bwKHz: 250, cr: 5), 7513)
+        XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(eu), sf: 10, bwKHz: 250, cr: 5), 9731)
         XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(israel), sf: 8, bwKHz: 125, cr: 5), 81200)
         XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(israel), sf: 7, bwKHz: 125, cr: 5), 44800)
         XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(israel), sf: 10, bwKHz: 125, cr: 5), 276000)

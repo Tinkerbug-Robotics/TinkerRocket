@@ -1058,7 +1058,7 @@ inline void onUplinkSent(Follow& f, uint32_t next_start_ms)
 // SF8/BW125 and SF10/BW500 that left nothing, so every command to a hopping
 // rocket was held for good, and the queue behind it.
 //
-// Still no room for even the shortest command, with one rocket: SF10/BW250 (45
+// Still no room for even the shortest command, with one rocket: SF10/BW250 (4
 // ms left, 140 needed), SF9/BW125 (24, 140), SF11/BW500 (86, 140), and in
 // Taiwan and Hong Kong SF9/BW250 (24, 70). There the rocket takes listening
 // turns (LoraHopSchedule.h), and listenBudgetMs is what is left in one.

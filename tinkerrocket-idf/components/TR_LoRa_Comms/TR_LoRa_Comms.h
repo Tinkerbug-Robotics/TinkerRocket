@@ -259,6 +259,10 @@ private:
     lora_image_cal::Band image_cal_band_ = lora_image_cal::Band::None;
     int16_t setFrequencyRadioLib(float freq_mhz);
 
+    // The only way the spreading factor is set: the low data rate mode goes
+    // with it (LoraLowDataRate.h). `bw_khz` is the bandwidth already set.
+    int16_t setSpreadingFactorRadioLib(uint8_t sf, float bw_khz);
+
     EspHal* hal_ = nullptr;
     Module* module_ = nullptr;
     LLCC68* radio_ = nullptr;

@@ -115,7 +115,7 @@ follower, and the host tests):
 | SF7/BW250 | 56 ms | 64 ms | 4 | 224 ms | |
 | SF8/BW250 (default) | 102 ms | 112 ms | 3 | 306 ms | old fixed dwell=4 → over the line; this is the #150 dwell fix |
 | SF9/BW250 | 183 ms | 203 ms | **2** (was 1) | 366 ms | +2.5 dB range rung |
-| SF10/BW250 | 345 ms | 386 ms | 1 | 345 ms | **+5 dB long-range rung**. Margin to the 400 ms line went 14 ms → 55 ms; this is the rung the frame diet was for (gtest-pinned) |
+| SF10/BW250 | 386 ms (345 before the low data rate mode, below) | 386 ms | 1 | 386 ms | **+5 dB long-range rung**. Margin to the 400 ms line went 14 ms → 55 ms, and is back to 14 with that mode; this is the rung the frame diet was for (gtest-pinned) |
 | SF11+/BW250 | > 390 ms | > 390 ms | 0 | — | hopping refused; fixed mode only |
 | SF7/BW125 | 112 ms | 127 ms | 3 | 336 ms | 20 s window applies (BW < 250) |
 | SF8/BW125 | 203 ms | 224 ms | 1 | 203 ms | |
@@ -126,6 +126,11 @@ Added 2026-12-28: at SF10/BW250, SF9/BW125 and SF11/BW500 the frame leaves no ro
 command on its channel, so a hopping rocket there could not be commanded at all. The rungs
 stay: on the ground the rocket leaves out one frame in three and listens
 ([Out Computer](../architecture/out-computer.md), "Listening turns").
+
+Added 2026-12-29: at SF10/BW250 both ends use LoRa's low data rate mode
+(`LoraLowDataRate.h`), because the heat of transmitting damaged up to 43 % of the frames on
+the ground there. The FAST frame is longer for it, 386 ms, and can no longer grow by a
+single byte without losing hopping at that rung.
 
 - **Budget = 390 ms, not 400**: headroom for formula-vs-measured drift while
   keeping the SF10/BW250 rung. (An earlier plan draft said 380, computed

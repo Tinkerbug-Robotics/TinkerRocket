@@ -41,6 +41,12 @@ enum LoraPadPacing {
 
     // MARK: - The firmware's arithmetic
 
+    /// Whether the radios use the low data rate mode at a setting, which makes
+    /// frames longer: the firmware's `loraLowDataRate` (LoraLowDataRate.h).
+    static func lowDataRate(sf: Int, bwKHz: Float) -> Bool {
+        Float(1 << sf) / bwKHz >= 16 || (sf == 10 && abs(bwKHz - 250) < 0.5)
+    }
+
     /// Semtech AN1200.13 time on air, as `loraTimeOnAirMs` computes it, in
     /// 32-bit float so the rounding matches.  `cr` is 5...8 for 4/5...4/8.
     static func timeOnAirMs(payloadLen: Int, sf: Int, bwKHz: Double, cr: Int,
@@ -50,7 +56,7 @@ enum LoraPadPacing {
         let crIdx = min(max(cr - 4, 1), 4)
         let tsMs = Float(1 << sf) / bw
         let preambleMs = (Float(preambleSymbols) + 4.25) * tsMs
-        let de = tsMs >= 16 ? 1 : 0
+        let de = lowDataRate(sf: sf, bwKHz: bw) ? 1 : 0
         let num = 8 * payloadLen - 4 * sf + 28 + 16
         let den = 4 * (sf - 2 * de)
         var nPayload = 0

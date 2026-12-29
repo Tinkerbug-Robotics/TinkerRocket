@@ -528,7 +528,9 @@ channel (`loraHopNeedsListenTurns`, `loraHopListenTurnAfter` in `LoraHopSchedule
 after landing, and 2 in flight as at every other setting. The frame that is left out keeps
 its sequence number, and the hop position counts time, so nothing else moves. Once in 100
 frames the turn is left out, which keeps every channel in equal use. A rocket that launches
-sends in the listening turn it had announced.
+sends in the listening turn it had announced. At SF10/BW250 the radios use LoRa's low
+data rate mode, because they drift while they cool in the silent turn and warm up after it
+(`LoraLowDataRate.h`).
 
 The frame before a listening turn names the channel of the next frame, two turns on, so the
 base station hears every frame even when its channel list differs from the rocket's. An

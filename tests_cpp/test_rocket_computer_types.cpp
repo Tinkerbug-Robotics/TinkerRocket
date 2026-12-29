@@ -2490,7 +2490,7 @@ namespace fhss150 {
 // Production telemetry frame: sizeof(LoRaData), pinned at 65 by the
 // header's static_asserts (#191 repack: 65 B is airtime-identical to the
 // 66 B frame these numbers were derived at — LoRa symbol-block
-// quantization).  Growing the frame has a real regulatory cost — at 73 B
+// quantization).  Growing the frame has a real regulatory cost — at 56 B
 // the SF10/BW250 long-range rung crosses the FCC 400 ms occupancy line —
 // so the table below fails deliberately if it changes.
 // #850: budget against the LARGER of the two frames. Sizing the schedule
@@ -2523,8 +2523,13 @@ TEST(LoraTimeOnAir, PinsTheNumbersTheDwellTableRestsOn) {
     // The long-range rung. This is the number the whole frame budget exists to
     // protect: at 65 B it was 386 ms against a 390 ms dwell budget — 4 ms of
     // margin, which is why the #150 doc says frame growth "breaks this first".
-    // The two-frame split bought back 41 ms.
-    EXPECT_NEAR(telemToaMs(10, 250.0f), 345.0, 3.0);   // was 386
+    // The two-frame split bought back 41 ms, and the low data rate mode
+    // (LoraLowDataRate.h) spends them: 345 ms without it. At 56 B it is over.
+    EXPECT_EQ(telemToaMs(10, 250.0f), 386u);
+    EXPECT_GT(loraTimeOnAirMs(kTelemFrameLen + 1, 10, 250.0f, kCr, LORA_TELEM_PREAMBLE_SYMS),
+              LORA_HOP_DWELL_BUDGET_MS);
+    EXPECT_EQ(telemToaMs(11, 500.0f), 304u);   // not on here: it would be 366
+    EXPECT_EQ(telemToaMs(9, 125.0f), 366u);    // nor here: 427
     // SF11 @ BW250 still cannot fit even one packet in the budget.
     EXPECT_GT(telemToaMs(11, 250.0f), LORA_HOP_DWELL_BUDGET_MS);
 }
