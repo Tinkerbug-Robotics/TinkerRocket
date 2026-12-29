@@ -6,7 +6,8 @@
 //  shows (docs/plans/rockets-and-devices.md): to set it up, when this phone has
 //  not done so, and which rocket it flies in, when it is in none. Each once per
 //  connection: put off, it stays away until the board disconnects
-//  (`BLEDevice.asked`), or loses a rocket that it was given since.
+//  (`BLEDevice.asked`), or loses a rocket that it was given since. And what
+//  there is to say about its owner code (OwnerNotices).
 //
 
 import SwiftUI
@@ -33,6 +34,9 @@ struct BoardPrompts: ViewModifier {
                 next.noteAsked(.setUp)
                 settingUp = next
             }
+            // Its owner code: asked for, or shown, once the other sheets are gone.
+            .modifier(OwnerNotices(fleet: fleet, isHeld: settingUp != nil || inNoRocket != nil))
+            .sheet(item: $fleet.codeRequest) { EnterOwnerCodeView(request: $0, fleet: fleet) }
             // The sheet closes with its board's link.
             .onChange(of: fleet.devices) { _ in
                 if settingUp?.isConnected == false { settingUp = nil }

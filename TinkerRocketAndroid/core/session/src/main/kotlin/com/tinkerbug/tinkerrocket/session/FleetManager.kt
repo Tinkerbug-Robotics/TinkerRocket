@@ -2,6 +2,7 @@ package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.ConfigIdentityMsg
+import com.tinkerbug.tinkerrocket.protocol.OwnerBroadcast
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -89,6 +90,8 @@ public class FleetManager<S : Any>(
     private val hasRow: FleetManager<S>.(LostLink<S>) -> Boolean = { true },
     /** The base station that speaks dropped by itself, or is back. */
     private val onVoiceLink: (isConnected: Boolean) -> Unit = {},
+    /** Every sighting of a scan, for the owner's part of it ([FleetOwner.onSighting]). */
+    private val onSighting: (BleAdvertisement) -> Unit = {},
 ) {
 
     // ------------------------------------------------------------- published
@@ -403,6 +406,7 @@ public class FleetManager<S : Any>(
     }
 
     private fun onAdvertisement(adv: BleAdvertisement) {
+        onSighting(adv)
         // #547: the name comes from the SCAN RECORD (advertisement/scan
         // response payload), NEVER a stack-cached device name — the Android
         // analog of preferring CBAdvertisementDataLocalNameKey over the
@@ -429,9 +433,10 @@ public class FleetManager<S : Any>(
                         knownType = knownDevices.deviceTypeForAdvertisedName(adv.advertisedName)
                             ?: row.knownType,
                         rssi = adv.rssi,
+                        owner = adv.owner ?: row.owner,
                     )
                 } else {
-                    row.copy(rssi = adv.rssi)
+                    row.copy(rssi = adv.rssi, owner = adv.owner ?: row.owner)
                 }
             }
         } else {
@@ -443,6 +448,7 @@ public class FleetManager<S : Any>(
                 // advertised name matches its registry record — recover the
                 // type the name prefix no longer carries (#547).
                 knownType = knownDevices.deviceTypeForAdvertisedName(name),
+                owner = adv.owner,
             )
         }
         val n = _discoveredDevices.value.size
@@ -454,13 +460,12 @@ public class FleetManager<S : Any>(
     /**
      * Connect to a discovered device.  Uses the scan-time [DiscoveredDevice]
      * identity when available (name + registry type hint); falls back to
-     * "Unknown" for a caller-supplied id that was never discovered this
-     * session.
+     * [otherwiseNamed], or "Unknown", for a caller-supplied id that is not in the list.
      */
-    public fun connect(deviceId: String) {
+    public fun connect(deviceId: String, otherwiseNamed: String? = null): Job {
         stopScanning()
         val discovered = _discoveredDevices.value.firstOrNull { it.deviceId == deviceId }
-        val name = discovered?.name ?: "Unknown"
+        val name = discovered?.name ?: otherwiseNamed ?: "Unknown"
         _statusMessage.value = "Connecting to $name..."
         connectJobs[deviceId]?.cancel()
         // A user-driven connect supersedes any in-flight reboot reconnect —
@@ -470,11 +475,11 @@ public class FleetManager<S : Any>(
         stopLooking(deviceId)
         refreshLinkActive()
         // A failed connect is the user's to retry: no ladder follows it.
-        connectJobs[deviceId] = scope.launch {
+        return scope.launch {
             if (!tryConnect(deviceId, name)) {
                 _statusMessage.value = "Connection failed"
             }
-        }
+        }.also { connectJobs[deviceId] = it }
     }
 
     /**
@@ -750,7 +755,10 @@ public class FleetManager<S : Any>(
         // ghost's own cleanup is just its watcher ending (Phase 2 review).
         if (dev != null && dev.transport !== transport) return
         forgetTakenOver()
-        val byUser = pendingUserDisconnects.remove(deviceId)
+        // A board that does not take the owner code is not looked for: the app
+        // asks for another one.
+        val byUser = pendingUserDisconnects.remove(deviceId) ||
+            (dev != null && sessionFactory.proofFailed(dev.session))
         val restarts = !byUser && rebootReconnectExpected(deviceId)
         var spoke = false
         if (dev != null) {
@@ -1139,6 +1147,8 @@ public data class BleAdvertisement(
     /** Local name from the scan record, or null when absent. */
     val advertisedName: String?,
     val rssi: Int,
+    /** What it says of the board's owner; null with older firmware. */
+    val owner: OwnerBroadcast? = null,
 )
 
 /**
@@ -1206,6 +1216,9 @@ public interface FleetSessionFactory<S : Any> {
 
     /** The board is back after a confirmed Power off took its link: its frames say whether it did it. */
     public fun awaitPowerOff(session: S) {}
+
+    /** The link ended because the board did not take the owner code ([FleetOwner.proofFailed]). */
+    public fun proofFailed(session: S): Boolean = false
 }
 
 /**
@@ -1219,6 +1232,8 @@ public data class DiscoveredDevice(
     val name: String,
     val rssi: Int,
     val knownType: BleDeviceType?,
+    /** What its broadcast says of its owner; null with older firmware. */
+    val owner: OwnerBroadcast? = null,
 )
 
 /**
