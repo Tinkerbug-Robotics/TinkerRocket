@@ -3,7 +3,7 @@ package com.tinkerbug.tinkerrocket.protocol
 /**
  * Demux for the FILE_OPS characteristic — multiple binary frame kinds plus
  * two JSON shapes share it, disambiguated by the FIRST byte.  JSON always
- * starts with '{' or '[', so the binary discriminators (0xAA/0xCA..0xD6)
+ * starts with '{' or '[', so the binary discriminators (0xAA/0xCA..0xD7)
  * can never collide with it.  A port of the switch in iOS
  * `BLEDevice.peripheral(_:didUpdateValueFor:)` plus each branch's parse
  * helper, including the outer length gates those helpers apply BEFORE
@@ -22,6 +22,7 @@ package com.tinkerbug.tinkerrocket.protocol
  *   0xD4 → its L5 band, the same   (gate: frame >= 11 → [GnssSatReport.decode], l5)
  *   0xD5 → GNSS into the raw filter (gate: frame >= 21 → [RawNavStatus.decode])
  *   0xD6 → a test not started      (gate: frame >= 3, decoded inline)
+ *   0xD7 → the board's owner       ([OwnerHello.parse])
  *   0x7B '{' → try ota_status JSON, else file-list parse (which fails on '{')
  *   anything else → file-list JSON array
  *
@@ -116,6 +117,7 @@ public object FileOpsDispatch {
                 GnssSatReport.decode(frame.copyOfRange(1, frame.size))
                     ?.let { FileOpsMessage.GnssSats(it, l5 = first == GnssSatReport.L5_MARKER) }
             }
+            OwnerHello.MARKER -> OwnerHello.parse(frame)?.let { FileOpsMessage.Owner(it) }
             0x7B -> {   // '{' → JSON object
                 OtaStatusUpdate.parse(frame)?.let { return FileOpsMessage.Ota(it) }
                 fileList(frame)
@@ -171,6 +173,9 @@ public sealed interface FileOpsMessage {
      * the list of [PyroRefusal]; only 4, it waited too long, is sent.
      */
     public data class StartRefused(val cmd: Int, val reason: Int) : FileOpsMessage
+
+    /** 0xD7 — what the board says of its owner, first of all and after each owner command. */
+    public data class Owner(val hello: OwnerHello) : FileOpsMessage
 
     /**
      * 0xD0 — pad calibration progress (#1600 phase 5): once a second on the

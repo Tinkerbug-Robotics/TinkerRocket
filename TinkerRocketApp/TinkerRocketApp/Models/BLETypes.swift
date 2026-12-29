@@ -176,6 +176,9 @@ struct DiscoveredDevice: Identifiable {
     /// registry — e.g. a fresh app install, or a board renamed on another
     /// phone.
     var knownType: BLEDeviceType? = nil
+
+    /// What its broadcast says of its owner; nil with older firmware.
+    var owner: OwnerBroadcast? = nil
 }
 
 /// Servo trim 2-4, fin travel and fin layout, from the rocket's own

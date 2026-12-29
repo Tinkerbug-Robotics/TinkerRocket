@@ -189,6 +189,7 @@ class MainActivity : ComponentActivity() {
                     com.tinkerbug.tinkerrocket.app.theme.LocalAppNetworkId provides appNetworkId,
                     LocalOfflineTileCache provides container.tileCache,   // #1092 item 1
                     LocalPyroChannelPage provides container.pyroChannelPage,
+                    LocalFleetOwner provides container.fleetOwner,
                 ) {
                 var demoFleet by remember {
                     mutableStateOf<FleetManager<DeviceSession>?>(null)
@@ -224,6 +225,8 @@ class MainActivity : ComponentActivity() {
                         appNetworkId = appNetworkId,
                         fleetScope = container.fleetScope,
                         rocketIdsInUse = fleet::rocketIdsInUse,
+                        owner = container.fleetOwner.takeIf { demoFleet == null },
+                        networkName = container.networkStore.name.collectAsState().value,
                     )
 
                     // #1063: OBSERVE the session's state, don't just read a

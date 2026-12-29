@@ -523,6 +523,22 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// removes us), and a strong link would form a retain cycle.
     weak var fleet: BLEFleet?
 
+    // MARK: The board's owner (BLEFleetOwner.swift). One instance is one connection.
+
+    /// What the board said of it last; nil with firmware from before owner codes.
+    @Published var ownerHello: OwnerHello?
+    /// The code this phone proved on this connection, or the board was given.
+    var ownerEntry: OwnerEntry?
+    /// Sent to the board, which has not answered yet.
+    var ownerGiven: OwnerEntry?
+    var ownerChangePending = false
+    /// What was done or asked on this connection: each once.
+    var ownerAsked: [OwnerRules.Step] = []
+    var saidDamaged = false
+    var wasJustSetUp = false
+    /// The connect-time readback was due while the board did not answer yet.
+    private var owesReadback = false
+
     /// The OTA session of a device with no peripheral, made and kept by
     /// `BLEFleet.otaSession(for:)`. A linked device's session lives on the
     /// fleet instead, keyed by peripheral, so it survives the reconnect that
@@ -931,6 +947,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     }
 
     func sendRawCommand(_ command: UInt8, payload: Data = Data()) {
+        // Before the proof it would acknowledge any other one, and drop it.
+        guard isLetIn || command == 89 || command == 90 else { return }
         guard let characteristic = commandCharacteristic,
               let peripheral = commandPeripheral else {
             if let commandTap {
@@ -1440,6 +1458,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             rocketConfig = cfg
         }
     }
+
+    /// The one `LocationManager` sent last: a location update in the same
+    /// region sends nothing.
+    var phoneRegionSent: UInt8?
 
     /// The region the phone's own location looks up to, cmd 86, one byte
     /// (0 = unknown; a border cell is sent as 0). Only the code leaves the
@@ -3102,16 +3124,35 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 peripheral.setNotifyValue(true, for: characteristic)
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            self?.requestConfig()
-            // #390: re-assert the radio-focus pin after every (re)connect —
-            // the BS keeps it in RAM only, so a BS reboot (which bounces
-            // BLE) forgets it. The fleet seeded focusRocketID before
-            // characteristics were up; this is the earliest safe write.
-            if let self, self.isBaseStation, let focus = self.focusRocketID {
-                self.sendSetFocusRocket(focus)
-            }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.connectReadback() }
+        // A board with an owner says nothing until it is asked again when its
+        // hello was missed, and then drops the link.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self, self.isConnected, self.ownerHello == nil, !self.hasReceivedTelemetry, self.unitID.isEmpty
+            else { return }
+            self.sendRawCommand(89)   // without a proof: say hello again
         }
+    }
+
+    private func connectReadback() {
+        guard isLetIn else {
+            owesReadback = true
+            return
+        }
+        owesReadback = false
+        requestConfig()
+        // #390: re-assert the radio-focus pin after every (re)connect —
+        // the BS keeps it in RAM only, so a BS reboot (which bounces
+        // BLE) forgets it. The fleet seeded focusRocketID before
+        // characteristics were up; this is the earliest safe write.
+        if isBaseStation, let focus = focusRocketID { sendSetFocusRocket(focus) }
+    }
+
+    /// The board took none of what was sent before the proof.
+    func startAfterProof() {
+        sendTimeSync()
+        phoneRegionSent = nil   // it goes out with the next report
+        if owesReadback { connectReadback() }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
@@ -3183,6 +3224,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         case 0xD3: parseGnssSatReport(data)    // each satellite's C/N0, for the GNSS page
         case 0xD4: parseGnssSatReport(data)    // a raw receiver's L5 band, the same
         case 0xD6: parseStartRefusal(data)     // a simulation, ground test or servo test not started
+        case OwnerHello.marker: hearOwnerHello(data)
         case 0x7B:                              // '{' → JSON object
             if let s = OTAStatusUpdate.parse(data) {
                 otaStatus = s
@@ -3574,6 +3616,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 firmware: dict["fw"] as? String, pusher: self)
             // An fc_identity that beat this readback had no record to land in.
             if fcIdentityAwaitingRegistry { recordFlightComputerIdentity() }
+            fleet?.takeOwnerStep(self)
             // #1629: a rocket's calibration is read once its role is known —
             // a base station has no sensors to calibrate and no handler.
             if !calibrationRequested && deviceType == .rocket {
