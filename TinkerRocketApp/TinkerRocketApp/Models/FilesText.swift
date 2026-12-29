@@ -163,6 +163,15 @@ nonisolated enum FilesText {
         return "\(sizes) · \(duration(secondsLeft)) left"
     }
 
+    /// The way from the board's files to the phone's, which work without one.
+    static let savedOnPhone = "Flights Saved on This Phone"
+
+    /// Whose files these are: with a rocket and a base station both connected,
+    /// either one's screen may be open.
+    static func on(_ unitName: String) -> String? {
+        unitName.isEmpty ? nil : "On \(unitName)"
+    }
+
     /// That a download cannot be stopped, before one is started and while one runs.
     static func cannotStop(baseStation: Bool, started: Bool) -> String {
         if !started { return "A download can't be stopped once it has started." }

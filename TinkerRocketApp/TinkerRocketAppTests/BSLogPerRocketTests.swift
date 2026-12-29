@@ -24,7 +24,9 @@ final class BSLogPerRocketTests: XCTestCase {
     /// type(1) len(1) payload(len) trailer(2); the LoRa frame starts 12 bytes
     /// into the payload and its rocket id is frame byte 1. The parser does not
     /// read the trailer, so leaving it stale changes nothing it decodes.
-    private func threeRocketLog() throws -> [UInt8] {
+    /// `flying`: each rocket's first frame is on the pad, and the rest have the
+    /// launch flag, bit 0 of frame byte 6.
+    private func threeRocketLog(flying: Bool = false) throws -> [UInt8] {
         var b = try singleRocketLog()
         var i = 0, lora = 0
         while i + 6 <= b.count {
@@ -35,6 +37,7 @@ final class BSLogPerRocketTests: XCTestCase {
             let type = b[i + 4], len = Int(b[i + 5])
             if type == 0xFC, len > 13 {
                 b[i + 6 + 12 + 1] = UInt8(lora % 3 + 1)
+                if flying, lora >= 3 { b[i + 6 + 12 + 6] |= 1 }
                 lora += 1
             }
             i += 6 + len + 2
@@ -155,6 +158,23 @@ final class BSLogPerRocketTests: XCTestCase {
         // All share the one .bin, so each rides the Share sheet with it.
         let bin = try XCTUnwrap(flights[0].binaryURL)
         XCTAssertTrue(flights.allSatisfy { $0.binaryURL == bin })
+    }
+
+    /// The flights heard go beside the log, and each rocket's entry has its own
+    /// (T08-S12); a log saved before that gets them from its .bin.
+    func testTheFlightsHeardAreSavedWithTheLog() throws {
+        let cache = FileCache(documentsURL: tempDir)
+        try cacheDownload(cache, try threeRocketLog(flying: true), as: "lora_20261024_101500.bin")
+        func heard() -> [[Int?]?] { cache.listCachedFlights().map { $0.radioFlights?.map(\.rocketID) } }
+        let saved = heard()
+        XCTAssertEqual(saved, [[1, 2, 3], [1], [2], [3]])
+
+        try FileManager.default.removeItem(at: try XCTUnwrap(cache.listCachedFlights().first?.summaryURL))
+        let old = try XCTUnwrap(cache.listCachedFlights().last)
+        XCTAssertNil(old.radioFlights)
+        XCTAssertTrue(old.needsNewSummary)
+        XCTAssertTrue(cache.refreshSummary(of: old))
+        XCTAssertEqual(heard(), saved)
     }
 
     func testSingleRocketLog_getsNoSplit() throws {
