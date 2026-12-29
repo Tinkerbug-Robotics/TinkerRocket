@@ -76,7 +76,7 @@ class WalkToRocketTest {
 
     @Test
     fun whatASavedLandingPassesOn() {
-        for (c in cases("places", 4)) {
+        for (c in cases("places", 5)) {
             fun at(k: String) = c[k]!!.takeIf { it !is JsonNull }?.jsonObject
             val landing = SavedLanding(
                 id = "1", rocketName = c.str("name")!!, networkId = 5, rocketId = 1,
@@ -85,7 +85,8 @@ class WalkToRocketTest {
                     SavedLanding.Position(it.num("lat")!!, it.num("lon")!!, null, 8, it["ms"]!!.jsonPrimitive.long)
                 },
                 prediction = at("predicted")?.let {
-                    SavedLanding.Prediction(it.num("lat")!!, it.num("lon")!!, 40.0, 100.0, it["ms"]!!.jsonPrimitive.long)
+                    val radius = if (c["rough"]?.jsonPrimitive?.boolean == true) 0.0 else 40.0
+                    SavedLanding.Prediction(it.num("lat")!!, it.num("lon")!!, radius, 100.0, it["ms"]!!.jsonPrimitive.long)
                 },
                 landedAtMs = 1_796_566_440_000.takeIf { c["landed"]!!.jsonPrimitive.boolean },
             )

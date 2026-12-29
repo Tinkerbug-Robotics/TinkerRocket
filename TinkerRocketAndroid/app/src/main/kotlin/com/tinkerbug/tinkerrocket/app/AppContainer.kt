@@ -163,7 +163,7 @@ class AppContainer(app: Application) {
      * tab up it fetched no pad winds and made no predictions. iOS holds its
      * predictor the same way, on BLEFleet.
      */
-    val landingPredictor = com.tinkerbug.tinkerrocket.session.LandingPredictor(fleetScope, windForecasts)
+    val landingPredictor = com.tinkerbug.tinkerrocket.session.LandingPredictor(fleetScope, knownDevices, windForecasts)
 
     /**
      * Saved landings: the last three flights' landing information, on disk,
@@ -219,10 +219,13 @@ class AppContainer(app: Application) {
             onEnabledChanged = { VoicePrefs.save(prefs, it) },
             unitSystem = { units.system.value },
             // #813: the flyer's own descent figures, so a deployment can be
-            // graded against what THIS rocket is supposed to do.
+            // graded against what THIS rocket is supposed to do: the one that
+            // is called out, which need not be the active one.
             recovery = {
-                profileStore.activeProfile?.let {
-                    com.tinkerbug.tinkerrocket.session.RecoveryProfile.from(it)
+                fleet.voiceDevice()?.session?.let { station ->
+                    station.voiceStreamRocketId?.let {
+                        profileStore.recoveryOf(station, it, knownDevices, System.currentTimeMillis())
+                    }
                 }
             },
             // The predicted landing call fires with no frame arriving, so it

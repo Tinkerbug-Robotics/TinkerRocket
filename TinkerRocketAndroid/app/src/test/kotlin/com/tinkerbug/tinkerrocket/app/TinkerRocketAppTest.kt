@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.os.Looper
+import android.speech.tts.TextToSpeech
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.semantics.SemanticsActions
@@ -49,6 +50,7 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BleTransport
 import com.tinkerbug.tinkerrocket.session.ChecklistId
+import com.tinkerbug.tinkerrocket.session.DeploymentWatcher
 import com.tinkerbug.tinkerrocket.session.FakeFirmware
 import com.tinkerbug.tinkerrocket.session.FlightWatch
 import com.tinkerbug.tinkerrocket.session.PreflightItem
@@ -77,6 +79,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -86,6 +89,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowTextToSpeech
 
 /**
  * The app as a phone starts it: the real container, the real activity, and
@@ -677,6 +681,101 @@ class TinkerRocketAppTest {
         waitFor("it left the pad") {
             FlightWatch.of(RocketKey(5, 3), container.fleet.flightsSeen.value)?.value?.launchedAtMs != null
         }
+    }
+
+    /**
+     * Atlas is the active rocket: its board is the one that is synced.  The
+     * voice calls out Comet, which the base station hears, and after it a board
+     * that this phone does not know.
+     */
+    @Test
+    fun theVoice_goesByTheSettingsOfTheRocketItFollows() {
+        val atlas = rocket("Atlas", "BOARD1")
+        val comet = rocket("Comet", "BOARD2")
+        onFleet {
+            container.profileStore.updateRocket(comet) { it.copy(hasDrogue = false) }
+            container.knownDevices.deviceDidReportIdentity("BOARD2", "Bench 2", BleDeviceType.ROCKET, 5, 2, null)
+        }
+        val station = connect("bs:01", "STATION", type = "B")
+        station.report("""{"type":"config_identity","uid":"STATION","dt":"B","nid":5}""")
+        connect("aa:01", "BOARD1").run {
+            report("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":5,"rid":1}""")
+            settingsAreRead()
+        }
+        assertEquals(atlas, container.profileStore.activeId.value)
+
+        val phone = shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        phone.onInitListener.onInit(TextToSpeech.SUCCESS)
+        fun chutesCalled() = phone.spokenTextList.filter { it.endsWith(" out.") }
+
+        /** Fast, then on a chute at 590 m, for as long as it takes to count as one. */
+        fun fall(boardId: Int) {
+            val before = chutesCalled().size
+            fun hear(alt: Int, rate: Int) {
+                station.report(
+                    """{"rid":$boardId,"run":"Bench $boardId","st":"INFLIGHT","fs":5,"palt":$alt,"arate":$rate}""",
+                )
+                waitFor("it is heard") {
+                    session("bs:01").remoteRockets.value.any { it.telemetry.pressureAlt == alt.toFloat() }
+                }
+                onFleet()
+            }
+            onFleet { session("bs:01").setFocusRocket(boardId) }
+            hear(600 + boardId, -40)
+            hear(590 + boardId, -8)
+            Thread.sleep(DeploymentWatcher.TRANSITION_HOLD_MS)
+            hear(580 + boardId, -8)
+            waitFor("its chute is called") { chutesCalled().size > before }
+        }
+        for (boardId in listOf(2, 1, 3)) fall(boardId)
+        assertEquals(listOf("Main out.", "Drogue out.", "Chute out."), chutesCalled())
+    }
+
+    /** The same two rockets, and the map's landing prediction. */
+    @Test
+    fun theLandingPrediction_takesTheSettingsOfTheRocketItIsAbout() {
+        val atlas = rocket("Atlas", "BOARD1")
+        val comet = rocket("Comet", "BOARD2")
+        onFleet {
+            // From 300 m at 20 m/s: 51 s under Atlas's two chutes, 15 s under Comet's one.
+            container.profileStore.updateRocket(atlas) { it.copy(mainRateFps = 15.0, mainDeployAltAglFt = 700.0) }
+            container.profileStore.updateRocket(comet) { it.copy(hasDrogue = false, mainRateFps = 30.0) }
+            container.knownDevices.deviceDidReportIdentity("BOARD2", "Bench 2", BleDeviceType.ROCKET, 5, 2, null)
+        }
+        val station = connect("bs:01", "STATION", type = "B")
+        station.report("""{"type":"config_identity","uid":"STATION","dt":"B","nid":5}""")
+        connect("aa:01", "BOARD1").run {
+            report("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":5,"rid":1}""")
+            settingsAreRead()
+        }
+        assertEquals(atlas, container.profileStore.activeId.value)
+        assertEquals("bs:01", container.fleet.activeDeviceId.value)
+
+        /** Falling at 20 m/s from 300 m: how long until it is down. */
+        fun fall(boardId: Int, lat: Double): Double {
+            onFleet { session("bs:01").setFocusRocket(boardId) }
+            station.report(
+                """{"rid":$boardId,"run":"Bench $boardId","st":"INFLIGHT","fs":5,""" +
+                    """"lat":$lat,"lon":-76.1,"nsat":8,"palt":300.0,"arate":-20.0}""",
+            )
+            waitFor("it is predicted") { container.landingPredictor.prediction.value?.snapshotLat == lat }
+            return container.landingPredictor.prediction.value!!.descentTrack.last().timeS
+        }
+        assertEquals("Comet has one chute, and it is out", 15.0, fall(2, lat = 39.0), 1.0)
+        assertEquals("slower under Atlas's main, from 700 ft", 51.0, fall(1, lat = 39.1), 1.0)
+        assertEquals(atlas, container.profileStore.activeId.value)
+
+        // A board that this phone does not know: not Atlas's landing, and none made with Atlas's
+        // settings. A rough one, at the rate it falls now.
+        onFleet { session("bs:01").setFocusRocket(3) }
+        station.report("""{"rid":3,"run":"Bench 3","st":"READY","fs":0,"lat":39.2,"lon":-76.1,"nsat":8,"palt":0.0}""")
+        waitFor("it is heard") { session("bs:01").telemetry.value.sourceRocketId == 3 }
+        onFleet()
+        assertNull("none on the pad", container.landingPredictor.prediction.value)
+        assertEquals("300 m at 20 m/s", 15.0, fall(3, lat = 39.2), 1.0)
+        val rough = container.landingPredictor.prediction.value!!
+        assertTrue(rough.isRough)
+        assertEquals("it claims no radius", 0.0, rough.uncertaintyMeters, 0.0)
     }
 
     /**

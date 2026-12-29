@@ -30,6 +30,9 @@
                 ["Last Heard", "Atlas, last heard Dec 6, 2:14 PM: 34.496120, -116.959040"]]},
     {"name": "Rocket 3", "landed": false, "heard": {"lat": 34.49612, "lon": -116.95904, "ms": 1796566440000}, "predicted": null,
      "places": [["Last Heard", "Rocket 3, last heard Dec 6, 2:14 PM: 34.496120, -116.959040"]]},
+    {"name": "Rocket 3", "landed": false, "heard": null, "rough": true,
+     "predicted": {"lat": 34.4971, "lon": -116.9581, "ms": 1796566440000},
+     "places": [["Rough Predicted Landing", "Rocket 3, rough predicted landing as of Dec 6, 2:14 PM: 34.497100, -116.958100"]]},
     {"name": "Atlas", "landed": true, "heard": null, "predicted": null, "places": []}
   ]
 }

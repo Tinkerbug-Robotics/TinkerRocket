@@ -158,7 +158,7 @@ fun SavedLandingsPanel(
                         }
                         l.prediction?.let {
                             Text(
-                                "Predicted landing " + SavedLandingText.predictionLine(it, system),
+                                SavedLandingText.predictionLine(it, system),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

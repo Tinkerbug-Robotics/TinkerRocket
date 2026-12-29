@@ -118,9 +118,27 @@ class BLEFleet: NSObject, ObservableObject {
     /// a frame, and that redraws the card.
     private var flightWatches: [RocketKey: FlightWatch] = [:]
 
-    /// The recovery settings of the rocket that a board, by its hardware ID, is
-    /// in. Set by the dashboard, which has them.
-    var recoveryOf: (String) -> RecoveryProfile? = { _ in nil }
+    /// The settings of the rocket that a board, by its hardware ID, is in. Set
+    /// by the dashboard, which has them.
+    var settingsOf: (String) -> RocketProfile? = { _ in nil }
+
+    /// Of the rocket that the board `boardID` of `device` is in. nil when it is
+    /// not known which that is: never another rocket's.
+    private func settings(ofBoard boardID: UInt8, on device: BLEDevice) -> RocketProfile? {
+        let board = device.isBaseStation
+            ? knownDevices.heardBoard(boardID: boardID, by: device)?.unitID : device.unitID
+        return board.flatMap(settingsOf)
+    }
+
+    private func recovery(ofBoard boardID: UInt8, on device: BLEDevice) -> RecoveryProfile? {
+        settings(ofBoard: boardID, on: device).map { RecoveryProfile($0) }
+    }
+
+    /// Of the rocket that the callouts follow.
+    private var voiceRecovery: RecoveryProfile? {
+        guard let bs = voiceDevice, let rid = bs.voiceStreamRocketID else { return nil }
+        return recovery(ofBoard: rid, on: bs)
+    }
 
     func flightSeen(of key: RocketKey?) -> FlightSeen? {
         key.flatMap { flightWatches[watchKey(of: $0)] }?.seen
@@ -138,11 +156,7 @@ class BLEFleet: NSObject, ObservableObject {
         watch.note(telemetry, now: device.nowProvider(), padGapMs: {
             guard device.isBaseStation else { return 0 }
             return device.remoteRockets.first { $0.rocketID == key.rocketID }?.padGapMs(baseStation: device.rocketConfig) ?? 0
-        }, recovery: {
-            let board = device.isBaseStation
-                ? knownDevices.heardBoard(boardID: key.rocketID, by: device)?.unitID : device.unitID
-            return board.flatMap(recoveryOf)
-        })
+        }, recovery: { recovery(ofBoard: key.rocketID, on: device) })
         flightWatches[known.networkID == 0 ? key : known] = watch
     }
 
@@ -555,7 +569,10 @@ class BLEFleet: NSObject, ObservableObject {
     /// with the toolbar speaker icon still green — it reports audio-session
     /// health, and the session was fine.  Nothing was wrong except the wire.
     var flightAnnouncer: (any TelemetryAnnouncer)? {
-        didSet { routeDeviceBindings() }
+        didSet {
+            flightAnnouncer?.recovery = { [weak self] in self?.voiceRecovery }
+            routeDeviceBindings()
+        }
     }
 
     /// Where the settings syncer attaches, called with nil when no direct
@@ -763,6 +780,10 @@ class BLEFleet: NSObject, ObservableObject {
         super.init()
         registryObserver = knownDevices.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
+        // The rocket the frame names, which need not be the active one.
+        landingPredictor.settings = { [weak self] frame, device in
+            self?.settings(ofBoard: UInt8(clamping: frame.source_rocket_id ?? 0), on: device)
+        }
         // Called inside the predictor's frame handling, so the key is read
         // while its link is still the one it predicted for.
         landingPredictor.onPrediction = { [weak self] p, frame in

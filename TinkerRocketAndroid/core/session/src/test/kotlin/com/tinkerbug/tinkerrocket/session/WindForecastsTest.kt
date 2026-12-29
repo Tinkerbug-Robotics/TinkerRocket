@@ -142,12 +142,14 @@ class WindForecastsTest {
 
     @Test
     fun theWordsOnTheMap() {
-        for (one in cases("live", 4)) {
+        for (one in cases("live", 6)) {
             val system = UnitSystem.valueOf(one.str("system")!!.uppercase())
             assertEquals(one.str("title"), DriftPredictionText.title(one.num("radiusM"), system), one.str("name"))
             assertEquals(
                 one["lines"]!!.jsonArray.map { it.jsonPrimitive.content },
-                DriftPredictionText.lines(one["ageS"]!!.jsonPrimitive.long, one.yes("landed"), one.yes("winds")),
+                DriftPredictionText.lines(
+                    one["ageS"]!!.jsonPrimitive.long, one.yes("landed"), one.yes("rough"), one.yes("winds"),
+                ),
                 one.str("name"),
             )
         }

@@ -185,7 +185,9 @@ fires, landing) and the launch its time counts from.
 - **`FlightAnnouncer`** speaks burnout speed, altitude, apogee, drogue and main
   deployment, descent rate and distance, and landing through `AVSpeechSynthesizer` — so
   you can watch the sky instead of the screen. The dispatch logic is behind a protocol so
-  tests can substitute a spy without instantiating an audio session.
+  tests can substitute a spy without instantiating an audio session. It grades a parachute by
+  the recovery settings of the rocket it calls out (`BLEFleet.voiceRecovery`), which need not
+  be the active one.
 - **`DeploymentWatcher`** is what makes the deployment callouts possible: it reads drogue
   and main out of the descent-rate curve alone, because that is the only recovery signal
   carried on *both* the direct BLE link and the base-station relay. The flight computer
@@ -205,6 +207,8 @@ fires, landing) and the launch its time counts from.
 - **`LandingPredictor`** classifies flight phase and runs a forward drift simulation from
   the current state. The point is the failure case: if LoRa drops mid-flight, the last
   published prediction stays pinned on the map so the recovery walk still has a target.
+  Its descent rates are those of the rocket the frame is about (`BLEFleet.settingsOf`);
+  when that is not known, it is a rough one from the measured rate, with no radius.
   The algorithm mirrors the Python validation tool in `Data_Analysis/`.
 - **`DriftCastEngine`** is the reverse problem, run before the flight: given where you
   want to land, fetch a wind profile, walk upwind from the target to find the apogee

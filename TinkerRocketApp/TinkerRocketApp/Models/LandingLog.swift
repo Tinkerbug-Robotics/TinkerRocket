@@ -57,12 +57,14 @@ struct SavedLanding: Codable, Equatable, Identifiable {
     struct Prediction: Codable, Equatable {
         var latitude: Double
         var longitude: Double
-        /// Uncertainty radius (m), fixed when it was made (#191).
+        /// Uncertainty radius (m), fixed when it was made (#191).  0: a rough
+        /// one, which claims none (`LandingPrediction.isRough`).
         var radiusM: Double
         /// How high the rocket was when it was made (m above the pad).
         var fromAltitudeM: Double
         var madeAt: Date
 
+        var isRough: Bool { radiusM == 0 }
         var coordinate: CLLocationCoordinate2D {
             CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
         }
