@@ -5,6 +5,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.clickable
 import android.content.Context
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -33,9 +34,14 @@ import com.tinkerbug.tinkerrocket.protocol.BsLogCsvGenerator
 import com.tinkerbug.tinkerrocket.protocol.CsvGenerator
 import com.tinkerbug.tinkerrocket.protocol.FileInfo
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.DownloadFailure
+import com.tinkerbug.tinkerrocket.session.DownloadProgress
 import com.tinkerbug.tinkerrocket.session.DownloadResult
+import com.tinkerbug.tinkerrocket.session.FilesEmptyState
+import com.tinkerbug.tinkerrocket.session.FilesText
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.TransferLaunchRisk
+import com.tinkerbug.tinkerrocket.session.TransferRate
 import com.tinkerbug.tinkerrocket.session.armNeedsConsent
 import com.tinkerbug.tinkerrocket.session.warnsOfLaunchDuringTransfer
 import kotlinx.coroutines.CoroutineScope
@@ -43,7 +49,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.Locale
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
@@ -52,11 +57,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.ShowChart
@@ -64,6 +71,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import com.tinkerbug.tinkerrocket.protocol.FilePageNavigator
 import com.tinkerbug.tinkerrocket.protocol.FlightSource
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
@@ -120,13 +128,28 @@ fun FilesScreen(
     // index, so a selection survives paging — you can select across pages and
     // the count reflects the whole set even when some rows aren't visible.
     var selecting by remember { mutableStateOf(false) }
-    var selection by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // With what the board says of each: whether this phone has it takes its size.
+    var selection by remember { mutableStateOf<Map<String, FileInfo>>(emptyMap()) }
     var confirmBulkDelete by remember { mutableStateOf(false) }
 
     // Fetch page 0 on entry (once per session shown).
     androidx.compose.runtime.LaunchedEffect(session) {
         if (files.isEmpty()) session.requestFileList(0)
     }
+
+    // The flight computer was off, or still starting, when the list was asked for.
+    val telemetry by session.telemetry.collectAsState()
+    val hasReceivedTelemetry by session.hasReceivedTelemetry.collectAsState()
+    val storage by session.rocketStorage.collectAsState()
+    val emptyState = FilesText.emptyState(session.isBaseStation, hasReceivedTelemetry, telemetry.pwrPinOn)
+    val canList = !session.isBaseStation && hasReceivedTelemetry && telemetry.pwrPinOn && storage?.initialized == true
+    androidx.compose.runtime.LaunchedEffect(session, canList) {
+        if (canList && files.isEmpty() && !busy) session.requestFileList(0)
+    }
+
+    /** Whether this phone has the board's file. */
+    fun isSaved(file: FileInfo): Boolean =
+        FlightCache.isCachedComplete(context, FlightCache.cachedName(context, file.name, unitId), file.size)
 
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
 
@@ -168,19 +191,26 @@ fun FilesScreen(
                     if (session.isBaseStation) "LoRa Logs" else "Flights",
                     style = MaterialTheme.typography.titleLarge,
                 )
-                Text(
-                    when {
-                        (totalPages ?: 0) > 1 -> "Page ${page + 1} of $totalPages"
-                        page > 0 || hasMore -> "Page ${page + 1}"
-                        session.isBaseStation -> "${files.size} logs"
-                        else -> "${files.size} flights"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                val caption = when {
+                    (totalPages ?: 0) > 1 -> "Page ${page + 1} of $totalPages"
+                    page > 0 || hasMore -> "Page ${page + 1}"
+                    // With nothing to list, no count of it.
+                    emptyState != FilesEmptyState.EMPTY -> null
+                    else -> {
+                        val noun = if (session.isBaseStation) "log" else "flight"
+                        "${files.size} $noun${if (files.size == 1) "" else "s"}"
+                    }
+                }
+                if (caption != null) {
+                    Text(
+                        caption,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             if (selecting) {
-                TextButton(onClick = { selecting = false; selection = emptySet() }) {
+                TextButton(onClick = { selecting = false; selection = emptyMap() }) {
                     Text("Cancel", color = tr.savedFlights)
                 }
             } else {
@@ -190,10 +220,11 @@ fun FilesScreen(
                         enabled = !busy,
                     ) { Text("Select", color = tr.savedFlights) }
                 }
+                val refreshes = emptyState != FilesEmptyState.OFF
                 Row(
                     Modifier
-                        .background(tr.savedFlights, RoundedCornerShape(8.dp))
-                        .clickable { session.requestFileList(page) }
+                        .background(if (refreshes) tr.savedFlights else tr.statusIdle, RoundedCornerShape(8.dp))
+                        .clickable(enabled = refreshes) { session.requestFileList(page) }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -208,25 +239,7 @@ fun FilesScreen(
         }
 
         if (downloadState.active) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth()) {
-                    Text(
-                        "Downloading ${downloadState.filename ?: "file"}...",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        "${(downloadState.progress * 100).toInt()}%",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                LinearProgressIndicator(
-                    progress = { downloadState.progress.toFloat() },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            DownloadProgressCard(downloadState, session.isBaseStation)
         }
         if (sendsFile && !downloadState.active) {
             Text(
@@ -248,28 +261,24 @@ fun FilesScreen(
 
         if (confirmBulkDelete) {
             val noun = if (session.isBaseStation) "LoRa Log" else "Flight"
-            val nounLower = if (session.isBaseStation) "log" else "flight"
-            val where = if (session.isBaseStation) "base station" else "board"
             val n = selection.size
+            val text = remember(selection) {
+                deleteText(session, selection.values.firstOrNull(), selection.values.map(::isSaved))
+            }
             val s = if (n == 1) "" else "s"
             AlertDialog(
                 onDismissRequest = { confirmBulkDelete = false },
                 title = { Text("Delete $n $noun$s?") },
-                text = {
-                    Text(
-                        "Removes $n $nounLower$s from the $where. This can't be undone." +
-                            deleteWarning(session),
-                    )
-                },
+                text = { Text(text) },
                 confirmButton = {
                     TextButton(onClick = {
                         // The name-keyed selection survives paging by design —
                         // delete the WHOLE set, not just the current page.
-                        session.deleteFiles(selection.toList())
+                        session.deleteFiles(selection.keys.toList())
                         status = "Deleted $n file$s"
                         confirmBulkDelete = false
                         selecting = false
-                        selection = emptySet()
+                        selection = emptyMap()
                         // Resync: a bulk delete can empty the current page or
                         // shift the total, so go back to page 0 (iOS does the
                         // same in deleteSelected()).
@@ -282,27 +291,32 @@ fun FilesScreen(
             )
         }
 
-        // iOS empty state: icon + guidance instead of a blank list.
+        // What stands where the list would be, and why.
         if (files.isEmpty() && !downloadState.active) {
+            val off = emptyState == FilesEmptyState.OFF
             Column(
                 Modifier.fillMaxWidth().padding(vertical = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(
-                    Icons.Filled.Description, contentDescription = null,
+                    if (off) Icons.Filled.PowerSettingsNew else Icons.Filled.Description, contentDescription = null,
                     modifier = Modifier.size(48.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
-                    if (session.isBaseStation) "No LoRa logs found" else "No flights found",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    FilesText.emptyTitle(emptyState, session.isBaseStation),
+                    style = if (off) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge,
+                    color = if (off) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    "Tap Refresh to load files.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                FilesText.emptyText(emptyState)?.let {
+                    Text(
+                        it,
+                        style = if (off) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         }
 
@@ -311,13 +325,7 @@ fun FilesScreen(
             AlertDialog(
                 onDismissRequest = { fileToDelete = null },
                 title = { Text(if (session.isBaseStation) "Delete LoRa Log?" else "Delete Flight?") },
-                text = {
-                    Text(
-                        "Removes \"${displayTitle(doomed)}\" from the " +
-                            (if (session.isBaseStation) "base station" else "board") +
-                            ". This can't be undone." + deleteWarning(session),
-                    )
-                },
+                text = { Text(remember(doomed) { deleteText(session, doomed, listOf(isSaved(doomed))) }) },
                 confirmButton = {
                     TextButton(onClick = {
                         // No refetch: deleteFiles drops the row optimistically,
@@ -362,31 +370,47 @@ fun FilesScreen(
             )
         }
 
+        val somethingToDownload = remember(files, csvEpoch, unitId) { files.any { !isSaved(it) } }
         LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(files, key = { it.name }) { file ->
                 FileRow(
                     file = file,
                     busy = busy,
+                    baseStation = session.isBaseStation,
+                    failure = DownloadFailures[FlightCache.cacheName(file.name, unitId)]
+                        ?.takeIf { !downloadState.active }
+                        ?.let {
+                            // The newest telemetry says why the board stopped.
+                            FilesText.failure(
+                                it, session.isBaseStation, hasReceivedTelemetry, telemetry.pwrPinOn, telemetry.state,
+                            )
+                        },
                     onDownload = {
                         if (session.warnsOfLaunchDuringTransfer) fileToDownload = file else download(file)
                     },
                     // This unit's copy of the board's file (unit-qualified cache name).
                     onShare = { shareFlightFiles(context, FlightCache.cachedName(context, file.name, unitId)) },
                     onChart = { chartCsv = csvFileFor(context, FlightCache.cachedName(context, file.name, unitId)) },
-                    hasCsv = remember(file.name, csvEpoch, unitId) {
-                        // #854: size-aware, not existence-only
-                        FlightCache.isCachedComplete(
-                            context, FlightCache.cachedName(context, file.name, unitId), file.size,
-                        )
-                    },
+                    // #854: size-aware, not existence-only
+                    hasCsv = remember(file, csvEpoch, unitId) { isSaved(file) },
                     selecting = selecting,
                     selected = file.name in selection,
                     onToggleSelected = {
                         selection = if (file.name in selection) selection - file.name
-                                    else selection + file.name
+                                    else selection + (file.name to file)
                     },
                     onDelete = { fileToDelete = file },
                 )
+            }
+            if (!busy && !selecting && somethingToDownload) {
+                item {
+                    Text(
+                        FilesText.cannotStop(session.isBaseStation, started = false),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp),
+                    )
+                }
             }
         }
 
@@ -413,9 +437,8 @@ fun FilesScreen(
                 TextButton(onClick = {
                     // iOS: acts on the CURRENT page's names only; the
                     // selection itself survives paging.
-                    val pageNames = files.map { it.name }
-                    selection = if (allOnPageSelected) selection - pageNames.toSet()
-                                else selection + pageNames
+                    selection = if (allOnPageSelected) selection - files.map { it.name }.toSet()
+                                else selection + files.associateBy { it.name }
                 }) {
                     Text(
                         if (allOnPageSelected) "Deselect all" else "Select all",
@@ -532,18 +555,46 @@ private fun displayTitle(file: FileInfo): String {
         .format(instant)
 }
 
-/** iOS formatFileSize: KiB math under KB/MB labels — ported exactly. */
-private fun formatFileSize(bytes: Long): String {
-    val kb = bytes / 1024.0
-    return if (kb < 1024) String.format(Locale.ROOT, "%.1f KB", kb)
-    else String.format(Locale.ROOT, "%.2f MB", kb / 1024.0)
+/**
+ * The file on its way: how much of it is here, how long it still takes, and
+ * that it can't be stopped.
+ */
+@Composable
+private fun DownloadProgressCard(download: DownloadProgress, baseStation: Boolean) {
+    val rate = remember(download.filename) { TransferRate() }
+    val left = remember(download.receivedBytes) {
+        rate.note(SystemClock.elapsedRealtime() / 1000.0, download.receivedBytes)
+        rate.secondsLeft(download.totalBytes)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "Downloading ${download.filename?.let { displayTitle(FileInfo(name = it, size = 0)) } ?: "file"}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        LinearProgressIndicator(progress = { download.progress.toFloat() }, modifier = Modifier.fillMaxWidth())
+        if (download.totalBytes > 0) {
+            Text(
+                FilesText.progress(download.receivedBytes, download.totalBytes, left),
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+        Text(
+            FilesText.cannotStop(baseStation, started = true),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 @Composable
 private fun FileRow(
     file: FileInfo,
     busy: Boolean,
+    baseStation: Boolean,
     hasCsv: Boolean,
+    /** Why its last download failed, and what to do. */
+    failure: String?,
     onDownload: () -> Unit,
     onShare: () -> Unit,
     onChart: () -> Unit,
@@ -570,18 +621,35 @@ private fun FileRow(
             }
             Column(Modifier.weight(1f)) {
                 // iOS FileRow: localized flight date as the title (raw name
-                // only when unparseable), KB/MB size caption.
+                // only when unparseable). The size, and before it is on this
+                // phone how long that takes; how fast a base station sends is
+                // not known beforehand.
                 Text(displayTitle(file), style = MaterialTheme.typography.bodyLarge)
+                val time = if (baseStation || hasCsv) null else FilesText.estimate(file.size)
                 Text(
-                    formatFileSize(file.size),
+                    listOfNotNull(FilesText.size(file.size), time).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (failure != null && !hasCsv) {
+                    Text(
+                        failure,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusBad,
+                    )
+                }
             }
             // Per-row actions would fight the selection gesture, so they step
             // aside while selecting.
             if (selecting) {
-                // nothing — the action bar owns the verbs in this mode
+                // The action bar owns the verbs in this mode; what is already
+                // on this phone still shows, since it is what a delete turns on.
+                if (hasCsv) {
+                    Icon(
+                        Icons.Filled.CheckCircle, contentDescription = "Saved on this phone",
+                        tint = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusOk,
+                    )
+                }
             } else {
                 // iOS-style trailing icon actions.  Android keeps its richer
                 // post-download verbs (chart + share) alongside iOS's
@@ -651,70 +719,95 @@ private fun downloadSource(session: DeviceSession, profileStore: RocketProfileSt
     )
 }
 
-/** Runs on the fleet dispatcher (downloadFile contract); CSV work hops to Default. */
+/**
+ * Runs on the fleet dispatcher (downloadFile contract); CSV work hops to
+ * Default. What to say of it; null when it failed, which stands under the
+ * file's own row.
+ */
 private suspend fun downloadAndConvert(
     context: Context,
     session: DeviceSession,
     file: FileInfo,
     profileStore: RocketProfileStore? = null,
-): String = when (val result = session.downloadFile(file.name)) {
-    is DownloadResult.Success -> withContext(Dispatchers.Default) {
-        // #1658: snapshotted before the conversion, while still connected.
-        val source = downloadSource(session, profileStore)
-        // Cached under the unit-qualified name, so another board's file of the
-        // same name can never replace this one (FlightCache.cacheName).
-        val name = FlightCache.cacheName(file.name, session.identity.value.unitId)
+): String? {
+    // A dropped connection takes the unit's identity with it.
+    val unitId = session.identity.value.unitId
+    val name = FlightCache.cacheName(file.name, unitId)
+    DownloadFailures.note(null, name)
+    val result = session.downloadFile(file.name)
+    DownloadFailures.note(result.failure(), name)
+    return (result as? DownloadResult.Success)?.let { save(context, session, file, name, it, profileStore) }
+}
+
+/** The file that came, and the CSV and summary made of it, kept on this phone. */
+private suspend fun save(
+    context: Context,
+    session: DeviceSession,
+    file: FileInfo,
+    /** Cached under the unit-qualified name, so another board's file of the
+     *  same name can never replace this one (FlightCache.cacheName). */
+    name: String,
+    result: DownloadResult.Success,
+    profileStore: RocketProfileStore?,
+): String? = withContext(Dispatchers.Default) {
+    // #1658: snapshotted before the conversion, while still connected.
+    val source = downloadSource(session, profileStore)
+    try {
         binFileFor(context, name).writeBytes(result.bytes)
-        // Kept although short of the listing: the board ended the transfer
-        // itself (older out-computer firmware left out stored bytes outside
-        // whole log frames). Remember it, and say so in the status line.
-        val shortNote = if (result.isShortOfListing) {
-            FlightCache.recordShortDownload(
-                context, name, result.listedSize.toLong(), result.bytes.size.toLong(),
-            )
-            " — the board sent ${result.bytes.size} of ${result.listedSize} bytes " +
-                "(${result.listedSize - result.bytes.size} short); kept. " +
-                "Update the board's firmware to get the whole file."
-        } else {
-            ""
-        }
-        try {
-            // #850: a base-station log is a different binary format (TRBSLOG
-            // magic) and has no flight summary — it is a packet record, not a
-            // flight. Dispatch on the magic rather than the filename so a
-            // renamed file still converts correctly.
-            if (BsLogCsvGenerator.isBaseStationLog(result.bytes)) {
-                // The combined CSV, plus one per rocket when the log holds
-                // several (three rockets, one base station; "Rocket N" in
-                // Saved Flights).
-                val rockets = FlightCache.cacheBaseStationCsvs(
-                    context, name, BsLogCsvGenerator().writeCsvs(result.bytes),
-                )
-                val perRocket = if (rockets > 0) " + one CSV for each of its $rockets rockets" else ""
-                "Saved ${file.name} (${result.bytes.size / 1000} kB) + CSV$perRocket$shortNote"
-            } else if (file.name.startsWith("lora_") && file.name.endsWith(".csv")) {
-                // #1062: a base-station log written before a53d337 (2026-08-25)
-                // is ASCII CSV with no TRBSLOG magic. iOS copies it straight into
-                // the CSV cache; this branch was never ported, so the rocket
-                // parser ran, found no frames, and the row reported "CSV failed"
-                // with no Share or Chart while the bytes sat in BinaryCache.
-                csvFileFor(context, name).writeBytes(result.bytes)
-                "Saved ${file.name} (${result.bytes.size / 1000} kB) — legacy CSV, cached as-is$shortNote"
-            } else {
-                val (csv, summary) = CsvGenerator().writeCsv(result.bytes)
-                csvFileFor(context, name).writeText(csv)
-                // #1658: the log's own records of its computer and its GNSS
-                // receiver win; the live identity adds the rocket, the FC and when.
-                summaryFileFor(context, name)
-                    .writeText(summary.copy(source = FlightSource.merged(summary.source, source)).toJson())
-                "Saved ${file.name} (${result.bytes.size / 1000} kB) + CSV$shortNote"
-            }
-        } catch (e: Exception) {
-            // Keep the .bin either way — the data survives a converter bug.
-            "Saved .bin; CSV failed: ${e.message}$shortNote"
-        }
+    } catch (e: java.io.IOException) {
+        // No room: what was written of it is not a flight.
+        binFileFor(context, name).delete()
+        DownloadFailures.note(DownloadFailure.PHONE, name)
+        return@withContext null
     }
-    else -> "Download failed: $result"
+    // Kept although short of the listing: the board ended the transfer
+    // itself (older out-computer firmware left out stored bytes outside
+    // whole log frames). Remember it, and say so in the status line.
+    val shortNote = if (result.isShortOfListing) {
+        FlightCache.recordShortDownload(
+            context, name, result.listedSize.toLong(), result.bytes.size.toLong(),
+        )
+        " — the board sent ${result.bytes.size} of ${result.listedSize} bytes " +
+            "(${result.listedSize - result.bytes.size} short); kept. " +
+            "Update the board's firmware to get the whole file."
+    } else {
+        ""
+    }
+    try {
+        // #850: a base-station log is a different binary format (TRBSLOG
+        // magic) and has no flight summary — it is a packet record, not a
+        // flight. Dispatch on the magic rather than the filename so a
+        // renamed file still converts correctly.
+        if (BsLogCsvGenerator.isBaseStationLog(result.bytes)) {
+            // The combined CSV, plus one per rocket when the log holds
+            // several (three rockets, one base station; "Rocket N" in
+            // Saved Flights).
+            val rockets = FlightCache.cacheBaseStationCsvs(
+                context, name, BsLogCsvGenerator().writeCsvs(result.bytes),
+            )
+            val perRocket = if (rockets > 0) " + one CSV for each of its $rockets rockets" else ""
+            "Saved ${file.name} (${result.bytes.size / 1000} kB) + CSV$perRocket$shortNote"
+        } else if (file.name.startsWith("lora_") && file.name.endsWith(".csv")) {
+            // #1062: a base-station log written before a53d337 (2026-08-25)
+            // is ASCII CSV with no TRBSLOG magic. iOS copies it straight into
+            // the CSV cache; this branch was never ported, so the rocket
+            // parser ran, found no frames, and the row reported "CSV failed"
+            // with no Share or Chart while the bytes sat in BinaryCache.
+            csvFileFor(context, name).writeBytes(result.bytes)
+            "Saved ${file.name} (${result.bytes.size / 1000} kB) — legacy CSV, cached as-is$shortNote"
+        } else {
+            val (csv, summary) = CsvGenerator().writeCsv(result.bytes)
+            csvFileFor(context, name).writeText(csv)
+            // #1658: the log's own records of its computer and its GNSS
+            // receiver win; the live identity adds the rocket, the FC and when.
+            summaryFileFor(context, name)
+                .writeText(summary.copy(source = FlightSource.merged(summary.source, source)).toJson())
+            "Saved ${file.name} (${result.bytes.size / 1000} kB) + CSV$shortNote"
+        }
+    } catch (e: Exception) {
+        // Keep the .bin either way — the data survives a converter bug.
+        "Saved .bin; CSV failed: ${e.message}$shortNote"
+    }
 }
 
 // #1067: the .bin is what the post-flight tools read; share all three.
@@ -729,11 +822,18 @@ private fun shareFlightFiles(context: Context, cachedName: String) =
     )
 
 /**
- * #2157 E5: under the question whether to delete, on a board that would not
- * hear a launch meanwhile.
+ * Under the question whether to delete: what this phone has of it, and on a
+ * board that would not hear a launch meanwhile, that too (#2157 E5). [file] is
+ * the one to delete, or any of several.
  */
-private fun deleteWarning(session: DeviceSession): String =
-    if (session.warnsOfLaunchDuringTransfer) "\n\n" + TransferLaunchRisk.deleteText(session.armNeedsConsent) else ""
+private fun deleteText(session: DeviceSession, file: FileInfo?, saved: List<Boolean>): String {
+    val text = FilesText.delete(file?.let(::displayTitle).orEmpty(), saved, session.isBaseStation)
+    return if (session.warnsOfLaunchDuringTransfer) {
+        text + "\n\n" + TransferLaunchRisk.deleteText(session.armNeedsConsent)
+    } else {
+        text
+    }
+}
 
 /**
  * #1271: a launch was lost to a phone-IO blind window — the rocket flew while

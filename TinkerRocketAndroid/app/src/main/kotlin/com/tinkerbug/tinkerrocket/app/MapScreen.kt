@@ -694,9 +694,9 @@ private fun formatFixAge(seconds: Long): String =
     if (seconds < 60) "${seconds}s" else String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
 
 /**
- * #1676: the pins for [fleet]'s dashboard rockets (the same list its rows
- * show: scoped to the foreground base station, minus hidden ones), the one
- * [session] follows highlighted (iOS `MapView.rocketPins(now:)`).
+ * #1676: the pins for [fleet]'s dashboard rockets, the one [session]
+ * follows highlighted (iOS `MapView.rocketPins(now:)`).  A hidden one too: Hide
+ * takes a row away, and the pin is how the rocket is found.
  */
 @Composable
 fun rememberRocketMapPins(
@@ -716,7 +716,6 @@ fun rememberRocketMapPins(
         },
     )
     val foregroundId by fleet.foregroundBSID.collectAsState()
-    val hidden by fleet.hiddenRocketKeys.collectAsState()
     val fixes by fleet.lastValidRocketFixes.collectAsState()
     val identity by (
         session?.identity
@@ -726,17 +725,12 @@ fun rememberRocketMapPins(
     val dash = com.tinkerbug.tinkerrocket.session.FleetDashboard
     val heldId by fleet.heldId.collectAsState()
     val station = dash.shownBaseStation(devices.values, foregroundId, lost, heldId)
-    val activeId by fleet.activeDeviceId.collectAsState()
-    val followed = station?.session?.focusRocketId?.collectAsState()?.value
-    val scoped = dash.scoped(roster, station)
-    val shown = dash.shown(scoped, activeId?.let { devices[it] }, station, followed, heldId)
-    val displayed = dash.displayed(scoped, hidden, shown)
     val focused = session?.let {
         com.tinkerbug.tinkerrocket.session.RocketMapPins.focusedKey(
             it.isBaseStation, identity.networkId, identity.rocketId, focus,
         )
     }
-    return com.tinkerbug.tinkerrocket.session.RocketMapPins.build(displayed, fixes, focused)
+    return com.tinkerbug.tinkerrocket.session.RocketMapPins.build(dash.scoped(roster, station), fixes, focused)
 }
 
 /**

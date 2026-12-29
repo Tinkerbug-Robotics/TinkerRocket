@@ -1098,10 +1098,10 @@ class BoardScreensTest : BoardTestBench() {
         val download = compose.onNodeWithContentDescription("Download")
         download.performClick()
         board.sendsPiece(0)
-        assertEquals(1, count("Downloading flight.bin..."))
+        assertEquals(1, count("Downloading flight.bin"))
         assertEquals(0, count(DeviceSession.SENDS_FILE_TEXT))
         board.sendsPiece(8)
-        assertEquals(1, count("Download failed: Incomplete"))
+        assertEquals(1, count("Part of the file did not arrive.", substring = true))
         assertEquals(1, count(DeviceSession.SENDS_FILE_TEXT))
         download.assertIsNotEnabled()
 
