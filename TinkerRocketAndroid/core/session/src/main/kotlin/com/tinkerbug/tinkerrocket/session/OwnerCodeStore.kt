@@ -163,6 +163,14 @@ public class OwnerCodeStore(
         if (storage.saveCodes(write(rest))) _codes.value = rest
     }
 
+    /** The user's own, and the ones from before "New Code": the boards keep them. */
+    public fun forgetOwn() {
+        val rest = _codes.value.filterNot { it.isOwn }
+        if (!storage.saveCodes(write(rest))) return
+        _codes.value = rest
+        setMode(OwnerMode.UNDECIDED)
+    }
+
     public fun setMode(new: OwnerMode) {
         _mode.value = new
         saveBoards()
@@ -192,6 +200,12 @@ public class OwnerCodeStore(
             ?: return OwnerRules.Base.Unmarked
         return _codes.value.firstOrNull { it.label == label }
             ?.let { OwnerRules.Base.Marked(it.key.radioMark.toHex()) } ?: OwnerRules.Base.Stranger
+    }
+
+    /** Whether it has an owner, and not this phone's user, by what it said last. */
+    public fun isAnothers(unitId: String): Boolean {
+        val owner = _boards.value[unitId]?.takeIf { it.state == BoardOwner.State.CODE } ?: return false
+        return _codes.value.none { it.isOwn && it.label == owner.label }
     }
 
     public fun boardState(unitId: String): String =

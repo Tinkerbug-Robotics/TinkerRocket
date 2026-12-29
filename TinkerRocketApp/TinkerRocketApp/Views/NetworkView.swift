@@ -23,6 +23,7 @@ struct NetworkView: View {
     /// that are connected.
     let fleet: BLEFleet
     @ObservedObject var store: KnownDeviceStore
+    @ObservedObject private var owners: OwnerCodeStore
     @EnvironmentObject private var rockets: RocketProfileStore
 
     // #150: network identity (app side; onboarding writes these).
@@ -36,6 +37,7 @@ struct NetworkView: View {
     init(fleet: BLEFleet) {
         self.fleet = fleet
         _store = ObservedObject(initialValue: fleet.knownDevices)
+        _owners = ObservedObject(initialValue: fleet.owners)
     }
 
     private var appNid: UInt8 { UInt8(clamping: networkID) }
@@ -46,7 +48,7 @@ struct NetworkView: View {
     }
 
     private func state(_ rec: KnownDevice) -> AppNetwork.BoardState {
-        AppNetwork.state(of: rec, appID: appNid)
+        AppNetwork.state(of: rec, appID: appNid, isAnothers: owners.isAnothers(rec.unitID))
     }
 
     var body: some View {

@@ -94,10 +94,9 @@ struct RadioLinkSection: View {
 
     private var linkModeNote: String {
         if hopUnavailable {
-            // #2024: say which setting to change, or that the region never hops.
+            // #2024: say what helps, or that the region does not hop.
             let p = station.rocketConfig?.loraRegion.flatMap(LoraRegion.profile)
-            let bw = station.rocketConfig?.loraBwKHz.map(Double.init)
-            return LoraRegionText.hopUnavailable(LoraRegion.hopUnavailable(p, bwKHz: bw), regionName: p?.name)
+            return LoraRegionText.hopUnavailable(LoraRegion.hopUnavailable(p), regionName: p?.name)
         }
         return linkModeHopping
             ? "Hopping across the LoRa region's channel set. Rocket follows the switching automatically. This is the default."
@@ -247,12 +246,10 @@ struct RadioLinkSection: View {
                                          reportedDbm: reportedTxPowerDbm(cfg),
                                          reportedAbove: sameMode ? cfg.loraPowerAboveLimit : nil,
                                          limitDbm: limit) else { return nil }
-        // #2021: where hopping needs another bandwidth first (Argentina at
-        // 250 kHz), the advice says so.
+        // #2021: no advice to hop where it needs another bandwidth (Argentina).
         let bw = cfg.loraBwKHz.map(Double.init)
         return LoraRegionText.aboveLimit(regionName: p.name, limitDbm: limit,
-                                         hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: linkModeHopping, bwKHz: bw),
-                                         hopBandwidthKHz: bw.flatMap { LoraRegion.hopBandwidthNeeded(p, bwKHz: $0) })
+                                         hopHelps: LoraRegion.hoppingRaisesLimit(p, hopping: linkModeHopping, bwKHz: bw))
     }
 }
 
