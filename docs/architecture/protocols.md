@@ -98,6 +98,27 @@ filtered at both ends), the **LoRa syncword** (prevents radio-level decode), and
 IDs alone are not unique across networks, which is why every app-side cache keys on
 `(networkID, rocketID)`.
 
+**A command by radio carries its owner's mark (#2157).** Two base stations can still share a
+network ID. So a base station with an owner (see *Device ↔ App* below) puts four bytes behind every
+command: `[0xCA][network][rocket][next channel][command][length][payload][mark 4]`. The mark is the
+first four bytes of HMAC-SHA256(key, `radio`). The length counts the payload only.
+
+- A rocket with a mark takes only commands that carry it. It drops any other before it counts as
+  heard, with a reason of its own in the flight log (`LORA_UL_OWNER_DROP`). To that rocket, a base
+  station without the mark is not there: on the ground it goes looking for one at the meeting
+  point, 10 s out of every 30.
+- A rocket without a mark takes every command on its network. Bytes behind the payload were always
+  ignored, so an older rocket takes a marked command too.
+- A rocket with a mark ignores a base station whose firmware is too old to send one. The app has to
+  say so.
+- The mark goes with the network, not with the rocket's owner. A phone that moves a rocket to
+  another network also gives it that network's mark (command 92).
+- It is the same four bytes every time. It stops accidents, not somebody who records and repeats it.
+- Telemetry and the name beacon carry no mark.
+
+The rules are in `LoraUplinkMark.h`, the sending half in `bs_uplink_queue.h`. An uplink packet is at
+most 44 bytes, of which 33 are payload.
+
 Name beacons use a distinct `0xBE` sync byte. Telemetry from network 190 would start with
 the same byte, so beacons are additionally disambiguated by length — see the
 [Base Station](base-station.md) page.
@@ -114,6 +135,60 @@ or a Base Station, never both on one connection, so the same number means differ
 things: 50 is mag-cal start to the Out Computer and relay-to-rocket to the Base Station.
 That overlap is correct and deliberate. Uniqueness is enforced *within* each device's
 dispatch, not across them.
+
+**A board with an owner answers only a phone that has the owner's code (#2157).** This is
+there to stop accidents, a tap on somebody else's board at a shared field, and not somebody who
+sets out to take a board over. The design is in [the plan](../plans/2157-owner-code.md), the rules
+in `OwnerGate.h`, the exact bytes in `tests_cpp/fixtures/ble_wire_format/owner_code_v1.json`. Both
+boards get it from `TR_BLE_To_APP`. No app uses it yet, and a board without an owner behaves as
+it did before: every phone gets in.
+
+- **The key.** The phone makes 16 bytes from the eight-character code: PBKDF2-HMAC-SHA256 over
+  the code in upper case without its dash, salt `TinkerRocket owner code 1`, 200,000 rounds. The
+  board stores the key (NVS `owner`), never the code.
+- **The hello.** When the app subscribes to file ops, the board sends 20 bytes there:
+  `[0xD7][version 1][flags][take-back seconds][random number 16]`. Flags: 1 = has an owner,
+  2 = this phone is in, 4 = an owner was stored but cannot be read, 8 = the radio mark is not this
+  owner's own. The seconds are what is left to take the board back, 0 = not now. An app that does
+  not know the marker drops it as a file list it cannot read.
+- **The proof.** On a board with an owner the app answers with command 89 and 16 bytes: the
+  first half of HMAC-SHA256(key, `proof` + random number). The random number is new at every
+  connection.
+- **Until then** the board sends nothing but the hello, ignores every other write on both
+  characteristics, and counts the phone as not connected (`isConnected()`). A wrong proof, or none
+  within 10 s, ends the link.
+
+| Command | Payload | What it does | Taken |
+|---|---|---|---|
+| 89 | proof, 16 bytes | Lets this phone in. Without a payload: send the hello again | always |
+| 90 | key, 16 bytes | Names the owner, or replaces the key, and sets the radio mark to that owner's own | with no owner, after the proof, or while the board can be taken back |
+| 91 | – | Removes the owner and the mark | with no owner, or after the proof |
+| 92 | mark, 4 bytes | The radio mark of the network the rocket is on. Four zeros: that network has no owner, so take every command | after the proof, on a rocket with an owner |
+
+The board answers each with a new hello, and that is the only answer: an app reads the flags to see
+whether a change took. It sends one change at a time and waits for that hello; a second one before
+it is refused. A change is written to flash and read back first, and the out computer
+refuses one while the rocket may be in flight, like an update. A record that is damaged, or a hash
+that cannot be computed, opens the board and never shuts it.
+
+**A lost code: reconnect the battery.** For two minutes after that, and only with the flight
+computer off, a board takes command 90 from any phone and lets it in (`OwnerTakeBack.h`). Nothing
+else opens before. Only the key and the mark are replaced: settings, calibration, name and flight
+logs stay. The window closes when the flight computer is turned on, with the new owner, or after the
+two minutes. What opens it:
+
+| Board | Sign of a reconnected battery |
+|---|---|
+| Tinker Base | A power-on start |
+| Beetle that was on | A power-on start. Without a battery the capacitor lasts seconds, and that start leaves the flight computer off |
+| Beetle that was off | Two battery readings in a row under 5.5 V, one a second, then one above. The capacitor can keep the out computer awake for minutes, so there may be no start to see (`battery_return_policy.h`) |
+
+**The broadcast says which boards have an owner.** It carries a manufacturer field:
+`[company 0xFFFF][version << 4 | flags][label 2]`. Flags: 1 = has an owner, 2 = can be taken back
+now. The label is the first two bytes of
+HMAC-SHA256(key, `scan`), so a phone can mark its own boards before it connects. An app must not
+*filter* by the field, because older firmware has none. `0xFFFF` is the Bluetooth SIG's number for
+tests: a released product needs its own.
 
 **A refused pyro test comes back with its reason.** When a board refuses a continuity test
 (35) or a test fire (36), it sends four bytes on file ops:

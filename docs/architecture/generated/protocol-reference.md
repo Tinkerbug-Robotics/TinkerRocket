@@ -481,6 +481,7 @@ Two bits per sensor at the shifts below, each holding a `SensorHealthState`
 | `LORA_UL_MALFORMED` | `0x10` (16) | bad sync byte or short frame |
 | `LORA_UL_NID_DROP` | `0x04` (4) | wrong network_id |
 | `LORA_UL_NOT_FOR_US` | `0x08` (8) | our network, another rocket_id |
+| `LORA_UL_OWNER_DROP` | `0x20` (32) | our network and rocket_id, without our owner's mark (#2157) |
 | `LORA_UL_SNR_DROP` | `0x02` (2) | under loraMinValidSnrDb for the current SF |
 | `LORA_UPLINK_MSG` | `0xF9` (249) | OC→self: 13-byte LoRaUplinkData, one per uplink decode, straight to the log |
 | `LORA_VEL_APOGEE` | `0x02` (2) | bit 1 |

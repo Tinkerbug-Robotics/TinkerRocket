@@ -1285,6 +1285,7 @@ struct PyroChRuntime {
     uint32_t    queued_ms      = 0;     // millis when its trigger was met (Queued)
     bool        cont_known     = false; // true after first cont read post-power-on
     bool        cont           = false; // last reading: true = closed (load present)
+    bool        dry_fired      = false; // Done by a sim's dry fire, no pulse given (#2157)
     // #1760, while in ArmSettle: the snapshot recording this channel as
     // started — its ordinal in i2s_snap_queued (0 = not queued yet), and when
     // the sender was first seen to have written it.
@@ -2089,6 +2090,24 @@ static void pyroSafeAll()
     ESP_LOGI(TAG, "[PYRO] All channels safed");
 }
 
+// #2157: takes back the FIRED marks a sim's dry fires left, which pyroSafeAll()
+// keeps with the real ones (#382).  Only from a sim's reset.
+static void pyroClearDryFired(const char* edge)
+{
+    bool cleared[4] = {};
+    portENTER_CRITICAL(&pyro_spinlock);
+    for (int i = 0; i < 4; ++i) {
+        cleared[i] = sim_flight::resetClearsFired(pyro_ch[i].state == PyroChState::Done,
+                                                  pyro_ch[i].dry_fired);
+        if (cleared[i]) pyro_ch[i].state = PyroChState::Idle;
+        pyro_ch[i].dry_fired = false;
+    }
+    portEXIT_CRITICAL(&pyro_spinlock);
+    for (int i = 0; i < 4; ++i) {
+        if (cleared[i]) ESP_LOGI(TAG, "[PYRO] sim %s: CH%d fired mark cleared (dry fire)", edge, i + 1);
+    }
+}
+
 // Give a CONT pad back to plain GPIO input. Defensive: peripheral defaults can
 // re-grab the ESP32-P4 IO MUX between boot and a read. gpio_reset_pin() is
 // safe on an input pad (initPyroPins says why); never call this on a FIRE or ARM
@@ -2533,6 +2552,7 @@ static void servicePyroChannels(uint32_t now_ms)
             gpio_set_level((gpio_num_t)PYRO_FIRE_PINS[i], 0);
             ch.state          = PyroChState::Done;
             ch.phase_start_ms = 0;
+            ch.dry_fired      = dry;      // #2157: the sim's reset takes this mark back
             pulse_done[i]     = true;
             PyroSequence::pulseEnded(pyro_bus, now_ms);
         }
@@ -10679,6 +10699,7 @@ static void setup_fc()
                 spent[i]                  = PyroRestorePolicy::restoredSpent(fired_snap[i]);
                 pyro_ch[i].state          = spent[i] ? PyroChState::Done : PyroChState::Idle;
                 pyro_ch[i].phase_start_ms = 0;
+                pyro_ch[i].dry_fired      = spent[i] && sim_flight_latched;   // bench restore of a sim
             }
             portEXIT_CRITICAL(&pyro_spinlock);
             for (int i = 0; i < 4; ++i) {
@@ -11104,6 +11125,7 @@ static void resetFlightStateForSim(const char* edge)
     // Also resets GNSS state: the sim injects synthetic GNSS (fix=3, sats=12);
     // a stale copy would otherwise immediately re-trip READY -> PRELAUNCH.
     pyroSafeAll();
+    pyroClearDryFired(edge);
     pyro_edge_snapshot_owed = false;   // #1760
     // #1104: whichever edge brought us here, the flight the sim was driving is
     // over.  Drop the dry-fire latch (the START edge re-sets it right after
@@ -11596,6 +11618,7 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
         pyro_ch[i].state          = PyroChState::Idle;
         pyro_ch[i].phase_start_ms = 0;
         pyro_ch[i].queued_ms      = 0;
+        pyro_ch[i].dry_fired      = false;
     }
     pyro_bus = {};                     // no pulse yet this flight
     portEXIT_CRITICAL(&pyro_spinlock);
@@ -16133,6 +16156,7 @@ static void loop_fc()
                         // Mark the channel as Done so telemetry shows fired
                         pyro_ch[idx].state          = PyroChState::Done;
                         pyro_ch[idx].phase_start_ms = 0;
+                        pyro_ch[idx].dry_fired      = false;   // a real pulse, also on a sim's pad
                         portEXIT_CRITICAL(&pyro_spinlock);
 
                         // #2157: the fire ran inside one loop pass, so the pad

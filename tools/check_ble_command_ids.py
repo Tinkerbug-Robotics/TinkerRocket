@@ -72,10 +72,11 @@ KOTLIN = (
 # scream.
 KNOWN_RAW_WRITE_CMDS = {2, 3, 4}
 
-# Dispatched inside TR_BLE_To_APP.cpp (OTA begin/finish/abort), not the
-# main.cpp chains grepped above -- legitimate app commands with no
-# `ble_cmd ==` branch.
-BLE_TO_APP_CMDS = {70, 71, 72}
+# Dispatched inside TR_BLE_To_APP.cpp, not the main.cpp chains grepped above --
+# legitimate app commands with no `ble_cmd ==` branch: OTA begin/finish/abort,
+# and the owner code's proof/set/remove (OwnerGate.h, #2157). They are taken
+# before either main.cpp sees a command, so a branch there would be dead.
+BLE_TO_APP_CMDS = {70, 71, 72, 89, 90, 91, 92}
 
 # Burn-down list for the Android port: SWIFT-ONLY command numbers whose Kotlin
 # port hasn't landed yet (the only excusable direction — a Kotlin-only number

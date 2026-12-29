@@ -52,7 +52,7 @@ can drive it without a radio, an SD card, or a BLE stack:
 | [`bs_cell_current.h`](../../tinkerrocket-idf/projects/base_station/main/bs_cell_current.h) | the Tinker-Base V2's INA230 into cell volts and charge-positive mA | 5 |
 | [`bs_pack_sense_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_pack_sense_policy.h) | the flight-pack dividers into pack and per-cell voltages | 8 |
 | [`bs_uplink_txwin.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_txwin.h) | when a transmit window is open | 19 |
-| [`bs_uplink_queue.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_queue.h) | uplink command FIFO | 21 |
+| [`bs_uplink_queue.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_queue.h) | uplink command FIFO, and the owner's mark behind each command | 25 |
 | [`bs_pyro_relay.h`](../../tinkerrocket-idf/projects/base_station/main/bs_pyro_relay.h) | a relayed pyro test's place in that queue, and when it is too old | 21 |
 | [`bs_start_relay.h`](../../tinkerrocket-idf/projects/base_station/main/bs_start_relay.h) | what a relayed servo test or simulation, or its stop, takes out of that queue, and when it is too late | 23 |
 | [`bs_log_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_log_policy.h) | when to open, roll, and close a log | 12 |
@@ -457,6 +457,23 @@ right image with a radio that will not start stays reachable for an OTA of its o
 board's image, log download and diagnosis. (Before #837 item 15
 this paragraph claimed the opposite failure — "a working boot with the wrong pin map, no
 error" — which is not what happens either: the error is always logged.)
+
+**A new image confirms itself only with a phone connected (#2157).** On a board with an owner that
+means a phone that has given the owner's code. Until then a restart brings the old image back. A
+rocket's packet used to be enough, which would have kept an image that lets no phone in.
+
+**A base station with an owner puts that owner's mark behind every command (#2157).** One queue
+and one `send` carry them all, its own channel moves and heartbeats too, so `Queue::push` is the
+only place that adds it ([Protocols](protocols.md#oc--base-station--lora)). The four bytes cost
+about 5 ms at SF8/250 kHz. Short commands still fit between the frames of three rockets in slots. A
+channel move (21 bytes, 56 ms) no longer does by 1 ms, so it takes up to 2.0 s instead of 1.4 s and
+costs about six of their frames. Each rocket still hears at least 4 of its 8 repeats, and the base
+station keeps the new channel only once every rocket is heard there. These are calculated
+(`BsUplinkMark` in `test_bs_uplink_txwin.cpp`), not measured.
+
+**Switching it off and on lets a new owner in for two minutes**, for when the owner's code is lost
+([Protocols](protocols.md#device--app--ble-gatt)). Only a power-on start does that: not a crash, an
+update or a watchdog.
 
 **`sdkconfig` is generated and untracked, and it overrides `sdkconfig.defaults`.** Same
 trap as the other firmwares: editing the defaults file does nothing while a stale

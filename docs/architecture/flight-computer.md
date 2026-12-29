@@ -226,6 +226,14 @@ start a second flight without a reboot (#317). The simulator's Stop command is t
 deliberate re-arm, and it counts only when a sim flight was started this boot; a Stop
 that reaches a real flight's `LANDED` is ignored (#1113).
 
+**A sim's reset takes back the FIRED marks its dry fires left (#2157).** A sim steps its
+channels through to Done with the FIRE pin held low, and safing keeps Done so that `LANDED`
+can say what deployed (#382). The marks used to outlive the Stop, so on the pad a live
+charge read as fired until the next launch or a restart. Each channel now records whether
+its Done came from a dry fire, and the sim's reset (a Stop, the give-up, or the next Start)
+clears those and no others (`sim_flight::resetClearsFired`): a mark from a ground test
+stays, and a flown-out sim keeps its marks in `LANDED` until the Stop.
+
 **A sim given up after launch ends the OC's log of it (#1780).** When a sim's landing
 hold gives up (90 s with the FC not in `LANDED`, #971), the FC treats it as a Stop and
 drops to `READY` (#1104). The OC opened the sim's log on the FC's launch flag. It ends a
@@ -752,8 +760,8 @@ once, and the reader carries on from what they found.
   fires.
 - **A fired channel does not stop it (#2157).** A ground test leaves its channel Done until the
   next launch or a restart, and a simulated flight leaves every channel it stepped through
-  Done. One Done channel used to stop the reads of all four, so a lead pulled out after a
-  ground test kept showing continuity. Now the fired channel reads open once its e-match has
+  Done until its Stop. One Done channel used to stop the reads of all four, so a lead pulled
+  out after a ground test kept showing continuity. Now the fired channel reads open once its e-match has
   burned, and closed when a new one goes in. An enabled channel that was test-fired therefore
   turns the pad verdict to "Do not fly" until it has a new e-match. A test fire ends by
   clearing the reads counted so far: one from before the pulse never pairs with one after it.

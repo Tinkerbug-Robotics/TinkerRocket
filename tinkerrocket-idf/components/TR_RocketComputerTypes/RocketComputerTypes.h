@@ -544,13 +544,15 @@ static constexpr uint8_t LORA_CMD_SET_HOP_TX_POWER = 18;  // BS BLE + uplink cmd
 // #1155 item 11: ONE bound for an uplink air frame, shared by the base
 // station's queue (bs_uplink_queue::kMaxPacket, static_asserted equal in
 // base_station/main.cpp) and the rocket receive buffers. Wire format
-// [0xCA][nid][rid][next_ch][cmd][len][payload...] — 6 header bytes, so the
-// largest deliverable payload is LORA_UPLINK_MAX_PACKET - 6. The rocket read
+// [0xCA][nid][rid][next_ch][cmd][len][payload...][mark 4] — 6 header bytes and
+// the owner's mark (LoraUplinkMark.h, #2157), which grew the bound from 40 so
+// that the longest payload stayed what it was. The rocket read
 // buffer was 32 bytes while the queue accepted 39-byte packets, and
 // readPacket() DROPS (never truncates) a frame longer than its buffer — so the
 // BW=125 channel-set push (27 payload bytes, 33 on air) never reached the
 // rocket, and the only trace was the generic rx_len_drop counter.
-static constexpr size_t  LORA_UPLINK_MAX_PACKET   = 40;
+static constexpr size_t  LORA_UPLINK_MARK_BYTES   = 4;
+static constexpr size_t  LORA_UPLINK_MAX_PACKET   = 44;
 // LoRa transmit mute ("LoRa off").  1 byte payload: 1 = radio silent, 0 =
 // transmitting (the default).  ONE number for two transports: the app sends
 // it straight to a rocket over BLE, and the base station relays the same
@@ -4757,6 +4759,7 @@ static constexpr uint8_t LORA_UL_SNR_DROP   = (1u << 1);  // under loraMinValidS
 static constexpr uint8_t LORA_UL_NID_DROP   = (1u << 2);  // wrong network_id
 static constexpr uint8_t LORA_UL_NOT_FOR_US = (1u << 3);  // our network, another rocket_id
 static constexpr uint8_t LORA_UL_MALFORMED  = (1u << 4);  // bad sync byte or short frame
+static constexpr uint8_t LORA_UL_OWNER_DROP = (1u << 5);  // our network and rocket_id, without our owner's mark (#2157)
 
 // 0.1-unit fixed point, saturating.  NAN and out-of-range readings clamp
 // rather than wrap: a garbage RSSI that wraps to a plausible value would be
