@@ -10,7 +10,8 @@ obvious-looking comparison board is solving a different problem.
 the netlist; every current figure is part-class reasoning and none of it is
 datasheet-confirmed. See *Before this is a closed budget* at the end.
 **Rewritten 2026-09-12** for the hold-up converter and the fabbed board; the
-2026-08-22 text is in git history.
+2026-08-22 text is in git history. **Updated 2026-12-28** with the V4's lower
+eFuse cutoff: 5.74 V, where the V1 to V3 cut off at about 6.4 V.
 
 ---
 
@@ -40,8 +41,8 @@ this document had one:
 - **`U18`** is the inherited fixed-output synchronous buck, 1 A class, feedback
   tied to ground for its internal divider and `DEF` tied high, so it regulates
   **3.465 V** — the +5 % option — on `V_BUCK`, not 3.3 V. Its input is the muxed
-  pack rail through `L5`, never below roughly 6.4 V (the eFuse's own cutoff), so
-  it is a buck by a factor of two at all times.
+  pack rail through `L5`, never below roughly 6.4 V (the eFuse's own cutoff; 5.74 V
+  on the V4), so it always steps down, by a factor of about 1.7 or more.
 - **`U47`** is the hold-up converter added on 2026-08-29
   ([`holdup-tps61094-rework.md`](holdup-tps61094-rework.md)). With the pack
   present it is a **150 mΩ bypass switch** from `V_BUCK` to `+3V3` — the whole
@@ -160,8 +161,8 @@ That would be a mistake, and the reason is the battery, not the load:
 
 | | Tinker-Base (base-station-mini) | Tinker-Beetle (rocket-computer-mini) |
 |---|---|---|
-| Source | single Li-ion cell, ~3.0–4.2 V | 2S LiPo, 6.4 V cutoff → 8.4 V |
-| Relative to 3.3 V out | **straddles it** | always roughly 2× above |
+| Source | single Li-ion cell, ~3.0–4.2 V | 2S LiPo, 6.4 V cutoff → 8.4 V (V4: also 2S LiFePO4, 5.74 V cutoff) |
+| Relative to 3.3 V out | **straddles it** | always 1.7× or more above |
 | Required topology | buck-boost | buck |
 
 A single cell falls *below* the 3.3 V output near end of discharge, where no
@@ -278,6 +279,7 @@ soft-start network gets gentler, not more stressed.
 Checking the Middlebrook criterion: converter input impedance is 77 Ω at a full pack
 and **20 Ω at the 6.4 V cutoff — the binding case** — against a filter peak output
 impedance of 1–3.5 Ω. That is 16–27 dB of margin, and it is no worse after the change.
+On the V4 the impedance at the 5.74 V cutoff is 16 Ω, which leaves 13–24 dB.
 
 ## Ceramic capacitance is not nameplate capacitance
 
@@ -302,11 +304,13 @@ budget is measured from the trip point, not from 5 V.
 |---|---|---|---|
 | Full pack, 8.4 V | 0.75 V | ~100 mV | ~7× |
 | **Cutoff, 6.4 V** | **0.39 V** | ~100 mV | **~4×** |
+| **V4 cutoff, 5.74 V** | **0.06 V** | ~100 mV | **none** (see below) |
 
 Fast switchover is confirmed armed by the board's own dividers — the comparison
 node sits at 2.09 V at a full pack and 1.59 V at cutoff, both above the 1.06 V
 reference — so the 5 µs figure applies, not the 100 µs standard path. That is a
-property of the fitted resistors, not an assumption.
+property of the fitted resistors, not an assumption. (The V3 changed those dividers.
+On the V4 the node sits at 2.80 V and 1.91 V, so this still holds.)
 
 Two caps would give ~8 µF and ~3× margin at the binding corner. **Three is specified
 because the third costs nothing** — same line item, same footprint — and buys back
@@ -323,6 +327,13 @@ remaining budget is to the converter's undervoltage lockout, about 0.39 V.
 This is a property of the priority-divider ratio, and it is worth revisiting on its
 own terms. It is recorded here because it was found while sizing `C56`, not because
 the change causes it.
+
+**The V4 makes this worse (calculated, not measured).** At its 5.74 V cutoff the trip
+point is 2.86 V, about 0.06 V above the converter's undervoltage lockout. The expected
+dip is about 0.1 V, so `U18` may restart when USB is unplugged on a nearly flat pack.
+`U47` should then hold `+3V3` at 3.0 V from `C130`, if that cap is charged. A 2S LiFePO4
+pack rests at about 6.6 V, which puts the trip point near 3.3 V, below the dropout floor
+for most of its charge. The check is on the first-V4 list in [`README.md`](README.md).
 
 ## What was not verified
 
