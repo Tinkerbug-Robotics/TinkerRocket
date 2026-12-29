@@ -174,3 +174,13 @@ Entry points: a "layers/offline" button on `RocketMapView`'s existing floating c
 3. Region selection: center **+ radius** (recommended) vs. free-draw rectangle?
 4. Should "Save this area" auto-suggest a region centered on the DriftCast launch point / last rocket fix?
 5. File a GitHub tracking issue now (to number this plan per the `docs/plans` convention)?
+
+## Opening offline, and areas with holes (2026-12-28, #2157)
+
+- Every map opens on the layer picked last on any map. With no connection it opens on the saved map of where the
+  rocket or the phone is, and with no fix on the newest saved area. The rule is `MapOpening`, what one map does over a
+  visit is `MapLayer` (iOS `Maps/Offline/MapLayer.swift`, Android `:core:maps` `MapLayer.kt`); both read the cases in
+  `tests_cpp/fixtures/app_behavior/map_layer.json`.
+- A saved area keeps how many of its tiles did not come and still can (`failed` in the manifest, left out when there
+  are none). Tiles that the server answers with 404 are not counted. The list offers to get the missing ones, which
+  runs the same download again: tiles on the phone are not fetched twice.

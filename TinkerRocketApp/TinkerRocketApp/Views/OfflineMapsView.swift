@@ -17,8 +17,18 @@ struct OfflineMapsView: View {
     let suggestedCenter: CLLocationCoordinate2D
 
     @Environment(\.dismiss) private var dismiss
-    @ObservedObject private var store = OfflineRegionStore.shared
+    @ObservedObject private var store: OfflineRegionStore
     @State private var showSave = false
+    /// Gets the missing tiles of one area at a time.
+    @StateObject private var downloader: TileDownloader
+    @State private var completing: UUID?
+
+    init(suggestedCenter: CLLocationCoordinate2D, store: OfflineRegionStore = .shared,
+         downloader: @autoclosure @escaping () -> TileDownloader = TileDownloader()) {
+        self.suggestedCenter = suggestedCenter
+        self.store = store
+        _downloader = StateObject(wrappedValue: downloader())
+    }
 
     var body: some View {
         NavigationView {
@@ -67,8 +77,40 @@ struct OfflineMapsView: View {
             Text("Saved \(r.savedAt.formatted(date: .abbreviated, time: .omitted))")
                 .font(.caption2)
                 .foregroundColor(.secondary)
+            if let missing = OfflineAreaText.missing(failed: r.failed ?? 0, tiles: r.tileCount) {
+                missingRow(r, missing)
+            }
         }
         .padding(.vertical, 2)
+    }
+
+    @ViewBuilder
+    private func missingRow(_ r: OfflineRegion, _ missing: String) -> some View {
+        Text(missing)
+            .font(.caption)
+            .foregroundColor(.orange)
+        if completing == r.id && downloader.isRunning {
+            ProgressView(value: downloader.total > 0 ? Double(downloader.done) / Double(downloader.total) : 0)
+        } else {
+            if completing == r.id && downloader.phase == .failed {
+                Text(OfflineAreaText.failed)
+                    .font(.caption)
+                    .foregroundColor(.red)
+            }
+            Button(OfflineAreaText.getMissing) { getMissing(r) }
+                .font(.callout)
+                .buttonStyle(.borderless)
+                .disabled(downloader.isRunning)
+        }
+    }
+
+    /// The same area again: tiles that are there are not fetched twice.
+    private func getMissing(_ r: OfflineRegion) {
+        guard let source = r.tileSource else { return }
+        completing = r.id
+        downloader.start(region: r.spec, source: source, completing: true) { [store] tiles, bytes, failed in
+            store.completed(r, tileCount: tiles, bytes: bytes, failed: failed)
+        }
     }
 
     private func formatMB(_ bytes: Int64) -> String {
