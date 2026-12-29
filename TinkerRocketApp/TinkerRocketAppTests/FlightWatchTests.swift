@@ -143,10 +143,13 @@ final class FlightWatchTests: XCTestCase {
         var now = start
         station.nowProvider = { now }
         var asked: Set<String> = []
-        fleet.recoveryOf = { unitID in
+        fleet.settingsOf = { unitID in
             asked.insert(unitID)
             // One canopy, a main: far above the other's main altitude too.
-            return RecoveryProfile(drogueMps: 18, mainMps: 5, mainDeployAglM: 200, hasDrogue: false)
+            var settings = RocketProfile(name: "Comet")
+            settings.hasDrogue = false
+            settings.mainRateFps = 16
+            return settings
         }
         func hear(_ rid: Int, _ st: String, fs: Int, alt: Double, rate: Double) {
             station.receive(#"{"rid":\#(rid),"run":"Board \#(rid)","st":"\#(st)","fs":\#(fs),"palt":\#(alt),"arate":\#(rate)}"#)

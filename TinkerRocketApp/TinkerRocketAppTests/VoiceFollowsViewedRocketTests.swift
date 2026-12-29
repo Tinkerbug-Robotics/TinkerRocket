@@ -295,7 +295,7 @@ final class VoiceFollowsViewedRocketTests: XCTestCase {
         let announcer = FlightAnnouncer(speech: speech, now: { now }, unitSystem: { .metric }, persistEnabled: false,
                                         schedule: { at, _ in landingCall = at; return AnyCancellable {} })
         announcer.isEnabled = true
-        fleet.recoveryOf = { store.profile(boundToUnitID: $0).map { RecoveryProfile($0) } }
+        fleet.settingsOf = { store.profile(boundToUnitID: $0) }
         fleet.flightAnnouncer = announcer
         let link = UUID()
         let station = FirmwareUpdateLiveDeviceTests.LinkedDevice(link, name: "TR-B-Test")

@@ -77,7 +77,7 @@ final class WalkToRocketTests: XCTestCase {
     func testWhatASavedLandingPassesOn() throws {
         var utc = Date.FormatStyle(locale: Locale(identifier: "en_US"))
         utc.timeZone = try XCTUnwrap(TimeZone(identifier: "UTC"))
-        for one in try cases("places", count: 4) {
+        for one in try cases("places", count: 5) {
             func at(_ key: String) throws -> (lat: Double, lon: Double, date: Date)? {
                 guard let o = one[key] as? Object else { return nil }
                 return (try XCTUnwrap(o["lat"] as? Double), try XCTUnwrap(o["lon"] as? Double),
@@ -91,7 +91,8 @@ final class WalkToRocketTests: XCTestCase {
                 .init(latitude: $0.lat, longitude: $0.lon, altitudeM: nil, numSats: 8, heardAt: $0.date)
             }
             landing.prediction = try at("predicted").map {
-                .init(latitude: $0.lat, longitude: $0.lon, radiusM: 40, fromAltitudeM: 100, madeAt: $0.date)
+                .init(latitude: $0.lat, longitude: $0.lon, radiusM: one["rough"] as? Bool == true ? 0 : 40,
+                      fromAltitudeM: 100, madeAt: $0.date)
             }
             let places = SavedLandingMapContent.places(landing, date: utc)
             // The date is the phone's own way to write one: "Dec 6 at 2:14 PM",

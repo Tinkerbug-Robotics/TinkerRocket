@@ -118,16 +118,20 @@ class BLEFleet: NSObject, ObservableObject {
     /// a frame, and that redraws the card.
     private var flightWatches: [RocketKey: FlightWatch] = [:]
 
-    /// The recovery settings of the rocket that a board, by its hardware ID, is
-    /// in. Set by the dashboard, which has them.
-    var recoveryOf: (String) -> RecoveryProfile? = { _ in nil }
+    /// The settings of the rocket that a board, by its hardware ID, is in. Set
+    /// by the dashboard, which has them.
+    var settingsOf: (String) -> RocketProfile? = { _ in nil }
 
     /// Of the rocket that the board `boardID` of `device` is in. nil when it is
     /// not known which that is: never another rocket's.
-    private func recovery(ofBoard boardID: UInt8, on device: BLEDevice) -> RecoveryProfile? {
+    private func settings(ofBoard boardID: UInt8, on device: BLEDevice) -> RocketProfile? {
         let board = device.isBaseStation
             ? knownDevices.heardBoard(boardID: boardID, by: device)?.unitID : device.unitID
-        return board.flatMap(recoveryOf)
+        return board.flatMap(settingsOf)
+    }
+
+    private func recovery(ofBoard boardID: UInt8, on device: BLEDevice) -> RecoveryProfile? {
+        settings(ofBoard: boardID, on: device).map { RecoveryProfile($0) }
     }
 
     /// Of the rocket that the callouts follow.
@@ -776,6 +780,10 @@ class BLEFleet: NSObject, ObservableObject {
         super.init()
         registryObserver = knownDevices.objectWillChange
             .sink { [weak self] _ in self?.objectWillChange.send() }
+        // The rocket the frame names, which need not be the active one.
+        landingPredictor.settings = { [weak self] frame, device in
+            self?.settings(ofBoard: UInt8(clamping: frame.source_rocket_id ?? 0), on: device)
+        }
         // Called inside the predictor's frame handling, so the key is read
         // while its link is still the one it predicted for.
         landingPredictor.onPrediction = { [weak self] p, frame in

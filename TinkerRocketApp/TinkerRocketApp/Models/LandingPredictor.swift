@@ -13,8 +13,8 @@
 //  Algorithm mirrors the Python validation tool at
 //  `Data_Analysis/landing_predictor.py`.
 //  Descent branch (past_apogee latched, or vu <= 0): drift-cast forward from
-//  the current position using the active RocketProfile's drogue/main rates
-//  and the cached wind profile.  When a fresh GNSS fix is available, the
+//  the current position using the drogue/main rates of the rocket the frame
+//  is about and the cached wind profile.  When a fresh GNSS fix is available, the
 //  snapshot position is taken from raw GNSS rather than EKF — bypasses the
 //  post-blackout EKF recovery oscillation seen in flight #176 replay.
 //  Ascent branch (#191 item 1, post-burnout coast ONLY): integrate
@@ -77,9 +77,15 @@ struct LandingPrediction: Equatable {
     /// not widen the rocket's options, it only ages our knowledge of them.
     /// The reachable set from the last known state is what it was — the
     /// map's staleness badge, not the radius, carries "how old is this".
+    ///
+    /// 0 when the prediction is rough (`isRough`): it claims no radius.
     let uncertaintyMeters: Double
     /// False: made without winds, straight down from where it was.
     var hasWinds = true
+    /// Made without the rocket's settings, from the measured descent rate
+    /// alone.  A main that opens later moves the landing by more than any
+    /// radius would say.
+    var isRough: Bool { uncertaintyMeters == 0 }
 
     static func == (lhs: LandingPrediction, rhs: LandingPrediction) -> Bool {
         // Equality used only to suppress redundant @Published emissions.
@@ -107,13 +113,18 @@ final class LandingPredictor: ObservableObject {
 
     /// The link whose telemetry feeds the predictor; nil while detached.
     private(set) weak var device: BLEDevice?
-    /// The active rocket's recovery settings.  Set once by the dashboard,
-    /// which owns the store; weak, like `FlightAnnouncer.profileStore`.
-    weak var profileStore: RocketProfileStore?
+    /// The settings of the rocket that a frame of the link is about: the one a
+    /// base station relays, or the one the connected board is in.  Not the
+    /// active rocket's, which is the one whose board was synced last.  Set by
+    /// the fleet; nil when it is not known which rocket that is.
+    var settings: (TelemetryData, BLEDevice) -> RocketProfile? = { _, _ in nil }
     private var cancellables = Set<AnyCancellable>()
     /// #1939 (Android #1056's rule): which device the kept prediction and
     /// winds belong to.  Attaching another one resets them.
     private(set) var attachedDeviceKey: String?
+    /// Which of its rockets the prediction is of, by the ID a base station
+    /// relays it under.
+    private var rocketID: Int?
     /// Bumped by `reset()`, so a wind fetch started for the previous device
     /// cannot land on the next one.
     private var windGeneration = 0
@@ -193,6 +204,7 @@ final class LandingPredictor: ObservableObject {
     func reset() {
         detach()
         attachedDeviceKey = nil
+        rocketID = nil
         windGeneration += 1
         windFetchInFlight = false   // #1051: the old fetch's answer is dropped
         windRetryNotBefore = nil
@@ -208,6 +220,15 @@ final class LandingPredictor: ObservableObject {
     // MARK: - Telemetry handling
 
     private func handleTelemetry(_ t: TelemetryData) {
+        // The base station follows another rocket: the last one's landing is
+        // not this one's.  The winds are the field's and stay.
+        if let id = t.source_rocket_id, id > 0, id != rocketID {
+            rocketID = id
+            prediction = nil
+            landed = false
+            velocityHistory = []
+        }
+
         // Skip predictions before the rocket has anything resembling a GPS
         // position — the cached lastValidRocketFix is the recovery anchor
         // and shows on the map already, no point synthesizing a prediction
@@ -241,16 +262,16 @@ final class LandingPredictor: ObservableObject {
         // The base station repeats a silent rocket's last packet. It is the
         // sample this prediction was made from, not a new one.
         let heardAt = t.heardAt(now: now)
+        guard let device else { return }
+        let profile = settings(t, device)
         if t.data_status == .stale, let last = prediction, last.hasWinds == (windProfile != nil),
-           heardAt.timeIntervalSince(last.sampleAt) < 1 { return }
+           last.isRough == (profile == nil), heardAt.timeIntervalSince(last.sampleAt) < 1 { return }
 
         // Phase: descent if the apogee flag is set OR vertical rate is non-
         // positive; post-burnout coast predicts via the ascent ballistic
         // (#191 item 1).  Boost never predicts — no thrust model.
         let vU = Double(t.altitude_rate ?? 0)
         let descending = t.past_apogee || vU <= 0.5
-
-        guard let profile = profileStore?.activeProfile else { return }
 
         // #552: the velocity check needs position and filter velocity from the
         // SAME frame, so record before any branch below can return.
@@ -273,7 +294,22 @@ final class LandingPredictor: ObservableObject {
         let source: LandingSnapshotSource
         let uncertainty: Double
 
-        if descending {
+        if profile == nil {
+            // It is not known which rocket this is, so neither are its
+            // descent rates.  Never another rocket's: once it is falling, the
+            // rate measured now is taken all the way down.
+            guard t.past_apogee else { return }
+            track = simulateDescentForLanding(
+                startLat: snapshot.latitude,
+                startLon: snapshot.longitude,
+                currentAltAglFt: altAglFt,
+                observedVerticalRateMps: vU,
+                profile: nil,
+                wind: windProfile
+            )
+            source = .gnss
+            uncertainty = 0
+        } else if descending {
             track = simulateDescentForLanding(
                 startLat: snapshot.latitude,
                 startLon: snapshot.longitude,
@@ -284,7 +320,7 @@ final class LandingPredictor: ObservableObject {
             )
             source = .gnss    // we already required num_sats >= 4
             uncertainty = landingUncertainty(track: track, wind: windProfile)
-        } else if t.launch_flag, t.burnout_flag,
+        } else if let profile, t.launch_flag, t.burnout_flag,
                   let ve = t.vel_e, let vn = t.vel_n {
             // Post-burnout coast: position anchors on the GNSS fix (gated
             // fresh above), velocity on the EKF — GNSS velocity is the
@@ -417,6 +453,8 @@ final class LandingPredictor: ObservableObject {
 ///   - A rocket with no drogue (`hasDrogue` off) has one rate all the way
 ///     down: the observed one when there is one, else its main rate. Its
 ///     main deploy altitude, which no screen shows, splits nothing.
+///   - With no settings (`profile` nil) the observed rate is all there is, so
+///     it holds all the way down; without one the track is empty.
 ///
 /// Mirrors `landing_predictor.predict_landing`'s descent branch from the
 /// Python validation tool.
@@ -424,7 +462,7 @@ func simulateDescentForLanding(
     startLat: Double, startLon: Double,
     currentAltAglFt: Double,
     observedVerticalRateMps: Double,
-    profile: RocketProfile,
+    profile: RocketProfile?,
     wind: WindProfile?
 ) -> [TrackPoint] {
     // Empty wind = "no drift" placeholder.
@@ -433,13 +471,16 @@ func simulateDescentForLanding(
         groundElevFt: 0, location: (startLat, startLon)
     )
 
-    var drogueRate = profile.rateAboveMainFps
-    var mainRate = profile.mainRateFps
-    let mainAlt = profile.mainDeployAltAglFt
-
     // Observed-rate override (issue #156 spec).
     let fallRateFps = -observedVerticalRateMps * 3.28084
-    if fallRateFps > 0.5 {
+    let observed = fallRateFps > 0.5
+    if profile == nil && !observed { return [] }
+
+    var drogueRate = profile?.rateAboveMainFps ?? fallRateFps
+    var mainRate = profile?.mainRateFps ?? fallRateFps
+    let mainAlt = profile?.mainDeployAltAglFt ?? 0
+
+    if let profile, observed {
         if !profile.hasDrogue {
             drogueRate = fallRateFps
             mainRate = fallRateFps

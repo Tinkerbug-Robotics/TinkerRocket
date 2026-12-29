@@ -13,16 +13,21 @@ enum DriftPredictionText {
 
     // MARK: - The live one (#2157 T06-S3)
 
+    /// A rough one (`LandingPrediction.isRough`) has no radius.
     static func title(radiusM: Double, system: UnitSystem) -> String {
-        guard radiusM > 0 else { return "Predicted landing" }
+        guard radiusM > 0 else { return "Rough predicted landing" }
         return "Predicted landing, within about \(UnitFormatter.distance(radiusM, system: system))"
     }
 
-    /// How old it is and, when it was made without winds, that.
-    static func lines(ageS: Int, landed: Bool, winds: Bool) -> [String] {
+    /// How old it is and, when it was made without the rocket's settings or
+    /// without winds, that.
+    static func lines(ageS: Int, landed: Bool, rough: Bool, winds: Bool) -> [String] {
         let age = ageS < 60 ? "\(ageS) s ago" : "\(ageS / 60) min ago"
-        return [landed ? "The last one before it landed, \(age)" : "Updated \(age)"] + (winds ? [] : [noWinds])
+        return [landed ? "The last one before it landed, \(age)" : "Updated \(age)"]
+            + (rough ? [noSettings] : []) + (winds ? [] : [noWinds])
     }
+
+    static let noSettings = "Rocket settings unknown: uses the descent rate only"
 
     static let noWinds = "No wind data: drift is not counted"
 

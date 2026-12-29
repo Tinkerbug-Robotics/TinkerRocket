@@ -47,7 +47,7 @@ enum SavedLandingMapContent {
                 out.append(SavedLandingPin(
                     id: "\(l.id.uuidString)-predicted", coordinate: p.coordinate,
                     title: "\(l.rocketName) Predicted Landing",
-                    subtitle: "±\(UnitFormatter.distance(p.radiusM, system: system)), "
+                    subtitle: (p.isRough ? "Rough" : "±\(UnitFormatter.distance(p.radiusM, system: system))") + ", "
                         + "predicted from \(UnitFormatter.altitude(p.fromAltitudeM, system: system)) up",
                     predicted: true))
             }
@@ -75,7 +75,7 @@ enum SavedLandingMapContent {
 
     /// A place to go to or to pass on, and which one it is.
     struct Place: Equatable, Identifiable {
-        /// "Last Heard" or "Predicted Landing".
+        /// "Last Heard", "Predicted Landing" or "Rough Predicted Landing".
         let title: String
         let coordinate: CLLocationCoordinate2D
         let position: String
@@ -98,7 +98,8 @@ enum SavedLandingMapContent {
         }
         let heard = l.lastPosition.map { place("Last Heard", "last heard", $0.coordinate, $0.heardAt) }
         let predicted = l.prediction.map {
-            place("Predicted Landing", "predicted landing as of", $0.coordinate, $0.madeAt)
+            place($0.isRough ? "Rough Predicted Landing" : "Predicted Landing",
+                  $0.isRough ? "rough predicted landing as of" : "predicted landing as of", $0.coordinate, $0.madeAt)
         }
         return (l.landedAt != nil ? [heard, predicted] : [predicted, heard]).compactMap { $0 }
     }

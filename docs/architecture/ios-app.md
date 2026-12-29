@@ -205,6 +205,8 @@ fires, landing) and the launch its time counts from.
 - **`LandingPredictor`** classifies flight phase and runs a forward drift simulation from
   the current state. The point is the failure case: if LoRa drops mid-flight, the last
   published prediction stays pinned on the map so the recovery walk still has a target.
+  Its descent rates are those of the rocket the frame is about (`BLEFleet.settingsOf`);
+  when that is not known, it is a rough one from the measured rate, with no radius.
   The algorithm mirrors the Python validation tool in `Data_Analysis/`.
 - **`DriftCastEngine`** is the reverse problem, run before the flight: given where you
   want to land, fetch a wind profile, walk upwind from the target to find the apogee

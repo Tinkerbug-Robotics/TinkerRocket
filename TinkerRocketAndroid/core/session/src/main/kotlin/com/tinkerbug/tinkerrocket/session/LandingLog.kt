@@ -60,12 +60,17 @@ public data class SavedLanding(
     public data class Prediction(
         val latitude: Double,
         val longitude: Double,
-        /** Uncertainty radius (m), fixed when it was made (#191). */
+        /**
+         * Uncertainty radius (m), fixed when it was made (#191). 0: a rough one,
+         * which claims none ([LandingPrediction.isRough]).
+         */
         val radiusM: Double,
         /** How high the rocket was when it was made (m above the pad). */
         val fromAltitudeM: Double,
         val madeAtMs: Long,
-    )
+    ) {
+        val isRough: Boolean get() = radiusM == 0.0
+    }
 
     val key: RocketKey get() = RocketKey(networkId, rocketId)
     val landed: Boolean get() = landedAtMs != null

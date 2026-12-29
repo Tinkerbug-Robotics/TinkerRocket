@@ -146,12 +146,13 @@ final class WindForecastsTests: XCTestCase {
     // MARK: - The words
 
     func testTheWordsOnTheMap() throws {
-        for one in try cases("live", 4) {
+        for one in try cases("live", 6) {
             let name = one["name"] as! String
             let system = try XCTUnwrap(UnitSystem(rawValue: one["system"] as! String))
             XCTAssertEqual(DriftPredictionText.title(radiusM: one["radiusM"] as! Double, system: system),
                            one["title"] as? String, name)
             XCTAssertEqual(DriftPredictionText.lines(ageS: one["ageS"] as! Int, landed: one["landed"] as! Bool,
+                                                     rough: one["rough"] as! Bool,
                                                      winds: one["winds"] as! Bool), one["lines"] as? [String], name)
         }
     }
