@@ -1518,7 +1518,7 @@ public class DeviceSession(
      *    fails the download outright — the bytes are a truncated fragment;
      *  - every non-EOF chunk re-arms a 3 s stall timer; the first may take
      *    30 s, since the board does what it was told before.  On stall: nothing
-     *    at all → [DownloadResult.Incomplete], never an empty file; shortfall
+     *    at all → [DownloadResult.NoAnswer], never an empty file; shortfall
      *    against a known expected size → [DownloadResult.Incomplete];
      *    otherwise the transfer completes with what arrived (legacy
      *    firmware sends no EOF at all — the stall IS its completion path;
@@ -1537,7 +1537,8 @@ public class DeviceSession(
             ?.size?.takeIf { it > 0 }?.toInt() ?: 0
         val d = ActiveDownload(filename, expected, CompletableDeferred())
         activeDownload = d
-        _downloadState.value = DownloadProgress(filename = filename, progress = 0.0, active = true)
+        _downloadState.value =
+            DownloadProgress(filename = filename, progress = 0.0, active = true, totalBytes = expected.toLong())
         setSendsFile(true)
         limitDownload(FIRST_PIECE_MS)
         if (!writeCommand(Commands.fileDownload(filename))) {
@@ -1598,11 +1599,10 @@ public class DeviceSession(
             d.buffer.write(data, CHUNK_HEADER_SIZE, length)
         }
         val received = d.buffer.size()
-        if (d.expectedSize > 0) {
-            _downloadState.value = _downloadState.value.copy(
-                progress = minOf(received.toDouble() / d.expectedSize, 1.0),
-            )
-        }
+        _downloadState.value = _downloadState.value.copy(
+            progress = if (d.expectedSize > 0) minOf(received.toDouble() / d.expectedSize, 1.0) else 0.0,
+            receivedBytes = received.toLong(),
+        )
         if (isEof) {
             cancelStallTimer()
             // The EOF frame carries the device's bytes_sent; a mismatch means
@@ -1651,7 +1651,11 @@ public class DeviceSession(
         // the whole flight away over 30 bytes. Keep it; Success carries the
         // listed size so the caller can say so.
         // Nothing at all is no file, listed or not.
-        val short = d.buffer.size() == 0 || d.expectedSize > 0 && d.buffer.size() < d.expectedSize
+        if (d.buffer.size() == 0 && fromStallTimer) {
+            finishDownload(d, DownloadResult.NoAnswer, finalProgress = null)
+            return
+        }
+        val short = d.expectedSize > 0 && d.buffer.size() < d.expectedSize
         if (short && fromStallTimer) {
             finishDownload(d, DownloadResult.Incomplete, finalProgress = null)
             return
@@ -3280,6 +3284,9 @@ public data class DownloadProgress(
     val filename: String? = null,
     val progress: Double = 0.0,
     val active: Boolean = false,
+    /** How much of the file is here, and its size in the file list (0 = not given). */
+    val receivedBytes: Long = 0,
+    val totalBytes: Long = 0,
 )
 
 /**
@@ -3314,8 +3321,11 @@ public sealed interface DownloadResult {
     /** #526 EOF|ABORT — the device could not finish; nothing is kept. */
     public data object Aborted : DownloadResult
 
-    /** Fewer bytes than the file list promised, none at all, or a gap. */
+    /** Fewer bytes than the file list promised, or a gap. */
     public data object Incomplete : DownloadResult
+
+    /** Not one byte came. */
+    public data object NoAnswer : DownloadResult
 
     /** The link dropped mid-transfer. */
     public data object Disconnected : DownloadResult

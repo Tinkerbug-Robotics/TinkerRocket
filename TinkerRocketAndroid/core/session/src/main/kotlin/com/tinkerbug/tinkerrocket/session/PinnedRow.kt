@@ -91,7 +91,7 @@ public data class PinnedRow(
         // ── Line 1 ───────────────────────────────────────────────────────
 
         private fun ageSlot(freshness: RocketFreshness, nowMs: Long): Slot = when (freshness) {
-            RocketFreshness.Live -> Slot("Live")
+            RocketFreshness.Live -> Slot("Now")
             is RocketFreshness.Paced -> Slot(RocketFreshness.ageText(freshness.ageMs))
             is RocketFreshness.Stale -> Slot("${RocketFreshness.ageText(freshness.ageMs)} Old", StatusLevel.CAUTION)
             is RocketFreshness.Lost -> Slot(
@@ -142,7 +142,11 @@ public data class PinnedRow(
                 }
                 if (enabled.isEmpty()) return Slot("None Enabled")
                 if (phase == DisplayPhase.DESCENT) return Slot("${enabled.count(t::pyroFired)}/${enabled.size} FIRED")
-                val live = PadVerdict.unfiredChannels(t, relayed).firstOrNull() ?: return Slot("Locked")
+                // Every one of them fired. That the board is locked too is not
+                // said here: LOCKED never stands without the charge words
+                // (docs/glossary.md).
+                val live = PadVerdict.unfiredChannels(t, relayed).firstOrNull()
+                    ?: return Slot("${enabled.size}/${enabled.size} FIRED")
                 return Slot("CH$live Not Fired", StatusLevel.STOP)
             }
             if (!t.hasSensorHealth) return Slot("—")
