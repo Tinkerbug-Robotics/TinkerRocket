@@ -1,14 +1,17 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 /**
  * The test of a pyro channel and its page through a base station, against the
@@ -66,12 +69,53 @@ class PyroTestTargetTest {
     }
 
     @Test
+    fun whichBoardFires() {
+        for (one in cases("boards")) {
+            fun id(key: String) = one[key]?.jsonPrimitive?.intOrNull
+            assertEquals(one.text("text"), PyroTestText.board(one["relay"]?.jsonPrimitive?.boolean ?: false, id("followed"), id("own")), "$one")
+        }
+        assertNull(PyroTestText.board(relayed = false, followed = null, own = null), "it has not said so yet")
+    }
+
+    @Test
+    fun whetherTheRocketFired() {
+        val cases = cases("results")
+        val seen = mutableSetOf<PyroDirectResult>()
+        for (one in cases) {
+            fun reading(key: String) = when (one.text(key)) {
+                "present" -> PyroContinuity.PRESENT
+                "open" -> PyroContinuity.OPEN
+                "untested" -> PyroContinuity.UNTESTED
+                else -> PyroContinuity.NO_DATA
+            }
+            fun flag(key: String) = one[key]?.jsonPrimitive?.boolean ?: false
+            val result = PyroDirectResult.of(flag("was"), flag("now"), reading("before"), reading("after")).also { seen += it }
+            assertEquals(one.text("text"), result.text(1), "$one")
+            assertEquals(flag("good"), result == PyroDirectResult.FIRED, "$one")
+        }
+        assertEquals(PyroDirectResult.entries.toSet(), seen, "the file lost its cases")
+    }
+
+    /** Green takes a channel that went from CONT to OPEN, and the rocket's own word. */
+    @Test
+    fun everyOtherResultSaysToTreatTheChargeAsLive() {
+        val flags = listOf(false, true)
+        for (was in flags) for (now in flags) for (before in PyroContinuity.entries) for (after in PyroContinuity.entries) {
+            val result = PyroDirectResult.of(was, now, before, after)
+            val good = now && before == PyroContinuity.PRESENT && after == PyroContinuity.OPEN
+            assertEquals(good, result == PyroDirectResult.FIRED, "$was $now $before $after")
+            assertEquals(!good, "as live" in result.text(1), "$was $now $before $after")
+        }
+    }
+
+    @Test
     fun theWords() {
         assertEquals(
             file.getValue("texts").jsonObject.mapValues { it.value.jsonPrimitive.content },
             mapOf(
                 "button" to PyroTestText.BUTTON, "title" to PyroTestText.TITLE, "standBack" to PyroTestText.STAND_BACK,
                 "tooLongAgo" to PyroTestText.TOO_LONG_AGO, "toChange" to PyroTestText.TO_CHANGE,
+                "covered" to PyroTestText.COVERED,
                 "heading" to PyroRocket("Big Blue", boardId = 1, channels = null).target(1, UnitSystem.IMPERIAL).heading,
             ),
         )

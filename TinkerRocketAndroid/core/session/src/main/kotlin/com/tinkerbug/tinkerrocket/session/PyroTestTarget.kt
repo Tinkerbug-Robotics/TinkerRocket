@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
+import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import kotlinx.coroutines.flow.Flow
@@ -126,6 +127,67 @@ public data class PyroTestTarget(
     public val heading: String get() = "$rocket, ${PyroChannelText.title(channel)}"
 }
 
+/**
+ * What the test screen says after a fire on the rocket's own link: whether the
+ * flight computer fired the channel.  It refuses a fire without a word, and the
+ * screen then said only that the command was sent.
+ *
+ * FIRED means that the pulse went out, not that the charge burned, so it takes
+ * the continuity to say more.  Only [FIRED] is green; all others say to treat
+ * the charge as live.  Through a base station: [PyroTestFire.Verdict].
+ */
+public enum class PyroDirectResult {
+    /** CONT right before the fire, OPEN after it. */
+    FIRED,
+    STILL_CONT,
+    NOT_CONT_BEFORE,
+    NO_READING,
+    NOT_REPORTED,
+
+    /**
+     * The channel showed FIRED before this fire.  It does until the flight
+     * computer restarts, so that says nothing of this one.
+     */
+    FIRED_EARLIER,
+    NO_DATA,
+    ;
+
+    public fun text(channel: Int): String {
+        val ch = PyroChannelText.title(channel)
+        return when (this) {
+            FIRED -> "$ch fired and now reads OPEN."
+            STILL_CONT -> "$ch fired but still reads CONT. The charge may not have burned: treat it as live."
+            NOT_CONT_BEFORE ->
+                "$ch fired, but it did not read CONT before the fire. " +
+                    "The charge may not have been connected: treat it as live."
+            NO_READING -> "$ch fired, but there is no continuity reading after it. Treat the charge as live."
+            NOT_REPORTED -> "The flight computer did not report $ch as fired. Treat the charge as live."
+            FIRED_EARLIER ->
+                "$ch was already FIRED before this test, so the app cannot tell if it fired again. " +
+                    "Treat the charge as live."
+            NO_DATA -> "No data from the board, so the app cannot tell if $ch fired. Treat the charge as live."
+        }
+    }
+
+    public companion object {
+        /**
+         * @param was whether the channel showed FIRED during the countdown.
+         * @param now whether it does after the fire.
+         * @param before its continuity right before the fire.
+         * @param after its continuity now, [PyroContinuity.NO_DATA] once the link is gone or silent.
+         */
+        public fun of(was: Boolean, now: Boolean, before: PyroContinuity, after: PyroContinuity): PyroDirectResult = when {
+            after == PyroContinuity.NO_DATA -> NO_DATA
+            !now -> NOT_REPORTED
+            before == PyroContinuity.PRESENT && after == PyroContinuity.OPEN -> FIRED
+            was -> FIRED_EARLIER
+            after == PyroContinuity.PRESENT -> STILL_CONT
+            after == PyroContinuity.OPEN -> NOT_CONT_BEFORE
+            else -> NO_READING
+        }
+    }
+}
+
 /** The words of a test and of a channel's page through a base station, the same on iOS. */
 public object PyroTestText {
     /** Under the tiles. */
@@ -140,6 +202,18 @@ public object PyroTestText {
     /** At zero, for a rocket that spaces its frames out on the pad. */
     public const val TOO_LONG_AGO: String =
         "The base station did not hear the rocket in the last 3 s — no fire command sent"
+
+    /** The countdown runs only while its stop button can be seen and tapped. */
+    public const val COVERED: String = "The app was covered or left, so the countdown stopped — no fire command sent"
+
+    /**
+     * Which board fires, for two in one rocket or two rockets of one name; null
+     * while that is not known.  A board that nobody gave an ID has 0.
+     *
+     * @param followed the ID the base station follows, [own] that of the board on this link.
+     */
+    public fun board(relayed: Boolean, followed: Int?, own: Int?): String? =
+        (if (relayed) followed else own)?.takeIf { it > 0 }?.let { "Board ID $it" }
 
     /** As on its tile. */
     public fun trigger(c: PyroChannelConfig?, units: UnitSystem): String = when {
