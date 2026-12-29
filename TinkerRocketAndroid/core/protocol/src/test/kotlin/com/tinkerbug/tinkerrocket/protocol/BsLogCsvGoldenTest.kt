@@ -19,7 +19,8 @@ import kotlin.test.fail
  * round-trip test would happily pass while every implementation shared the same
  * wrong idea of the layout.
  *
- * bs_tiny.bin is a LoRa protocol v7 log (24-byte SLOW frames, status 0x09, region 1) and
+ * bs_tiny.bin is a LoRa protocol v8 log (25-byte SLOW frames, status 0x29, region 1, pyro 0x35;
+ * the FAST frames stamped v7) and
  * bs_tiny_v5.bin the same log as a v5 rocket sent it (22-byte SLOW frames, no
  * status byte).  Both render the ONE golden: the status byte adds no column.
  */
@@ -87,15 +88,17 @@ class BsLogCsvGoldenTest {
             assertEquals(side["rx_records"]!!.jsonPrimitive.int, frames.size, rel)
             for ((off, len) in frames) {
                 val verType = bin[off + 5].toInt() and 0xFF
-                assertEquals(proto, verType shr 4, "$rel: version nibble")
-                val want = if ((verType and 0x0F) == BsLogCsvGenerator.LORA_FRAME_SLOW) slowLen else 55
+                val slow = (verType and 0x0F) == BsLogCsvGenerator.LORA_FRAME_SLOW
+                // v8 grew the SLOW frame alone: its FAST frames stay stamped v7.
+                assertEquals(if (slow) proto else minOf(proto, 7), verType shr 4, "$rel: version nibble")
+                val want = if (slow) slowLen else 55
                 assertEquals(want, len, "$rel: frame length")
             }
         }
     }
 
     @Test
-    fun `status and region bytes decode into the row and a v5 slow frame reads as none`() {
+    fun `status, region and pyro bytes decode into the row and a v5 slow frame reads as none`() {
         for (rel in listOf("csv/bs_tiny.bin", "csv/bs_tiny_v5.bin")) {
             val side = WireFixtures.sidecar(rel)
             val (rows, _) = BsLogCsvGenerator().parse(WireFixtures.bytes(rel))
@@ -103,7 +106,7 @@ class BsLogCsvGoldenTest {
             assertEquals(side["slow_frames"]!!.jsonPrimitive.int, rows.count { it.frame == "slow" }, rel)
             val firstSlow = rows.indexOfFirst { it.frame == "slow" }
             assertTrue(firstSlow > 0, "$rel: a fast frame must lead the slow one")
-            assertTrue(rows.take(firstSlow).all { it.gnssImu == 0 && it.mount == 0 && it.noGnssWhy == 0 && it.region == 0 }, "$rel: nothing before the first slow frame")
+            assertTrue(rows.take(firstSlow).all { it.gnssImu == 0 && it.mount == 0 && it.noGnssWhy == 0 && it.region == 0 && it.pyro == null }, "$rel: nothing before the first slow frame")
             // Set by the slow frame and forward-filled onto the fast rows after it.
             val want = side["gnss_imu"]!!.jsonPrimitive.int
             assertTrue(rows.drop(firstSlow).all { it.gnssImu == want }, "$rel: gnss_imu $want from the slow frame on")
@@ -116,14 +119,17 @@ class BsLogCsvGoldenTest {
             // v7: the region byte, 0 from a v5 rocket.
             val wantRegion = side["region"]!!.jsonPrimitive.int
             assertTrue(rows.drop(firstSlow).all { it.region == wantRegion }, "$rel: region $wantRegion from the slow frame on")
+            // v8 (#2157): the pyro byte; the sidecar's -1 is "not reported", which is not 0.
+            val wantPyro = side["pyro"]!!.jsonPrimitive.int.takeIf { it >= 0 }
+            assertTrue(rows.drop(firstSlow).all { it.pyro == wantPyro }, "$rel: pyro $wantPyro from the slow frame on")
         }
     }
 
     @Test
     fun `a slow frame at the other version's length is skipped`() {
-        // v6 header on a 22-byte slow frame, and v5 header on a 24-byte one:
-        // rewrite the version nibble of each slow frame in the other fixture.
-        for ((rel, wrongVersion) in listOf("csv/bs_tiny_v5.bin" to 6, "csv/bs_tiny.bin" to 5)) {
+        // v6 header on a 22-byte slow frame, v5 header on a 25-byte one, and v7
+        // on it too: rewrite the version nibble of each slow frame.
+        for ((rel, wrongVersion) in listOf("csv/bs_tiny_v5.bin" to 6, "csv/bs_tiny.bin" to 5, "csv/bs_tiny.bin" to 7)) {
             val bin = WireFixtures.bytes(rel)
             var rewritten = 0
             for ((off, _) in loraFrameOffsets(bin)) {
@@ -138,7 +144,7 @@ class BsLogCsvGoldenTest {
             assertEquals(10, rows.size, "$rel: only the ten fast frames survive")
             assertTrue(rows.all { it.frame == "fast" }, rel)
             // Nothing from a skipped frame leaks into the forward-fill.
-            assertTrue(rows.all { it.camA == 0.0 && it.maxAlt == 0.0 && it.gnssImu == 0 && it.mount == 0 && it.noGnssWhy == 0 }, rel)
+            assertTrue(rows.all { it.camA == 0.0 && it.maxAlt == 0.0 && it.gnssImu == 0 && it.mount == 0 && it.noGnssWhy == 0 && it.pyro == null }, rel)
             assertEquals(1, events.size, rel)
             // The CSV still renders, header plus 10 rows plus the event.
             assertEquals(12, BsLogCsvGenerator().writeCsv(bin).trim().split("\n").size, rel)
