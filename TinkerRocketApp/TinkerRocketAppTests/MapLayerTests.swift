@@ -27,7 +27,7 @@ final class MapLayerTests: XCTestCase {
 
     func testWhatAMapOpensOn() throws {
         let cases = try cases("opens")
-        XCTAssertEqual(cases.count, 11, "the file lost its cases")
+        XCTAssertEqual(cases.count, 12, "the file lost its cases")
         for one in cases {
             let name = one["name"] as? String ?? ""
             let place = (one["place"] as? [Double]).map { CLLocationCoordinate2D(latitude: $0[0], longitude: $0[1]) }
