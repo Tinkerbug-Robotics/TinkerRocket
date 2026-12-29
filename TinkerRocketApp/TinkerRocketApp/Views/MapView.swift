@@ -581,22 +581,31 @@ struct MapView: View {
             }
             .ignoresSafeArea(edges: .bottom)
 
-            // Top-leading staleness badge — only shown while a prediction
-            // exists.  Ticks with the same TimelineView upstream so the
-            // age string stays live.
-            if landingPredictor.prediction != nil {
-                TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                    predictionBadge(now: context.date)
+            // Under each other, clear of the buttons at the top right.
+            VStack(alignment: .leading, spacing: 6) {
+                // Staleness badge — only shown while a prediction exists.
+                // Ticks once a second so the age string stays live.
+                if landingPredictor.prediction != nil {
+                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                        predictionBadge(now: context.date)
+                    }
                 }
-                .padding(.leading, 12)
-                .padding(.top, 12)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
+                if let fix = device.lastValidRocketFix {
+                    RocketPlate(name: rocketPins(now: Date())?.first(where: \.focused)?.title, fix: fix,
+                                phone: locationManager.userLocation)
+                }
             }
+            // Larger than this, the two cover the rocket in the middle of the map.
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            .padding(.leading, 12)
+            .padding(.top, 12)
+            .padding(.trailing, 68)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
 
-            // Offline indicator (top-center) when there's no connection.
+            // Offline indicator, out of the plates' way (as on Android).
             OfflinePill()
-                .padding(.top, 12)
-                .frame(maxWidth: .infinity, alignment: .top)
+                .padding(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
 
             // Active source + attribution, so it's clear which provider renders.
             // The name carries the "(online)" marker too: this plate is the
@@ -790,6 +799,55 @@ struct MapView: View {
     private func formatAge(_ seconds: Int) -> String {
         if seconds < 60 { return "\(seconds)s" }
         return formatElapsed(seconds: seconds)
+    }
+}
+
+// MARK: - Where the rocket is, in words
+
+/// The followed rocket's last fix, to walk to and to read out over the radio
+/// (#2157 `T06-S7`). A tap copies or shares the position.
+struct RocketPlate: View {
+    /// Nil or empty: the only rocket, or one without a name.
+    let name: String?
+    let fix: LastValidRocketFix
+    let phone: CLLocationCoordinate2D?
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
+
+    var body: some View {
+        let position = RocketPlateText.position(fix)
+        Menu {
+            Button { UIPasteboard.general.string = position } label: {
+                Label("Copy Position", systemImage: "doc.on.doc")
+            }
+            ShareLink(item: position) { Label("Share Position", systemImage: "square.and.arrow.up") }
+        } label: {
+            // Inside the label: the open menu is not rebuilt every second.
+            TimelineView(.periodic(from: .now, by: 1.0)) { plate(position, now: $0.date) }
+        }
+    }
+
+    private func plate(_ position: String, now: Date) -> some View {
+        let age = max(0, now.timeIntervalSince(fix.fixDate))
+        return HStack(spacing: 6) {
+            Image(systemName: "mappin").foregroundColor(age < 5 ? .green : age < 30 ? .yellow : .red)
+            VStack(alignment: .leading, spacing: 2) {
+                if let name, !name.isEmpty { Text(name).font(.caption.weight(.semibold)) }
+                Text(RocketPlateText.lastFix(ageS: age, sats: fix.numSats)).font(.caption2.monospacedDigit())
+                if let phone {
+                    Text(RocketPlateText.away(.init(from: phone, to: fix.coordinate), system: unitSystem))
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                }
+                Text(position).font(.system(.caption2, design: .monospaced))
+            }
+            .multilineTextAlignment(.leading)
+        }
+        .foregroundColor(.primary)
+        .accessibilityElement(children: .combine)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial)
+        .cornerRadius(8)
+        .shadow(radius: 2)
     }
 }
 

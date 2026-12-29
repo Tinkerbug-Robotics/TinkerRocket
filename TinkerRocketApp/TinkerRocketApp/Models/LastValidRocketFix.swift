@@ -19,6 +19,7 @@ struct LastValidRocketFix: Equatable {
     let latitude: Double
     let longitude: Double
     let numSats: Int
+    /// When the rocket was heard with it (`TelemetryData.heardAt`).
     let fixDate: Date
 
     var coordinate: CLLocationCoordinate2D {
@@ -50,7 +51,16 @@ struct LastValidRocketFix: Equatable {
             latitude: lat,
             longitude: lon,
             numSats: telemetry.num_sats,
-            fixDate: now
+            fixDate: telemetry.heardAt(now: now)
         )
+    }
+}
+
+extension TelemetryData {
+    /// When the rocket was heard with this. The base station repeats a silent
+    /// rocket's last packet every second and says how old it is: without that,
+    /// its last fix would be "1 s ago" for as long as nobody hears it.
+    func heardAt(now: Date) -> Date {
+        data_status == .stale ? now.addingTimeInterval(-Double(data_age_ms) / 1000) : now
     }
 }

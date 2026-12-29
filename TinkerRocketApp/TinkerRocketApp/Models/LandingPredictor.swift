@@ -61,7 +61,7 @@ struct LandingPrediction: Equatable {
     let snapshotAltAglFt: Double
     let snapshotSource: LandingSnapshotSource
     let computedAt: Date
-    /// `Date()` when the underlying telemetry sample arrived — staleness =
+    /// When the rocket was heard with the telemetry sample — staleness =
     /// now() - sampleAt.  Frozen at the last live sample once telemetry
     /// stops.
     let sampleAt: Date
@@ -238,6 +238,12 @@ final class LandingPredictor: ObservableObject {
             return
         }
 
+        // The base station repeats a silent rocket's last packet. It is the
+        // sample this prediction was made from, not a new one.
+        let heardAt = t.heardAt(now: now)
+        if t.data_status == .stale, let last = prediction, last.hasWinds == (windProfile != nil),
+           heardAt.timeIntervalSince(last.sampleAt) < 1 { return }
+
         // Phase: descent if the apogee flag is set OR vertical rate is non-
         // positive; post-burnout coast predicts via the ascent ballistic
         // (#191 item 1).  Boost never predicts — no thrust model.
@@ -252,7 +258,7 @@ final class LandingPredictor: ObservableObject {
             velocityHistory = GnssVelocityCheck.trimmed(
                 history: velocityHistory,
                 appending: GnssVelocityCheck.Sample(
-                    t: now, latDeg: lat, lonDeg: lon,
+                    t: heardAt, latDeg: lat, lonDeg: lon,
                     hAccM: t.gnss_h_acc_m,
                     velE: Double(ve), velN: Double(vn)))
         }
@@ -328,7 +334,7 @@ final class LandingPredictor: ObservableObject {
             landing: landing, descentTrack: track,
             snapshot: snapshot, snapshotAltAglFt: altAglFt,
             snapshotSource: source,
-            computedAt: now, sampleAt: now,
+            computedAt: now, sampleAt: heardAt,
             uncertaintyMeters: uncertainty, hasWinds: windProfile != nil
         )
 
