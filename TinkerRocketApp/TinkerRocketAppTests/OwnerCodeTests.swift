@@ -68,9 +68,9 @@ final class OwnerCodeTests: XCTestCase {
         let entry = OwnerEntry(code: "K7QF2MRX", kind: .own, added: Date())
         device.prove(entry, for: OwnerHello(nonce: try XCTUnwrap(Data(hex: XCTUnwrap(v["nonce"])))))
         device.giveOwner(entry)
-        device.sendOwnerCommand(OwnerCommand.removeOwner)
-        device.sendOwnerCommand(OwnerCommand.setRadioMark, Data([0x0A, 0x1B, 0x2C, 0x3D]))
-        device.sendOwnerCommand(OwnerCommand.setRadioMark, OwnerCommand.noMark)
+        device.sendRemoveOwner()
+        device.sendRadioMark(Data([0x0A, 0x1B, 0x2C, 0x3D]))
+        device.sendRadioMark(OwnerRules.noMark)
         XCTAssertEqual(sent, ["write_proof", "write_set_owner", "write_remove_owner", "write_set_radio_mark",
                               "write_no_radio_mark"].map { v[$0] })
     }

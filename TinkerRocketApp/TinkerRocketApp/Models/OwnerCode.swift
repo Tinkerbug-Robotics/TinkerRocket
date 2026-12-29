@@ -146,18 +146,6 @@ nonisolated struct OwnerBroadcast: Equatable {
     }
 }
 
-/// The commands the board takes about its owner.
-nonisolated enum OwnerCommand {
-    /// Without a payload: say hello again.
-    static let proof: UInt8 = 89
-    static let setOwner: UInt8 = 90
-    static let removeOwner: UInt8 = 91
-    static let setRadioMark: UInt8 = 92
-
-    /// The mark of a board that takes every base station's commands.
-    static let noMark = Data(count: 4)
-}
-
 /// Whether the app's boards get an owner code.
 nonisolated enum OwnerMode: String, Codable {
     /// Not asked yet.
@@ -186,6 +174,9 @@ nonisolated struct BoardOwner: Codable, Equatable {
 /// What the app does about the owner of a connected board, one thing at a time:
 /// each is answered by a new hello, and then asked again.
 nonisolated enum OwnerRules {
+    /// The mark of a rocket that takes every base station's commands.
+    static let noMark = Data(count: 4)
+
     enum Access: String {
         /// The board has no owner.
         case none
@@ -252,13 +243,13 @@ nonisolated enum OwnerRules {
     /// The mark for a rocket on a network with these base stations: theirs. nil
     /// leaves the rocket's as it is.
     static func wantedMark(_ bases: [Base]) -> Data? {
-        if bases.contains(.unmarked) { return OwnerCommand.noMark }
+        if bases.contains(.unmarked) { return noMark }
         let marks = Set(bases.compactMap { base -> Data? in
             if case .mark(let mark) = base { return mark }
             return nil
         })
         // Two owners on one network: only a rocket without a mark hears both.
-        return marks.count > 1 ? OwnerCommand.noMark : marks.first
+        return marks.count > 1 ? noMark : marks.first
     }
 }
 

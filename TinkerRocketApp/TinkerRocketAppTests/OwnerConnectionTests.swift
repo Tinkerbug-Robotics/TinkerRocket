@@ -40,11 +40,12 @@ final class OwnerConnectionTests: XCTestCase {
             self.owner = owner
         }
 
-        func connect(_ fleet: BLEFleet) {
+        func connect(_ fleet: BLEFleet, before: (BLEDevice) -> Void = { _ in }) {
             device = BLEFleetLinkDropTests.LinkedDevice(link, name: "TR-\(type)-\(unitID)")
             (isOpen, dropped, taken, ignored) = (owner == nil, false, [], [])
             device.commandTap = { [unowned self] in take($0, $1) }
             fleet.linkDidConnect(device, link: link, name: device.connectedDeviceName)
+            before(device)
             if !isOld { hello() }
         }
 
@@ -147,6 +148,20 @@ final class OwnerConnectionTests: XCTestCase {
         board.identify()
         XCTAssertNil(fleet.codeRequest)
         XCTAssertEqual(owners.boardState("a1"), "Has the Code")
+    }
+
+    /// The region is sent once per connection: one the board dropped goes again.
+    func testTheRegionOfThePhoneIsSentAgainAfterTheProof() throws {
+        let own = try XCTUnwrap(owners.makeOwn()), board = Board("a1", owner: own.key)
+        see(board)
+        board.connect(fleet)
+        XCTAssertEqual(board.state, "open")
+        board.device.phoneRegionSent = 1
+        board.hello()
+        XCTAssertEqual(board.device.phoneRegionSent, 1, "it was in already")
+        drop(board)
+        board.connect(fleet) { $0.phoneRegionSent = 1 }
+        XCTAssertNil(board.device.phoneRegionSent)
     }
 
     func testNothingButTheProofGoesToAClosedBoard() {
@@ -370,7 +385,7 @@ final class OwnerConnectionTests: XCTestCase {
         rocket.connect(fleet)
         rocket.identify()
         XCTAssertEqual(rocket.owner, own.key)
-        XCTAssertEqual(rocket.mark, OwnerCommand.noMark, "that base station sends none")
+        XCTAssertEqual(rocket.mark, OwnerRules.noMark, "that base station sends none")
         // Again: nothing to do.
         let count = rocket.taken.count
         rocket.identify()

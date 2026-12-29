@@ -947,8 +947,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     }
 
     func sendRawCommand(_ command: UInt8, payload: Data = Data()) {
-        // The board would acknowledge it and drop it.
-        guard isLetIn || command == OwnerCommand.proof || command == OwnerCommand.setOwner else { return }
+        // Before the proof it would acknowledge any other one, and drop it.
+        guard isLetIn || command == 89 || command == 90 else { return }
         guard let characteristic = commandCharacteristic,
               let peripheral = commandPeripheral else {
             if let commandTap {
@@ -1458,6 +1458,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             rocketConfig = cfg
         }
     }
+
+    /// The one `LocationManager` sent last: a location update in the same
+    /// region sends nothing.
+    var phoneRegionSent: UInt8?
 
     /// The region the phone's own location looks up to, cmd 86, one byte
     /// (0 = unknown; a border cell is sent as 0). Only the code leaves the
@@ -3126,7 +3130,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
             guard let self, self.isConnected, self.ownerHello == nil, !self.hasReceivedTelemetry, self.unitID.isEmpty
             else { return }
-            self.sendRawCommand(OwnerCommand.proof)
+            self.sendRawCommand(89)   // without a proof: say hello again
         }
     }
 
@@ -3147,6 +3151,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// The board took none of what was sent before the proof.
     func startAfterProof() {
         sendTimeSync()
+        phoneRegionSent = nil   // it goes out with the next report
         if owesReadback { connectReadback() }
     }
 

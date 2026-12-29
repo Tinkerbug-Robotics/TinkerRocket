@@ -56,19 +56,28 @@ extension BLEDevice {
         }
     }
 
+    // The commands the board takes about its owner. As numbers, which
+    // tools/check_ble_command_ids.py compares with the Android app's.
+
     func prove(_ entry: OwnerEntry, for hello: OwnerHello) {
         ownerEntry = entry
-        sendOwnerCommand(OwnerCommand.proof, entry.key.proof(for: hello.nonce))
+        sendRawCommand(89, payload: entry.key.proof(for: hello.nonce))
     }
 
     func giveOwner(_ entry: OwnerEntry) {
         ownerGiven = entry
-        sendOwnerCommand(OwnerCommand.setOwner, entry.key.bytes)
+        ownerChangePending = true
+        sendRawCommand(90, payload: entry.key.bytes)
     }
 
-    func sendOwnerCommand(_ command: UInt8, _ payload: Data = Data()) {
-        ownerChangePending = command != OwnerCommand.proof
-        sendRawCommand(command, payload: payload)
+    func sendRemoveOwner() {
+        ownerChangePending = true
+        sendRawCommand(91)
+    }
+
+    func sendRadioMark(_ mark: Data) {
+        ownerChangePending = true
+        sendRawCommand(92, payload: mark)
     }
 }
 
@@ -185,10 +194,10 @@ extension BLEFleet {
                 if ownerNotice == nil { ownerNotice = .askToProtect }
             }
         case .removeOwner:
-            device.sendOwnerCommand(OwnerCommand.removeOwner)
+            device.sendRemoveOwner()
         case .setMark(let mark):
             owners.note(BoardOwner(state: .code, label: device.ownerEntry?.label, mark: mark.hex), for: device.unitID)
-            device.sendOwnerCommand(OwnerCommand.setRadioMark, mark)
+            device.sendRadioMark(mark)
         }
     }
 

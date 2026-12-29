@@ -27,6 +27,21 @@ public object Commands {
      *  `sendCommand(_:)`. */
     public fun bare(cmdId: Int): ByteArray = byteArrayOf(cmdId.toByte())
 
+    // ------------------------------------------------------ the board's owner
+
+    /** cmd 89, with [OwnerKey.proof]; empty: say hello again. */
+    public fun ownerProof(proof: ByteArray = ByteArray(0)): ByteArray =
+        frame(BleCommandId.OWNER_PROOF) { bytes(proof) }
+
+    /** cmd 90. */
+    public fun setOwner(key: OwnerKey): ByteArray = frame(BleCommandId.SET_OWNER) { bytes(key.bytes) }
+
+    /** cmd 91. */
+    public fun removeOwner(): ByteArray = bare(BleCommandId.REMOVE_OWNER)
+
+    /** cmd 92, with [OwnerKey.radioMark] or zeros. */
+    public fun setRadioMark(mark: ByteArray): ByteArray = frame(BleCommandId.SET_RADIO_MARK) { bytes(mark) }
+
     // ------------------------------------------------------------- file ops
 
     /** cmd 2 — request a page of the on-device file list. `[page u8]`. */
