@@ -24,9 +24,10 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -37,6 +38,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BleTransport
@@ -62,6 +64,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
@@ -95,7 +98,16 @@ import org.robolectric.annotation.Config
 )
 class TinkerRocketAppTest {
 
-    @get:Rule val compose = createEmptyComposeRule()
+    /**
+     * With this dispatcher what the screens collect reaches them on the test's
+     * thread, as on a phone.  With the rule's own it does on the thread that
+     * changed it, the fleet's, and Compose can lose a change that comes from
+     * there while the test's thread takes in another: the screen then keeps
+     * what it showed.  Here it waits for the next frame, which [waitFor],
+     * [onFleet] and [settle] bring, and Compose's own `waitForIdle` does not.
+     */
+    @OptIn(ExperimentalTestApi::class)
+    @get:Rule val compose = createEmptyComposeRule(StandardTestDispatcher())
 
     /** A board's link.  What it was sent waits until the session listens. */
     private class Link(private val isNear: () -> Boolean) : BleTransport {
@@ -145,7 +157,16 @@ class TinkerRocketAppTest {
     }
 
     /** On the thread that the fleet and the store are changed on, and after what is waiting there. */
-    private fun onFleet(block: () -> Unit = {}) = runBlocking { container.fleetScope.launch { block() }.join() }
+    private fun onFleet(block: () -> Unit = {}) {
+        runBlocking { container.fleetScope.launch { block() }.join() }
+        compose.mainClock.advanceTimeByFrame()
+    }
+
+    /** The screen shows what was changed, by a tap or by the fleet. */
+    private fun settle() {
+        compose.mainClock.advanceTimeByFrame()
+        compose.waitForIdle()
+    }
 
     /** The limit is for a slow computer: what is waited for comes in a moment. */
     private fun waitFor(what: String, done: () -> Boolean) {
@@ -153,8 +174,10 @@ class TinkerRocketAppTest {
         while (!done()) {
             check(System.currentTimeMillis() < end) { "timed out: $what" }
             shadowOf(Looper.getMainLooper()).idle()
+            compose.mainClock.advanceTimeByFrame()
             Thread.sleep(5)
         }
+        compose.mainClock.advanceTimeByFrame()
     }
 
     private fun session(deviceId: String) = container.fleet.devices.value.getValue(deviceId).session
@@ -169,6 +192,12 @@ class TinkerRocketAppTest {
         waitFor("$deviceId is identified") { session(deviceId).identity.value.unitId == unitId }
         onFleet()
         return link
+    }
+
+    /** The active board reports its settings, and they are read: until then their rows are greyed and open nothing. */
+    private fun Link.settingsAreRead() {
+        reportSettings()
+        waitFor("its settings are read") { container.syncer.syncState.value == ActiveRocketSyncer.SyncState.Synced }
     }
 
     /** A new one, with [boards] in it that were set up before: nothing is asked about them. */
@@ -187,22 +216,36 @@ class TinkerRocketAppTest {
     private fun open(block: (ActivityScenario<MainActivity>) -> Unit) =
         ActivityScenario.launch(MainActivity::class.java).use(block)
 
+    /**
+     * In place of Compose's own, which waits for the scroll without bringing
+     * the frame that makes it.  To the middle of the page that it is on.
+     */
+    private fun SemanticsNodeInteraction.performScrollTo(): SemanticsNodeInteraction {
+        val node = fetchSemanticsNode()
+        val page = generateSequence(node.parent) { it.parent }
+            .firstOrNull { SemanticsProperties.VerticalScrollAxisRange in it.config } ?: return this
+        val away = node.positionInRoot.y + node.size.height / 2f - page.boundsInRoot.center.y
+        compose.runOnUiThread { page.config[SemanticsActions.ScrollBy].action?.invoke(0f, away) }
+        settle()
+        return this
+    }
+
     private fun tap(text: String) {
         compose.onNodeWithText(text).performScrollTo().performClick()
-        compose.waitForIdle()
+        settle()
         onFleet()
     }
 
     /** The dashboard's row of the rocket that is not on screen. */
     private fun tapOtherRow() {
-        compose.waitForIdle()
+        settle()
         compose.onNode(isNotSelected() and hasClickAction()).performClick()
-        compose.waitForIdle()
+        settle()
         onFleet()
     }
 
     private fun count(text: String): Int {
-        compose.waitForIdle()
+        settle()
         return compose.onAllNodesWithText(text).fetchSemanticsNodes().size
     }
 
@@ -248,7 +291,7 @@ class TinkerRocketAppTest {
         fun shown() = listOf("Settings", "Radio Link", "Current Rocket", heard).map(::count)
         open {
             val station = connect("bs:01", "STATION", type = "B")
-            val board = connect("aa:01", "BOARD1").also { it.reportSettings() }
+            val board = connect("aa:01", "BOARD1").also { it.settingsAreRead() }
             assertEquals("bs:01", container.fleet.activeDeviceId.value)
             icon("Settings")
             assertEquals(listOf(1, 1, 1, 0), shown())
@@ -256,7 +299,7 @@ class TinkerRocketAppTest {
 
             for ((item, page) in listOf("Settings" to listOf(1, 1, 1, 0), "LoRa Logs" to listOf(0, 0, 0, 0))) {
                 compose.onNodeWithText(container.fleet.devices.value.getValue("bs:01").session.displayName).performClick()
-                compose.waitForIdle()
+                settle()
                 compose.onNodeWithText(item).performClick()
                 assertEquals(item, listOf(1, page), listOf(count(item), shown()))
                 assertEquals("the rocket stays on screen", "aa:01", container.fleet.activeDeviceId.value)
@@ -351,7 +394,7 @@ class TinkerRocketAppTest {
             second.reportSettings()
             // The rocket's settings came from the first; now the second gets them.
             waitFor("the list reads the second") {
-                compose.waitForIdle()
+                settle()
                 compose.onAllNodesWithText("Sending the rocket's settings to this board", substring = true)
                     .fetchSemanticsNodes().size == 1
             }
@@ -376,16 +419,16 @@ class TinkerRocketAppTest {
 
     private fun icon(name: String) {
         compose.onNodeWithContentDescription(name).performClick()
-        compose.waitForIdle()
+        settle()
         onFleet()
     }
 
     /** A button of the lines that do not scroll. */
     private fun press(text: String) {
         compose.onNodeWithText(text).performClick()
-        compose.waitForIdle()
+        settle()
         onFleet()
-        compose.waitForIdle()
+        settle()
     }
 
     /**
@@ -403,7 +446,7 @@ class TinkerRocketAppTest {
             boardsAreNear = false
             board.drop()
             waitFor("it is gone") { container.fleet.lostLinks.value.size == 1 }
-            compose.waitForIdle()
+            settle()
 
             assertEquals(listOf(1, 1, 1, 0), listOf("Bluetooth", "Reconnect", "Start rocket log", "My Devices").map(::count))
             for (button in listOf("Start rocket log", "Mag cal", "Power off")) {
@@ -463,7 +506,7 @@ class TinkerRocketAppTest {
             val board = connect("aa:01", "BOARD1").also { it.reportSettings() }
             tap("Power off")
             compose.onNode(hasText("Power off") and hasAnyAncestor(isDialog())).performClick()
-            compose.waitForIdle()
+            settle()
             boardsAreNear = false
             board.drop()
             waitFor("it is gone") { container.fleet.lostLinks.value.size == 1 }
@@ -487,7 +530,7 @@ class TinkerRocketAppTest {
             connect("aa:02", "BOARD2")
             val board = connect("aa:01", "BOARD1")
             onFleet { container.fleet.setActiveDevice("aa:01") }
-            board.reportSettings()
+            board.settingsAreRead()
             compose.onNodeWithContentDescription("Settings").performClick()
             waitFor("the board's settings") { count("Sensors and Logging") == 1 }
             tap("Sensors and Logging")
@@ -495,7 +538,7 @@ class TinkerRocketAppTest {
             val note = "Saved to Atlas. Also sent to Board ARD2 once you tap its rocket on the dashboard."
             for (bar in listOf(0, 48, 24)) {
                 activity.onActivity { showBars(it, navigation = bar) }
-                compose.waitForIdle()
+                settle()
                 val bottom = compose.onNodeWithText(note).fetchSemanticsNode().layoutInfo.coordinates.boundsInWindow().bottom
                 assertEquals("over $bar dp", 1600f - bar - 10, bottom)
             }
@@ -528,6 +571,7 @@ class TinkerRocketAppTest {
             }
             val page = compose.onNode(scrolls)
             page.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 10_000f) }
+            settle()
             val last = compose.onNodeWithText(text, substring = true).fetchSemanticsNode()
             val bottom = last.layoutInfo.coordinates.positionInWindow().y + last.size.height
             assertTrue("$text: ends at $bottom", bottom in 540f..592f)
@@ -546,7 +590,7 @@ class TinkerRocketAppTest {
         fun typed() = compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes()
             .map { it.config[SemanticsProperties.EditableText].text }
         open { activity ->
-            connect("aa:01", "BOARD1").reportSettings()
+            connect("aa:01", "BOARD1").settingsAreRead()
             compose.onNodeWithContentDescription("Settings").performClick()
             waitFor("the board's settings") { count("Pyro Channels") == 1 }
             tap("Pyro Channels")
@@ -555,17 +599,17 @@ class TinkerRocketAppTest {
             assertEquals("Settings are not read out under it", 0, count("Pyro Channels"))
             compose.onNode(isToggleable()).performClick()
             compose.onNode(hasSetTextAction()).performTextReplacement("2.5")
-            compose.waitForIdle()
+            settle()
 
             activity.recreate()
-            compose.waitForIdle()
+            settle()
             assertEquals(listOf("2.5"), typed())
             links.getValue("aa:01").drop()
             waitFor("the page says so") { count(PyroChannelText.notConnected("Board ARD1")) == 1 }
             assertEquals(listOf("2.5"), typed())
 
             activity.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-            compose.waitForIdle()
+            settle()
             assertEquals(1, count("Save changes to CH1?"))
             press("Keep Editing")
             press("Save")
@@ -691,7 +735,7 @@ class TinkerRocketAppTest {
         rocket("Atlas", "BOARD1")
         open {
             connect("aa:01", "BOARD1")
-            compose.waitForIdle()
+            settle()
             val bounds = listOf("Disconnect", "Display units", "Files", "Map", DRIFT_PREDICTION_TITLE, "Settings").map {
                 compose.onNodeWithContentDescription(it).fetchSemanticsNode().layoutInfo.coordinates.boundsInWindow()
             }
