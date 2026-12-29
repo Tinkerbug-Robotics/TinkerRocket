@@ -472,6 +472,7 @@ Two bits per sensor at the shifts below, each holding a `SensorHealthState`
 | `LORA_PROTO_VERSION_V6` | `0x06` (6) | still read: no region byte |
 | `LORA_SIM_BIT` | `0x40` (64) |  |
 | `LORA_SLOT_CYCLE` | `0x06` (6) |  |
+| `LORA_SLOW_LISTENS_MASK` | `0x40` (64) | LoRaSlowData.status bit 6: listening turns |
 | `LORA_SLOW_MOUNT_SHIFT` | `0x02` (2) | LoRaSlowData.status bits 2-3 (#1755) |
 | `LORA_SLOW_NO_GNSS_SHIFT` | `0x04` (4) | LoRaSlowData.status bits 4-5 (FCS_NO_GNSS_WHY_*) |
 | `LORA_SLOW_SLOT` | `0x05` (5) | 0-based index within the cycle |

@@ -122,6 +122,11 @@ follower, and the host tests):
 | SF9/BW125 | 366 ms | 407 ms | **1** (was 0) | 366 ms | hopping newly PERMITTED at this rung |
 | BW500 SF7–SF11 | 28–304 ms | 32–345 ms | 4/4/**4**/2/1 | ≤ 364 ms | SF9 gained a packet |
 
+Added 2026-12-28: at SF10/BW250, SF9/BW125 and SF11/BW500 the frame leaves no room for a
+command on its channel, so a hopping rocket there could not be commanded at all. The rungs
+stay: on the ground the rocket leaves out one frame in three and listens
+([Out Computer](../architecture/out-computer.md), "Listening turns").
+
 - **Budget = 390 ms, not 400**: headroom for formula-vs-measured drift while
   keeping the SF10/BW250 rung. (An earlier plan draft said 380, computed
   against a stale 62-byte frame note — the constant's own changelog was wrong,

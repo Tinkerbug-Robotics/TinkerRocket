@@ -3751,6 +3751,10 @@ static constexpr uint8_t IDENTITY_NVS_SCHEMA_VERSION = 1;
 //       #1755 took `status` bits 2-3 (LORA_SLOW_MOUNT_MASK) with no version
 //       change: a rocket from before it sends them 0 (N/A in the apps), and a
 //       base station from before it never reads them (the apps show N/A).
+//       Bit 6 (LORA_SLOW_LISTENS_MASK, listening turns, LoraHopSchedule.h)
+//       the same way: a rocket sets it only for a base station that said it
+//       knows them (LORA_SESSION_BASE_LISTENS, uplink cmd 10), and that one
+//       does not look for them at a rocket that sends 0.
 //   v7: SLOW frame 24 B, appending `region` (the LoRa region the rocket
 //       transmits under, LoraRegion.h). The FAST frame is unchanged. A v7
 //       base station still reads v6 and v5 frames; a rocket that sends no
@@ -3923,7 +3927,9 @@ typedef struct __attribute__((packed))
     // SensorHealthState; 0 = a manual code, off the pad, or a rocket without
     // it), the apps' "Mounting" dot; bits 4-5 why the navigation filter
     // started without GNSS (FCS_NO_GNSS_WHY_*; 0 = it did not, or a rocket
-    // without it); bits 6-7 spare (0).
+    // without it); bit 6 the rocket takes listening turns while it hops at the
+    // modulation it is on (LoraHopSchedule.h; 0 = it does not, or a rocket
+    // without them); bit 7 spare (0).
     uint8_t  status;
 
     // v7: the LoRa region the rocket transmits under (LoraRegionProfile::code;
@@ -3940,6 +3946,7 @@ static constexpr uint8_t LORA_SLOW_MOUNT_SHIFT   = 2;       // LoRaSlowData.stat
 static constexpr uint8_t LORA_SLOW_MOUNT_MASK    = (uint8_t)(0x3u << LORA_SLOW_MOUNT_SHIFT);
 static constexpr uint8_t LORA_SLOW_NO_GNSS_SHIFT = 4;       // LoRaSlowData.status bits 4-5 (FCS_NO_GNSS_WHY_*)
 static constexpr uint8_t LORA_SLOW_NO_GNSS_MASK  = (uint8_t)(0x3u << LORA_SLOW_NO_GNSS_SHIFT);
+static constexpr uint8_t LORA_SLOW_LISTENS_MASK  = (1u << 6);   // LoRaSlowData.status bit 6: listening turns
 
 // The two frames MUST agree on the shared prefix, or dispatch reads garbage.
 static_assert(offsetof(LoRaFastData, hdr) == 0, "header must lead the fast frame");
@@ -4062,6 +4069,8 @@ typedef struct
                                     // pad confirmation, a SensorHealthState (0 = not reported)
     uint8_t no_gnss_why;            // SLOW status bits 4-5: why the navigation filter started
                                     // without GNSS, FCS_NO_GNSS_WHY_* (0 = not reported)
+    bool listen_turns;              // SLOW status bit 6: takes listening turns while it hops
+                                    // at this modulation (LoraHopSchedule.h)
     uint8_t region;                 // v7 SLOW byte 23: the LoRa region the rocket transmits
                                     // under (LoraRegion.h; 0 = not reported, a v6/v5 rocket)
 } LoRaDataSI;

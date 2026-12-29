@@ -5,9 +5,11 @@
 // the frame's channel for the whole of it.
 
 #include <gtest/gtest.h>
+#include <algorithm>
 
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "RocketComputerTypes.h"
@@ -15,6 +17,7 @@
 #include "bs_hop_follow.h"
 #include "bs_tx_slots.h"
 #include "bs_uplink_txwin.h"
+#include "lora_slot_follow_policy.h"   // the rocket's turns (listening turns)
 
 using namespace bs_hop_follow;
 
@@ -533,14 +536,14 @@ TEST(BsHopFollow, BroadcastsTakeTurns)
 
 TEST(BsHopFollowLedger, BudgetWindowAndFullRing)
 {
-    EXPECT_EQ(ledgerBudgetMs(F), 390u - 3u * F);   // 84 ms at SF8/BW250
-    EXPECT_EQ(ledgerBudgetMs(200), 0u);
+    EXPECT_EQ(ledgerBudgetMs(F, 3, 1), 390u - 3u * F);   // 84 ms at SF8/BW250
+    EXPECT_EQ(ledgerBudgetMs(200, 3, 1), 0u);
     EXPECT_EQ(ledgerWindowMs(69), 20000u);
     EXPECT_EQ(ledgerWindowMs(30), 15000u);
     EXPECT_EQ(ledgerWindowMs(0), 20000u);
 
     TxLedger l;
-    const uint32_t W = 20000, B = ledgerBudgetMs(F);
+    const uint32_t W = 20000, B = ledgerBudgetMs(F, 3, 1);
     EXPECT_TRUE(l.allows(4, 81, 1000, W, B));
     l.add(4, 81, 1000);
     EXPECT_FALSE(l.allows(4, 35, 1100, W, B));    // 81 + 35 > 84
@@ -551,6 +554,854 @@ TEST(BsHopFollowLedger, BudgetWindowAndFullRing)
     for (int i = 0; i < TxLedger::kMax; i++) full.add((uint8_t)(i % 50), 10, 2000 + (uint32_t)i);
     EXPECT_FALSE(full.allows(60, 10, 3000, W, B));
     EXPECT_TRUE(full.allows(60, 10, 2000 + W + 100, W, B));
+}
+
+// The room kept is for the rockets followed, each as often as it comes to a
+// channel, and never for more than three frames: no setting has less than the
+// flat three left it.
+TEST(BsHopFollowLedger, BudgetCountsTheRocketsFollowed)
+{
+    EXPECT_EQ(ledgerBudgetMs(183, 1, 1), 207u);   // SF9/BW250, the focused rocket
+    EXPECT_EQ(ledgerBudgetMs(183, 1, 2), 24u);    // ...in Taiwan, two visits a window
+    EXPECT_EQ(ledgerBudgetMs(345, 1, 1), 45u);    // SF10/BW250
+    EXPECT_EQ(ledgerBudgetMs(F, 1, 1), 288u);
+    EXPECT_EQ(ledgerBudgetMs(F, 2, 1), 186u);
+    EXPECT_EQ(ledgerBudgetMs(F, 0, 1), 288u);     // the one the command is for
+    for (uint32_t frame : {16u, 56u, F, 112u, 183u, 345u})
+        for (uint32_t rockets : {0u, 1u, 2u, 3u, 8u})
+            for (uint32_t visits : {1u, 2u, 4u, UINT32_MAX})
+                EXPECT_GE(ledgerBudgetMs(frame, rockets, visits),
+                          (390u > 3u * frame) ? 390u - 3u * frame : 0u)
+                    << frame << " x " << rockets << " x " << visits;
+}
+
+// ---- commands to one hopping rocket at the slow settings ---------------------
+
+// One rocket hops at this setting, every frame heard, while the base station
+// always has a command of len bytes to send, under serviceUplink's rules (one
+// per channel visit, the ledger, the gap between two frames).
+struct SlowLink
+{
+    uint32_t sent         = 0;   // transmissions in the first 5 s (8 are a whole command)
+    uint32_t max_occupied = 0;   // the most airtime on one channel in the rule's window, both ends
+
+    SlowLink(uint8_t sf, float bw, size_t len, uint32_t run_ms = 60000)
+    {
+        const auto toa = [&](size_t n) {
+            return loraTimeOnAirMs(n, sf, bw, 5, LORA_TELEM_PREAMBLE_SYMS);
+        };
+        const uint32_t fast = toa(SIZE_OF_LORA_FAST), slow = toa(SIZE_OF_LORA_SLOW);
+        const uint32_t air  = toa(len);
+        LoraHopOrder o;
+        uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
+        loraHopOrderBuild(&o, NID, loraChannelCount(bw), mask);
+        const uint32_t visits = loraHopVisitsPerWindow(o.n_active, 1, bw);
+
+        struct Tx { uint32_t t; uint32_t air; uint8_t ch; };
+        std::vector<Tx> txs;
+        Follow   f;
+        TxLedger ledger;
+        bs_uplink_txwin::RocketPhase ph;
+        uint32_t last_ul = 0;
+        const uint32_t t0 = 1000;
+        for (uint32_t t = t0; t < t0 + run_ms; t++)
+        {
+            const uint32_t n     = (t - t0) / P;
+            const uint32_t f_air = loraFrameTypeForSlot((uint16_t)n) == LORA_FRAME_SLOW ? slow : fast;
+            const uint32_t start = t0 + n * P;
+            const uint8_t  ch    = o.order[n % o.n_active];
+            const uint8_t  next  = o.order[(n + 1u) % o.n_active];
+            if (t == start) txs.push_back({t, f_air, ch});
+            if (t == start + f_air)
+            {
+                FrameIn in;
+                in.next_ch_byte = next;
+                in.heard_ch     = ch;
+                in.timed        = true;
+                in.start_ms     = start;
+                in.now_ms       = t;
+                onFrame(f, o, in);
+                ph.valid        = true;
+                ph.start_ms     = start;
+                ph.heard_ms     = t;
+                ph.heard_air_ms = (uint16_t)f_air;
+            }
+            uint8_t  to = kHome;
+            uint32_t next_start = 0;
+            if (last_ul != 0 && t - last_ul < 100u) continue;   // UPLINK_RETRY_INTERVAL_MS
+            if (!listenChannel(f, o, t, to, next_start) || to == kHome) continue;
+            if (!visitFree(f, next_start)) continue;
+            if (!ledger.allows(to, air, t, ledgerWindowMs(o.n_active), ledgerBudgetMs(fast, 1, visits)))
+                continue;
+            if (t - ph.heard_ms < bs_uplink_txwin::kGapMarginMs) continue;
+            if (!bs_uplink_txwin::clearOfRocket(t, air + 2u * kRetuneMs, fast, ph)) continue;
+            ledger.add(to, air, t);
+            onUplinkSent(f, next_start);
+            last_ul = t;
+            txs.push_back({t, air, to});
+            if (t < t0 + 5000u) sent++;
+            EXPECT_EQ(to, next) << "not the channel the rocket waits on";
+            EXPECT_GE(t, start + f_air);
+            EXPECT_LE(t + air, start + P);
+        }
+        for (const Tx& a : txs)
+        {
+            uint32_t sum = 0;
+            for (const Tx& b : txs)
+                if (b.ch == a.ch && b.t >= a.t && b.t - a.t < loraFhssWindowMs(bw)) sum += b.air;
+            if (sum > max_occupied) max_occupied = sum;
+        }
+    }
+};
+
+constexpr size_t kShortest = 6;    // a heartbeat: the header alone
+constexpr size_t kLongest  = LORA_UPLINK_MAX_PACKET;   // with the owner's mark
+
+// A flat room for three frames held every one of these for good.
+TEST(BsHopFollowLedger, ACommandReachesOneRocketAtTheSlowSettings)
+{
+    struct { uint8_t sf; float bw; } const at[] = {{9, 250.0f}, {8, 125.0f}, {10, 500.0f}};
+    for (const auto& a : at)
+        for (size_t len : {kShortest, (size_t)12, kLongest})
+        {
+            const SlowLink l(a.sf, a.bw, len);
+            EXPECT_GE(l.sent, 8u) << "SF" << (int)a.sf << "/BW" << a.bw << " " << len << " bytes";
+            EXPECT_LE(l.max_occupied, 390u) << "SF" << (int)a.sf << "/BW" << a.bw << " " << len << " bytes";
+        }
+}
+
+// Every setting that offers hopping, in every region: is there room for a
+// command to a single rocket? Where there is not, it is not the count of
+// rockets: the rocket's own frames fill the channel's airtime. Those settings
+// are named here, so one more of them is noticed; the rocket takes listening
+// turns there, and only there, and in one every command fits.
+TEST(BsHopFollowLedger, SettingsThatNeedListeningTurns)
+{
+    const uint8_t was = g_lora_active_region;
+    size_t offered = 0, without = 0;
+    for (uint8_t i = 0; i < LORA_REGION_COUNT; i++)
+    {
+        const LoraRegionProfile& p = kLoraRegionProfiles[i];
+        loraSetActiveRegion(p.code);
+        for (float bw : {125.0f, 250.0f, 500.0f})
+            for (uint8_t sf = 5; sf <= 12; sf++)
+            {
+                if (loraHopDwellForLink(sf, bw, SIZE_OF_LORA_BUDGET, 5) == 0) continue;
+                offered++;
+                const auto toa = [&](size_t n) {
+                    return loraTimeOnAirMs(n, sf, bw, 5, LORA_TELEM_PREAMBLE_SYMS);
+                };
+                const uint32_t visits = loraHopVisitsPerWindow(loraFhssMinChannels(bw), 1, bw);
+                const uint32_t left   = ledgerBudgetMs(toa(SIZE_OF_LORA_FAST), 1, visits);
+                const bool known = (sf == 10 && bw == 250.0f) || (sf == 9 && bw == 125.0f) ||
+                                   (sf == 11 && bw == 500.0f) ||
+                                   (sf == 9 && bw == 250.0f && visits == 2);   // Taiwan, Hong Kong
+                EXPECT_EQ(loraHopNeedsListenTurns(sf, bw, 5), known)
+                    << p.id << " SF" << (int)sf << "/BW" << bw;
+                if (known)
+                {
+                    without++;
+                    EXPECT_LT(left, toa(kShortest)) << p.id << " SF" << (int)sf << "/BW" << bw;
+                    for (uint8_t n = loraFhssMinChannels(bw); n <= loraChannelCount(bw); n++)
+                    {
+                        // Taiwan and Hong Kong at their minimum of 10: a third
+                        // visit begins just inside the window (listenBudgetMs).
+                        const uint32_t turn = listenBudgetMs(toa(SIZE_OF_LORA_FAST), n, bw);
+                        if (n == 10) EXPECT_LT(turn, toa(kShortest)) << p.id;
+                        else         EXPECT_GE(turn, toa(kLongest))
+                            << p.id << " SF" << (int)sf << "/BW" << bw << " " << (int)n << " channels";
+                    }
+                }
+                else
+                {
+                    EXPECT_GE(left, toa(kLongest)) << p.id << " SF" << (int)sf << "/BW" << bw;
+                }
+            }
+    }
+    loraSetActiveRegion(was);
+    EXPECT_GT(offered, 20u);
+    EXPECT_GT(without, 0u);
+
+    // SF10/BW250: nor is there time for one between two frames. The gap after
+    // a FAST frame is 155 ms, 125 of it usable, and the shortest needs 140.
+    const uint32_t fast = loraTimeOnAirMs(SIZE_OF_LORA_FAST, 10, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS);
+    const uint32_t cmd  = loraTimeOnAirMs(kShortest, 10, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS);
+    EXPECT_GT(fast + cmd + 2u * bs_uplink_txwin::kGapMarginMs + 2u * kRetuneMs, P);
+}
+
+TEST(BsHopFollowLedger, WhatIsLeftInAListeningTurn)
+{
+    EXPECT_EQ(listenBudgetMs(345, 68, 250.0f), 390u);   // SF10/BW250: the channel is free
+    EXPECT_EQ(listenBudgetMs(366, 50, 125.0f), 390u);   // SF9/BW125, a 20 s window
+    EXPECT_EQ(listenBudgetMs(304, 25, 500.0f), 390u);   // SF11/BW500
+    EXPECT_EQ(listenBudgetMs(183, 13, 250.0f), 207u);   // Taiwan: its next visit stays
+    EXPECT_EQ(listenBudgetMs(183, 11, 250.0f), 207u);
+    EXPECT_EQ(listenBudgetMs(183, 10, 250.0f), 24u);    // ...and the one after
+    EXPECT_EQ(listenBudgetMs(183, 0, 250.0f), 0u);
+    // Two listening turns on one channel a short cycle apart share its airtime.
+    EXPECT_EQ(ledgerWindowMs(12), 6000u);
+    EXPECT_EQ(listenWindowMs(12, 250.0f), 10000u);
+    EXPECT_EQ(listenWindowMs(68, 250.0f), 20000u);
+    // A second command in one visit: in a listening turn, where no other visit
+    // needs the airtime.
+    EXPECT_TRUE(repeatInVisit(true, 1));
+    EXPECT_FALSE(repeatInVisit(true, 2));
+    EXPECT_FALSE(repeatInVisit(false, 1));
+}
+
+// ---- listening turns, both ends together --------------------------------------
+
+namespace {
+
+struct Setting
+{
+    uint8_t region;
+    uint8_t sf;
+    float   bw;
+};
+
+// Every setting of every region at which the rocket takes listening turns.
+std::vector<Setting> listeningSettings()
+{
+    std::vector<Setting> v;
+    const uint8_t was = g_lora_active_region;
+    for (uint8_t i = 0; i < LORA_REGION_COUNT; i++)
+    {
+        loraSetActiveRegion(kLoraRegionProfiles[i].code);
+        for (float bw : {125.0f, 250.0f, 500.0f})
+            for (uint8_t sf = 5; sf <= 12; sf++)
+                if (loraHopNeedsListenTurns(sf, bw, 5)) v.push_back({kLoraRegionProfiles[i].code, sf, bw});
+    }
+    loraSetActiveRegion(was);
+    return v;
+}
+
+// One hopping rocket and one base station on the air, millisecond by
+// millisecond. The rocket runs serviceLoRa's rules and the base station
+// serviceHopRx's and serviceUplink's, with a command of len bytes always
+// waiting. A frame is heard only if the base station's one radio sat on its
+// channel from a retune before it to its end; a command arrives only if the
+// rocket waited on its channel, not sending, for all of it.
+struct ListenLink
+{
+    // What is on the air
+    Setting  at;
+    size_t   len          = kShortest;
+    bool     rocket_new   = true;    // knows listening turns
+    bool     base_new     = true;    // the same, and told the rocket so (cmd 10)
+    bool     restarted    = false;   // the base station has not heard a SLOW frame yet
+    uint32_t launch_ms    = 0;       // 0 = stays on the ground
+    uint32_t land_ms      = 0;
+    uint32_t lose_percent = 0;       // of the rocket's frames, on the air
+    uint8_t  n_masked     = 0;       // channels skipped, from the bottom of the table
+    std::vector<uint8_t> rocket_masks, base_masks;   // more of them, at one end only
+    uint8_t  nid          = NID;
+    uint32_t first_step   = 4711;    // where in the order the rocket starts
+    uint32_t new_list_ms  = 0;       // from here the base station's commands carry its list (cmd 15)
+    bool     repair       = true;    // it sends its list again when it sees that they differ
+
+    // What came of it, from warm_ms on
+    static constexpr uint32_t warm_ms = 10000;
+    uint32_t sent = 0, heard = 0, lost_on_air = 0, counted_loss = 0;
+    uint32_t sent_flight = 0, silent_flight = 0, silent_ground = 0, turns_ground = 0;
+    uint32_t got_ground = 0, got_flight = 0, missed_cmds = 0;
+    uint32_t covered = 0;            // frames the base station transmitted over
+    uint32_t longest_wait = 0;       // on the ground, from one command that arrived to the next
+    uint32_t max_occupied = 0;
+    uint32_t max_unheard_run = 0;
+    uint32_t max_silence  = 0;       // ms from one frame heard to the next, from the start on
+    uint32_t drift_reports = 0;
+    uint32_t list_taken_ms = 0;      // the rocket's list became the base station's
+    uint32_t silence_after_list = 0; // from there to the next frame heard
+
+    void run(uint32_t run_ms)
+    {
+        const uint8_t was = g_lora_active_region;
+        loraSetActiveRegion(at.region);
+        const auto toa = [&](size_t n) {
+            return loraTimeOnAirMs(n, at.sf, at.bw, 5, LORA_TELEM_PREAMBLE_SYMS);
+        };
+        const uint32_t fast = toa(SIZE_OF_LORA_FAST), slow = toa(SIZE_OF_LORA_SLOW);
+        const uint32_t cmd_air = toa(len);
+        LoraHopOrder o;
+        uint8_t mask[LORA_SKIP_MASK_MAX_BYTES] = {0};
+        for (uint8_t i = 0; i < n_masked; i++) loraSkipMaskSet(mask, i);
+        uint8_t mask_r[LORA_SKIP_MASK_MAX_BYTES], mask_b[LORA_SKIP_MASK_MAX_BYTES];
+        memcpy(mask_r, mask, sizeof(mask));
+        memcpy(mask_b, mask, sizeof(mask));
+        for (uint8_t c : rocket_masks) loraSkipMaskSet(mask_r, c);
+        for (uint8_t c : base_masks)   loraSkipMaskSet(mask_b, c);
+        const bool same_lists = rocket_masks.empty() && base_masks.empty();
+        LoraHopOrder r;   // the rocket's; o is the base station's
+        loraHopOrderBuild(&r, nid, loraChannelCount(at.bw), mask_r);
+        loraHopOrderBuild(&o, nid, loraChannelCount(at.bw), mask_b);
+        const uint32_t visits = loraHopVisitsPerWindow(o.n_active, 1, at.bw);
+
+        struct Tx { uint32_t t; uint32_t air; uint8_t ch; };
+        std::vector<Tx> txs;
+
+        // The rocket. Its schedule has begun: the base station heard a frame of it.
+        LoraHopStepper          st;
+        lora_slot_follow::State slot;           // free-running, as with one rocket at these settings
+        loraHopStepperSeed(&st, first_step);
+        uint16_t seq         = 0;
+        uint32_t last_tx     = 1000 - P;
+        const bool takes     = rocket_new && base_new;
+        bool     listen_next = false, listened = false;
+        uint8_t  named_ch    = 0;
+        uint8_t  wait_ch     = 0;
+        bool     have_wait   = false;
+        bool     on_air      = false;
+        uint32_t f_start = 0, f_end = 0;
+        uint8_t  f_ch = 0, f_byte = 0, f_state = PRELAUNCH;
+        uint16_t f_seq = 0;
+        bool     f_slow = false, f_ok = false;
+        uint32_t rnd = 12345, last_turn = 0;
+
+        // The base station.
+        Follow   f;
+        TxLedger ledger;
+        bs_uplink_txwin::RocketPhase ph;
+        uint8_t  ch = kHome;
+        uint32_t ch_since = 0, tx_end = 0, last_ul = 0;
+        bool     tx = false, cmd_ok = false, slow_heard = !restarted, says = takes && slow_heard;
+        uint8_t  heard_state = PRELAUNCH;
+        int32_t  prev_seq = -1;
+        uint32_t last_got = 0, unheard_run = 0, last_heard = 0;
+        uint32_t push_ms = 0, pushes_left = 0;   // the list pushed again after a drift
+        bool     tx_list = false;
+
+        // The follow starts on the schedule: the first frame is given to it.
+        for (uint32_t t = 1000; t < 1000 + run_ms; t++)
+        {
+            const bool warm   = t >= warm_ms;
+            const bool flight = launch_ms != 0 && t >= launch_ms && t < land_ms;
+            const uint8_t state = flight ? (uint8_t)INFLIGHT : (land_ms != 0 && t >= land_ms) ? (uint8_t)LANDED
+                                                                                              : (uint8_t)PRELAUNCH;
+            // ---- the rocket (serviceLoRa)
+            if (on_air && t == f_end)
+            {
+                on_air = false;
+                if (f_ok && !(lose_percent && (rnd = loraHopMix32(rnd + 1u)) % 100u < lose_percent))
+                {
+                    unheard_run = 0;
+                    if (last_heard && t - last_heard > max_silence) max_silence = t - last_heard;
+                    if (list_taken_ms && !silence_after_list) silence_after_list = t - list_taken_ms;
+                    last_heard = t;
+                    if (warm) heard++;
+                    if (warm && prev_seq >= 0) counted_loss += (uint16_t)(f_seq - (uint16_t)prev_seq) - 1u;
+                    prev_seq = f_seq;
+                    if (f_slow) says = takes;
+                    slow_heard  = slow_heard || f_slow;
+                    heard_state = f_state;
+                    FrameIn in;
+                    in.next_ch_byte = f_byte;
+                    in.heard_ch     = f_ch;
+                    in.timed        = true;
+                    in.start_ms     = f_start;
+                    in.now_ms       = t;
+                    in.may_listen   = base_new && loraHopNeedsListenTurns(at.sf, at.bw, 5) &&
+                                      loraHopListensInState(f_state);
+                    in.listens      = in.may_listen && says;
+                    in.may_listen   = in.may_listen && !slow_heard;
+                    in.seq          = f_seq;
+                    if (onFrame(f, o, in))
+                    {
+                        drift_reports++;
+                        EXPECT_FALSE(same_lists) << "mask drift";
+                        if (repair && (push_ms == 0 || t - push_ms >= 30000u))   // CHSET_DRIFT_REPUSH_COOLDOWN_MS
+                        {
+                            push_ms     = t;
+                            pushes_left = 8;
+                        }
+                    }
+                    ph.valid        = true;
+                    ph.start_ms     = f_start;
+                    ph.heard_ms     = t;
+                    ph.heard_air_ms = (uint16_t)(f_end - f_start);
+                    ph.listen_next  = in.listens && loraHopListenTurnAfter(f_seq);
+                }
+                else
+                {
+                    if (f_ok && warm) lost_on_air++;
+                    if (++unheard_run > max_unheard_run && warm) max_unheard_run = unheard_run;
+                }
+            }
+            if (!on_air && lora_slot_follow::txDue(slot, t, last_tx, P))
+            {
+                bool skip = false;
+                if (listen_next)
+                {
+                    listen_next = false;
+                    skip = loraHopListensInState(state) && lora_slot_follow::skipTurn(slot, t, last_tx, P);
+                    listened = skip;
+                }
+                if (warm && !flight) turns_ground++;
+                if (skip)
+                {
+                    if (warm) (flight ? silent_flight : silent_ground)++;
+                }
+                else
+                {
+                    const bool     had = st.have_last;
+                    const uint32_t before = st.step;
+                    loraHopStepperAttempt(&st, t, P);
+                    const bool on_time = had && have_wait && st.step == before + (listened ? 2u : 1u);
+                    f_ch    = !on_time ? loraHopStepperChannel(&st, &r) : listened ? named_ch : wait_ch;
+                    listened = false;
+                    listen_next = takes && loraHopNeedsListenTurns(at.sf, at.bw, 5) &&
+                                  loraHopListensInState(state) && loraHopListenTurnAfter(seq);
+                    f_byte  = listen_next ? loraHopStepperAfterTurn(&st, &r) : loraHopStepperNextChannel(&st, &r);
+                    f_seq   = seq;
+                    f_state = state;
+                    f_slow  = loraFrameTypeForSlot(seq) == LORA_FRAME_SLOW;
+                    f_start = t;
+                    f_end   = t + (f_slow ? slow : fast);
+                    on_air  = true;
+                    last_tx = t + (seq % 3u == 0 ? 1u : 0u);   // the loop's own time: the phase creeps
+                    wait_ch  = loraHopStepperNextChannel(&st, &r);
+                    named_ch = f_byte;
+                    have_wait = true;
+                    seq++;
+                    txs.push_back({t, f_end - f_start, f_ch});
+                    if (warm) sent++;
+                    if (warm && flight) sent_flight++;
+                    if (f.mode == Mode::Unknown) { ch = f_ch; ch_since = t - kRetuneMs; }
+                    f_ok = !tx && ch == f_ch && t - ch_since >= kRetuneMs;
+                    if (tx) covered++;
+                    if (tx) cmd_ok = false;      // it does not hear while it sends
+                }
+                last_turn = t;
+            }
+            (void)last_turn;
+
+            // ---- the base station
+            if (tx && t == tx_end)
+            {
+                tx = false;
+                if (cmd_ok)
+                {
+                    if (tx_list && list_taken_ms == 0)
+                    {
+                        list_taken_ms = t;
+                        r = o;
+                    }
+                    if (warm && !flight)
+                    {
+                        got_ground++;
+                        if (last_got != 0 && t - last_got > longest_wait) longest_wait = t - last_got;
+                    }
+                    if (warm && flight) got_flight++;
+                    last_got = flight ? 0 : t;
+                }
+                else if (warm)
+                {
+                    missed_cmds++;
+                }
+            }
+            if (flight) last_got = 0;
+            if (tx || (on_air && f_ok)) continue;   // sending, or a frame on its way in
+
+            // serviceUplink
+            uint8_t  to = kHome;
+            uint32_t next_start = 0;
+            const bool go = [&] {
+                if (last_ul != 0 && t - last_ul < 100u) return false;   // UPLINK_RETRY_INTERVAL_MS
+                if (!listenChannel(f, o, t, to, next_start) || to == kHome) return false;
+                if (listenBusy(f, t, fast)) return false;
+                if (loraHopNeedsListenTurns(at.sf, at.bw, 5) && !(says && loraHopListensInState(heard_state)))
+                    return false;                        // HopTxPlan::no_turns
+                const bool turn = listenTurnNow(f, t);
+                if (!visitFree(f, next_start) && !repeatInVisit(turn, visits)) return false;
+                if (!ledger.allows(to, cmd_air, t,
+                                   turn ? listenWindowMs(o.n_active, at.bw) : ledgerWindowMs(o.n_active),
+                                   turn ? listenBudgetMs(fast, o.n_active, at.bw)
+                                        : ledgerBudgetMs(fast, 1, visits)))
+                    return false;
+                if (t - ph.heard_ms < bs_uplink_txwin::kGapMarginMs) return false;
+                const uint32_t need = cmd_air + 2u * kRetuneMs;
+                if (f.alt_valid)
+                {
+                    bs_uplink_txwin::RocketPhase alt = ph;
+                    alt.start_ms = f.anchor_ms + (uint32_t)(int32_t)f.alt_off_ms;
+                    if (!bs_uplink_txwin::clearOfRocket(t, need, fast, alt)) return false;
+                }
+                return bs_uplink_txwin::clearOfRocket(t, need, fast, ph);
+            }();
+            if (go)
+            {
+                ledger.add(to, cmd_air, t);
+                onUplinkSent(f, next_start);
+                last_ul = t;
+                tx_list = pushes_left > 0 || (new_list_ms != 0 && t >= new_list_ms);
+                if (pushes_left > 0) pushes_left--;
+                txs.push_back({t, cmd_air, to});
+                if (ch != to) { ch = to; ch_since = t; }
+                tx     = true;
+                tx_end = t + cmd_air;
+                cmd_ok = !on_air && to == wait_ch;
+                continue;
+            }
+            // serviceHopRx
+            const bool use = true;
+            const uint8_t want = chooseRx(&f, &use, 1, o, t, fast, false).ch;
+            if (want != ch && f.mode != Mode::Unknown) { ch = want; ch_since = t; }
+        }
+        max_silence = std::max(max_silence, 1000 + run_ms - last_heard);
+        for (const Tx& a : txs)
+        {
+            // Not from before the rocket takes another list, or from the frame
+            // after it (still on the channel named before), into the time after:
+            // the order jumps then, at any setting, and a channel may come round
+            // early that once.
+            const uint32_t window = loraFhssWindowMs(at.bw);
+            if (list_taken_ms && a.t < list_taken_ms + 2u * P && a.t + window > list_taken_ms) continue;
+            uint32_t sum = 0;
+            for (const Tx& b : txs)
+                if (b.ch == a.ch && b.t >= a.t && b.t - a.t < window) sum += b.air;
+            if (sum > max_occupied) max_occupied = sum;
+        }
+        loraSetActiveRegion(was);
+    }
+};
+
+std::string nameOf(const Setting& s, size_t len = 0)
+{
+    std::string n = std::string(loraRegionProfile(s.region)->id) + " SF" + std::to_string(s.sf) +
+                    "/BW" + std::to_string((int)s.bw);
+    return len ? n + " " + std::to_string(len) + " bytes" : n;
+}
+
+}  // namespace
+
+// On the ground every command arrives, short or long, about every 1.5 s, and
+// every frame the rocket does send is heard: none is counted as lost, none is
+// transmitted over, and no channel carries more than the rule allows.
+TEST(BsListeningTurns, CommandsArriveOnTheGroundAndNoFrameIsLost)
+{
+    const std::vector<Setting> all = listeningSettings();
+    ASSERT_GE(all.size(), 4u);
+    for (const Setting& s : all)
+        for (size_t len : {kShortest, (size_t)16, kLongest})
+        {
+            SCOPED_TRACE(nameOf(s, len));
+            ListenLink l;
+            l.at  = s;
+            l.len = len;
+            l.run(130000);
+            // 120 s: 80 times two frames and a listening turn, with two short
+            // commands or a long one in each (Taiwan and Hong Kong: one).
+            const bool two = len != kLongest && !(s.sf == 9 && s.bw == 250.0f);
+            EXPECT_GE(l.got_ground, two ? 152u : 76u);
+            EXPECT_EQ(l.missed_cmds, 0u);
+            EXPECT_LE(l.longest_wait, 2700u);   // the slip: four frames in a row
+            EXPECT_EQ(l.covered, 0u);
+            EXPECT_EQ(l.heard, l.sent);
+            EXPECT_EQ(l.counted_loss, 0u);
+            EXPECT_NEAR((double)l.silent_ground / l.turns_ground, 1.0 / 3.0, 0.02);
+            EXPECT_LE(l.max_occupied, 390u);
+        }
+}
+
+// Fewer channels: a list with some masked off, down to the region's floor.
+TEST(BsListeningTurns, TheAirtimeRuleHoldsAtEveryChannelCount)
+{
+    const uint8_t was = g_lora_active_region;
+    for (const Setting& s : listeningSettings())
+    {
+        loraSetActiveRegion(s.region);
+        const uint8_t n = loraChannelCount(s.bw), floor_n = loraFhssMinChannels(s.bw);
+        for (uint8_t masked = 0; n - masked >= floor_n; masked = (uint8_t)(masked + (n > 40 ? 9 : 1)))
+            for (size_t len : {kShortest, (size_t)16, kLongest})
+            {
+                SCOPED_TRACE(nameOf(s, len) + " " + std::to_string(n - masked) + " channels");
+                ListenLink l;
+                l.at       = s;
+                l.len      = len;
+                l.n_masked = masked;
+                l.run(80000);
+                EXPECT_LE(l.max_occupied, 390u);
+                EXPECT_EQ(l.heard, l.sent);
+                EXPECT_EQ(l.covered, 0u);
+                if (n - masked == 10)
+                {
+                    EXPECT_EQ(l.got_ground, 0u);   // no room there (listenBudgetMs)
+                }
+                else
+                {
+                    // On 11 or 12 channels a long command can use up a channel's
+                    // airtime for the listening turn a cycle on, a short one not.
+                    EXPECT_GE(l.got_ground, 20u);
+                    if (len != kLongest) EXPECT_LE(l.longest_wait, 2700u);
+                    else                 EXPECT_LE(l.longest_wait, 7700u);
+                }
+            }
+    }
+    loraSetActiveRegion(was);
+}
+
+// In flight the rocket sends every turn, as ever, and gets no command. A launch
+// costs at most the one frame a command may already be on top of.
+TEST(BsListeningTurns, AFlightKeepsEveryFrame)
+{
+    for (const Setting& s : listeningSettings())
+        for (uint32_t launch = 30000; launch < 31500; launch += 100)
+        {
+            SCOPED_TRACE(nameOf(s) + " launch at " + std::to_string(launch));
+            ListenLink l;
+            l.at        = s;
+            l.len       = 16;
+            l.launch_ms = launch;
+            l.land_ms   = launch + 60000;
+            l.run(130000);
+            EXPECT_EQ(l.silent_flight, 0u);
+            EXPECT_GE(l.sent_flight, 119u);
+            EXPECT_LE(l.covered, 1u);
+            EXPECT_GE(l.heard + 1u, l.sent);
+            EXPECT_LE(l.counted_loss, 1u);
+            EXPECT_LE(l.got_flight, 2u);        // those of the listening turn it launched in
+            EXPECT_GE(l.got_ground, 35u);       // before the launch and after the landing, 60 s
+        }
+}
+
+// One frame in five lost on the air: the rocket is still followed, commands
+// still arrive, and none goes out on top of a frame.
+TEST(BsListeningTurns, LostFramesDoNotUpsetThePattern)
+{
+    for (const Setting& s : listeningSettings())
+    {
+        SCOPED_TRACE(nameOf(s));
+        ListenLink l;
+        l.at           = s;
+        l.len          = 16;
+        l.lose_percent = 20;
+        l.run(310000);
+        EXPECT_EQ(l.covered, 0u);
+        EXPECT_EQ(l.missed_cmds, 0u);
+        EXPECT_GT(l.lost_on_air, 60u);
+        // What the base station missed on top of what the air took.
+        EXPECT_LE(l.sent - l.heard - l.lost_on_air, l.sent / 20u);
+        EXPECT_LE(l.max_occupied, 390u);
+        EXPECT_GE(l.got_ground, 150u);   // 200 listening turns, less those after a lost frame
+        EXPECT_LE(l.max_unheard_run, 8u);
+    }
+}
+
+// One end updated and the other not: no command arrives, as before, and the
+// rocket is followed all the same.
+TEST(BsListeningTurns, OneEndWithoutThemStaysAsItWas)
+{
+    for (const Setting& s : listeningSettings())
+    {
+        SCOPED_TRACE(nameOf(s));
+        ListenLink old_rocket;
+        old_rocket.at         = s;
+        old_rocket.rocket_new = false;
+        old_rocket.run(70000);
+        EXPECT_EQ(old_rocket.got_ground, 0u);
+        EXPECT_EQ(old_rocket.silent_ground, 0u);
+        EXPECT_EQ(old_rocket.heard, old_rocket.sent);
+
+        ListenLink old_base;
+        old_base.at       = s;
+        old_base.base_new = false;
+        old_base.run(70000);
+        EXPECT_EQ(old_base.got_ground, 0u);
+        EXPECT_EQ(old_base.heard, old_base.sent);
+        EXPECT_EQ(old_base.covered, 0u);
+    }
+}
+
+// A listening turn is no miss: neither the search nor the lost-rocket turns
+// start on it, and they start one missed frame later than it, not one earlier.
+TEST(BsListeningTurns, AListeningTurnIsNoMiss)
+{
+    LoraHopOrder o;
+    buildOrder(o);
+    const auto heardFrame = [&](uint16_t seq, bool listens) {
+        Follow f;
+        FrameIn in;
+        in.next_ch_byte = (listens && loraHopListenTurnAfter(seq)) ? o.order[7] : o.order[6];
+        in.heard_ch     = o.order[5];
+        in.timed        = true;
+        in.start_ms     = 10000;
+        in.now_ms       = 10345;
+        in.listens      = listens;
+        in.seq          = seq;
+        EXPECT_FALSE(onFrame(f, o, in));
+        return f;
+    };
+    const uint32_t A = 345;   // SF10/BW250
+    uint32_t since = 0;
+
+    const Follow plain = heardFrame(1, false);
+    EXPECT_FALSE(listenTurnNow(plain, 10400));
+    EXPECT_TRUE(searching(plain, 10000 + P + A + kTailMs + 1, A));
+    EXPECT_TRUE(lost(plain, 10000 + 2 * P + A + kTailMs + 1, A, since));
+
+    // After an odd seq the turn comes at once, after an even one a frame later.
+    const Follow odd = heardFrame(1, true), even = heardFrame(2, true);
+    EXPECT_TRUE(listenTurnNow(odd, 10400));
+    EXPECT_TRUE(listenTurnNow(odd, 10999));
+    EXPECT_FALSE(listenTurnNow(odd, 11000));   // the next frame is due
+    EXPECT_FALSE(listenTurnNow(even, 10400));
+    EXPECT_FALSE(searching(odd, 10000 + P + A + kTailMs + 1, A));
+    EXPECT_TRUE(searching(odd, 10000 + 2 * P + A + kTailMs + 1, A));
+    EXPECT_TRUE(searching(even, 10000 + P + A + kTailMs + 1, A));
+    EXPECT_FALSE(lost(odd, 10000 + 2 * P + A + kTailMs + 1, A, since));
+    EXPECT_FALSE(lost(even, 10000 + 2 * P + A + kTailMs + 1, A, since));
+    EXPECT_TRUE(lost(even, 10000 + 3 * P + A + kTailMs + 1, A, since));
+
+    // In the turn the rocket listens on the channel before the one it named, and
+    // its next frame is two periods on.
+    uint8_t  ch = 0;
+    uint32_t next = 0;
+    ASSERT_TRUE(listenChannel(odd, o, 10600, ch, next));
+    EXPECT_EQ(ch, o.order[6]);
+    EXPECT_EQ(next, 11000u);
+    ASSERT_TRUE(listenChannel(even, o, 10600, ch, next));
+    EXPECT_EQ(ch, o.order[7]);
+    for (const Follow* f : {&plain, &odd, &even})
+        for (uint32_t k = 0; k < 2u * N_CH; k++)
+        {
+            ASSERT_TRUE(channelAt(*f, o, k, ch));
+            EXPECT_EQ(ch, o.order[(5 + k) % o.n_active]) << k;
+            ASSERT_TRUE(channelAtOffset(*f, o, k, -2, ch));
+            EXPECT_EQ(ch, o.order[(5 + k + o.n_active - 2) % o.n_active]) << k;
+        }
+
+    // Frames due by a period, against the pattern counted out.
+    for (uint16_t seq : {(uint16_t)0, (uint16_t)1, (uint16_t)97, (uint16_t)98, (uint16_t)99, (uint16_t)65535})
+    {
+        const Follow f = heardFrame(seq, true);
+        std::vector<bool> frame{true};     // period 0: the anchor
+        for (uint16_t q = seq; frame.size() < 24; q++)
+        {
+            if (loraHopListenTurnAfter(q)) frame.push_back(false);
+            frame.push_back(true);
+        }
+        uint32_t n = 0;
+        for (uint32_t k = 1; k < 20; k++)
+        {
+            if (frame[k]) EXPECT_EQ(framePeriod(f, ++n), k) << seq;
+            EXPECT_EQ(framesBy(f, k), n) << seq << " period " << k;
+        }
+    }
+    EXPECT_EQ(framesBy(plain, 7), 7u);
+    EXPECT_EQ(framePeriod(plain, 7), 7u);
+
+    // Not after a start-of-hopping frame, one off the schedule, or one that
+    // names no channel.
+    for (uint8_t next_byte : {(uint8_t)LORA_NEXT_CH_NO_HOP, (uint8_t)LORA_NEXT_CH_HOP_OFFSCHEDULE, o.order[3]})
+    {
+        Follow f;
+        FrameIn in;
+        in.next_ch_byte = next_byte;
+        in.heard_ch     = kHome;
+        in.timed        = true;
+        in.listens      = true;
+        in.seq          = 1;
+        (void)onFrame(f, o, in);
+        EXPECT_FALSE(listenTurnNext(f)) << (int)next_byte;
+    }
+}
+
+// The base station's list and the rocket's differ (a push that did not arrive, a
+// rocket that kept another base station's): every frame is still heard, since
+// each names the channel of the next one. A command may go out where the rocket
+// does not listen; the list the base station sends again gets through.
+TEST(BsListeningTurns, ListsThatDifferCostNoFrame)
+{
+    const uint8_t was = g_lora_active_region;
+    for (const Setting& s : listeningSettings())
+        for (uint32_t seed = 1; seed <= 12; seed++)
+        {
+            loraSetActiveRegion(s.region);
+            const uint8_t  n    = loraChannelCount(s.bw);
+            const uint32_t room = std::min<uint32_t>(10, n - loraFhssMinChannels(s.bw) - 1u);
+            SCOPED_TRACE(nameOf(s) + " seed " + std::to_string(seed));
+            ListenLink l;
+            l.at         = s;
+            l.len        = 16;
+            l.nid        = (uint8_t)seed;
+            l.first_step = loraHopMix32(seed) & 0xFFFFu;
+            const uint32_t many = (seed % 3u == 0) ? room : 1u;
+            for (uint32_t i = 0; i < many; i++)
+            {
+                if (seed % 2u) l.base_masks.push_back((uint8_t)(loraHopMix32(100u * seed + i) % n));
+                else           l.rocket_masks.push_back((uint8_t)(loraHopMix32(100u * seed + i) % n));
+            }
+            l.run(130000);
+            EXPECT_EQ(l.heard, l.sent);
+            EXPECT_EQ(l.covered, 0u);
+            EXPECT_LE(l.max_silence, 1200u);
+            EXPECT_GT(l.drift_reports, 0u);
+            EXPECT_NE(l.list_taken_ms, 0u);
+            EXPECT_LE(l.max_occupied, 390u);
+
+            // And if they stay apart: no command goes out on the channel the
+            // rocket has just used, which its own order may give for the turn.
+            ListenLink apart   = l;
+            apart.repair       = false;
+            apart.sent         = apart.heard = apart.covered = apart.got_ground = 0;
+            apart.max_silence  = apart.max_occupied = apart.list_taken_ms = apart.silence_after_list = 0;
+            apart.run(130000);
+            EXPECT_EQ(apart.list_taken_ms, 0u);
+            EXPECT_EQ(apart.heard, apart.sent);
+            EXPECT_EQ(apart.covered, 0u);
+            EXPECT_LE(apart.max_silence, 1200u);
+            EXPECT_LE(apart.max_occupied, 390u);
+            EXPECT_GE(apart.got_ground, 40u);
+        }
+    loraSetActiveRegion(was);
+}
+
+// The base station has heard no SLOW frame from this rocket yet (it restarted):
+// the frames alone keep it in step, and commands start with the first SLOW one.
+TEST(BsListeningTurns, ABaseStationThatRestartedKeepsUp)
+{
+    for (const Setting& s : listeningSettings())
+        for (uint32_t step = 0; step < 40; step += 7)
+        {
+            SCOPED_TRACE(nameOf(s) + " from step " + std::to_string(step));
+            ListenLink l;
+            l.at         = s;
+            l.len        = 16;
+            l.restarted  = true;
+            l.first_step = step;
+            l.run(40000);
+            EXPECT_EQ(l.heard, l.sent);
+            EXPECT_LE(l.max_silence, 1200u);
+            EXPECT_EQ(l.drift_reports, 0u);
+            EXPECT_EQ(l.missed_cmds, 0u);
+            EXPECT_GE(l.got_ground, 18u);
+        }
+}
+
+// A new list the rocket takes in a listening turn: its next frame is on the
+// channel it had named, and heard.
+TEST(BsListeningTurns, ANewListTakenInATurnCostsNoFrame)
+{
+    const uint8_t was = g_lora_active_region;
+    for (const Setting& s : listeningSettings())
+        for (uint32_t seed = 1; seed <= 12; seed++)
+        {
+            loraSetActiveRegion(s.region);
+            const uint8_t n = loraChannelCount(s.bw);
+            SCOPED_TRACE(nameOf(s) + " seed " + std::to_string(seed));
+            ListenLink l;
+            l.at          = s;
+            l.len         = 16;
+            l.nid         = (uint8_t)seed;
+            l.first_step  = loraHopMix32(seed) & 0xFFFFu;
+            l.new_list_ms = 11000;
+            for (uint32_t i = 0; i < 2; i++) l.base_masks.push_back((uint8_t)(loraHopMix32(77u * seed + i) % n));
+            l.run(60000);
+            ASSERT_NE(l.list_taken_ms, 0u);
+            EXPECT_LE(l.silence_after_list, 1000u);
+            EXPECT_EQ(l.heard, l.sent);
+        }
+    loraSetActiveRegion(was);
 }
 
 // ---- closed loop: three rockets, one base station ----------------------------

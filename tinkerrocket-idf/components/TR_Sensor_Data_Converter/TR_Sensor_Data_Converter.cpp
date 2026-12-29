@@ -720,11 +720,13 @@ void SensorConverter::packLoRaSlow(const LoRaDataSI& in, LoRaSlowData& out)
     out.servo_ma = encodeRailMilliamps(in.servo_current);
 
     // v6: the gnss-sdr-dev board's IMU aiding (a SensorHealthState), (#1755)
-    // an AUTO mounting's pad confirmation (another), and why the navigation
-    // filter started without GNSS (FCS_NO_GNSS_WHY_*); the spare bits stay 0.
+    // an AUTO mounting's pad confirmation (another), why the navigation filter
+    // started without GNSS (FCS_NO_GNSS_WHY_*), and whether the rocket takes
+    // listening turns (LoraHopSchedule.h); the spare bit stays 0.
     out.status = (uint8_t)((in.gnss_imu & LORA_SLOW_GNSS_IMU_MASK)
                          | ((in.mount << LORA_SLOW_MOUNT_SHIFT) & LORA_SLOW_MOUNT_MASK)
-                         | ((in.no_gnss_why << LORA_SLOW_NO_GNSS_SHIFT) & LORA_SLOW_NO_GNSS_MASK));
+                         | ((in.no_gnss_why << LORA_SLOW_NO_GNSS_SHIFT) & LORA_SLOW_NO_GNSS_MASK)
+                         | (in.listen_turns ? LORA_SLOW_LISTENS_MASK : 0u));
 
     // v7: the LoRa region the rocket transmits under.
     out.region = in.region;
@@ -748,10 +750,11 @@ void SensorConverter::unpackLoRaSlow(const LoRaSlowData& in, LoRaDataSI& out)
     // v6. A v5 frame (a rocket from before it) reaches here through
     // unpackLoRaSlowV5Bytes with the byte 0: no board reported, no mounting
     // state and no reason; a rocket from before #1755 sends bits 2-3 as 0 too,
-    // and one from before no_gnss_why bits 4-5.
+    // one from before no_gnss_why bits 4-5, and one without listening turns bit 6.
     out.gnss_imu = (uint8_t)(in.status & LORA_SLOW_GNSS_IMU_MASK);
     out.mount    = (uint8_t)((in.status & LORA_SLOW_MOUNT_MASK) >> LORA_SLOW_MOUNT_SHIFT);
     out.no_gnss_why = (uint8_t)((in.status & LORA_SLOW_NO_GNSS_MASK) >> LORA_SLOW_NO_GNSS_SHIFT);
+    out.listen_turns = (in.status & LORA_SLOW_LISTENS_MASK) != 0;
 
     // v7. A v6 or v5 frame reaches here with the byte 0: no region reported.
     out.region   = in.region;
