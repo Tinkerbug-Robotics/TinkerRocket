@@ -720,6 +720,18 @@ before that tick. Every seed carries the offsets its bias is in terms of, so a f
 started from an older seed takes the change and one started from a newer seed does not
 take it twice. The covariances stand.
 
+**A phone's saved copy never replaces the board's own calibration (#2157).** The apps push the
+sensor cal they have saved for a board at every connect (BLE 62). The FC used to store and
+apply it whatever it held. A phone saves a calibration only when one is run or accepted in the
+app, so its copy misses the one the board makes by itself in PRELAUNCH: a reconnect at the
+rail put the old offsets back, with no second window that boot, and without telling the
+filters. Now the FC takes the gyro offsets only when it has none stored, and the high-g bias
+likewise (`sensor_cal::takesSavedCopy`), as after an erase. A copy only ever came from the
+board, so it is never newer. Gyro offsets that are taken go through `gyroOffsetHandOff`, but
+not in a sim, whose samples take no offset. Either way the FC answers with what it uses. To
+replace a bad calibration, run the app's Gyro Calibration again. The compass calibration is
+pushed the same way (BLE 55) and is still taken as it comes.
+
 ## Pyro
 
 Four independent channels, each with a configurable trigger mode and value, continuity

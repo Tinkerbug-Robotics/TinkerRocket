@@ -2821,7 +2821,8 @@ static constexpr uint8_t FCB_DEG_SERVOS  = 1u << 2;  // servo init failed
 static constexpr uint8_t FCB_DEG_NVS     = 1u << 3;  // stored config unreadable
 
 // Sensor cal payload (issue #132): gyro zero-rate bias in raw LSB (subtracted
-// from raw gyro) + high-g accel bias in m/s².  app→FC via SENSOR_CAL_APPLY_MSG.
+// from raw gyro) + high-g accel bias in m/s².  app→FC via SENSOR_CAL_APPLY_MSG,
+// at every connect; the FC takes only what it has none of its own of (#2157).
 typedef struct __attribute__((packed))
 {
     int16_t gyro_x;    // raw gyro LSB
