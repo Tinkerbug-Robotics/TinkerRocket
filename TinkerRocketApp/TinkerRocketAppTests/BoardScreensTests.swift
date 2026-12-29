@@ -1809,7 +1809,7 @@ final class BoardScreensTests: XCTestCase {
             let listening = await host(PinnedRowsView(fleet: fleet, locationManager: LocationManager()))
             let onListening = labels(listening)
             station.remoteRockets = heard
-            let pins = MapView.rocketPins(for: fleet.dashboardRockets, fixes: fleet.lastValidRocketFixes,
+            let pins = MapView.rocketPins(for: fleet.scopedRockets, fixes: fleet.lastValidRocketFixes,
                                           focused: nil) { _ in nil }
             return [rows(fleet), onListening, pins.map(\.title)].map { shown in
                 ["Rocket 1", "Board ID 1", "Bench 2", "Booster"].filter { name in shown.contains { $0.contains(name) } }

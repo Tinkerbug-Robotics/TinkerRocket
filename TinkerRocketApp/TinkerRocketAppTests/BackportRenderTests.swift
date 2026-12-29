@@ -50,6 +50,28 @@ final class BackportRenderTests: XCTestCase {
         XCTAssertNil(ImageRenderer(content: AttentionCard(notes: [])).uiImage)
     }
 
+    /// The big words grow with the phone's text size, on the narrowest phone too.
+    func testTheTestBannersGrowWithTheTextSize() throws {
+        func height(_ banner: some View, _ size: DynamicTypeSize, _ name: String) throws -> CGFloat {
+            let renderer = ImageRenderer(content: banner.dynamicTypeSize(size).frame(width: 343).background(.white))
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.uiImage)
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "\(name)_\(size)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            return image.size.height
+        }
+        let banners: [(String, AnyView)] = [("sim", AnyView(SimModeBannerView {})),
+                                            ("ground", AnyView(GroundTestBannerView {})),
+                                            ("gnss", AnyView(GnssAbsentBannerView(reason: .noAnswer)))]
+        for (name, banner) in banners {
+            let sizes = [DynamicTypeSize.large, .xxxLarge, .accessibility1, .accessibility5]
+            let heights = try sizes.map { try height(banner, $0, name) }
+            for (smaller, larger) in zip(heights, heights.dropFirst()) { XCTAssertLessThan(smaller, larger, name) }
+        }
+    }
+
     func testFlagChips_renderAllStates() throws {
         var off = TelemetryData()
         off.flight_status_bits = 0

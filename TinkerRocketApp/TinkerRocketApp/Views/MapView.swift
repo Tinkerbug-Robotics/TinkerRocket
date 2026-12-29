@@ -758,9 +758,10 @@ struct MapView: View {
         return "\(fix.numSats) sats • \(formatAge(age)) ago"
     }
 
-    /// A pin for every rocket on the dashboard that has a latched fix, titled
-    /// with its name; the one this screen's link follows is highlighted.
-    /// Read from the fleet's fix cache, filtered to the dashboard's own keys —
+    /// A pin for every rocket of the dashboard that has a latched fix, titled
+    /// with its name; the one this screen's link follows is highlighted.  A
+    /// hidden one too: Hide takes a row away, and the pin is how the rocket is
+    /// found.  Read from the fleet's fix cache, filtered to these rockets' keys:
     /// the cache also holds entries recorded under network 0 before an
     /// identity readback, which must not draw a second pin.
     private func rocketPins(now: Date) -> [RocketMapPin]? {
@@ -768,7 +769,7 @@ struct MapView: View {
         let focused: RocketKey? = device.isBaseStation
             ? device.focusRocketID.map { RocketKey(networkID: device.networkID, rocketID: $0) }
             : (device.rocketID > 0 ? RocketKey(networkID: device.networkID, rocketID: device.rocketID) : nil)
-        return Self.rocketPins(for: fleet.dashboardRockets, fixes: fleet.lastValidRocketFixes,
+        return Self.rocketPins(for: fleet.scopedRockets, fixes: fleet.lastValidRocketFixes,
                                focused: focused) { fixSubtitle($0, now: now) }
     }
 
