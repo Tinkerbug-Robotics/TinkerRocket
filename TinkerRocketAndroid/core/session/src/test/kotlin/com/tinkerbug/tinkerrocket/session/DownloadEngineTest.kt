@@ -127,7 +127,7 @@ class DownloadEngineTest {
             advanceTimeBy(1)
             runCurrent()
             assertTrue(result.isCompleted)
-            assertEquals(DownloadResult.Incomplete, result.await())
+            assertEquals(DownloadResult.NoAnswer, result.await())
             assertFalse(h.session.downloadState.value.active)
         }
     }

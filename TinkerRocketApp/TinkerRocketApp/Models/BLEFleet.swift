@@ -322,8 +322,8 @@ class BLEFleet: NSObject, ObservableObject {
     }
 
     /// `scopedRockets` minus the ones the user hid — one row each on the
-    /// dashboard, one pin each on the map.  The one whose cards are on screen
-    /// always has its row.
+    /// dashboard.  The one whose cards are on screen always has its row.  The
+    /// map takes `scopedRockets`: a hidden rocket keeps its pin.
     var dashboardRockets: [RocketSubject] {
         let shown = shownRocket?.id
         return scopedRockets.filter { subject in

@@ -533,6 +533,7 @@ class PreflightTest {
 
         // The flags key came with both clear: that is the rocket's word.
         val clear = cutShort(connectedCtx(fs = 0, profile = p), flags = true)
+            .let { it.copy(telemetry = it.telemetry.copy(sensorHealth = 1)) }
         assertEquals(
             PreflightAutoStatus.Pending("Not logging"),
             PreflightChecklist.autoStatus(PreflightItemKind.LOGGING_ACTIVE, clear),
@@ -1077,6 +1078,34 @@ class PreflightTest {
             PreflightAutoStatus.Pending("Not logging"),
             PreflightChecklist.autoStatus(PreflightItemKind.LOGGING_ACTIVE, connectedCtx()),
         )
+    }
+
+    /** The log starts by itself at launch: on the pad the step asks for room. */
+    @Test
+    fun theFlightLogIsReadyOnThePad_whenThereIsRoomForIt() {
+        fun step(state: String, fs: Int, storage: Int = 1) = PreflightChecklist.autoStatus(
+            PreflightItemKind.LOGGING_ACTIVE,
+            connectedCtx(fs = fs).let {
+                it.copy(telemetry = it.telemetry.copy(state = state, sensorHealth = 1 + (storage shl 20)))
+            },
+        )
+        val broken = PreflightAutoStatus.Pending("Log storage full or not working")
+        assertEquals(PreflightAutoStatus.Satisfied, step("PRELAUNCH", 0x10))
+        assertEquals(PreflightAutoStatus.Pending("Log storage low"), step("PRELAUNCH", 0x10, storage = 2))
+        assertEquals(broken, step("PRELAUNCH", 0x10, storage = 3))
+        // Recording by hand: low is no matter, not working still is.
+        assertEquals(PreflightAutoStatus.Satisfied, step("PRELAUNCH", 0x50, storage = 2))
+        assertEquals(broken, step("PRELAUNCH", 0x50, storage = 3))
+        // The storage did not fit in the frame.
+        assertEquals(
+            PreflightAutoStatus.Waiting("Waiting for telemetry"),
+            PreflightChecklist.autoStatus(
+                PreflightItemKind.LOGGING_ACTIVE, cutShort(connectedCtx(fs = 0x10), flags = true),
+            ),
+        )
+        // Past the launch it has to run, but not in a simulated flight.
+        assertEquals(PreflightAutoStatus.Pending("Not logging"), step("INFLIGHT", 1))
+        assertEquals(PreflightAutoStatus.Satisfied, step("INFLIGHT", 0x101))
     }
 
     /**
@@ -2700,7 +2729,7 @@ class PreflightStoreTest {
             updatedAtMs = 0,
         )
         val before = PreflightChecklist.effectiveItems(master, legacy)
-        assertEquals(listOf("Wadding", "C", "A", "Rail buttons", "Flight logging active"),
+        assertEquals(listOf("Wadding", "C", "A", "Rail buttons", "Flight log ready"),
             before.map { it.title })
         writeLegacy(master, legacy)
 
@@ -3557,6 +3586,7 @@ class PreflightStoreTest {
     fun theStepsOfAnOlderApp_getTodaysWords() {
         val older = listOf(
             Triple(PreflightItemKind.CONNECTED, "Rocket powered on & connected", "Verified from the live telemetry link."),
+            Triple(PreflightItemKind.LOGGING_ACTIVE, "Flight logging active", "The flight computer is writing the flight log."),
             Triple(
                 PreflightItemKind.SETTINGS_SYNCED, "Rocket settings confirmed",
                 "The rocket reported its settings and they match the app.",
@@ -3604,8 +3634,9 @@ class PreflightStoreTest {
             older.map { (kind, _, _) -> kind.defaultTitle to kind.defaultDetail },
             now.take(older.size).map { it.title to it.detail },
         )
-        assertEquals("Rocket on" to PreflightItemKind.CONNECTED.defaultDetail, now[6].let { it.title to it.detail }, "typed")
-        assertEquals(byHand, now[7])
+        val own = now.drop(older.size)
+        assertEquals("Rocket on" to PreflightItemKind.CONNECTED.defaultDetail, own[0].let { it.title to it.detail }, "typed")
+        assertEquals(byHand, own[1])
         assertEquals(config.verified, store.config(rocket)!!.verified)
     }
 
