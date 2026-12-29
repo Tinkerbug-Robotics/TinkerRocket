@@ -128,7 +128,21 @@ struct FrequencyScanView: View {
                         Spacer()
                     }
                 }
-                .disabled(device.isScanning || !paramsValid)
+                .disabled(device.isScanning || !paramsValid || startRefusal != nil)
+                // Off, gray, with the reason under it (#2157, GAP-U18).
+                if let refusal = startRefusal {
+                    Text(refusal.message)
+                        .font(.footnote).foregroundColor(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                // The base station refused the scan, or nothing came back.
+                if let problem = device.scanProblem {
+                    Text(problem)
+                        .font(.footnote).foregroundColor(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } footer: {
+                Text(ScanStart.deafNote)
             }
 
             if !device.scanSamples.isEmpty {
@@ -171,6 +185,13 @@ struct FrequencyScanView: View {
             Text(ScanChannelPick.confirmMessage(f))
         }
         .onChange(of: device.scanSamples) { _ in pickMHz = nil }
+    }
+
+    /// Why a scan may not start now: the base station hears no rocket while
+    /// it scans, and refuses one during a flight itself.
+    private var startRefusal: ScanStartRefusal? {
+        ScanStart.refusal(isConnected: device.isConnected,
+                          heardInFlight: device.hearsRocketInFlight())
     }
 
     // MARK: - Channel pick (Fixed Channel only)

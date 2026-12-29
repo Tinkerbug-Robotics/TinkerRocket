@@ -121,6 +121,7 @@ final class RocketUpdateSessionFlowTests: XCTestCase {
             init(_ rocket: FakeRocket) { self.rocket = rocket }
 
             var isConnected = true
+            var isBaseStation: Bool { false }
             var otaStatus: OTAStatusUpdate?
             var otaMaxChunkSize = 507
             var unitID: String { "u1" }

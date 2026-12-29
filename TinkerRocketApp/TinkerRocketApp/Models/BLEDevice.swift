@@ -142,6 +142,11 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     // Frequency scan state (base-station pre-launch collision avoidance)
     @Published var scanSamples: [FrequencyScanSample] = []
     @Published var isScanning: Bool = false
+    /// Why the last scan brought no result, for the scan page (#2157,
+    /// GAP-U18): the base station refused it (`ScanStart.refused`), or nothing
+    /// came back (`ScanStart.noResult`). nil once a scan starts or a result
+    /// arrives.
+    @Published var scanProblem: String?
     // #385: monotonically identifies the latest scan request so the wedge
     // timeout can't clear a newer scan's spinner.
     private var scanGeneration = 0
@@ -722,6 +727,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         pyroTestRefusal = nil
         contTestRefusal = nil
         startRefusal = nil
+        // A scan's result cannot come over a link that is gone.
+        scanGeneration += 1
+        isScanning = false
+        scanProblem = nil
         // #435: the flight-stabilization-target echo is per-connection live state; the
         // OC re-pushes it in the connect-time config readback, so a stale
         // copy must not bridge sessions (it could "confirm" a send made
@@ -1095,6 +1104,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         payload.append(Data(bytes: &step,  count: 2))
         payload.append(Data(bytes: &dwell, count: 2))
         scanSamples = []
+        scanProblem = nil
         isScanning = true
         // #385: only a parsed 0xAA result cleared isScanning, so a lost result
         // notification wedged the scan UI until reconnect. The BS runs 5
@@ -1107,6 +1117,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             guard let self, self.isScanning, self.scanGeneration == gen else { return }
             print("[SCAN] result timeout — clearing stuck scan state")
             self.isScanning = false
+            self.scanProblem = ScanStart.noResult
         }
         sendRawCommand(60, payload: payload)
     }
@@ -4072,6 +4083,15 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Frame: [0]=0xD6 [1]=the BLE cmd of its start [2]=reason (see StartRefusal).
     private func parseStartRefusal(_ data: Data) {
         let bytes = [UInt8](data)
+        // #2157, GAP-U18: the base station answers a scan it does not start
+        // the same way. The page stops waiting and says why.
+        if bytes.count >= 3, bytes[0] == 0xD6, bytes[1] == ScanStart.command {
+            scanGeneration += 1          // the wait for a result is over
+            isScanning = false
+            scanProblem = ScanStart.refused(reason: bytes[2])
+            print("[SCAN] refused by the base station (reason \(bytes[2]))")
+            return
+        }
         guard bytes.count >= 3, bytes[0] == 0xD6,
               let test = StartRefusal.Test(rawValue: bytes[1]) else {
             print("[TEST] unknown start refusal (\(bytes.count) bytes)")
@@ -4108,6 +4128,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         guard bytes.count >= 10, bytes[0] == 0xAA else {
             print("[SCAN] Malformed scan result (len=\(bytes.count))")
             isScanning = false
+            scanProblem = ScanStart.noResult
             return
         }
         let start: Float = bytes.withUnsafeBufferPointer {
@@ -4120,6 +4141,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         guard bytes.count >= 10 + n else {
             print("[SCAN] Truncated scan result: need \(10 + n) bytes, got \(bytes.count)")
             isScanning = false
+            scanProblem = ScanStart.noResult
             return
         }
         var samples: [FrequencyScanSample] = []
@@ -4131,6 +4153,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         }
         scanSamples = samples
         isScanning = false
+        scanProblem = nil
         print("[SCAN] Parsed \(n) samples, start=\(start) MHz step=\(stepKHz) kHz")
 
         // If this scan was kicked off by the automatic first-time-connection

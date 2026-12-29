@@ -213,7 +213,11 @@ final class OTASession: ObservableObject {
                 // The wait fails fast on it, so the timeout wording would both
                 // hide the one thing the firmware said and claim a wait that
                 // never happened. Same shape as the finish handling below.
-                state = .failed(reason: "Device refused OTA_BEGIN: \(st.err ?? "unknown")")
+                // In flight and firing get a sentence (#2157, GAP-U2); the
+                // other words are for whoever built the image.
+                state = .failed(reason: RocketUpdateText.boardRefusal(
+                                            err: st.err, isBaseStation: beginDevice.isBaseStation)
+                                        ?? "Device refused OTA_BEGIN: \(st.err ?? "unknown")")
             } else {
                 state = .failed(reason: OTABeginFailure.notAccepted(targetIsFC: targetIsFC,
                                                                     timeoutS: beginTimeoutS))
@@ -323,7 +327,11 @@ final class OTASession: ObservableObject {
                 // the relay dropped chunks, the full size with a SHA failure means
                 // they arrived corrupted. Two very different faults that the error
                 // token alone doesn't separate on a rocket with no serial access.
-                state = .failed(reason: "Verify failed: \(st.err ?? "unknown") — device took \(st.bytes) of \(fileData.count) B")
+                // A launch during the transfer is refused here, and the board
+                // discards what it took: that gets its sentence too (#2157).
+                state = .failed(reason: RocketUpdateText.boardRefusal(
+                                            err: st.err, isBaseStation: beginDevice.isBaseStation)
+                                        ?? "Verify failed: \(st.err ?? "unknown") — device took \(st.bytes) of \(fileData.count) B")
             } else if outcome == .timedOutVerifying {
                 // The device said it was working and then stopped saying
                 // anything. Distinct from silence, and the operator should be

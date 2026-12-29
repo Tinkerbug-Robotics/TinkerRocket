@@ -248,7 +248,10 @@ TEST away and say "Simulation not started — the command waited too long". An a
 know the start ignores the message.
 
 The Base Station answers a frequency scan (60) it refuses in the same way: `[0xD6][60][2]`, a
-rocket is in flight (#2157). No app reads it yet: the scan screen waits until its own time limit.
+rocket is in flight (#2157). Both apps read it: the scan page stops waiting and says that the
+base station did not start the scan (`ScanStart.refused`). They also keep Start Scan off while a
+rocket the base station hears is in flight (`HeardFlight`), so the frame answers only what the app
+could not see, such as a rocket that restarted in flight.
 
 **A pyro test is never run late.** Commands 35 and 36 mean "now", but every stop on their way
 can hold one back. The worst was a file download: the Out Computer's loop takes no command

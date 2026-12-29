@@ -654,6 +654,15 @@ public class DeviceSession(
     private val _isScanning = MutableStateFlow(false)
     public val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
+    /**
+     * Why the last scan brought no result, for the scan page (#2157,
+     * GAP-U18): the base station refused it ([ScanStart.refused]), or nothing
+     * came back ([ScanStart.NO_RESULT]). null once a scan starts or a result
+     * arrives.
+     */
+    private val _scanProblem = MutableStateFlow<String?>(null)
+    public val scanProblem: StateFlow<String?> = _scanProblem.asStateFlow()
+
     /** #385: monotonically identifies the latest scan request so the wedge
      *  timeout can't clear a newer scan's spinner. */
     private var scanGeneration = 0
@@ -973,6 +982,10 @@ public class DeviceSession(
         // not keep offering to. iOS drops the flag with the BLEDevice.
         _groundTestActive.value = false
         _startRefusal.value = null
+        // A scan's result cannot come over a link that is gone.
+        scanGeneration += 1
+        _isScanning.value = false
+        _scanProblem.value = null
         clearPoweringOnNow()
         _powerOff.value = PowerOffWatch()
         _rocketConfig.value = null
@@ -1373,9 +1386,13 @@ public class DeviceSession(
             is FileOpsMessage.Scan -> {
                 _scanSamples.value = msg.result.samples
                 _isScanning.value = false
+                _scanProblem.value = null
                 // (iOS pendingAutoApply flow is dead since #136 — not ported.)
             }
-            FileOpsMessage.ScanFailed -> _isScanning.value = false   // #385
+            FileOpsMessage.ScanFailed -> {   // #385
+                _isScanning.value = false
+                _scanProblem.value = ScanStart.NO_RESULT
+            }
             is FileOpsMessage.MagCal -> {
                 _magCalStatus.value = msg.status
                 _magCalFrames.tryEmit(msg.status)
@@ -1953,6 +1970,20 @@ public class DeviceSession(
             val cfg = _rocketConfig.value ?: return@launch
             _rocketConfig.value = cfg.copy(loraTxDisabled = disabled)
         }
+    }
+
+    /**
+     * Whether this base station hears a rocket in flight now (#2157, GAP-U2
+     * and GAP-U18; the rule is [HeardFlight]). The app cannot see every case
+     * the base station counts (a rocket that restarted in flight keeps it
+     * locked): [ScanStart.refused] and [RocketUpdateText.boardRefusal] say what
+     * it answers then.
+     */
+    public fun hearsRocketInFlight(): Boolean {
+        val now = clock()
+        return HeardFlight.inFlight(
+            _remoteRockets.value.map { HeardFlight.Rocket(it.telemetry.state, now - it.lastSeenMs) },
+        )
     }
 
     /**
@@ -2734,6 +2765,14 @@ public class DeviceSession(
     }
 
     private fun foldStartRefusal(cmd: Int, reason: Int) {
+        // #2157, GAP-U18: the base station answers a scan it does not start the
+        // same way. The page stops waiting and says why.
+        if (cmd == ScanStart.COMMAND) {
+            scanGeneration += 1          // the wait for a result is over
+            _isScanning.value = false
+            _scanProblem.value = ScanStart.refused(reason)
+            return
+        }
         val test = StartRefusal.Test.entries.firstOrNull { it.cmd == cmd } ?: return
         // Its banner went up with the tap, and nothing is running.  A simulation
         // from before that is still flying keeps SIM MODE up by its telemetry.
@@ -2762,6 +2801,7 @@ public class DeviceSession(
     public fun startFrequencyScan(startMHz: Float, stopMHz: Float, stepKHz: Int, dwellMs: Int) {
         sessionScope.launch {
             _scanSamples.value = emptyList()
+            _scanProblem.value = null
             _isScanning.value = true
             scanGeneration += 1
             val gen = scanGeneration
@@ -2769,6 +2809,7 @@ public class DeviceSession(
                 delay(SCAN_RESULT_TIMEOUT_MS)
                 if (_isScanning.value && scanGeneration == gen) {
                     _isScanning.value = false
+                    _scanProblem.value = ScanStart.NO_RESULT
                 }
             }
             writeCommand(Commands.frequencyScan(startMHz, stopMHz, stepKHz, dwellMs))

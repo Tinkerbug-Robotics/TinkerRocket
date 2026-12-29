@@ -190,7 +190,12 @@ public class OtaSession(
             // happened.  Same shape as the finish handling below.
             val st = sessionLookup()?.otaStatus?.value
             _state.value = if (st?.state == OtaStatusUpdate.State.VERIFY_FAILED) {
-                State.Failed("Device refused OTA_BEGIN: ${st.err ?: "unknown"}")
+                // In flight and firing get a sentence (#2157, GAP-U2); the
+                // other words are for whoever built the image.
+                State.Failed(
+                    RocketUpdateText.boardRefusal(st.err, begin.isBaseStation)
+                        ?: "Device refused OTA_BEGIN: ${st.err ?: "unknown"}",
+                )
             } else {
                 State.Failed(OtaBeginFailure.notAccepted(targetIsFc, beginTimeout / 1000))
             }
@@ -284,7 +289,12 @@ public class OtaSession(
                 // alone does not — short of the image size means the relay
                 // dropped chunks, the full size with a SHA failure means they
                 // arrived corrupted (iOS prints the same pair).
-                State.Failed("Verify failed: ${st.err ?: "unknown"} — device took ${st.bytes} of ${image.size} B")
+                // A launch during the transfer is refused here, and the board
+                // discards what it took: that gets its sentence too (#2157).
+                State.Failed(
+                    RocketUpdateText.boardRefusal(st.err, begin.isBaseStation)
+                        ?: "Verify failed: ${st.err ?: "unknown"} — device took ${st.bytes} of ${image.size} B",
+                )
             } else if (outcome == FinishOutcome.TIMED_OUT_VERIFYING) {
                 // The device said it was working and then stopped saying
                 // anything. Distinct from silence, and the operator should be

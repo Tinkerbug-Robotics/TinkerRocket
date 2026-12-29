@@ -57,6 +57,7 @@ import com.tinkerbug.tinkerrocket.session.LoraApplyRefusal
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.ScanChannelPick
+import com.tinkerbug.tinkerrocket.session.ScanStart
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -459,6 +460,14 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
     // readback arrive at ~1 Hz on a live link, which keeps the beacon age
     // fresh (the same arrangement as Settings' LoraSections).
     val refusal = remember(config, connected, rockets) { session.loraApplyRefusal() }
+    // #2157, GAP-U18: the base station hears no rocket while it scans, and
+    // refuses a scan during a flight itself. Asked again with every frame of a
+    // heard rocket, as the refusal above.
+    val startRefusal = remember(connected, rockets) {
+        ScanStart.refusal(isConnected = connected, heardInFlight = session.hearsRocketInFlight())
+    }
+    // The base station refused the last scan, or nothing came back.
+    val scanProblem by session.scanProblem.collectAsState()
 
     fun persist() {
         prefs.edit()
@@ -515,7 +524,7 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
         }
 
         Button(
-            enabled = !scanning && paramsValid,
+            enabled = !scanning && paramsValid && startRefusal == null,
             onClick = {
                 session.startFrequencyScan(
                     startMHz = start.toFloat(), stopMHz = stop.toFloat(),
@@ -535,6 +544,14 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
                 Text("Start Scan")
             }
         }
+        // Off, gray, with the reason under it.
+        startRefusal?.let {
+            Text(it.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        scanProblem?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        ScanCaption(ScanStart.DEAF_NOTE)
 
         if (samples.isNotEmpty()) {
             Card {

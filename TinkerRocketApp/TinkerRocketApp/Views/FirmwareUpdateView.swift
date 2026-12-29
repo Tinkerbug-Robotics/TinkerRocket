@@ -348,28 +348,15 @@ private struct FirmwareUpdateContent: View {
     // session, see handleFileImport) is the explicit way to start the next
     // flash, so there's no separate "flash another firmware" reset button.
     private var flashButton: some View {
-        Button(action: startFlash) {
-            HStack {
-                Image(systemName: isFailedState ? "arrow.clockwise" : "arrow.up.circle.fill")
-                Text(isFailedState
-                     ? "Try again"
-                     : (targetIsFC ? "Flash Flight Computer" : "Flash \(device.displayName)"))
-            }
-            .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.borderedProminent)
-        // A FAILED run stays retryable. Only a run that actually landed
-        // (.verified / .rollbackDetected / .versionNotReported) disables the button, so a finished
-        // flash can't be repeated by a stray tap. Previously any terminal state
-        // disabled it and re-picking the file was the sole way back to .idle —
-        // after a failure that reads as "the app is stuck", and it makes the
-        // obvious response to a transient failure (press it again) impossible.
-        // #773: a refused image is not flashable. The far end validates only
-        // size and SHA-256, and the out computer and base station are both
-        // ESP32-S3 with identical app slots — so if this does not stop it,
-        // nothing does until the wrong image fails to boot.
-        .disabled(pickedFileURL == nil || !device.isConnected || isCompletedState
-                  || (imageVerdict?.isRefusal ?? false))
+        // What keeps it off, and the question it asks first, are the button's
+        // own (#2157, GAP-U2).
+        ComputerFlashButton(device: device,
+                            targetIsFC: targetIsFC,
+                            hasFile: pickedFileURL != nil,
+                            imageRefused: imageVerdict?.isRefusal ?? false,
+                            completed: isCompletedState,
+                            failed: isFailedState,
+                            start: startFlash)
     }
 
     // #773: what the image says it is, and whether it belongs on this unit.
