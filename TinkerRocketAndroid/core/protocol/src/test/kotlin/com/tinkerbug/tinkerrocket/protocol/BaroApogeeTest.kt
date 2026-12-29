@@ -127,6 +127,19 @@ class BaroApogeeTest {
         assertEquals(listOf(4_800_000L), BaroApogee.charges(ns, emptySet()))
     }
 
+    /**
+     * The report takes the accelerometer's charge only if it came before the
+     * first recovery channel's fire: after it, it is the parachute's jerk.
+     */
+    @Test
+    fun `a motor's own charge counts if it came first`() {
+        val main = listOf(nonSensor(40_200_000, pyroStatus = 0x02))   // ch1 fired at 40 s
+        assertEquals(listOf(12_000_000L, 40_000_000L), BaroApogee.charges(main, emptySet(), 12_000_000L))
+        assertEquals(listOf(40_000_000L), BaroApogee.charges(main, emptySet(), 41_000_000L))
+        assertEquals(listOf(41_000_000L), BaroApogee.charges(main, setOf(1), 41_000_000L))
+        assertEquals(listOf(12_000_000L), BaroApogee.charges(emptyList(), emptySet(), 12_000_000L))
+    }
+
     // ---- The max ----------------------------------------------------------
 
     @Test

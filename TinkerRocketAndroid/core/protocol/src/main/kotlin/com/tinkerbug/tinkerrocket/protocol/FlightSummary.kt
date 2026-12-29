@@ -121,11 +121,12 @@ public data class FlightSummary(
 
     public companion object {
         /**
-         * Which numbers this file holds. Without a 2 it predates the ones from
-         * maxThrustAccelMps2 on, and the app works them out again from the kept
-         * log (FlightCache.refreshSummary).
+         * Which numbers this file holds: from 2 on those from
+         * maxThrustAccelMps2 on, from 3 on a max altitude without the pressure
+         * pulse of a motor's own ejection charge. The app works an older one
+         * out again from the kept log (FlightCache.refreshSummary).
          */
-        public const val CURRENT_VERSION: Int = 2
+        public const val CURRENT_VERSION: Int = 3
 
         /**
          * #1658: the sidecar's `source` block, read on its own like the

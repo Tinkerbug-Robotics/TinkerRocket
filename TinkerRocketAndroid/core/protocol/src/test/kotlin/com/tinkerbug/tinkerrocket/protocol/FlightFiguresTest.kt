@@ -16,8 +16,9 @@ class FlightFiguresTest {
         )
         assertEquals(
             FlightFigures(
-                version = 2, maxAltitudeM = 412.5, maxSpeedMps = 88.25, maxThrustAccelMps2 = 90.0, burnoutTimeS = 1.6,
-                apogeeTimeS = 9.1, descentRateDrogueMps = 20.0, descentRateMainMps = 5.5, flightTimeS = 61.5,
+                version = FlightSummary.CURRENT_VERSION, maxAltitudeM = 412.5, maxSpeedMps = 88.25,
+                maxThrustAccelMps2 = 90.0, burnoutTimeS = 1.6, apogeeTimeS = 9.1,
+                descentRateDrogueMps = 20.0, descentRateMainMps = 5.5, flightTimeS = 61.5,
                 landing = s.landing, pyroEvents = s.pyroEvents,
             ),
             FlightFigures.fromJson(s.toJson()),

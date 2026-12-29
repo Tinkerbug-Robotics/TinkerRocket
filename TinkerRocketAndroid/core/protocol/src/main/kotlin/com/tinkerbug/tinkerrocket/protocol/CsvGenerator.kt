@@ -101,6 +101,7 @@ public class CsvGenerator {
         val highGData = ArrayList<Timed<SensorConverter.HighGDataSi>>()  // Legacy only
         val alongData = ArrayList<Pair<Long, Double>>()  // toward the nose, for the summary
         val thrustAxis = FlightNumbers.ThrustAxis(statusQuery(frames))
+        var lowGRailed = false
 
         for (frame in frames) {
             when (frame.type) {
@@ -115,7 +116,9 @@ public class CsvGenerator {
                         val raw = Ism6hg256Data.decode(frame.payload) ?: continue
                         val si = converter.convertISM6HG256(raw)
                         imuData.add(Timed(raw.timeUs, si))
-                        alongData.add(raw.timeUs to thrustAxis.accel(raw, si))
+                        val nearRail = thrustAxis.isNearRail(raw)
+                        lowGRailed = lowGRailed || nearRail
+                        alongData.add(raw.timeUs to thrustAxis.accel(si, highG = nearRail))
                     }
                     DeviceType.LEGACY -> {
                         val raw = LegacyIcm45686Data.decode(frame.payload) ?: continue
@@ -371,12 +374,24 @@ public class CsvGenerator {
         val flightSettings: FlightSettings? = rawFlightSettings?.let { FlightSettings.from(it) }
 
         // The max altitude, by the flight report's rules: each recovery
-        // charge's pressure pulse cut out and a 0.1 s running median over the
-        // rest (BaroApogee, as iOS). The plain maximum took the pulse: Monarch
-        // 2026-12-13 saved 1,233.6 m for a 1,126 m flight.
+        // charge's pressure pulse cut out, a motor's own too, and a 0.1 s
+        // running median over the rest (BaroApogee, as iOS). The plain maximum
+        // took the pulse: Monarch 2026-12-13 saved 1,233.6 m for a 1,126 m flight.
         val pressures = baroData.map { it.timeUs to it.data.pressure }
         val nonSensors = nonSensorData.map { it.timeUs to it.data }
-        val charges = BaroApogee.charges(nonSensors, BaroApogee.ascentChannels(rawFlightSettings))
+        val ascentChannels = BaroApogee.ascentChannels(rawFlightSettings)
+        // The report doesn't read legacy logs, so there is no rule for theirs.
+        val motorEjection = if (deviceType == DeviceType.LEGACY) {
+            null
+        } else {
+            MotorEjection.charge(
+                imuData.map { thrustAxis.shock(it.data, highG = lowGRailed) },
+                launchUs = launchTimestamp,
+                landedUs = nonSensorData.firstOrNull { it.data.altLandedFlag }?.timeUs,
+                ascentFires = BaroApogee.fires(nonSensors).filterKeys { it in ascentChannels }.values.toList(),
+            )
+        }
+        val charges = BaroApogee.charges(nonSensors, ascentChannels, motorEjection)
         val maxPressureAlt: Double? = groundPressure?.let { p0 -> BaroApogee.maxAltitude(pressures, p0, charges) }
 
         // #1658: the out computer's own record of which computer wrote the
@@ -425,7 +440,7 @@ public class CsvGenerator {
             nonSensors.firstOrNull { it.first > launchTimestamp && flag(it.second) }?.first
         val landed = first { it.altLandedFlag }
         val rates = if (landed != null && groundPressure != null) {
-            FlightNumbers.descentRates(pressures, groundPressure, launchTimestamp, landed, charges)
+            FlightNumbers.descentRates(pressures, groundPressure, launchTimestamp, landed, charges, gnssData.map { it.data })
         } else {
             null
         }
