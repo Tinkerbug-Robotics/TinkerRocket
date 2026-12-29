@@ -86,6 +86,7 @@ static inline std::string itos(int v)
 #include "cmd_queue_session_policy.h" // #1105: retire one-shots when the FC reports a boot, or when they come too late
 #include "start_command_age_policy.h" // a servo test, ground test or simulation that waited too long is not started
 #include "cmd_queue_admit_policy.h"   // #1116: two slots held back for OTA_FINISH/ABORT
+#include "ota_veto_policy.h"
 #include "inflight_refusal_policy.h"  // #1162: INFLIGHT gates hold through a silent FC
 #include "restore_radio_defer_policy.h" // #1715: a restore boot hears the FC before the radio
 #include "logger_retry_policy.h"      // #1228: retrying a flight logger that failed to come up
@@ -6375,22 +6376,37 @@ static void armConsentFireTestStaged(uint8_t ch)
 // latest_rocket_state never ages, and the 3 s freshness term that used to be
 // the escape hatch opened this veto during an FC reboot). Runs on the NimBLE
 // host task; see inflightHold() for what it reads.
-static bool ocOtaSelfFlashPermitted(void* /*ctx*/)
+//
+// #2157 (GAP-U2): nor while the pyro arm line is up, and for the relayed
+// image as well as our own; ota_veto_policy.h has the rule. Returns the err
+// token the app is told, nullptr to go ahead.
+static const char* ocOtaVeto(void* /*ctx*/)
 {
     const InflightHold hold = inflightHold();
+    OtaVetoPolicy::Inputs in;
+    in.inflight_hold  = hold.refuse;
+    in.restore_wait   = hold.restore_wait;
+    in.fc_frame_fresh = latest_non_sensor_valid && hold.fc_age_ms <= config::FC_FRAME_STALE_MS;
+    in.fc_says_armed  = nsFlagSet(latest_non_sensor.flags, NSF_PYRO_ARMED);
+    in.consent_up     = arm_consent_reason != ArmConsentPolicy::Reason::None;
+    const OtaVetoPolicy::Refusal refusal = OtaVetoPolicy::decide(in);
     if (hold.refuse)
     {
-        ESP_LOGW("BLE", "OC self-OTA REFUSED: rocket is INFLIGHT (FC frame %lu ms ago, "
+        ESP_LOGW("BLE", "update REFUSED: rocket is INFLIGHT (FC frame %lu ms ago, "
                         "silent-FC hold %lu s left)",
                  (unsigned long)hold.fc_age_ms,
                  (unsigned long)(hold.hold_left_ms / 1000U));
     }
     else if (hold.restore_wait)
     {
-        ESP_LOGW("BLE", "OC self-OTA REFUSED: this boot restored a flight and the FC "
+        ESP_LOGW("BLE", "update REFUSED: this boot restored a flight and the FC "
                         "has not been heard yet (#1723)");
     }
-    return !hold.refuse && !hold.restore_wait;
+    else if (refusal == OtaVetoPolicy::Refusal::PyroArmed)
+    {
+        ESP_LOGW("BLE", "update REFUSED: the pyro arm line is up (#2157)");
+    }
+    return OtaVetoPolicy::token(refusal);
 }
 
 // #383: OTA_BEGIN handoff from the NimBLE host task to the loop task —
@@ -14785,8 +14801,8 @@ static void setup_oc()
     // Relay target==1 (Flight Computer) OTA to the FC over I2C (#8 Phase 4).
     ble_app.setOtaRelayDelegate(ocOtaRelayBegin, ocOtaRelayFinish, ocOtaRelayAbort,
                                 ocOtaRelayData, nullptr);
-    // #1106: veto a self-OTA (target==0) while the FC reports INFLIGHT.
-    ble_app.setOtaPermitCallback(ocOtaSelfFlashPermitted, nullptr);
+    // #1106, #2157: no update while the FC reports INFLIGHT or the arm line is up.
+    ble_app.setOtaVetoCallback(ocOtaVeto, nullptr);
 
     if (boot_rail_restored || boot_token_restore)
     {
