@@ -592,7 +592,7 @@ internal fun DetailsRow(onOpen: () -> Unit) = RocketCard("", Modifier.clickable(
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text("Details", style = MaterialTheme.typography.titleMedium)
-            QuietText("Motion, radio, data rates, currents and firmware")
+            QuietText("Motion, radio, data rates and firmware")
         }
         Icon(Icons.Filled.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -600,7 +600,7 @@ internal fun DetailsRow(onOpen: () -> Unit) = RocketCard("", Modifier.clickable(
 
 /**
  * The numbers that a flyer rarely reads, one tap from the dashboard: motion,
- * radio, data rates, currents, the firmware's own words.
+ * radio, data rates, the firmware's own words.
  *
  * [header]: the rocket and the board, on a direct link.
  */
@@ -618,6 +618,9 @@ internal fun RocketDetailsScreen(
     val identity by session.identity.collectAsState()
     val directName by session.imuOrientationName.collectAsState()
     val directMode by session.imuOrientationMode.collectAsState()
+    val devices by fleet.devices.collectAsState()
+    val foregroundId by fleet.foregroundBSID.collectAsState()
+    val station = if (relayed) device else FleetDashboard.foregroundBaseStation(devices.values, foregroundId)
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -646,7 +649,7 @@ internal fun RocketDetailsScreen(
             }
         }
         GpsRow(telemetry, receiver = if (relayed) null else identity.fcGnss)
-        BatteryCard(telemetry, relayed, showsCurrent = true)
+        BatteryCard(telemetry, station?.session)
         if (!relayed) LinkDiagnosticsCard(telemetry)
     }
 }

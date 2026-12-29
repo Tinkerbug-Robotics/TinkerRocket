@@ -75,6 +75,7 @@ import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.IMUOrientationMode
 import com.tinkerbug.tinkerrocket.protocol.PyroCardPolicy
 import com.tinkerbug.tinkerrocket.protocol.SignalQuality
+import com.tinkerbug.tinkerrocket.protocol.TELEMETRY_STALE_THRESHOLD_MS
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.TrimAdvisory
 import com.tinkerbug.tinkerrocket.protocol.pyroContinuityOf
@@ -408,7 +409,7 @@ private fun DeviceCards(
         Signal()
         // #1047: the base station's own battery is a true live reading; the
         // rocket half of the frame is a zero-init struct, so its row goes.
-        BatteryCard(telemetry, relayed, Modifier.greyedByDrop(), showRocketRow = false)
+        BatteryCard(rocket = null, session)
         RecordingCard(session, telemetry, section)
         Tools(null)
         return
@@ -514,7 +515,7 @@ private fun DeviceCards(
                 PositionCard(telemetry, fix, receiver = if (relayed) null else identity.fcGnss, faded)
             }
             DashboardCard.BATTERY -> {
-                BatteryCard(telemetry, relayed, faded)
+                BatteryCard(telemetry, if (relayed) session else station?.session, faded)
                 // #850: rail currents belong with the live telemetry: a
                 // stalling servo is watched WHILE it runs.
                 if (features.railCurrent && (telemetry.camCurrent != null || telemetry.servoCurrent != null)) {
@@ -2092,90 +2093,81 @@ internal fun SignalBar(
 }
 
 /**
- * iOS BatteryView twin: Charge / Voltage, and Current on the Details page, one
- * row per pack.
+ * iOS BatteryView twin: charge, voltage and current of the rocket on screen, and
+ * of the base station that is connected, whichever link the rocket is on (user,
+ * 2026-12-28).  Each row is its own board's word and has its own age.
  *
- * The base-station row is not decoration.  On a BS link the operator is
- * holding the base station, and its own pack is the one that ends the session
- * when it dies — the rocket's is relayed from something on the pad.  The BS
- * sends bsoc/bvol/bcur in every telemetry frame and the decoder has always
- * parsed them; only the row was missing, so the numbers arrived and were
- * dropped on the floor (bench 2026-08-11: the console read
- * "[BATT] 4.18 V | 98% SoC | 456 mA" while the card showed one Rocket row).
+ * The base station's row is not decoration.  The operator is holding the base
+ * station, and its own pack is the one that ends the session when it dies (bench
+ * 2026-08-11: the console read "[BATT] 4.18 V | 98% SoC | 456 mA" while the card
+ * showed one Rocket row).
  */
 @Composable
 internal fun BatteryCard(
-    telemetry: TelemetryData,
-    isBaseStation: Boolean,
-    modifier: Modifier = Modifier,
-    // #1047: false while a base station is SYNCING with no rocket caught — the
-    // rocket half of that frame is a zero-init struct, so its row would read
-    // 0.0% / 0.00 V / 0 mA as if measured. Defaulted true so every other
-    // caller and every preview is unchanged.
-    showRocketRow: Boolean = true,
-    /** On the Details page. */
-    showsCurrent: Boolean = false,
+    /**
+     * #1047: null while a base station has yet to hear a rocket.  The rocket half
+     * of its frame is a zero-init struct then, which would read 0.0% / 0.00 V /
+     * 0 mA as if measured.
+     */
+    rocket: TelemetryData?,
+    /** Null: none is connected. */
+    station: DeviceSession?,
+    /** The rocket's values fade with their age. */
+    faded: Modifier = Modifier,
 ) {
-    val caption = MaterialTheme.typography.bodySmall
-    val mono = androidx.compose.ui.text.font.FontFamily.Monospace
-
-    @Composable
-    fun row(label: String, charge: String, voltage: String, current: String) {
-        Row(Modifier.fillMaxWidth()) {
-            Text(label, style = caption, modifier = Modifier.width(70.dp))
-            listOfNotNull(charge, voltage, current.takeIf { showsCurrent }).forEach {
-                Text(
-                    it, style = caption.copy(fontFamily = mono),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-    }
-
-    Card(modifier.fillMaxWidth()) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Battery", style = MaterialTheme.typography.titleMedium)
-            Row(Modifier.fillMaxWidth()) {
-                Text("", modifier = Modifier.width(70.dp))
-                listOfNotNull("Charge", "Voltage", "Current".takeIf { showsCurrent }).forEach {
-                    Text(
-                        it, style = caption,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-            // #1047: dropped, not zeroed, while a base station is SYNCING with
-            // no rocket caught — those three values are a zero-init struct, not
-            // a flat pack. The Base Stn row below is a true reading and stays.
-            if (showRocketRow) {
-                row(
-                    "Rocket",
-                    telemetry.socDisplay,
-                    telemetry.voltage?.let { String.format(Locale.ROOT, "%.2f V", it) } ?: "—",
-                    telemetry.current?.let { String.format(Locale.ROOT, "%.0f mA", it) } ?: "—",
-                )
-            }
-            // iOS DashboardView.swift:1294 gates the same row the same way.
-            if (isBaseStation) {
-                row(
-                    "Base Stn",
-                    telemetry.bsSocDisplay,
-                    telemetry.bsVoltage?.let { String.format(Locale.ROOT, "%.2f V", it) } ?: "—",
-                    telemetry.bsCurrent?.let { String.format(Locale.ROOT, "%.0f mA", it) } ?: "—",
-                )
-                // #714: the flight pack on the charger jack — one quiet line,
-                // never a recoloured row (iOS draws the same string).
-                telemetry.packDisplay?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            BatteryLine("", listOf("Charge", "Voltage", "Current"), color = quiet)
+            rocket?.let { BatteryLine("Rocket", listOf(it.socDisplay, volts(it.voltage), milliamps(it.current)), faded, mono) }
+            station?.let { BaseStationBattery(it) }
+        }
+    }
+}
+
+/** From the base station's own frames, which go on while it hears no rocket. */
+@Composable
+private fun BaseStationBattery(station: DeviceSession) {
+    val telemetry by station.telemetry.collectAsState()
+    val connected by station.isConnected.collectAsState()
+    val ageMs by station.telemetryAgeMs.collectAsState()
+    val live = connected && ageMs.let { it != null && it <= TELEMETRY_STALE_THRESHOLD_MS }
+    Column(Modifier.alpha(if (live) 1f else 0.5f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        BatteryLine(
+            "Base Stn", listOf(telemetry.bsSocDisplay, volts(telemetry.bsVoltage), milliamps(telemetry.bsCurrent)),
+            font = mono,
+        )
+        // #714: the flight pack on the charger jack — one quiet line,
+        // never a recoloured row (iOS draws the same string).
+        telemetry.packDisplay?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+private val mono = androidx.compose.ui.text.font.FontFamily.Monospace
+
+private fun volts(v: Float?) = v?.let { String.format(Locale.ROOT, "%.2f V", it) } ?: "—"
+
+private fun milliamps(a: Float?) = a?.let { String.format(Locale.ROOT, "%.0f mA", it) } ?: "—"
+
+@Composable
+private fun BatteryLine(
+    label: String,
+    values: List<String>,
+    modifier: Modifier = Modifier,
+    font: androidx.compose.ui.text.font.FontFamily? = null,
+    color: Color = Color.Unspecified,
+) {
+    val style = MaterialTheme.typography.bodySmall
+    Row(modifier.fillMaxWidth()) {
+        Text(label, style = style, modifier = Modifier.width(70.dp))
+        values.forEach {
+            Text(
+                it, Modifier.weight(1f), color = color, fontFamily = font, style = style,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
         }
     }
 }

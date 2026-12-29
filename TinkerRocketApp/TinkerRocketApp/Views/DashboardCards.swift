@@ -377,7 +377,7 @@ struct PositionCard: View {
 // MARK: - Details
 
 /// The numbers that a flyer rarely reads, one tap from the dashboard: motion,
-/// radio, data rates, currents, the firmware's own words.
+/// radio, data rates, the firmware's own words.
 struct RocketDetailsView: View {
     @ObservedObject var device: BLEDevice
     @ObservedObject var fleet: BLEFleet
@@ -397,7 +397,7 @@ struct RocketDetailsView: View {
                         orientationMode: relayed ? telemetry.relayedOrientationMode : device.imuOrientationMode)
                 if relayed { LoRaSignalView(telemetry: telemetry) }
                 GPSView(telemetry: telemetry, receiver: relayed ? nil : device.fcGnss)
-                BatteryView(telemetry: telemetry, isBaseStation: relayed, showsCurrent: true)
+                BatteryView(rocket: telemetry, station: relayed ? device : fleet.foregroundBaseStation)
                 // #1096: a climbing Frames Dropped means the link between the
                 // two computers is losing sensor data.
                 if !relayed { DataRatesView(telemetry: telemetry) }

@@ -777,7 +777,7 @@ struct ConnectedDashboardView: View {
         }
         signal(fix: device.lastValidRocketFix, now: Date())
         // Keep the base station's own battery: a live indicator.
-        BSOnlyBatteryView(telemetry: telemetry).opacity(lost == nil ? 1 : 0.5)
+        BatteryView(rocket: nil, station: device)
         RecordingCard(device: device).greyed(lost != nil)
         TestingControlsView(device: device, activeSheet: $activeSheet).greyed(lost != nil)
     }
@@ -846,7 +846,7 @@ struct ConnectedDashboardView: View {
                     PositionCard(telemetry: telemetry, fix: fix, receiver: relayed ? nil : device.fcGnss, fade: fade)
                 }
             case .battery:
-                BatteryView(telemetry: telemetry, isBaseStation: relayed).opacity(fade)
+                BatteryView(rocket: telemetry, fade: fade, station: relayed ? device : fleet.foregroundBaseStation)
                 // #850: rail currents sit with the rest of the live telemetry,
                 // not only on the pre-power-on screen — a stalling servo is a
                 // thing you watch WHILE it is running.
@@ -870,7 +870,7 @@ struct ConnectedDashboardView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Details").font(.headline)
-                            Text("Motion, radio, data rates, currents and firmware")
+                            Text("Motion, radio, data rates and firmware")
                                 .font(.caption).foregroundColor(.secondary)
                         }
                         Spacer()
@@ -1655,11 +1655,17 @@ struct StartRefusedBannerView: View {
     }
 }
 
+/// Charge, voltage and current of the rocket on screen, and of the base station
+/// that is connected, whichever link the rocket is on (user, 2026-12-28). Each
+/// row is its own board's word and has its own age.
 struct BatteryView: View {
-    let telemetry: TelemetryData
-    var isBaseStation: Bool = false
-    /// The currents are on the Details page.
-    var showsCurrent: Bool = false
+    /// Nil while the base station has yet to hear one (#95): its frame says
+    /// nothing true of a rocket then.
+    let rocket: TelemetryData?
+    /// How much the rocket's values fade with age.
+    var fade = 1.0
+    /// Nil: none is connected.
+    let station: BLEDevice?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1670,45 +1676,47 @@ struct BatteryView: View {
             HStack(spacing: 0) {
                 Text("")
                     .frame(width: 70, alignment: .leading)
-                Text("Charge")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity)
-                Text("Voltage")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity)
-                if showsCurrent {
-                    Text("Current")
+                ForEach(["Charge", "Voltage", "Current"], id: \.self) {
+                    Text($0)
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .frame(maxWidth: .infinity)
                 }
             }
 
-            // Rocket battery row (always shown)
-            BatteryRow(label: "Rocket",
-                       charge: telemetry.socDisplay,
-                       voltage: telemetry.voltageDisplay,
-                       current: showsCurrent ? telemetry.currentDisplay : nil)
+            if let rocket {
+                BatteryRow(label: "Rocket", charge: rocket.socDisplay, voltage: rocket.voltageDisplay,
+                           current: rocket.currentDisplay)
+                    .opacity(fade)
+            }
+            if let station { BaseStationBatteryRow(station: station) }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.systemGray6))
+        .cornerRadius(10)
+    }
+}
 
-            // Base station row (only when connected via base station)
-            if isBaseStation {
-                BatteryRow(label: "Base Stn",
-                           charge: telemetry.bsSocDisplay,
-                           voltage: telemetry.bsVoltageDisplay,
-                           current: showsCurrent ? telemetry.bsCurrentDisplay : nil)
+/// From the base station's own frames, which go on while it hears no rocket.
+private struct BaseStationBatteryRow: View {
+    @ObservedObject var station: BLEDevice
+
+    var body: some View {
+        // 1 Hz: one that has gone quiet publishes nothing.
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let telemetry = station.telemetry
+            VStack(alignment: .leading, spacing: 10) {
+                BatteryRow(label: "Base Stn", charge: telemetry.bsSocDisplay, voltage: telemetry.bsVoltageDisplay,
+                           current: telemetry.bsCurrentDisplay)
                 // #714: the flight pack on the charger jack — one quiet line,
                 // never a recoloured row (Android draws the same string).
                 if let pack = telemetry.packDisplay {
                     Text(pack).font(.caption).foregroundColor(.secondary)
                 }
             }
+            .opacity(station.isConnected && !station.isSilent ? 1 : 0.5)
         }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.systemGray6))
-        .cornerRadius(10)
     }
 }
 
@@ -1957,50 +1965,11 @@ struct StorageSegmentBar: View {
     }
 }
 
-/// Stripped-down BatteryView used while the BS hasn't caught the rocket yet
-/// (#95).  Hides the rocket row entirely (its values would be empty/cached)
-/// and shows only the live BS battery row, so the operator still has a
-/// useful battery indicator without the misleading rocket data.
-struct BSOnlyBatteryView: View {
-    let telemetry: TelemetryData
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Battery")
-                .font(.headline)
-
-            HStack(spacing: 0) {
-                Text("")
-                    .frame(width: 70, alignment: .leading)
-                Text("Charge").font(.caption).foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity)
-                Text("Voltage").font(.caption).foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity)
-                Text("Current").font(.caption).foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity)
-            }
-
-            BatteryRow(label: "Base Stn",
-                       charge: telemetry.bsSocDisplay,
-                       voltage: telemetry.bsVoltageDisplay,
-                       current: telemetry.bsCurrentDisplay)
-            if let pack = telemetry.packDisplay {   // #714
-                Text(pack).font(.caption).foregroundColor(.secondary)
-            }
-        }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.systemGray6))
-        .cornerRadius(10)
-    }
-}
-
 struct BatteryRow: View {
     let label: String
     let charge: String
     let voltage: String
-    /// nil: no column for it.
-    var current: String?
+    let current: String
 
     var body: some View {
         HStack(spacing: 0) {
@@ -2013,11 +1982,9 @@ struct BatteryRow: View {
             Text(voltage)
                 .font(.system(.caption, design: .monospaced))
                 .frame(maxWidth: .infinity)
-            if let current {
-                Text(current)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(maxWidth: .infinity)
-            }
+            Text(current)
+                .font(.system(.caption, design: .monospaced))
+                .frame(maxWidth: .infinity)
         }
     }
 }

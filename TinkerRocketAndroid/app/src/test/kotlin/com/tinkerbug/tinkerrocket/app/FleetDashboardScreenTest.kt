@@ -280,6 +280,57 @@ class FleetDashboardScreenTest : BoardTestBench() {
         compose.onNodeWithText("Bench 1 switched to the IREC region", substring = true).assertIsDisplayed()
     }
 
+    private fun assertShown(texts: List<String>, times: Int = 1) = assertEquals(texts.map { it to times }, texts.map { it to count(it) })
+
+    /**
+     * Charge, voltage and current of the rocket and of the base station that is
+     * connected, whichever link the rocket is on (user, 2026-12-28, whose base
+     * station's current was nowhere beside a rocket on Bluetooth).
+     */
+    @Test
+    fun theBatteryCard_hasTheRocketsCurrent_andTheBaseStations() {
+        val board = Board("BOARD1").also { it.reports() }
+        board.says("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":$NETWORK,"rid":1}""")
+        board.saysNow("""{"st":"READY","fs":16,"soc":88,"vol":8.12,"cur":231}""")
+        val rocket = listOf("Rocket", "Charge", "Voltage", "88.0%", "8.12 V", "231 mA")
+        val base = listOf("Base Stn", "96.4%", "4.11 V", "412 mA")
+        showDashboard(board)
+        assertShown(rocket)
+        assertShown(base, times = 0)
+
+        station.saysNow("""{"bsoc":96.4,"bvol":4.11}""")
+        showDashboard(board, station)
+        assertShown(rocket + base.dropLast(1))
+        assertEquals("a board that does not measure it", 0, count("0 mA"))
+        station.saysNow("""{"bsoc":96.4,"bvol":4.11,"bcur":412}""")
+        assertShown(rocket + base)
+
+        // The Details page agrees.
+        val fleet = fleetOf(board, station)
+        show { RocketDetailsScreen(fleet, board.device, onBack = {}) {} }
+        assertShown(rocket + base)
+        // Without the base station its row goes.
+        showDashboard(board)
+        assertShown(rocket)
+        assertShown(base, times = 0)
+    }
+
+    /** Before it hears a rocket, and once it does. */
+    @Test
+    fun theBaseStationsCurrent_isThereWithoutARocket() {
+        val base = listOf("Base Stn", "96.4%", "4.11 V", "412 mA")
+        station.saysNow("""{"soc":0,"vol":0,"cur":0,"bsoc":96.4,"bvol":4.11,"bcur":412}""")
+        showDashboard(station)
+        assertShown(base)
+        assertShown(listOf("Rocket", "0 mA"), times = 0)
+
+        station.saysNow("""{"rid":1,"run":"Bench 1","st":"READY","soc":77,"vol":7.91,"cur":198,"bsoc":96.4,"bvol":4.11,"bcur":412}""")
+        assertShown(base + listOf("Rocket", "77.0%", "7.91 V", "198 mA"))
+        val fleet = fleetOf(station)
+        show { RocketDetailsScreen(fleet, station.device, onBack = {}) {} }
+        assertShown(base + listOf("77.0%", "7.91 V", "198 mA"))
+    }
+
     /** Two flight computers side by side: a tap brings the other one's cards, and its tools. */
     @Test
     fun ofTwoBoardsConnectedDirectly_aTapShowsTheOther() {

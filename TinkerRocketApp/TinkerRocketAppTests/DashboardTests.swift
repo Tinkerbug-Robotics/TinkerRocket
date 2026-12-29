@@ -798,6 +798,63 @@ final class DashboardTests: XCTestCase {
         XCTAssertEqual(bar()?.isNavigationBarHidden, true)
     }
 
+    /// Charge, voltage and current of the rocket and of the base station that is
+    /// connected, whichever link the rocket is on (user, 2026-12-28, whose
+    /// base station's current was nowhere beside a rocket on Bluetooth).
+    func testTheBatteryCardHasTheRocketsCurrentAndTheBaseStations() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        fleet.knownDevices.markProvisioned("BASE1")
+        let root = await host()
+        let board = connect("TR-R-Test")
+        report(board)
+        board.receive(#"{"st":"READY","fs":16,"soc":88,"vol":8.12,"cur":231}"#)
+        await settle()
+        let rocket: Set = ["Rocket", "Charge", "Voltage", "Current", "88.0%", "8.12 V", "231 mA"]
+        let base: Set = ["Base Stn", "96.4%", "4.11 V", "412 mA"]
+        XCTAssertTrue(root.labels.isSuperset(of: rocket), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains("Base Stn"), "none is connected")
+
+        let station = connect("TR-B-Test")
+        station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
+        station.receive(#"{"fs":128,"bsoc":96.4,"bvol":4.11}"#)
+        await settle()
+        XCTAssertTrue(root.labels.isSuperset(of: rocket.union(["Base Stn", "4.11 V", "N/A"])), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains("0 mA"), "a board that does not measure it")
+        station.receive(#"{"fs":128,"bsoc":96.4,"bvol":4.11,"bcur":412}"#)
+        await settle()
+        XCTAssertTrue(root.labels.isSuperset(of: rocket.union(base)), "\(root.labels)")
+
+        // The Details page agrees.
+        try await root.tap("Details")
+        await settle(0.6)
+        XCTAssertTrue(root.labels.contains("Link and firmware"))
+        XCTAssertTrue(root.labels.isSuperset(of: rocket.union(base)), "\(root.labels)")
+        try await root.goBack()
+
+        // Its link drops, and with it the row.
+        fleet.linkDidDrop(try XCTUnwrap(station.peripheralID), name: "TR-B-Test") {}
+        await settle()
+        XCTAssertTrue(root.labels.isSuperset(of: rocket), "\(root.labels)")
+        XCTAssertTrue(root.labels.isDisjoint(with: base), "\(root.labels)")
+    }
+
+    /// Before it hears a rocket, and once it does.
+    func testTheBaseStationsCurrentIsThereWithoutARocket() async throws {
+        fleet.knownDevices.markProvisioned("BASE1")
+        let root = await host()
+        let station = connect("TR-B-Test")
+        station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
+        station.receive(#"{"fs":128,"soc":0,"vol":0,"cur":0,"bsoc":96.4,"bvol":4.11,"bcur":412}"#)
+        await settle()
+        let base: Set = ["Base Stn", "96.4%", "4.11 V", "412 mA"]
+        XCTAssertTrue(root.labels.isSuperset(of: base), "\(root.labels)")
+        XCTAssertTrue(root.labels.isDisjoint(with: ["Rocket", "0 mA"]), "\(root.labels)")
+
+        station.receive(#"{"rid":1,"run":"Atlas","st":"READY","soc":77,"vol":7.91,"cur":198,"bsoc":96.4,"bvol":4.11,"bcur":412}"#)
+        await settle()
+        XCTAssertTrue(root.labels.isSuperset(of: base.union(["Rocket", "77.0%", "7.91 V", "198 mA"])), "\(root.labels)")
+    }
+
     // MARK: - Setup
 
     private func rocket(_ name: String) -> UUID { store.addRocket(name: name).id }
