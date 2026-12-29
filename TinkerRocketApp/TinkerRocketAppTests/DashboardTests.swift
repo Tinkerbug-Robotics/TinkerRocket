@@ -86,7 +86,7 @@ final class DashboardTests: XCTestCase {
         await settle(0.5)
         XCTAssertTrue(syncer.isAttached(board))
         XCTAssertTrue(sent.contains(13), "its PID gains: \(sent)")
-        XCTAssertTrue(root.labels.contains { $0.hasPrefix("Atlas, Board A, On Pad, Live") }, "\(root.labels)")
+        XCTAssertTrue(root.labels.contains { $0.hasPrefix("Atlas, Board A, On Pad, Now") }, "\(root.labels)")
     }
 
     /// While a firmware update runs on the board it is sent nothing. The board

@@ -1,7 +1,7 @@
 # Owner code: who may command a board
 
-**Status:** decided 2026-12-28. Pull requests 1 and 2 are written, with host tests, and not tried on a board; the rest is
-not built. The plan was written against main at `bf99f46df`, from the code only: no phone, simulator or board was used. Part of issue 2157 (the "Who may command a board" decision). Words follow [the glossary](../glossary.md).
+**Status:** decided 2026-12-28. The firmware (pull requests 1 and 2) is in main. Both apps (3 and 4) are written, in one
+pull request. All of it has tests, and nothing was tried on a board; the guides (5) are not written. The plan was written against main at `bf99f46df`, from the code only: no phone, simulator or board was used. Part of issue 2157 (the "Who may command a board" decision). Words follow [the glossary](../glossary.md).
 
 A board that has an owner code answers only to phones and base stations with the same code. The aim is to stop
 **accidents** at a shared field: a tap on the wrong row, or a base station that happens to share a network ID. It is not
@@ -155,6 +155,9 @@ Calculated time on air for a test fire (7 bytes, then 11):
 - **"Just Today"** ends at midnight on that phone. The board does not know about it.
 - **A new code** goes to each board at its next connection. The app keeps the old one until every board has the new one, and
   lists the boards that still wait.
+- **"These Are My Boards"**, a third choice when a code is entered (added while building): whoever has only the printed
+  page and a new phone is the owner again, and can share the code and make a new one.
+- **"Remove Owner" is for all boards.** A single board that is sold goes to its buyer with "Make It Mine".
 - **A base station's rocket list** marks a rocket that is not in My Devices (`T10-S1`). The beacon does not say who owns it.
 
 ## Order of work
@@ -165,7 +168,7 @@ Calculated time on air for a test fire (7 bytes, then 11):
 |---|---|---|---|
 | 1 | Firmware: hello, proof, set and remove owner, broadcast field. One shared component, so both boards get it | L | Host tests cover the rules. A board without a code behaves as before with today's apps |
 | 2 | Firmware: radio mark and the take-back window | M | Host tests cover the mark, the queue length and the battery cases. Both board images build |
-| – | **Bench session 1**, with a script instead of an app | | Checks 1 to 6 below |
+| – | ~~Bench session 1, with a script instead of an app~~ One bench session after the apps, with them | | Checks 1 to 12 below |
 | 3 | iPhone app | L | Checks 7 to 12 |
 | 4 | Android app, same rules and words | L | Checks 7 to 12 |
 | 5 | Guides: first setup, sharing, the flight-box card, a lost code, a dead phone | S | Read against the finished apps |

@@ -23,7 +23,7 @@ struct SettingsLink {
     /// hands on every other one, settings or not, and they all wait in the same
     /// memory. A command nobody listed counts as handed on.
     static let keptByOutComputer: Set<UInt8> = [
-        2, 3, 8, 9, 10, 11, 17, 18, 20, 23, 40, 41, 42, 45, 46, 60, 68, 82, 85, 86, 87,
+        2, 3, 8, 9, 10, 11, 17, 18, 20, 23, 40, 41, 42, 45, 46, 60, 68, 82, 85, 86, 87, 89, 90, 91, 92,
     ]
     /// The continuity and the fire test: the out computer hands them on before
     /// everything else that waits.

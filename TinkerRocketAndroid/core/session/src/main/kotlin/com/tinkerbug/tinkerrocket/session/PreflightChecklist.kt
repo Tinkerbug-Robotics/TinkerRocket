@@ -4,6 +4,7 @@ import com.tinkerbug.tinkerrocket.protocol.BatteryText
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData.SensorHealth
 import com.tinkerbug.tinkerrocket.protocol.pyroContinuityOf
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -71,7 +72,7 @@ public enum class PreflightItemKind(public val wire: String) {
             GNSS_FIX -> "GNSS fix acquired"
             LORA_REGION -> "LoRa region set"
             CAMERA_RECORDING -> "Camera recording"
-            LOGGING_ACTIVE -> "Flight logging active"
+            LOGGING_ACTIVE -> "Flight log ready"
             PYRO_CONTINUITY -> "Pyro continuity good"
         }
 
@@ -83,7 +84,7 @@ public enum class PreflightItemKind(public val wire: String) {
             GNSS_FIX -> "Position fix with enough satellites for a 3D solution."
             LORA_REGION -> "The rocket has a LoRa region, so its radio transmits."
             CAMERA_RECORDING -> "The flight computer reports the camera is recording."
-            LOGGING_ACTIVE -> "The flight computer is writing the flight log."
+            LOGGING_ACTIVE -> "The flight log starts by itself at launch, and the board has room for it."
             PYRO_CONTINUITY -> "Every enabled channel shows continuity. Checked only on the " +
                 "flight battery: on USB power alone, every channel falsely shows continuity."
         }
@@ -93,6 +94,7 @@ public enum class PreflightItemKind(public val wire: String) {
         get() = when (this) {
             CONNECTED -> listOf("Rocket powered on & connected")
             SETTINGS_SYNCED -> listOf("Rocket settings confirmed", "Settings applied to rocket")
+            LOGGING_ACTIVE -> listOf("Flight logging active")
             else -> emptyList()
         }
 
@@ -105,6 +107,7 @@ public enum class PreflightItemKind(public val wire: String) {
                 "The rocket has reported its settings and the active profile matches them.",
                 "The active rocket profile has been pushed and confirmed.",
             )
+            LOGGING_ACTIVE -> listOf("The flight computer is writing the flight log.")
             PYRO_CONTINUITY -> listOf(
                 "Every channel enabled in this rocket's profile shows continuity. Requires the flight battery " +
                     "— USB power alone fakes continuity on all channels.",
@@ -563,11 +566,20 @@ public object PreflightChecklist {
                 }
             }
 
+            // The log starts by itself at launch, so before one it is the room
+            // for it that counts, as in the pinned row (`PinnedRow.logSlot`).
             PreflightItemKind.LOGGING_ACTIVE -> {
                 if (noFrame != null) return PreflightAutoStatus.Waiting(noFrame)
                 when {
-                    ctx.telemetry.loggingActive -> PreflightAutoStatus.Satisfied
+                    t.storageHealth == SensorHealth.BAD ->
+                        PreflightAutoStatus.Pending("Log storage full or not working")
+                    t.loggingActive -> PreflightAutoStatus.Satisfied
                     relayHalfHeard(ctx) || flagsUnheard(t) -> unheard
+                    showsFlight(ctx) -> PreflightAutoStatus.Pending("Not logging")
+                    t.storageHealth == SensorHealth.OK -> PreflightAutoStatus.Satisfied
+                    t.storageHealth == SensorHealth.DEGRADED -> PreflightAutoStatus.Pending("Log storage low")
+                    // Not in a frame cut short, or older firmware, which never says.
+                    t.tier1Trimmed && !t.hasSensorHealth -> unheard
                     else -> PreflightAutoStatus.Pending("Not logging")
                 }
             }

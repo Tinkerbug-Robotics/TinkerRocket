@@ -12,7 +12,7 @@
 		<string>audio</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Camera access is needed to record slow-motion video during pyro channel testing.</string>
+	<string>The camera records slow-motion video of pyro channel tests and scans owner codes.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Microphone access is needed for video recording during pyro channel testing.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

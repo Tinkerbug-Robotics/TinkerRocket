@@ -273,6 +273,24 @@ public object BleCommandId {
     public const val SET_BATTERY_TYPE: Int = 88
 
     /**
+     * The board's owner (docs/architecture/protocols.md, "Device ↔ App"; rules:
+     * OwnerGate.h), each answered with a new [OwnerHello]. The proof that this
+     * phone has the code, `[16 bytes]`; empty: say hello again. Until it is in,
+     * a board with an owner drops everything but this and, just after its
+     * battery was reconnected, [SET_OWNER].
+     */
+    public const val OWNER_PROOF: Int = 89
+
+    /** `[key, 16 bytes]`: the board has this owner from now on. Refused in flight, as the next two. */
+    public const val SET_OWNER: Int = 90
+
+    /** Any phone can connect again. */
+    public const val REMOVE_OWNER: Int = 91
+
+    /** `[mark, 4 bytes]`: the base stations a rocket takes commands from; zeros: every one. */
+    public const val SET_RADIO_MARK: Int = 92
+
+    /**
      * The commands that stay in the out computer.  It acknowledges every other
      * one at once too, but keeps it in memory and hands the flight computer
      * about one a second: how long a setting takes to get there depends on how
@@ -287,5 +305,6 @@ public object BleCommandId {
         SET_NAME, SET_NETWORK_ID, SET_ROCKET_ID, SET_FOCUS_ROCKET_BS, BS_LOGGING,
         FREQ_SCAN_BS, LORA_TX_DISABLE_OC, SET_TX_SLOTS_BS,
         SET_LORA_REGION, SET_PHONE_REGION, SET_LORA_PAD_FULL_RATE,
+        OWNER_PROOF, SET_OWNER, REMOVE_OWNER, SET_RADIO_MARK,
     )
 }

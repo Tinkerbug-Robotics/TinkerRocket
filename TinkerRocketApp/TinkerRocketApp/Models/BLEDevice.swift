@@ -523,6 +523,22 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// removes us), and a strong link would form a retain cycle.
     weak var fleet: BLEFleet?
 
+    // MARK: The board's owner (BLEFleetOwner.swift). One instance is one connection.
+
+    /// What the board said of it last; nil with firmware from before owner codes.
+    @Published var ownerHello: OwnerHello?
+    /// The code this phone proved on this connection, or the board was given.
+    var ownerEntry: OwnerEntry?
+    /// Sent to the board, which has not answered yet.
+    var ownerGiven: OwnerEntry?
+    var ownerChangePending = false
+    /// What was done or asked on this connection: each once.
+    var ownerAsked: [OwnerRules.Step] = []
+    var saidDamaged = false
+    var wasJustSetUp = false
+    /// The connect-time readback was due while the board did not answer yet.
+    private var owesReadback = false
+
     /// The OTA session of a device with no peripheral, made and kept by
     /// `BLEFleet.otaSession(for:)`. A linked device's session lives on the
     /// fleet instead, keyed by peripheral, so it survives the reconnect that
@@ -578,7 +594,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     private var simSawNonReady = false
 
     // Download state
-    private var downloadExpectedSize: Int = 0
+    /// The size the board listed for the file it sends; 0: it gave none.
+    private(set) var downloadExpectedSize: Int = 0
     private var downloadedData = Data()
     private var downloadCompletionHandler: ((URL?) -> Void)?
     private var downloadStallTimer: Timer?
@@ -654,7 +671,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // an expected size is known — otherwise it wrote the truncated bytes
         // and handed the caller a URL: a partial flight cached as a complete
         // one. Android has failed the download from its teardown since #1053.
-        if isDownloading { failDownload() }
+        if isDownloading { failDownload(.dropped) }
         setSendsFile(false)
         drainOtaReadyContinuation()
         telemetryCharacteristic = nil
@@ -848,7 +865,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     func commandWriteAnswered(failed: Bool = false) {
         let command = settingsLink.noteAnswer(failed: failed, at: nowProvider())
         // The request for a file did not get there: none will come.
-        if failed && command == 4 && isDownloading { failDownload() }
+        if failed && command == 4 && isDownloading { failDownload(.notConnected) }
         if command == 8 && powerOff.isOpen { powerOff.answered(failed: failed, at: nowProvider()) }
         commandWriteAnswers.send()
     }
@@ -931,6 +948,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     }
 
     func sendRawCommand(_ command: UInt8, payload: Data = Data()) {
+        // Before the proof it would acknowledge any other one, and drop it.
+        guard isLetIn || command == 89 || command == 90 else { return }
         guard let characteristic = commandCharacteristic,
               let peripheral = commandPeripheral else {
             if let commandTap {
@@ -1440,6 +1459,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             rocketConfig = cfg
         }
     }
+
+    /// The one `LocationManager` sent last: a location update in the same
+    /// region sends nothing.
+    var phoneRegionSent: UInt8?
 
     /// The region the phone's own location looks up to, cmd 86, one byte
     /// (0 = unknown; a border cell is sent as 0). Only the code leaves the
@@ -2469,7 +2492,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
 
     func requestFileList(page: UInt8 = 0) {
         guard let characteristic = commandCharacteristic,
-              let peripheral = peripheral else { return }
+              let peripheral = commandPeripheral else { return }
         // #1144: [cmd][page][per_page]. A firmware predating this ignores the
         // third byte and serves its historical 5, which observedFileListPageSize
         // then picks up from the page itself.
@@ -2516,11 +2539,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // app gave up: its pieces would be taken for this one's.
         if isBusyWithFile {
             print("[DOWNLOAD] refused \(filename): \(downloadingFilename ?? "a file given up") is still transferring")
+            noteDownload(filename, failed: .busy)
             completion(nil)
             return
         }
         guard let characteristic = commandCharacteristic,
               let peripheral = commandPeripheral else {
+            noteDownload(filename, failed: .notConnected)
             completion(nil)
             return
         }
@@ -2540,6 +2565,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         setSendsFile(true)
         downloadProgress = 0.0
         downloadWarning = nil
+        noteDownload(filename, failed: nil)
         downloadExpectedSize = Int(files.first(where: { $0.name == filename })?.size ?? 0)
         limitDownload(to: Self.firstPieceLimit)
     }
@@ -2597,7 +2623,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             downloadStallTimer?.invalidate()
             downloadStallTimer = nil
             print("[DOWNLOAD] ABORTED by device after \(downloadedData.count) bytes")
-            failDownload()
+            failDownload(.stopped)
             return
         }
 
@@ -2616,12 +2642,12 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 // dropped silently, leaving a hole indistinguishable from a
                 // clean transfer.
                 print("[DOWNLOAD] short frame: len=\(length) but \(data.count) bytes — failing")
-                failDownload()
+                failDownload(.incomplete)
                 return
             }
             guard Int(offset) == downloadedData.count else {
                 print("[DOWNLOAD] GAP: chunk at offset \(offset), expected \(downloadedData.count) — failing")
-                failDownload()
+                failDownload(.incomplete)
                 return
             }
             downloadedData.append(data.subdata(in: 7..<(7 + Int(length))))
@@ -2658,7 +2684,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             // every EOF frame they built had an empty payload.
             if Int(offset) + Int(length) != received {
                 print("[DOWNLOAD] EOF says \(Int(offset) + Int(length)) bytes, have \(received) — failing")
-                failDownload()
+                failDownload(.incomplete)
                 return
             }
             completeDownload(fromStallTimer: false)
@@ -2674,7 +2700,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             guard let self = self, self.isDownloading else { return }
             if self.downloadedData.isEmpty {
                 print("[DOWNLOAD] nothing came in \(Int(seconds)) s")
-                self.failDownload()
+                self.failDownload(.noAnswer)
             } else {
                 self.completeDownload(fromStallTimer: true)
             }
@@ -2684,9 +2710,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     // #526: end a download in failure — write nothing, cache nothing, hand the
     // caller nil. Used when the device signals an abort (EOF|ABORT). Mirrors the
     // cleanup in completeDownload's failure branches so state can't leak.
-    private func failDownload() {
+    private func failDownload(_ why: DownloadFailure) {
         downloadStallTimer?.invalidate()
         downloadStallTimer = nil
+        if let f = downloadingFilename { noteDownload(f, failed: why) }
         // #1076: whatever else happens, no filename is left in .downloading
         // with no handler that will ever resolve it.
         if let f = downloadingFilename {
@@ -2700,6 +2727,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         downloadCompletionHandler = nil
         DispatchQueue.main.async { [weak self] in self?.isDownloading = false }
         handler?(nil)
+    }
+
+    /// Why this file's download failed, for the Flights list (#2157, T08-S2);
+    /// nil: it is being tried again.
+    private func noteDownload(_ filename: String, failed why: DownloadFailure?) {
+        let name = isBaseStation ? filename : FileCache.cacheName(for: filename, unitID: unitID)
+        DownloadFailures.shared.note(why, of: name)
     }
 
     private func completeDownload(fromStallTimer: Bool = false) {
@@ -2736,6 +2770,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 + "board's firmware did not send, not ones lost on the link."
             DispatchQueue.main.async { [weak self] in self?.downloadWarning = note }
         } else if downloadExpectedSize > 0 && downloadedData.count < downloadExpectedSize {
+            noteDownload(filename, failed: .incomplete)
             let handler = downloadCompletionHandler
             downloadingFilename = nil
             downloadedData = Data()
@@ -2762,6 +2797,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             }
             handler?(fileURL)
         } catch {
+            noteDownload(filename, failed: .phone)
             DispatchQueue.main.async { [weak self] in self?.isDownloading = false }
             handler?(nil)
         }
@@ -3011,6 +3047,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             do {
                 cachedBinaryURL = try cache.cacheBinary(at: binaryURL, for: cacheName)
             } catch {
+                self.noteDownload(filename, failed: .phone)
                 DispatchQueue.main.async { self.downloadStates[filename] = .failed; completion(false) }
                 return
             }
@@ -3102,16 +3139,35 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 peripheral.setNotifyValue(true, for: characteristic)
             }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
-            self?.requestConfig()
-            // #390: re-assert the radio-focus pin after every (re)connect —
-            // the BS keeps it in RAM only, so a BS reboot (which bounces
-            // BLE) forgets it. The fleet seeded focusRocketID before
-            // characteristics were up; this is the earliest safe write.
-            if let self, self.isBaseStation, let focus = self.focusRocketID {
-                self.sendSetFocusRocket(focus)
-            }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in self?.connectReadback() }
+        // A board with an owner says nothing until it is asked again when its
+        // hello was missed, and then drops the link.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self, self.isConnected, self.ownerHello == nil, !self.hasReceivedTelemetry, self.unitID.isEmpty
+            else { return }
+            self.sendRawCommand(89)   // without a proof: say hello again
         }
+    }
+
+    private func connectReadback() {
+        guard isLetIn else {
+            owesReadback = true
+            return
+        }
+        owesReadback = false
+        requestConfig()
+        // #390: re-assert the radio-focus pin after every (re)connect —
+        // the BS keeps it in RAM only, so a BS reboot (which bounces
+        // BLE) forgets it. The fleet seeded focusRocketID before
+        // characteristics were up; this is the earliest safe write.
+        if isBaseStation, let focus = focusRocketID { sendSetFocusRocket(focus) }
+    }
+
+    /// The board took none of what was sent before the proof.
+    func startAfterProof() {
+        sendTimeSync()
+        phoneRegionSent = nil   // it goes out with the next report
+        if owesReadback { connectReadback() }
     }
 
     func peripheral(_ peripheral: CBPeripheral, didReadRSSI RSSI: NSNumber, error: Error?) {
@@ -3183,6 +3239,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         case 0xD3: parseGnssSatReport(data)    // each satellite's C/N0, for the GNSS page
         case 0xD4: parseGnssSatReport(data)    // a raw receiver's L5 band, the same
         case 0xD6: parseStartRefusal(data)     // a simulation, ground test or servo test not started
+        case OwnerHello.marker: hearOwnerHello(data)
         case 0x7B:                              // '{' → JSON object
             if let s = OTAStatusUpdate.parse(data) {
                 otaStatus = s
@@ -3574,6 +3631,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 firmware: dict["fw"] as? String, pusher: self)
             // An fc_identity that beat this readback had no record to land in.
             if fcIdentityAwaitingRegistry { recordFlightComputerIdentity() }
+            fleet?.takeOwnerStep(self)
             // #1629: a rocket's calibration is read once its role is known —
             // a base station has no sensors to calibrate and no handler.
             if !calibrationRequested && deviceType == .rocket {

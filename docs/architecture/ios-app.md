@@ -131,6 +131,12 @@ Telemetry and config both arrive as JSON on the same characteristic, distinguish
 `type` field. Field names are heavily abbreviated (`sb1`, `kp`, `rdly`) because the frame
 is budgeted against the negotiated BLE MTU.
 
+A board with an owner (#2157) answers only once this phone has proved the owner's code, which
+`BLEFleetOwner` does when the board says hello on file ops. Until then
+`BLEDevice.sendRawCommand` drops every other command, and `startAfterProof` sends again what a
+connection starts with. A new command that is sent once per connection belongs there, too.
+The codes are in the Keychain (`OwnerCodeStore`), never in a log or an export.
+
 That budget matters for reading the UI correctly: when a worst-case frame does not fit,
 the firmware drops low-priority tail fields and sets `"tr"`: `1` when a Tier 1 field
 (state, flags, position, altitude, battery) was among them, `2` when Tier 1 arrived whole.
@@ -145,6 +151,11 @@ which the app reassembles, parses with `MessageParser`, converts to engineering 
 with `SensorConverter`, and writes out as CSV through `CSVGenerator`. `FileCache` keeps
 the results in Documents so a flight can be reopened, charted, and shared without
 re-downloading it.
+
+A board lists and sends its flights only while its flight computer is on. What the Files
+page says of that, of a download on its way or failed, and before a delete is in `FilesText`,
+with cases shared with Android (`files_text.json`). Why a download failed is kept by the
+flight's name in `DownloadFailures`, apart from `BLEDevice`, which goes when the link drops.
 
 On the way, a file sits in the temporary folder, where every download, conversion and
 share has a folder of its own (`TemporaryFlightFiles`). Saving moves it from there, and the

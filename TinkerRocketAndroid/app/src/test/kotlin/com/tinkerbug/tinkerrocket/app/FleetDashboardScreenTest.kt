@@ -147,6 +147,11 @@ class FleetDashboardScreenTest : BoardTestBench() {
         compose.onNodeWithText("1 Hidden").performClick()
         assertEquals(listOf("Bench 1*", "Bench 2"), rows())
         assertEquals(0, count("Hidden", substring = true))
+        // Not while it is in the air.
+        station.hears(boardId = 2, name = "Bench 2", state = "INFLIGHT")
+        compose.waitForIdle()
+        row("Bench 2").performTouchInput { longClick() }
+        assertEquals(0, count("Hide"))
     }
 
     @Test

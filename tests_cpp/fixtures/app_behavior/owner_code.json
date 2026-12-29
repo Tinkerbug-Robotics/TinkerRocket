@@ -1,0 +1,99 @@
+{
+  "_comment": [
+    "The owner code in both apps (docs/plans/2157-owner-code.md): OwnerCode.swift and OwnerCode.kt. The bytes on the wire are in ../ble_wire_format/owner_code_v1.json.",
+    "find: what the app reads in a text that is typed, pasted or scanned; null = no code. typed: what the field shows while it is typed in.",
+    "scan: the line of a board in the scan list. codes: the ones on the phone, newest first, by label.",
+    "next: what the app does about the owner of a connected board that lets it in. Left out = false or null. marks are hex; own is the mark of the board's own code.",
+    "wanted: the mark for a rocket whose network has these base stations; null = leave it.",
+    "state: the line of a board on the Share Access page."
+  ],
+  "find": [
+    {"text": "K7QF-2MRX", "code": "K7QF2MRX"},
+    {"text": " k7qf 2mrx ", "code": "K7QF2MRX"},
+    {"text": "KIQF–2MRO", "code": "K1QF2MR0"},
+    {"text": "K7QF-2MR", "code": null},
+    {"text": "K7QF-2MRXX", "code": null},
+    {"text": "K7QF-2MRU", "code": null},
+    {"text": "", "code": null},
+    {"text": "Tinker Rocket owner code: K7QF-2MRX\nFrom: Tinkerbug\nIn the app, tap Scan, then tap the board that says Needs a Code.", "code": "K7QF2MRX", "from": "Tinkerbug"},
+    {"text": "Tinker Rocket owner code: K7QF-2MRX", "code": "K7QF2MRX"},
+    {"text": "hi! the code: k7qf2mrx, see you there", "code": "K7QF2MRX"},
+    {"text": "It is K7QF-2MRX.", "code": "K7QF2MRX"},
+    {"text": "From: Night Owl Rocketry \nK7QF-2MRX", "code": "K7QF2MRX", "from": "Night Owl Rocketry"},
+    {"text": "a well-made rocket", "code": null},
+    {"text": "https://example.com/AB12-CD34EF", "code": null}
+  ],
+  "typed": [
+    {"text": "k7q", "shown": "K7Q"},
+    {"text": "k7qf", "shown": "K7QF"},
+    {"text": "K7QF2", "shown": "K7QF-2"},
+    {"text": "K7QF-", "shown": "K7QF"},
+    {"text": "k7qf-2mrx9", "shown": "K7QF-2MRX"},
+    {"text": "o", "shown": "0"},
+    {"text": "k!u7", "shown": "K7"}
+  ],
+  "message": [
+    {"code": "K7QF2MRX", "from": "Tinkerbug", "text": "Tinker Rocket owner code: K7QF-2MRX\nFrom: Tinkerbug\nIn the app, tap Scan, then tap the board that says Needs a Code.", "qr": "Tinker Rocket owner code: K7QF-2MRX\nFrom: Tinkerbug"},
+    {"code": "K7QF2MRX", "from": null, "text": "Tinker Rocket owner code: K7QF-2MRX\nIn the app, tap Scan, then tap the board that says Needs a Code.", "qr": "Tinker Rocket owner code: K7QF-2MRX"}
+  ],
+  "scan": [
+    {"name": "older firmware", "field": null, "text": null, "needsCode": false},
+    {"name": "no owner", "field": "ffff100000", "text": null, "needsCode": false},
+    {"name": "the user's own", "field": "ffff110fa1", "codes": [{"code": "K7QF2MRX", "use": "mine"}], "text": "Yours", "needsCode": false},
+    {"name": "it can be taken back, too", "field": "ffff130fa1", "codes": [{"code": "K7QF2MRX", "use": "mine"}], "text": "Yours", "needsCode": false},
+    {"name": "shared, with a name", "field": "ffff110fa1", "codes": [{"code": "K7QF2MRX", "use": "today", "from": "Night Owl"}], "text": "Shared by Night Owl", "needsCode": false},
+    {"name": "shared, without one", "field": "ffff110fa1", "codes": [{"code": "K7QF2MRX", "use": "always", "from": " "}], "text": "Shared with You", "needsCode": false},
+    {"name": "another code", "field": "ffff110fa1", "codes": [{"code": "AAAA0000", "use": "mine"}], "text": "Needs a Code", "needsCode": true},
+    {"name": "another company's field", "field": "4c00110fa1", "text": null, "needsCode": false},
+    {"name": "a field cut short", "field": "ffff11", "text": null, "needsCode": false}
+  ],
+  "next": [
+    {"name": "a board that is not set up yet", "mode": "on", "access": "none", "step": "nothing"},
+    {"name": "the first board of this phone", "mode": "undecided", "access": "none", "isSetUp": true, "justSetUp": true, "step": "makeCode"},
+    {"name": "another one is set up already", "mode": "undecided", "access": "none", "isSetUp": true, "justSetUp": true, "hasOtherBoards": true, "step": "askToProtect"},
+    {"name": "a board from before owner codes", "mode": "undecided", "access": "none", "isSetUp": true, "step": "askToProtect"},
+    {"name": "the user said yes", "mode": "on", "access": "none", "isSetUp": true, "hasOtherBoards": true, "step": "giveCode"},
+    {"name": "the user said no", "mode": "off", "access": "none", "isSetUp": true, "step": "nothing"},
+    {"name": "it has the code", "mode": "on", "hasOwner": true, "access": "own", "isSetUp": true, "step": "nothing"},
+    {"name": "a new code was made since", "mode": "on", "hasOwner": true, "access": "oldOwn", "isSetUp": true, "step": "giveCode"},
+    {"name": "the owner was removed since", "mode": "off", "hasOwner": true, "access": "own", "isSetUp": true, "step": "removeOwner"},
+    {"name": "and it has the code from before", "mode": "off", "hasOwner": true, "access": "oldOwn", "step": "removeOwner"},
+    {"name": "somebody else's board keeps its owner", "mode": "off", "hasOwner": true, "access": "shared", "isSetUp": true, "step": "nothing"},
+    {"name": "and its code", "mode": "on", "hasOwner": true, "access": "shared", "isSetUp": true, "step": "nothing"},
+    {"name": "a rocket on a network without a base station", "mode": "on", "hasOwner": true, "access": "own", "isRocket": true, "own": "b3251067", "step": "nothing"},
+    {"name": "a rocket whose base station has the same code", "mode": "on", "hasOwner": true, "access": "own", "isRocket": true, "own": "b3251067", "wanted": "b3251067", "step": "nothing"},
+    {"name": "it still goes by another mark", "mode": "on", "hasOwner": true, "access": "own", "isRocket": true, "hasOtherMark": true, "own": "b3251067", "wanted": "b3251067", "last": "00000000", "step": "setMark b3251067"},
+    {"name": "its base station has no owner", "mode": "on", "hasOwner": true, "access": "own", "isRocket": true, "own": "b3251067", "wanted": "00000000", "step": "setMark 00000000"},
+    {"name": "it takes every command already", "mode": "on", "hasOwner": true, "access": "own", "isRocket": true, "hasOtherMark": true, "own": "b3251067", "wanted": "00000000", "last": "00000000", "step": "nothing"},
+    {"name": "a friend's rocket on the user's network", "mode": "on", "hasOwner": true, "access": "shared", "isRocket": true, "own": "0a1b2c3d", "wanted": "b3251067", "step": "setMark b3251067"},
+    {"name": "it was there before", "mode": "on", "hasOwner": true, "access": "shared", "isRocket": true, "hasOtherMark": true, "own": "0a1b2c3d", "wanted": "b3251067", "last": "b3251067", "step": "nothing"},
+    {"name": "another phone gave it a mark", "mode": "on", "hasOwner": true, "access": "shared", "isRocket": true, "hasOtherMark": true, "own": "0a1b2c3d", "wanted": "b3251067", "step": "setMark b3251067"},
+    {"name": "a base station has no mark to set", "mode": "on", "hasOwner": true, "access": "own", "own": "b3251067", "wanted": "00000000", "step": "nothing"},
+    {"name": "a rocket without an owner takes every command", "mode": "off", "access": "none", "isSetUp": true, "isRocket": true, "wanted": "b3251067", "step": "nothing"}
+  ],
+  "wanted": [
+    {"bases": [], "mark": null},
+    {"bases": ["unmarked"], "mark": "00000000"},
+    {"bases": ["b3251067"], "mark": "b3251067"},
+    {"bases": ["b3251067", "b3251067"], "mark": "b3251067"},
+    {"bases": ["b3251067", "unmarked"], "mark": "00000000"},
+    {"bases": ["b3251067", "0a1b2c3d"], "mark": "00000000"},
+    {"bases": ["stranger"], "mark": null},
+    {"bases": ["stranger", "b3251067"], "mark": "b3251067"}
+  ],
+  "state": [
+    {"mode": "on", "state": null, "text": "Gets the Code When It Next Connects"},
+    {"mode": "on", "state": "noOwner", "text": "Gets the Code When It Next Connects"},
+    {"mode": "on", "state": "oldFirmware", "text": "Needs a Firmware Update"},
+    {"mode": "on", "state": "code", "label": "own", "text": "Has the Code"},
+    {"mode": "on", "state": "code", "label": "old", "text": "Gets the New Code When It Next Connects"},
+    {"mode": "on", "state": "code", "label": "other", "text": "Another Owner's"},
+    {"mode": "undecided", "state": "code", "label": "own", "text": "Has the Code"},
+    {"mode": "undecided", "state": "noOwner", "text": "No Code"},
+    {"mode": "off", "state": "code", "label": "own", "text": "Loses the Code When It Next Connects"},
+    {"mode": "off", "state": "code", "label": "old", "text": "Loses the Code When It Next Connects"},
+    {"mode": "off", "state": "code", "label": "other", "text": "Another Owner's"},
+    {"mode": "off", "state": "noOwner", "text": "No Code"},
+    {"mode": "off", "state": "oldFirmware", "text": "No Code"}
+  ]
+}

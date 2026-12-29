@@ -22,6 +22,7 @@ import com.tinkerbug.tinkerrocket.protocol.ImuOrientMsg
 import com.tinkerbug.tinkerrocket.protocol.MagCalStatus
 import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.protocol.OtaStatusUpdate
+import com.tinkerbug.tinkerrocket.protocol.OwnerHello
 import com.tinkerbug.tinkerrocket.protocol.PadCalStatus
 import com.tinkerbug.tinkerrocket.protocol.RawNavStatus
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
@@ -173,7 +174,16 @@ public class DeviceSession(
      * session without it starts from nothing.
      */
     private val leftOpenSettings: LeftOpenSettings = LeftOpenSettings(),
+    /** The fleet's name for this link, and who acts on what the board says of its owner ([FleetOwner]). */
+    public val deviceId: String = "",
+    private val ownerEvents: OwnerEvents? = null,
 ) : DeviceIdentityPusher {
+
+    /** The board's owner, on this connection. */
+    public val owner: OwnerLink = OwnerLink()
+
+    /** The connect-time readback was due while the board did not answer yet. */
+    private var owesReadback = false
 
     // ── Connection / link state ──────────────────────────────────────────
 
@@ -838,16 +848,51 @@ public class DeviceSession(
             runCatching { transport.enableNotifications(TrCharacteristic.FILE_OPS) }
             runCatching { transport.enableNotifications(TrCharacteristic.FILE_TRANSFER) }
             startRssiTicker()
-            delay(CONNECT_CONFIG_DELAY_MS)
-            writeCommand(Commands.bare(BleCommandId.REQUEST_CONFIG))
-            val focus = _focusRocketId.value
-            if (isBaseStation && focus != null) {
-                writeCommand(Commands.setFocusRocket(focus))
+            // A board with an owner says nothing until it is asked again when
+            // its hello was missed, and then drops the link.
+            sessionScope.launch {
+                delay(ASK_FOR_HELLO_MS)
+                val isSilent = owner.hello == null && !_hasReceivedTelemetry.value && _identity.value.unitId.isEmpty()
+                if (_isConnected.value && isSilent) writeCommand(Commands.ownerProof())
             }
-            // The phone's region, if a location update already noted one
-            // while the link was coming up (cmd 86 is not saved).
-            _phoneRegionCell.value?.let { reportPhoneRegion(it) }
+            delay(CONNECT_CONFIG_DELAY_MS)
+            connectReadback()
         }
+    }
+
+    private suspend fun connectReadback() {
+        owesReadback = !owner.isLetIn
+        if (owesReadback) return
+        writeCommand(Commands.bare(BleCommandId.REQUEST_CONFIG))
+        val focus = _focusRocketId.value
+        if (isBaseStation && focus != null) {
+            writeCommand(Commands.setFocusRocket(focus))
+        }
+        // The phone's region, if a location update already noted one
+        // while the link was coming up (cmd 86 is not saved).
+        _phoneRegionCell.value?.let { reportPhoneRegion(it) }
+    }
+
+    private fun onOwnerHello(hello: OwnerHello) {
+        val wasIn = owner.isLetIn
+        owner.hello = hello
+        owner.changePending = false
+        owner.given?.let { if (hello.hasOwner && hello.isOpen) owner.entry = it }
+        owner.given = null
+        if (!hello.hasOwner) owner.entry = null
+        if (!owner.isLetIn) {
+            ownerEvents?.boardWantsCode(this, hello)
+            return
+        }
+        if (!wasIn) {
+            // The board took none of what was sent before the proof.
+            sessionScope.launch {
+                phoneRegionSent = null
+                sendTimeSyncNow()
+                if (owesReadback) connectReadback()
+            }
+        }
+        ownerEvents?.boardLetIn(this, hello)
     }
 
     /**
@@ -1279,6 +1324,7 @@ public class DeviceSession(
         }
         // An fc_identity that beat this readback had no record to land in.
         if (fcIdentityAwaitingRegistry) recordFlightComputerIdentity()
+        ownerEvents?.takeOwnerStep(this)
     }
 
     /** Set while an fc_identity has arrived before the config_identity that names this board's record. */
@@ -1367,6 +1413,7 @@ public class DeviceSession(
             is FileOpsMessage.BsStorage -> _bsStorage.value = msg.stats
             is FileOpsMessage.PyroRefusal -> foldPyroRefusal(msg.cmd, msg.channel, msg.reason)
             is FileOpsMessage.StartRefused -> foldStartRefusal(msg.cmd, msg.reason)
+            is FileOpsMessage.Owner -> onOwnerHello(msg.hello)
             is FileOpsMessage.Ota -> _otaStatus.value = msg.status
             is FileOpsMessage.FileList -> {
                 _files.value = msg.page.files
@@ -1471,7 +1518,7 @@ public class DeviceSession(
      *    fails the download outright — the bytes are a truncated fragment;
      *  - every non-EOF chunk re-arms a 3 s stall timer; the first may take
      *    30 s, since the board does what it was told before.  On stall: nothing
-     *    at all → [DownloadResult.Incomplete], never an empty file; shortfall
+     *    at all → [DownloadResult.NoAnswer], never an empty file; shortfall
      *    against a known expected size → [DownloadResult.Incomplete];
      *    otherwise the transfer completes with what arrived (legacy
      *    firmware sends no EOF at all — the stall IS its completion path;
@@ -1490,7 +1537,8 @@ public class DeviceSession(
             ?.size?.takeIf { it > 0 }?.toInt() ?: 0
         val d = ActiveDownload(filename, expected, CompletableDeferred())
         activeDownload = d
-        _downloadState.value = DownloadProgress(filename = filename, progress = 0.0, active = true)
+        _downloadState.value =
+            DownloadProgress(filename = filename, progress = 0.0, active = true, totalBytes = expected.toLong())
         setSendsFile(true)
         limitDownload(FIRST_PIECE_MS)
         if (!writeCommand(Commands.fileDownload(filename))) {
@@ -1551,11 +1599,10 @@ public class DeviceSession(
             d.buffer.write(data, CHUNK_HEADER_SIZE, length)
         }
         val received = d.buffer.size()
-        if (d.expectedSize > 0) {
-            _downloadState.value = _downloadState.value.copy(
-                progress = minOf(received.toDouble() / d.expectedSize, 1.0),
-            )
-        }
+        _downloadState.value = _downloadState.value.copy(
+            progress = if (d.expectedSize > 0) minOf(received.toDouble() / d.expectedSize, 1.0) else 0.0,
+            receivedBytes = received.toLong(),
+        )
         if (isEof) {
             cancelStallTimer()
             // The EOF frame carries the device's bytes_sent; a mismatch means
@@ -1604,7 +1651,11 @@ public class DeviceSession(
         // the whole flight away over 30 bytes. Keep it; Success carries the
         // listed size so the caller can say so.
         // Nothing at all is no file, listed or not.
-        val short = d.buffer.size() == 0 || d.expectedSize > 0 && d.buffer.size() < d.expectedSize
+        if (d.buffer.size() == 0 && fromStallTimer) {
+            finishDownload(d, DownloadResult.NoAnswer, finalProgress = null)
+            return
+        }
+        val short = d.expectedSize > 0 && d.buffer.size() < d.expectedSize
         if (short && fromStallTimer) {
             finishDownload(d, DownloadResult.Incomplete, finalProgress = null)
             return
@@ -2914,7 +2965,8 @@ public class DeviceSession(
 
     /**
      * [write] gives the command in [frame] to the transport: true once the
-     * device has acknowledged it, false when it was dropped instead.
+     * device has acknowledged it, false when it was dropped instead, as any is
+     * while the board waits for the proof.
      *
      * One that the out computer hands on is numbered in [settingsLink] as the
      * transport gets it, and answered there by that number: the transport makes
@@ -2925,8 +2977,13 @@ public class DeviceSession(
         noted: (SettingsLink) -> SettingsLink = { it.withWrite(frame[0].toInt() and 0xFF) },
         write: suspend () -> Boolean,
     ): Result<Boolean> {
+        // Before the proof the board would acknowledge any other one, and drop it.
+        val command = frame[0].toInt() and 0xFF
+        if (!owner.isLetIn && command != BleCommandId.OWNER_PROOF && command != BleCommandId.SET_OWNER) {
+            return Result.success(false)
+        }
         val before = _settingsLink.value.writes
-        if (_isConnected.value && (frame[0].toInt() and 0xFF) !in BleCommandId.KEPT_BY_OUT_COMPUTER) {
+        if (_isConnected.value && command !in BleCommandId.KEPT_BY_OUT_COMPUTER) {
             updateSettingsLink(noted)
         }
         val number = _settingsLink.value.writes
@@ -2969,6 +3026,9 @@ public class DeviceSession(
 
         /** iOS asyncAfter(1.0) between discovery and the cmd-20 readback. */
         public const val CONNECT_CONFIG_DELAY_MS: Long = 1_000
+
+        /** A board that has said nothing by then is asked for its hello. */
+        public const val ASK_FOR_HELLO_MS: Long = 2_000
 
         /** iOS `BLEDevice.contTestPendingWindow` — the continuity-test
          *  round-trip allowance before displays trust "ps" bits again. */
@@ -3224,6 +3284,9 @@ public data class DownloadProgress(
     val filename: String? = null,
     val progress: Double = 0.0,
     val active: Boolean = false,
+    /** How much of the file is here, and its size in the file list (0 = not given). */
+    val receivedBytes: Long = 0,
+    val totalBytes: Long = 0,
 )
 
 /**
@@ -3258,8 +3321,11 @@ public sealed interface DownloadResult {
     /** #526 EOF|ABORT — the device could not finish; nothing is kept. */
     public data object Aborted : DownloadResult
 
-    /** Fewer bytes than the file list promised, none at all, or a gap. */
+    /** Fewer bytes than the file list promised, or a gap. */
     public data object Incomplete : DownloadResult
+
+    /** Not one byte came. */
+    public data object NoAnswer : DownloadResult
 
     /** The link dropped mid-transfer. */
     public data object Disconnected : DownloadResult

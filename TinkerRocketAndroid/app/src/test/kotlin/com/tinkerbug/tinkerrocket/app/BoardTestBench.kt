@@ -229,6 +229,9 @@ abstract class BoardTestBench {
             byteArrayOf(0xCC.toByte()) + ByteArray(RocketStorageStats.SIZE).also { it[14] = (flags or 0x01).toByte() },
         )
 
+        /** Its firmware knows owner codes, and it has none. */
+        fun hasNoOwner() = link.send(TrCharacteristic.FILE_OPS, byteArrayOf(0xD7.toByte(), 1) + ByteArray(18))
+
         /** The test that [command] starts was not started: it came too late. */
         fun didNotStart(command: Int) =
             link.send(TrCharacteristic.FILE_OPS, byteArrayOf(0xD6.toByte(), command.toByte(), 4))
@@ -238,6 +241,9 @@ abstract class BoardTestBench {
             TrCharacteristic.FILE_TRANSFER,
             byteArrayOf(offset.toByte(), 0, 0, 0, 4, 0, if (last) 1 else 0, 1, 2, 3, 4),
         )
+
+        /** It can't send the rest of the file. */
+        fun givesUp() = link.send(TrCharacteristic.FILE_TRANSFER, byteArrayOf(4, 0, 0, 0, 0, 0, 3))
 
         /** Where it is with its magnetometer's calibration, and the offset of the one it has. */
         fun magCalIs(subType: MagCalSubType, offsetX: Int = 0) = link.send(

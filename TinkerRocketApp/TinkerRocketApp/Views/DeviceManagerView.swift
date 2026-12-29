@@ -56,6 +56,9 @@ struct DeviceManagerView: View {
     var body: some View {
         List {
             networkSection
+            Section(OwnerCopy.ownerCode) {
+                NavigationLink(OwnerCopy.shareAccess) { ShareAccessView(fleet: fleet) }
+            }
             devicesSection
         }
         .navigationTitle("My Devices")
