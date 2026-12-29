@@ -42,6 +42,7 @@ using sim_flight::simulated;
 using sim_flight::startRefused;
 using sim_flight::stopApplies;
 using sim_flight::endsOcLog;
+using sim_flight::resetClearsFired;
 using sim_flight::serviceOcLogEnd;
 
 // ── The edge rule ───────────────────────────────────────────────────────────
@@ -461,6 +462,93 @@ TEST(SimFlightPolicy, aGiveUpBeforeLaunchLeavesThePreparedFlightForTheNextOne)
     EXPECT_FALSE(b.owed) << "no END_FLIGHT: there was no log to end";
     EXPECT_EQ(b.oc.flights, 1) << "the flight prepared at the sim's PRELAUNCH";
     EXPECT_EQ(b.oc.logged_into, 1) << "is the real flight's, empty until now";
+}
+
+// ── #2157: the FIRED marks a sim leaves ─────────────────────────────────────
+
+TEST(SimFlightPolicy, aResetTakesBackOnlyAFiredMarkFromADryFire)
+{
+    EXPECT_TRUE(resetClearsFired(/*channel_fired=*/true, /*dry_fired=*/true));
+    EXPECT_FALSE(resetClearsFired(true, false)) << "a ground test gave a real pulse";
+    EXPECT_FALSE(resetClearsFired(false, true));
+    EXPECT_FALSE(resetClearsFired(false, false));
+}
+
+// One channel as main.cpp runs it: the ground test and the pulse's end set the
+// mark, the launch edge clears it, safing keeps it (#382), and a sim's reset
+// applies the rule after safing.
+struct FiredMark
+{
+    bool done = false;
+    bool dry  = false;
+    bool sim_latched = false;
+
+    void groundTest() { done = true; dry = false; }
+    void launch()     { done = false; dry = false; }
+    void pulseEnds()  { done = true; dry = simulated(sim_latched, false); }
+    void land()       {}   // pyroSafeAll(): Done stays
+    void simReset()
+    {
+        if (resetClearsFired(done, dry)) done = false;
+        dry = false;
+        sim_latched = false;
+    }
+    void simStart() { simReset(); sim_latched = true; }
+};
+
+TEST(SimFlightPolicy, aFlownOutSimShowsFiredUntilItsStop)
+{
+    FiredMark ch;
+    ch.simStart();
+    ch.launch();
+    ch.pulseEnds();
+    ch.land();
+    EXPECT_TRUE(ch.done) << "the landed screens can be checked";
+    ch.simReset();
+    EXPECT_FALSE(ch.done) << "nothing fired: on the pad the charge is live";
+}
+
+TEST(SimFlightPolicy, aSimStartedAgainWithoutAStopBeginsUnfired)
+{
+    FiredMark ch;
+    ch.simStart();
+    ch.launch();
+    ch.pulseEnds();
+    ch.land();
+    ch.simStart();
+    EXPECT_FALSE(ch.done);
+}
+
+TEST(SimFlightPolicy, aGroundTestsMarkOutlivesASimStoppedOnItsPad)
+{
+    FiredMark before;
+    before.groundTest();
+    before.simStart();
+    before.simReset();
+    EXPECT_TRUE(before.done) << "that channel had its pulse";
+
+    FiredMark during;   // the test is not refused on a sim's pad
+    during.simStart();
+    during.groundTest();
+    during.simReset();
+    EXPECT_TRUE(during.done);
+}
+
+TEST(SimFlightPolicy, aRealFlightAfterASimKeepsItsMarks)
+{
+    FiredMark ch;
+    ch.simStart();
+    ch.launch();
+    ch.pulseEnds();
+    ch.simReset();
+    ch.launch();
+    ch.pulseEnds();
+    ch.land();
+    EXPECT_TRUE(ch.done);
+    EXPECT_FALSE(ch.dry);
+    // A Stop does not reach a real LANDED (#1113); if one did, the mark holds.
+    ch.simReset();
+    EXPECT_TRUE(ch.done);
 }
 
 }  // namespace
