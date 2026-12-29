@@ -385,6 +385,9 @@ final class KnownDeviceStore: ObservableObject {
         }
     }
 
+    /// Without the virtual base station, which My Devices keeps like any other.
+    var realDevices: [KnownDevice] { devices.filter { $0.unitID != VirtualRocketDriver.unitID } }
+
     /// Called by the provisioning sheet on Save/Skip so the device stops
     /// re-prompting.  Creates the record if the readback hasn't yet.
     func markProvisioned(_ unitID: String) {

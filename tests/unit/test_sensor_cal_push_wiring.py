@@ -1,9 +1,9 @@
-"""#2157: the FC's wiring of a phone's saved gyro and high-g calibration (BLE 62).
+"""#2157: the FC's wiring of a phone's saved calibrations: gyro and high-g (BLE 62), and mag (BLE 55).
 
 The apps push the copy they have saved at every connect. sensor_cal::takesSavedCopy (host-tested in
 tests_cpp/test_sensor_cal_session.cpp) says that the board takes it only where it has none of its own. main.cpp has to
 ask that of what is in NVS, for the gyro and the high-g apart, change nothing it refuses, and tell the running filters
-of gyro offsets it takes. main.cpp is not host-built, so these tests read the source.
+of gyro offsets it takes. The mag cal's push asks the same. main.cpp is not host-built, so these tests read the source.
 """
 import os
 import re
@@ -36,6 +36,10 @@ def block_after(src, head):
 
 def handler():
     return block_after(code(), "else if (out_pending_command == SENSOR_CAL_APPLY_PENDING)")
+
+
+def mag_handler():
+    return block_after(code(), "else if (out_pending_command == MAG_CAL_APPLY_PENDING)")
 
 
 def test_each_part_is_asked_of_what_is_stored():
@@ -77,3 +81,37 @@ def test_nothing_else_moves_the_gyro_offsets_without_telling_the_filters():
     writes = re.findall(r"sensor_collector_hw\.gyro_cal_x = ([\w.]+);", src)
     assert sorted(writes) == ["ap.gyro_x", "pending_gyro_cal_x"], writes   # the push; the boot, before the filters
     assert src.count("gyroOffsetHandOff(") == 3, "its definition, the pad calibration and the push"
+
+
+def test_the_mag_cals_push_is_asked_of_what_is_stored():
+    h = mag_handler()
+    ask = ('prefs.begin("mag_cal", true); '
+           'const bool take = sensor_cal::takesSavedCopy(magCalStored(prefs)); '
+           'prefs.end(); if (take) {')
+    assert ask in h
+
+
+def test_a_mag_cal_that_is_refused_changes_nothing():
+    h = mag_handler()
+    taken = block_after(h, "if (take)")
+    rest = h.replace(taken, "")
+    for write in ("programMagOffset(", "magCalSaveNvs(", "prefs.put", "pending_mag_"):
+        assert write not in rest, write
+    assert "programMagOffset(ap.cx, ap.cy, ap.cz)" in taken
+    assert "magCalSaveNvs(ap.cx, ap.cy, ap.cz, ap.R_uT, ap.res_uT);" in taken
+
+
+def test_the_phone_hears_the_mag_cal_the_board_uses():
+    h = mag_handler()
+    taken = block_after(h, "if (take)")
+    assert "publishMagCalStatusFromNVS();" not in taken, "a refusal is answered too"
+    assert h.index("publishMagCalStatusFromNVS();") > h.index(taken) + len(taken) - 1
+
+
+def test_a_stored_mag_cal_means_the_same_to_the_push_the_report_and_the_boot():
+    src = code()
+    stored = block_after(src, "static bool magCalStored(Preferences& p)")
+    assert stored == ('{ return p.isKey("ver") && p.getUChar("ver", 0) == MAG_CAL_NVS_SCHEMA_VERSION '
+                      '&& p.getBool("done", false); }')
+    assert "if (magCalStored(p))" in block_after(src, "static void publishMagCalStatusFromNVS()")
+    assert 'if (schema == MAG_CAL_NVS_SCHEMA_VERSION && prefs.getBool("done", false))' in src, "the boot's"

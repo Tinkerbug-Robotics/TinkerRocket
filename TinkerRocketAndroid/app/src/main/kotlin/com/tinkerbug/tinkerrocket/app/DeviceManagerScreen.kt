@@ -56,6 +56,7 @@ import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
+import com.tinkerbug.tinkerrocket.session.OwnerCopy
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -302,6 +303,13 @@ fun DeviceManagerScreen(
         )
         return
     }
+    val owner = LocalFleetOwner.current
+    var showShareAccess by remember { mutableStateOf(false) }
+    if (showShareAccess && owner != null) {
+        androidx.activity.compose.BackHandler { showShareAccess = false }
+        ShareAccessPage(owner, store, rockets, networkName, onBack = { showShareAccess = false })
+        return
+    }
     androidx.activity.compose.BackHandler(onBack = onBack)
     val rocketList by rockets.rockets.collectAsState()
     val bluetooth = rememberBluetoothAvailability()
@@ -347,6 +355,12 @@ fun DeviceManagerScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+
+        if (owner != null) {
+            PageCard(OwnerCopy.OWNER_CODE) {
+                TextButton(onClick = { showShareAccess = true }) { Text(OwnerCopy.SHARE_ACCESS) }
             }
         }
 
