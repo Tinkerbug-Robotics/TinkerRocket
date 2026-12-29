@@ -157,6 +157,17 @@ final class ScanListCodeTests: XCTestCase {
         return try XCTUnwrap(nil, "no page with \(text): \(root.topSheet?.labels ?? [])", line: line)
     }
 
+    /// The field has one line: it takes the line breaks out of the message.
+    func testAPastedMessageBringsItsSender() async throws {
+        let root = await host(EnterOwnerCodeView(request: nil, fleet: fleet))
+        func fields(_ view: UIView) -> [UITextField] { (view as? UITextField).map { [$0] } ?? view.subviews.flatMap(fields) }
+        let code = try XCTUnwrap(fields(root.view).first)
+        code.becomeFirstResponder()
+        code.insertText(OwnerCopy.message(code: "K7QF2MRX", from: "Bob's Rockets"))
+        await settle(0.5)
+        XCTAssertEqual(fields(root.view).map(\.text), ["K7QF-2MRX", "Bob's Rockets"])
+    }
+
     /// For a code entered by mistake: the boards keep it.
     func testForgettingTheCodeIsAskedAboutFirst() async throws {
         fleet.knownDevices.deviceDidReportIdentity(unitID: "a1", name: "Bench 2", deviceType: .rocket, networkID: 5,

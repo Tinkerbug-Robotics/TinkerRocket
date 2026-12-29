@@ -120,7 +120,7 @@ class OwnerCodeTest {
 
     @Test
     fun findingACode() {
-        for (one in cases("find", 14)) {
+        for (one in cases("find", 17)) {
             val text = one.text("text")!!
             assertEquals(one.text("code"), OwnerCode.find(text)?.code, text)
             assertEquals(one.text("from"), OwnerCode.find(text)?.from, text)
