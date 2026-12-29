@@ -503,7 +503,7 @@ class MainActivity : ComponentActivity() {
                                             openTab(BoardPage.SETTINGS.tab, id)
                                         },
                                         onBaseStation = { openStations(it) },
-                                        // The Recovery card's "Open map", as above.
+                                        // The Recovery card's "Map", as above.
                                         onOpenMap = { id ->
                                             if (id != device.deviceId) fleet.setActiveDevice(id)
                                             openTab(2)

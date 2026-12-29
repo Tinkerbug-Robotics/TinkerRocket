@@ -28,8 +28,11 @@ struct WindLayer {
 struct WindProfile {
     let layers: [WindLayer]
     let groundElevFt: Double // ground elevation ASL (feet)
-    let fetchTime: String
     let location: (lat: Double, lon: Double)
+    /// The forecast hour.
+    var hour: Date?
+    /// When the phone got the forecast.
+    var fetchedAt: Date?
 
     /// Interpolate wind speed (kts) and direction (deg) at a given AGL altitude.
     func interpolate(altAglFt: Double) -> (speedKts: Double, directionDeg: Double) {
@@ -186,14 +189,16 @@ private struct OpenMeteoHourly: Codable {
     // We decode manually using a custom container
 }
 
-/// Fetch wind profile from Open-Meteo pressure-level API.
-func fetchWinds(lat: Double, lon: Double, timeUTC: Date, groundElevFt: Double? = nil) async throws -> WindProfile {
-    let calendar = Calendar(identifier: .gregorian)
-    let comps = calendar.dateComponents(in: TimeZone(identifier: "UTC")!, from: timeUTC)
-    let dateStr = String(format: "%04d-%02d-%02d", comps.year!, comps.month!, comps.day!)
-    let hour = comps.hour ?? 12
+/// What the forecast server said to a request for the hourly winds of some days.
+enum WindAnswer {
+    case body(Data)
+    /// It answered with an error of its own: a day past the forecast, for one.
+    case refused(String)
+}
 
-    // Build variable list
+/// Ask Open-Meteo's pressure-level API for the hourly winds of the UTC days
+/// `first` to `last` ("2026-12-29").
+func fetchOpenMeteo(lat: Double, lon: Double, first: String, last: String) async throws -> WindAnswer {
     let speedVars = pressureLevelsHPa.map { "wind_speed_\($0)hPa" }.joined(separator: ",")
     let dirVars = pressureLevelsHPa.map { "wind_direction_\($0)hPa" }.joined(separator: ",")
 
@@ -201,7 +206,7 @@ func fetchWinds(lat: Double, lon: Double, timeUTC: Date, groundElevFt: Double? =
         + "?latitude=\(lat)&longitude=\(lon)"
         + "&hourly=\(speedVars),\(dirVars)"
         + "&wind_speed_unit=kn"
-        + "&start_date=\(dateStr)&end_date=\(dateStr)"
+        + "&start_date=\(first)&end_date=\(last)"
         + "&timezone=UTC"
 
     guard let url = URL(string: urlString) else {
@@ -213,24 +218,23 @@ func fetchWinds(lat: Double, lon: Double, timeUTC: Date, groundElevFt: Double? =
     request.timeoutInterval = 15
 
     let (data, _) = try await URLSession.shared.data(for: request)
-
-    // Parse JSON manually for dynamic keys
-    let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-    if let parsed, parsed["error"] as? Bool == true {
-        throw DriftCastError.api(parsed["reason"] as? String ?? "unknown error")
+    if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any], json["error"] as? Bool == true {
+        return .refused(json["reason"] as? String ?? "unknown error")
     }
-    guard let json = parsed,
+    return .body(data)
+}
+
+/// The winds of one hour, `index` hours into Open-Meteo's answer (pure).
+func parseOpenMeteoWinds(_ data: Data, index: Int, lat: Double, lon: Double) throws -> WindProfile {
+    // Parse JSON manually for dynamic keys
+    guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
           let hourlyDict = json["hourly"] as? [String: Any],
-          let times = hourlyDict["time"] as? [String] else {
+          let times = hourlyDict["time"] as? [String], !times.isEmpty else {
         throw DriftCastError.invalidResponse
     }
 
-    let apiElevM = (json["elevation"] as? Double) ?? 0.0
-    let groundElevFtFinal = groundElevFt ?? mToFt(apiElevM)
-    let groundElevM = groundElevFtFinal * 0.3048
-
-    // Find hourly index closest to requested hour
-    let idx = min(hour, times.count - 1)
+    let groundElevM = (json["elevation"] as? Double) ?? 0.0
+    let idx = min(index, times.count - 1)
 
     // Build layers
     var layers: [WindLayer] = []
@@ -272,12 +276,7 @@ func fetchWinds(lat: Double, lon: Double, timeUTC: Date, groundElevFt: Double? =
         ), at: 0)
     }
 
-    return WindProfile(
-        layers: layers,
-        groundElevFt: groundElevFtFinal,
-        fetchTime: "\(dateStr)T\(String(format: "%02d", hour)):00Z",
-        location: (lat, lon)
-    )
+    return WindProfile(layers: layers, groundElevFt: mToFt(groundElevM), location: (lat, lon))
 }
 
 // MARK: - Descent Simulation
@@ -441,9 +440,10 @@ func predictLanding(
     launchLat: Double, launchLon: Double,
     apogeeAglFt: Double,
     drogueRateFps: Double, mainRateFps: Double, mainDeployAglFt: Double,
-    launchTimeUTC: Date
+    launchTimeUTC: Date,
+    winds: WindForecasts
 ) async throws -> DriftPrediction {
-    let wind = try await fetchWinds(lat: launchLat, lon: launchLon, timeUTC: launchTimeUTC)
+    let wind = try await winds.winds(lat: launchLat, lon: launchLon, at: launchTimeUTC)
     guard !wind.layers.isEmpty else { throw DriftCastError.noWinds }
     return predictLanding(
         launchLat: launchLat, launchLon: launchLon,
@@ -497,7 +497,7 @@ func computeFlightStabilizationPoint(
 ) async throws -> FlightStabilizationResult {
 
     // Step 0: Fetch winds
-    let windProfile = try await fetchWinds(lat: landingLat, lon: landingLon, timeUTC: launchTimeUTC)
+    let windProfile = try await WindForecasts.shared.winds(lat: landingLat, lon: landingLon, at: launchTimeUTC)
 
     // Step 1: Reverse descent — landing → apogee flight stabilization point
     let reverseTrack = simulateDescent(

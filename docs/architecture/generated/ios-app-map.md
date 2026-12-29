@@ -3,7 +3,7 @@
 
 # iOS App -- module map
 
-`TinkerRocketApp/TinkerRocketApp` is 67,675 lines across 182 Swift files, grouped by directory.
+`TinkerRocketApp/TinkerRocketApp` is 68,569 lines across 188 Swift files, grouped by directory.
 "Declares" lists the top-level types in each file. Files of 400+ lines also
 list their `// MARK: -` sections, which is what Xcode's jump bar shows.
 
@@ -32,7 +32,7 @@ list their `// MARK: -` sections, which is what Xcode's jump bar shows.
 | [NetworkMonitor.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Maps/Offline/NetworkMonitor.swift) | 52 | `NetworkMonitor`, `OfflinePill` |
 
 
-## `Models/` — 120 files, 41,019 lines
+## `Models/` — 126 files, 41,589 lines
 
 | File | Lines | Declares |
 |------|-------|----------|
@@ -40,7 +40,7 @@ list their `// MARK: -` sections, which is what Xcode's jump bar shows.
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Published per-device state · Device identity (populated from config_identity readback) · Internal state · Init · Connection lifecycle (called by BLEFleet) · BLE RSSI Polling · Sim state · Commands · OTA helpers (#8 phase 2) · Magnetometer hard-iron calibration (issue #96) · Pad calibration (#1600 phase 5) · The broadcast ionosphere, on its own (command 84) · Accelerometer six-face calibration (#1629) · Identity commands · File operations · File chunk handling (private) · CSV Generation · Download State Management · CBPeripheralDelegate · Telemetry parsing · Pyro continuity as one frame reports it |
 | [AccelSixFace.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/AccelSixFace.swift) | 2,042 | — |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Faces · The three 45° poses · Which face it is on now (a hint; a measurement names its own) · One face window · The six faces · The solve: one sphere fit over all six faces · The high-g, aligned to the low-g · The screen's flow · What the screen says · The live face on a device |
-| [BLEFleet.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/BLEFleet.swift) | 1,469 | `BLEFleet` |
+| [BLEFleet.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/BLEFleet.swift) | 1,506 | `BLEFleet` |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Published state · Rocket roster (#390) · Private state · Voice routing (#829's iOS twin) · Init · Boards whose link dropped · Scanning · Connection · Virtual Rocket (iOS twin of Android demo mode, 2026-07-30) · Device lookup · Last-valid rocket fix cache (#140) · CBCentralManagerDelegate · Link events (the delegate's bodies, keyed by link identifier) |
 | [TelemetryData.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/TelemetryData.swift) | 1,376 | `TelemetryData` |
 | [SensorTypes.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/SensorTypes.swift) | 1,262 | `MessageType`, `RocketState`, `ParseError` |
@@ -54,17 +54,17 @@ list their `// MARK: -` sections, which is what Xcode's jump bar shows.
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Seams · Private State · Constants · Init · Session recovery (#2052) · Main Entry Point · Event Detectors · Predicted landing · Horizontal Distance · Speak policy · State Reset · Production speech engine |
 | [ActiveRocketSyncer.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/ActiveRocketSyncer.swift) | 942 | `ActiveRocketSyncer` |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Texts, the same on Android · What a board's screens ask · Lifecycle · The sync · The waits · What the screens show · Send All · Config groups on the wire · Calibrations |
+| [RocketProfileStore.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/RocketProfileStore.swift) | 870 | `RocketProfileStore` |
+| &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Rockets · A rocket's settings · Boards · The active rocket · Persistence · Stores from an older build |
 | [FileCache.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/FileCache.swift) | 853 | `FlightSummaryIdentity`, `CachedFlightType`, `CachedFlight` |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | CachedFlight Model · Device-scoped path helpers · Summary File Caching · Binary File Caching · Base-station logs: the combined CSV + one per rocket · Direct CSV Caching (for base station LoRa logs that are already CSV) · Flight Caching Status · Board-confirmed short downloads · Delete Cached Flight · List All Cached Flights |
-| [RocketProfileStore.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/RocketProfileStore.swift) | 847 | `RocketProfileStore` |
-| &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Rockets · A rocket's settings · Boards · The active rocket · Persistence · Stores from an older build |
 | [BLETypes.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/BLETypes.swift) | 767 | `PyroTestRefusal`, `StartRefusal`, `PyroPathBlock`, `FileInfo`, `DownloadState`, `DiscoveredDevice`, +3 more |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | #915 config report · #1231 deployment-config provenance · Flight-stabilization-target echo (#435) |
 | [RocketProfile.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/RocketProfile.swift) | 727 | `RollSegmentMode`, `RollWaypoint`, `MagCalData`, `SensorCalData`, `RocketProfile` |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Fin calibration (#449) · Backward-compatible decoding · GNSS antenna offset (cmd 81) |
-| [LandingPredictor.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/LandingPredictor.swift) | 678 | `LandingSnapshotSource`, `LandingPrediction`, `LandingPredictor` |
+| [LandingPredictor.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/LandingPredictor.swift) | 691 | `LandingSnapshotSource`, `LandingPrediction`, `LandingPredictor` |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Telemetry handling · Wind prefetch · DriftCast adapter · Uncertainty model (#191 item 2) · Ascent ballistic (#191 item 1) |
-| [DriftCastEngine.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/DriftCastEngine.swift) | 588 | `WindLayer`, `WindProfile`, `TrackPoint`, `FlightStabilizationResult`, `OpenMeteoResponse`, `OpenMeteoHourly`, +2 more |
+| [DriftCastEngine.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/DriftCastEngine.swift) | 588 | `WindLayer`, `WindProfile`, `TrackPoint`, `FlightStabilizationResult`, `OpenMeteoResponse`, `OpenMeteoHourly`, +3 more |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Data Structures · Geo Utilities · Standard Atmosphere · Wind API (Open-Meteo) · Descent Simulation · Drift Prediction (forward) · Main Orchestration |
 | [KnownDeviceStore.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/KnownDeviceStore.swift) | 564 | `DeviceIdentityPusher`, `KnownDevice`, `KnownDeviceStore` |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Lookup · Rocket IDs (three rockets, one base station) · Readback intake · Edits (push now when connected, queue when offline) · Record plumbing · Persistence |
@@ -95,22 +95,22 @@ list their `// MARK: -` sections, which is what Xcode's jump bar shows.
 | [LandingLog.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/LandingLog.swift) | 335 | `SavedLanding`, `LandingLog` |
 | [PyroChannelDraft.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/PyroChannelDraft.swift) | 321 | — |
 | [RocketRoster.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/RocketRoster.swift) | 306 | `RocketKey`, `RocketFreshness`, `RelayPath`, `RocketCommandLink`, `RocketSubject`, `RocketRoster` |
-| [DeploymentWatcher.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/DeploymentWatcher.swift) | 299 | `DeploymentKind`, `RecoveryProfile`, `DeploymentEvent` |
-| [Rocket.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/Rocket.swift) | 299 | `Rocket` |
+| [Rocket.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/Rocket.swift) | 300 | `Rocket` |
 | [BLEFleetOwner.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/BLEFleetOwner.swift) | 295 | `OwnerCodeRequest`, `OwnerNotice` |
 | [PadCalStatus.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/PadCalStatus.swift) | 293 | — |
 | [ShownRocket.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/ShownRocket.swift) | 293 | `NamedRow` |
+| [DeploymentWatcher.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/DeploymentWatcher.swift) | 286 | `DeploymentKind`, `RecoveryProfile`, `DeploymentEvent` |
 | [OwnerCodeStore.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/OwnerCodeStore.swift) | 283 | `OwnerCodeStore` |
 | [PyroTestTarget.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/PyroTestTarget.swift) | 278 | `PyroRocket`, `PyroTestTarget` |
-| [OwnerCode.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/OwnerCode.swift) | 269 | — |
+| [OwnerCode.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/OwnerCode.swift) | 272 | — |
 | [FirmwareManifest.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/FirmwareManifest.swift) | 267 | — |
 | [PinnedRow.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/PinnedRow.swift) | 256 | `PinnedRow`, `RowTap` |
 | [IonosphereStore.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/IonosphereStore.swift) | 253 | `IonosphereStore` |
 | [FlightNumbers.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/FlightNumbers.swift) | 251 | — |
 | [RocketUpdatePlan.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/RocketUpdatePlan.swift) | 251 | — |
 | [VirtualRocket.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/VirtualRocket.swift) | 251 | `VirtualRocketDriver` |
+| [LocationManager.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/LocationManager.swift) | 247 | `LocationManager` |
 | [ScanChannelPick.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/ScanChannelPick.swift) | 245 | `ScanChannelPick` |
-| [LocationManager.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/LocationManager.swift) | 243 | `LocationManager` |
 | [LoraRegionSync.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/LoraRegionSync.swift) | 237 | `LoraRegionSync`, `LoraRegionSyncText`, `LoraRegionSyncer` |
 | [FilesText.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/FilesText.swift) | 236 | `DownloadFailures` |
 | [FirmwareCatalogSession.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/FirmwareCatalogSession.swift) | 234 | `FirmwareCatalogSession` |
@@ -136,8 +136,10 @@ list their `// MARK: -` sections, which is what Xcode's jump bar shows.
 | [GnssSignalHistory.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/GnssSignalHistory.swift) | 154 | — |
 | [AudioEventLog.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/AudioEventLog.swift) | 151 | `AudioEventLog`, `AudioEventText` |
 | [RocketReleaseSession.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/RocketReleaseSession.swift) | 149 | `RocketReleaseSession` |
+| [WindForecasts.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/WindForecasts.swift) | 149 | `WindDays`, `WindForecasts` |
 | [SettingsLimits.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/SettingsLimits.swift) | 148 | `SettingsLimits` |
 | [RocketPackage.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/RocketPackage.swift) | 147 | — |
+| [FlightWatch.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/FlightWatch.swift) | 139 | `FlightSeen`, `FlightWatch` |
 | [SavedFlightText.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/SavedFlightText.swift) | 139 | — |
 | [OTATimeouts.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/OTATimeouts.swift) | 138 | `OTAStage`, `OTATimeouts` |
 | [RemoteRocket.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/RemoteRocket.swift) | 137 | `RemoteRocket` |
@@ -154,6 +156,7 @@ list their `// MARK: -` sections, which is what Xcode's jump bar shows.
 | [BoardCalibration.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/BoardCalibration.swift) | 94 | `BoardCalibration` |
 | [OtaWriteGate.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/OtaWriteGate.swift) | 90 | `OtaWriteGate` |
 | [TemporaryFlightFiles.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/TemporaryFlightFiles.swift) | 90 | — |
+| [LastValidRocketFix.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/LastValidRocketFix.swift) | 87 | `LastValidRocketFix` |
 | [FlightFigures.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/FlightFigures.swift) | 86 | — |
 | [TransferLaunchRisk.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/TransferLaunchRisk.swift) | 85 | — |
 | [BluetoothAvailability.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/BluetoothAvailability.swift) | 84 | `BluetoothAvailability` |
@@ -164,17 +167,20 @@ list their `// MARK: -` sections, which is what Xcode's jump bar shows.
 | [RawNavStatus.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/RawNavStatus.swift) | 76 | — |
 | [RadioFlights.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/RadioFlights.swift) | 74 | — |
 | [RocketPackageInbox.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/RocketPackageInbox.swift) | 69 | `RocketPackageInbox` |
+| [DriftPredictionText.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/DriftPredictionText.swift) | 68 | `DriftPredictionText` |
 | [PhoneFixCodec.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/PhoneFixCodec.swift) | 62 | — |
 | [BoardIDDraft.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/BoardIDDraft.swift) | 59 | `BoardIDText` |
 | [PyroReading.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/PyroReading.swift) | 59 | `PyroReading` |
-| [LastValidRocketFix.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/LastValidRocketFix.swift) | 56 | `LastValidRocketFix` |
 | [SensorCalStatus.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/SensorCalStatus.swift) | 50 | `SensorCalStatus` |
 | [UserDisconnectLedger.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/UserDisconnectLedger.swift) | 49 | `UserDisconnectLedger` |
 | [OTAStatus.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/OTAStatus.swift) | 48 | `OTAStatusUpdate` |
 | [AppBuildStamp.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/AppBuildStamp.swift) | 43 | `AppBuildStamp` |
+| [ArrowText.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/ArrowText.swift) | 43 | `PhoneHeight`, `ArrowText` |
+| [PyroMain.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/PyroMain.swift) | 43 | `PyroMain` |
 | [DashboardCard.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/DashboardCard.swift) | 33 | `DashboardCard` |
 | [OTALink.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/OTALink.swift) | 33 | `OTALink` |
 | [DisconnectPrompt.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/DisconnectPrompt.swift) | 31 | `DisconnectPrompt` |
+| [RocketPlateText.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/RocketPlateText.swift) | 29 | `RocketPlateText` |
 | [OTABeginFailure.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/OTABeginFailure.swift) | 28 | `OTABeginFailure` |
 | [OTAReconnectHint.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/OTAReconnectHint.swift) | 27 | `OTAReconnectHint` |
 | [RadioOnlyPrompt.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/RadioOnlyPrompt.swift) | 27 | `BoardPage`, `RadioOnlyPrompt` |
@@ -182,15 +188,15 @@ list their `// MARK: -` sections, which is what Xcode's jump bar shows.
 | [FrequencyScanSample.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Models/FrequencyScanSample.swift) | 15 | `FrequencyScanSample` |
 
 
-## `Views/` — 50 files, 25,358 lines
+## `Views/` — 50 files, 25,682 lines
 
 | File | Lines | Declares |
 |------|-------|----------|
-| [DashboardView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/DashboardView.swift) | 3,544 | `DashboardSheet`, `DashboardVisibility`, `DashboardAnchor`, `ScrollToTopOnChange`, `DashboardView`, `DisconnectQuestion`, +43 more |
+| [DashboardView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/DashboardView.swift) | 3,579 | `DashboardSheet`, `DashboardVisibility`, `DashboardAnchor`, `ScrollToTopOnChange`, `DashboardView`, `DisconnectQuestion`, +43 more |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | The connected dashboard · One rocket's cards (observes the BLEDevice for live updates) · Component Views · Pyro Channels · Controls · Recording · Branded Toolbar · Signal Strength Tile · LoRa RSSI mapping (-130 to -30 dBm) · GNSS Satellites (0 to 30) · BLE RSSI mapping (-100 to -30 dBm) · Preview |
-| [SettingsView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/SettingsView.swift) | 2,074 | `SettingsView`, `RocketSettingsScope`, `RocketSettingsGroup`, `RocketSettingsPage`, `OpenedRocketNotes`, `BoardCalibrationRows`, +5 more |
+| [SettingsView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/SettingsView.swift) | 2,078 | `SettingsView`, `RocketSettingsScope`, `RocketSettingsGroup`, `RocketSettingsPage`, `OpenedRocketNotes`, `BoardCalibrationRows`, +5 more |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Focus-driven self-apply (#144) · Control · Edits · String ↔ settings sync · Helpers · Apply actions (save what is typed in a group) · A rocket opened from its page · The board's calibration · Flight computer not running |
-| [DriftCastView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/DriftCastView.swift) | 1,433 | `DriftCastMapView`, `Trajectory3DView`, `DriftCastView`, `DriftCastSendButton` |
+| [DriftCastView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/DriftCastView.swift) | 1,440 | `DriftCastMapView`, `Trajectory3DView`, `DriftCastView`, `DriftCastSendButton` |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Map Representable · 3D Trajectory View (SceneKit + ArcGIS Satellite Imagery) · Geo Conversion · Scene Builder · Scene Helpers · Main Drift Cast View · Computed Properties · Body · Map Section · Form Content · Results Section · Wind Profile Section · UI Helpers · Actions · Rocket sync (#191) · Send-to-Unit Button · Preview |
 | [PyroTestView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/PyroTestView.swift) | 998 | `PyroTestState`, `RecordingFailureStep`, `PyroFireVerdict`, `TickCounter`, `PyroTestView`, `VideoOutcome`, +3 more |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | State Machine · Tick Counter (ObservableObject so SwiftUI can observe it) · View · Top Bar · Center Display · Bottom Controls · Actions · Continuity Badge (shared by the test view and the pyro cards) · Slow-Mo Camera Manager · Camera Preview (UIViewRepresentable) |
@@ -198,12 +204,12 @@ list their `// MARK: -` sections, which is what Xcode's jump bar shows.
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Sections · The high-g · The GNSS board · Commands |
 | [FileManagerView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/FileManagerView.swift) | 886 | `FileManagerView`, `FilePageNavigator`, `FileRow`, `DownloadProgressCard`, `ShareHelper`, `FlightFileItemSource` |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Share Helper (presents UIActivityViewController via UIKit to avoid SwiftUI .sheet blank screen) |
+| [MapView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/MapView.swift) | 856 | `PredictedLandingAnnotation`, `RocketMapPin`, `RocketMapSurface`, `RocketMapView`, `MapView`, `RocketPlate` |
+| &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | UIViewRepresentable MKMapView wrapper · Main Map View · Where the rocket is, in words · Preview |
 | [DeviceManagerView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/DeviceManagerView.swift) | 854 | `DeviceManagerView`, `SideBySide`, `AddDeviceSheet`, `KnownDeviceDetailView`, `BoardIDBox` |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Network · Devices · Add Device · Detail / editor · The Board ID |
 | [FlightTrajectoryView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/FlightTrajectoryView.swift) | 814 | `FlightMapView`, `FlightScene3DView`, `TrajectoryStats`, `FlightTrajectoryView` |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Data Extraction · 2D Map View · 3D Scene View · Geo Conversion · Scene Builder · Scene Helpers · Container View |
-| [MapView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/MapView.swift) | 793 | `PredictedLandingAnnotation`, `RocketMapPin`, `RocketMapSurface`, `RocketMapView`, `MapView` |
-| &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | UIViewRepresentable MKMapView wrapper · Main Map View · Preview |
 | [PinnedRowsView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/PinnedRowsView.swift) | 751 | `PinnedRowsView`, `ShownRocketRow`, `OtherRocketRow`, `SpeakerMark`, `ListeningRow`, `LostLinkLine`, +6 more |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | The rows · A dropped link · The base station's line · Every board's checklist |
 | [FirmwareUpdateView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/FirmwareUpdateView.swift) | 719 | `FirmwareUpdateView`, `FirmwareUpdateContent`, `LabeledRow` |
@@ -214,22 +220,24 @@ list their `// MARK: -` sections, which is what Xcode's jump bar shows.
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Recording · Entry points · The screen · Dashboard advisory · What the lists are called |
 | [MagCalView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/MagCalView.swift) | 658 | `MagCalView` |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | States |
+| [DashboardCards.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/DashboardCards.swift) | 580 | `AttentionNote`, `AttentionCard`, `PyroNotKnownCard`, `ReadinessCard`, `DotDetailSheet`, `FlightTitle`, +8 more |
+| &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Warnings · On the pad · In the air · Where it is · Details · The flight computer's start |
 | [PyroChannelView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/PyroChannelView.swift) | 529 | `PyroChannelView`, `PyroPageTitle`, `PyroChannelFields`, `PyroChannelRows`, `PyroDeliveryLine`, `PyroChannelInfoView`, +6 more |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | What the board has · The fields · The rows in Settings · Through a base station · The test · A swipe that asks |
-| [DashboardCards.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/DashboardCards.swift) | 516 | `AttentionNote`, `AttentionCard`, `PyroNotKnownCard`, `ReadinessCard`, `DotDetailSheet`, `FlightCard`, +5 more |
-| &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Warnings · On the pad · In the air · Where it is · Details · The flight computer's start |
+| [RocketDetailView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/RocketDetailView.swift) | 505 | `BoardToMove`, `RocketChoice`, `RocketChoiceSection`, `WhichRocketSection`, `RocketDetailView`, `NotSyncedLine`, +5 more |
+| &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Choosing a board's rocket · Rocket page |
 | [RocketUpdateSection.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/RocketUpdateSection.swift) | 485 | `RocketUpdatePick`, `RocketUpdateSection` |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | State read off the rocket · Blocks |
-| [RocketDetailView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/RocketDetailView.swift) | 479 | `BoardToMove`, `RocketChoice`, `RocketChoiceSection`, `WhichRocketSection`, `RocketDetailView`, `NotSyncedLine`, +4 more |
-| &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Choosing a board's rocket · Rocket page |
 | [RocketProfileView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/RocketProfileView.swift) | 466 | `RocketProfileView`, `RocketPicker`, `RocketSyncSection`, `UnverifiedSettingsRow`, `SendAllButton`, `SyncStatusRow` |
 | &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | The list (nothing connected directly) · Rows |
+| [DriftPredictionView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/DriftPredictionView.swift) | 447 | `DriftPredictionView` |
+| &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | The rocket · Inputs · Body · Sections · Rows · Actions |
+| [SavedLandingsViews.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/SavedLandingsViews.swift) | 419 | `SavedLandingPin`, `SavedLandingMapContent`, `SavedLandingsPanel`, `LandingPlacesMenu`, `MapSourceMenu`, `MapSourcePlate`, +1 more |
+| &nbsp;&nbsp;&nbsp;&nbsp;↳ *sections* | | Panel under the map · Map chrome shared with the Rocket Map · Saved Landings screen (no board needed) |
 | [FrequencyScanView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/FrequencyScanView.swift) | 398 | `FrequencyScanView` |
-| [DriftPredictionView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/DriftPredictionView.swift) | 394 | `DriftPredictionView` |
 | [RadioLinkSection.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/RadioLinkSection.swift) | 379 | `RadioLinkSection`, `RocketRadioSection`, `RadioValueRow`, `LoraTelemetrySwitch` |
 | [SettingsHome.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/SettingsHome.swift) | 361 | `SettingsCopy`, `SettingsScreen`, `SettingsHome`, `DeletedRocketNote`, `SettingsLockedNotice` |
 | [MagCalSphereView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/MagCalSphereView.swift) | 355 | `MagCalSphereView` |
-| [SavedLandingsViews.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/SavedLandingsViews.swift) | 347 | `SavedLandingPin`, `SavedLandingMapContent`, `SavedLandingsPanel`, `MapSourceMenu`, `MapSourcePlate`, `SavedLandingsMapView` |
 | [FlightDetailView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/FlightDetailView.swift) | 330 | `FlightDetailView`, `SourceRow`, `SummaryRow`, `LandingRow` |
 | [PreflightMasterView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/PreflightMasterView.swift) | 289 | `PreflightMasterView`, `ChecklistRows`, `SectionHeaderWithNote`, `PreflightItemRow`, `PreflightItemEditSheet` |
 | [SimulationView.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/SimulationView.swift) | 278 | `SimulationView` |
@@ -257,4 +265,4 @@ list their `// MARK: -` sections, which is what Xcode's jump bar shows.
 | [LoraRegionSyncNotice.swift](https://github.com/Tinkerbug-Robotics/TinkerRocket/blob/main/TinkerRocketApp/TinkerRocketApp/Views/LoraRegionSyncNotice.swift) | 54 | `LoraRegionSyncNotice`, `LoraRegionNoticeCard` |
 
 
-Total: 182 files, 67,675 lines.
+Total: 188 files, 68,569 lines.

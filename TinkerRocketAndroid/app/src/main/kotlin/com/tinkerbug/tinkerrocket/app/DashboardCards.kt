@@ -1,7 +1,5 @@
 package com.tinkerbug.tinkerrocket.app
 
-import android.content.ClipData
-import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,15 +38,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -66,28 +60,29 @@ import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.CalAdvisory
+import com.tinkerbug.tinkerrocket.session.ArrowText
 import com.tinkerbug.tinkerrocket.session.DashboardSection
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DisplayPhase
 import com.tinkerbug.tinkerrocket.session.DotDetail
-import com.tinkerbug.tinkerrocket.session.DriftCast
 import com.tinkerbug.tinkerrocket.session.FirmwareStamp
 import com.tinkerbug.tinkerrocket.session.FleetDashboard
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.FlightSeen
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
 import com.tinkerbug.tinkerrocket.session.LinkLoss
 import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
+import com.tinkerbug.tinkerrocket.session.RocketKey
+import com.tinkerbug.tinkerrocket.session.RocketPlateText
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.RocketRoster
 import com.tinkerbug.tinkerrocket.session.StatusLevel
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
-import kotlinx.coroutines.launch
 import java.util.Locale
-import kotlin.math.roundToInt
 
 /*
  * The cards of the rocket on screen that the pinned rows brought with them: its
@@ -337,18 +332,48 @@ internal fun rememberMagCalibrated(
 
 // ── In the air ───────────────────────────────────────────────────────────
 
+/** "Flight", and beside it the clock from launch. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun FlightTitle(seen: FlightSeen?, nowMs: Long) = FlowRow(
+    horizontalArrangement = Arrangement.spacedBy(10.dp), itemVerticalAlignment = Alignment.CenterVertically,
+) {
+    Text("Flight", style = MaterialTheme.typography.titleMedium)
+    seen?.clock(nowMs)?.let {
+        Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Each parachute the app saw open, and about when the rocket is down. */
+@Composable
+internal fun FlightSeenLines(seen: FlightSeen?, nowMs: Long) {
+    val canopies = seen?.canopyLines(LocalUnitSystem.current).orEmpty()
+    val touchdown = seen?.touchdown(nowMs)
+    if (canopies.isEmpty() && touchdown == null) return
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        canopies.forEach {
+            Text(it, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+        }
+        touchdown?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
 /**
  * Boost and coast: the two numbers that matter, large, with their highest.
  * [isLast]: the link dropped, so none follow.
  */
 @Composable
-internal fun FlightCard(telemetry: TelemetryData, modifier: Modifier = Modifier, isLast: Boolean = false) = RocketCard(
-    if (isLast) "" else "Flight", modifier, 10.dp,
-) {
+internal fun FlightCard(
+    telemetry: TelemetryData,
+    modifier: Modifier = Modifier,
+    isLast: Boolean = false,
+    seen: FlightSeen? = null,
+    nowMs: Long = 0,
+) = RocketCard("", modifier, 10.dp) {
     val units = LocalUnitSystem.current
-    if (isLast) {
-        SideBySide {
-            Text("Flight", style = MaterialTheme.typography.titleMedium)
+    SideBySide {
+        FlightTitle(seen, nowMs)
+        if (isLast) {
             Text(
                 "Last Values", color = TrTheme.colors.rowCaution, fontWeight = FontWeight.SemiBold,
                 style = MaterialTheme.typography.bodySmall,
@@ -377,6 +402,7 @@ internal fun FlightCard(telemetry: TelemetryData, modifier: Modifier = Modifier,
         )
     }
     FlightFlags(telemetry)
+    FlightSeenLines(seen, nowMs)
 }
 
 /** "548 ft/s, Mach 0.49", by the speed of sound at sea level. */
@@ -389,23 +415,16 @@ internal fun topSpeedText(mps: Double?, units: com.tinkerbug.tinkerrocket.sessio
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CoordinateLine(latitude: Double, longitude: Double, more: @Composable () -> Unit = {}) {
-    val text = String.format(Locale.ROOT, "%.6f, %.6f", latitude, longitude)
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
+    val text = RocketPlateText.position(latitude, longitude)
+    val actions = positionActions()
     SelectionContainer {
         Text(text, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
     }
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        TrCompactButton("Copy", TrTheme.colors.accent, {
-            scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Position", text))) }
-        }, needsLink = false)
-        TrCompactButton("Share", TrTheme.colors.accent, {
-            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
-            context.startActivity(Intent.createChooser(send, null))
-        }, needsLink = false)
+        TrCompactButton("Copy", TrTheme.colors.accent, { actions.copy(text) }, needsLink = false)
+        TrCompactButton("Share", TrTheme.colors.accent, { actions.share(text) }, needsLink = false)
         more()
     }
 }
@@ -427,7 +446,7 @@ internal fun RecoveryCard(
     SideBySide {
         Text("Recovery", style = MaterialTheme.typography.titleMedium)
         Text(
-            "Last Fix ${RocketFreshness.ageText(ageMs)} Ago",
+            ArrowText.lastFix(ageMs),
             style = MaterialTheme.typography.labelLarge,
             color = if (ageMs > RocketFreshness.LOST_AFTER_MS) TrTheme.colors.rowStop
             else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -439,13 +458,24 @@ internal fun RecoveryCard(
                 UnitFormatter.distance(away.distanceM, LocalUnitSystem.current),
                 style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
             )
-            Text(
-                "${DriftCast.compassLabel(away.bearingDeg)}, ${away.bearingDeg.roundToInt() % 360}°",
-                style = MaterialTheme.typography.titleMedium,
-            )
+            Text(ArrowText.bearing(away.bearingDeg), style = MaterialTheme.typography.titleMedium)
         }
     }
-    CoordinateLine(fix.latitude, fix.longitude) { TrCompactButton("Open map", TrTheme.colors.accent, onOpenMap, needsLink = false) }
+    // A short word: a second row of buttons pushes the arrow off a small phone's first screen.
+    CoordinateLine(fix.latitude, fix.longitude) { TrCompactButton("Map", TrTheme.colors.accent, onOpenMap, needsLink = false) }
+}
+
+/**
+ * Over a position that the rocket's newest packet does not have any more: how
+ * old it is.
+ */
+@Composable
+internal fun LastFixAge(telemetry: TelemetryData, fix: LastValidRocketFix, nowMs: Long) {
+    if (LastValidRocketFix.fromTelemetry(telemetry, fix.rocketId, nowMs) != null) return
+    Text(
+        ArrowText.lastFix(nowMs - fix.fixEpochMillis), color = TrTheme.colors.rowCaution,
+        fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall,
+    )
 }
 
 /**
@@ -460,19 +490,27 @@ internal fun PositionCard(
     fix: LastValidRocketFix?,
     receiver: String?,
     faded: Modifier = Modifier,
+    nowMs: Long = 0,
 ) = RocketCard("Position") {
     val slot = PinnedRow.gnssSlot(telemetry, DisplayPhase.ON_PAD).text
     val accuracy = telemetry.gnssHAccM?.let { "±${UnitFormatter.distance(it.toDouble(), LocalUnitSystem.current)}" }
     Text(
         listOfNotNull(
-            if (slot.startsWith("3D")) "3D Fix · ${telemetry.numSats} Satellites" else slot,
+            when {
+                slot.startsWith("3D") -> "3D Fix · ${telemetry.numSats} Satellites"
+                slot == "No Fix" && fix == null -> ArrowText.NO_FIX_YET
+                else -> slot
+            },
             accuracy, receiver,
         ).joinToString(" · "),
         faded, style = MaterialTheme.typography.bodySmall,
     )
     // Before the first fix: what the receiver hears ("gt").
     telemetry.gnssTrackingLine?.let { QuietText(it, faded) }
-    fix?.let { CoordinateLine(it.latitude, it.longitude) }
+    fix?.let {
+        LastFixAge(telemetry, it, nowMs)
+        CoordinateLine(it.latitude, it.longitude)
+    }
 }
 
 // ── Recording ────────────────────────────────────────────────────────────
@@ -648,7 +686,16 @@ internal fun RocketDetailsScreen(
                 }
             }
         }
-        GpsRow(telemetry, receiver = if (relayed) null else identity.fcGnss)
+        val fixes by fleet.lastValidRocketFixes.collectAsState()
+        val linkFix by session.lastValidRocketFix.collectAsState()
+        val focus by session.focusRocketId.collectAsState()
+        val key = if (relayed) focus?.let { RocketKey(identity.networkId ?: 0, it) }
+        else identity.rocketId?.let { RocketKey(identity.networkId ?: 0, it) }
+        GpsRow(
+            telemetry, receiver = if (relayed) null else identity.fcGnss,
+            fix = key?.let(fixes::get) ?: linkFix?.takeIf { !relayed || it.rocketId == focus },
+            nowMs = rememberNowMs(),
+        )
         BatteryCard(telemetry, station?.session)
         if (!relayed) LinkDiagnosticsCard(telemetry)
     }

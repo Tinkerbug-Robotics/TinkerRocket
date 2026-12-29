@@ -795,6 +795,22 @@ class FleetManagerTest {
         assertTrue(h.fleet.isFlown(key))
     }
 
+    /** iOS testTheFleetWatchesEveryRocketByItsOwnSettings: this half, and FleetSessionCompositionTest's. */
+    @Test
+    fun noteRocketFrame_watchesEachFlight_alsoFromBeforeTheNetworkWasKnown() = runTest {
+        val h = fleetHarness()
+        fun seen(network: Int, id: Int) = FlightWatch.of(RocketKey(network, id), h.fleet.flightsSeen.value)?.value
+        h.fleet.noteRocketFrame(frame("PRELAUNCH"), RocketKey(0, 1))
+        h.fleet.noteRocketFrame(frame("INFLIGHT", fs = 1), RocketKey(0, 1))
+        h.fleet.noteRocketFrame(frame("PRELAUNCH"), RocketKey(7, 2))
+        val launched = assertNotNull(seen(7, 1)?.launchedAtMs)
+        h.fleet.noteRocketFrame(frame("INFLIGHT", fs = 1), RocketKey(7, 1))
+        assertEquals(launched, seen(7, 1)?.launchedAtMs, "the same flight, under its network now")
+        assertEquals(setOf(RocketKey(7, 1), RocketKey(7, 2)), h.fleet.flightsSeen.value.keys)
+        assertEquals(FlightSeen(), seen(7, 2), "on the pad")
+        assertNull(seen(8, 2), "another network's")
+    }
+
     @Test
     fun scannerRecoversOnASubsequentScan_afterAFailure() = runTest {
         val h = fleetHarness()

@@ -41,7 +41,7 @@ import com.tinkerbug.tinkerrocket.maps.TileSource
 import com.tinkerbug.tinkerrocket.session.FlightStabilizationResult
 import com.tinkerbug.tinkerrocket.session.computeFlightStabilizationPoint
 import com.tinkerbug.tinkerrocket.session.WindFetchResult
-import com.tinkerbug.tinkerrocket.session.fetchOpenMeteoWindsResult
+import com.tinkerbug.tinkerrocket.session.pyroMain
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -289,6 +289,8 @@ fun DriftCastScreen(
     // no rocket (the fields stand alone) always.  A rocket with no drogue
     // shows one rate, and its two hidden fields hold nothing back.
     val castHasDrogue = targetRocket()?.hasDrogue ?: true
+    // The pyro channel that has the say about its main deploy height.
+    val castMain = targetRocket()?.let { store.settingsOf(it.id) }?.pyroMain
     val inputsValid = listOf(launchLat, launchLon, landingLat, landingLon)
         .all { it.toDoubleOrNull() != null } &&
         (listOf(apogeeFt, mainRate, maxSteering) + if (castHasDrogue) listOf(drogueRate, mainDeploy) else emptyList())
@@ -350,11 +352,12 @@ fun DriftCastScreen(
                 if (castHasDrogue) {
                     DcField("Drogue ft/s", drogueRate, Modifier.weight(1f)) { drogueRate = it; persist() }
                     DcField("Main ft/s", mainRate, Modifier.weight(1f)) { mainRate = it; persist() }
-                    DcField("Main alt ft", mainDeploy, Modifier.weight(1f)) { mainDeploy = it; persist() }
+                    if (castMain == null) DcField("Main alt ft", mainDeploy, Modifier.weight(1f)) { mainDeploy = it; persist() }
                 } else {
                     DcField("Descent ft/s", mainRate, Modifier.weight(1f)) { mainRate = it; persist() }
                 }
             }
+            if (castHasDrogue) castMain?.let { PyroMainRow(it) }
 
             if (computing) {
                 Row(
@@ -373,7 +376,7 @@ fun DriftCastScreen(
                         scope.launch {
                             val outcome = withContext(Dispatchers.IO) {
                                 when (
-                                    val w = fetchOpenMeteoWindsResult(
+                                    val w = container.windForecasts.winds(
                                         landingLat.toDouble(), landingLon.toDouble(),
                                         System.currentTimeMillis(),
                                     )
@@ -389,7 +392,7 @@ fun DriftCastScreen(
                                         // deploy altitude too, which splits nothing.
                                         drogueRateFps = (if (castHasDrogue) drogueRate else mainRate).toDouble(),
                                         mainRateFps = mainRate.toDouble(),
-                                        mainDeployAglFt = if (castHasDrogue) {
+                                        mainDeployAglFt = if (castHasDrogue && castMain == null) {
                                             mainDeploy.toDouble()
                                         } else {
                                             targetRocket()?.mainDeployAltAglFt ?: 700.0

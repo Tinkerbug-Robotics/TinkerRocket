@@ -10,7 +10,7 @@ final class DriftPredictionTests: XCTestCase {
     private func uniformWind(kts: Double, fromDeg: Double) -> WindProfile {
         WindProfile(layers: [WindLayer(altFt: 0, speedKts: kts, directionDeg: fromDeg),
                              WindLayer(altFt: 40_000, speedKts: kts, directionDeg: fromDeg)],
-                    groundElevFt: 0, fetchTime: "2026-11-28T15:00Z", location: (38.0, -75.0))
+                    groundElevFt: 0, location: (38.0, -75.0))
     }
 
     private func predict(apogee: Double = 3000, wind: WindProfile? = nil) -> DriftPrediction {
@@ -164,7 +164,7 @@ final class DriftPredictionTests: XCTestCase {
     }
 
     func testDurationLabel() {
-        XCTAssertEqual(DriftPredictionView.durationLabel(48.4), "48 s")
-        XCTAssertEqual(DriftPredictionView.durationLabel(155), "2 min 35 s")
+        XCTAssertEqual(DriftPredictionText.descent(48.4), "48 s")
+        XCTAssertEqual(DriftPredictionText.descent(155), "2 min 35 s")
     }
 }

@@ -197,6 +197,11 @@ fires, landing) and the launch its time counts from.
   and the announcer says "Predicted landing" once that time has passed and the link has
   been quiet for 1.5 s. Scored against the flight logs by
   `Data_Analysis/touchdown_call_eval.py`.
+- **`FlightWatch`** puts on the Flight card what the voice says of a flight: the clock from
+  launch, the parachutes, the touchdown. The fleet holds one for each rocket and feeds it
+  every frame, with the voice off too. It runs its own `DeploymentWatcher` and
+  `TouchdownPredictor`, so the recovery callouts depend on nothing the screen does, and a
+  test holds the two to the same answer packet by packet.
 - **`LandingPredictor`** classifies flight phase and runs a forward drift simulation from
   the current state. The point is the failure case: if LoRa drops mid-flight, the last
   published prediction stays pinned on the map so the recovery walk still has a target.

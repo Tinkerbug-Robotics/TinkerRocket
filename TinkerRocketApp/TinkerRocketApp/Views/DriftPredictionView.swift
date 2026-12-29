@@ -5,6 +5,9 @@
 //  Drift Prediction: where a rocket lands when it flies at a given day and
 //  time, from the forecast winds at the pad (the original DriftCast's job).
 //  Its inputs are the rocket's recovery fields, and edits save to the rocket.
+//  The pad and the time stay as they were left, and the winds of the launch
+//  day stay on the phone (WindForecasts): it predicts with no signal too, and
+//  opens on the prediction made before.
 //  It opens from the front page, and from a connected rocket's or base
 //  station's toolbar on the rocket that page is about.
 //  Reverse Drift Cast (an aim point for a landing target) is the flight stabilization
@@ -30,22 +33,31 @@ struct DriftPredictionView: View {
     /// `opening` has been taken: from then on the picker's choice counts.
     @State private var didOpen = false
 
-    init(opening: UUID? = nil) { self.opening = opening }
+    private let winds: WindForecasts
+
+    /// The forecasts and the position are the phone's own unless a test gives others.
+    init(opening: UUID? = nil, winds: WindForecasts? = nil,
+         locationManager: @autoclosure @escaping () -> LocationManager = LocationManager()) {
+        self.opening = opening
+        self.winds = winds ?? .shared
+        _locationManager = StateObject(wrappedValue: locationManager())
+        _launchTime = State(initialValue: Self.keptLaunchTime() ?? Self.nextWholeHour())
+    }
 
     /// The rocket last used here.
     @AppStorage("dp_rocketId") private var savedRocketId: String = ""
-    /// The pad: re-seeded from the phone's GPS on each open, kept as the
-    /// fallback when there is no fix.
+    /// The pad stays where it was put. Only the first one is where the phone is.
     @AppStorage("dp_launchLat") private var launchLat: String = ""
     @AppStorage("dp_launchLon") private var launchLon: String = ""
 
     /// With no rockets the fields stand alone and are not saved.
     @State private var scratch = Rocket(name: "")
-    @State private var launchTime: Date = DriftPredictionView.nextWholeHour()
+    @State private var launchTime: Date
 
     @StateObject private var layer = MapLayer()
     @State private var showOfflineMaps = false
-    @State private var didAutoSeed = false
+    /// No pad yet: the phone's first fix gives one.
+    @State private var needsPad = false
     @State private var mapRegion = MKCoordinateRegion(
         center: CLLocationCoordinate2D(latitude: 37.7608, longitude: -75.7446),
         span: MKCoordinateSpan(latitudeDelta: 0.05, longitudeDelta: 0.05)
@@ -55,12 +67,26 @@ struct DriftPredictionView: View {
     @State private var isComputing = false
     @State private var errorMessage: String?
 
-    @StateObject private var locationManager = LocationManager()
+    @StateObject private var locationManager: LocationManager
 
     static func nextWholeHour(after now: Date = Date()) -> Date {
         let cal = Calendar.current
         let hourStart = cal.date(from: cal.dateComponents([.year, .month, .day, .hour], from: now)) ?? now
         return hourStart.addingTimeInterval(3600)
+    }
+
+    static let launchTimeKey = "dp_launchTime"
+
+    /// The launch time used last, until an hour after it: then it says nothing
+    /// about the next flight.
+    static func keptLaunchTime(now: Date = Date(), defaults: UserDefaults = .standard) -> Date? {
+        let saved = Date(timeIntervalSince1970: defaults.double(forKey: launchTimeKey))
+        return saved.addingTimeInterval(3600) > now ? saved : nil
+    }
+
+    /// "Tue, Dec 29, 1:00 PM", in the phone's time zone and language.
+    static func when(_ date: Date) -> String {
+        date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day().hour().minute())
     }
 
     // MARK: - The rocket
@@ -123,13 +149,21 @@ struct DriftPredictionView: View {
                 }
             }
             .onAppear {
+                let first = !didOpen
                 // The rocket it was opened on is the one used here from now on.
                 if !didOpen {
                     if let opening, store.rocket(opening) != nil { savedRocketId = opening.uuidString }
                     didOpen = true
                 }
                 locationManager.startUpdates()
-                if let c = launchCoord { centerMap(on: c) }
+                if let c = launchCoord {
+                    centerMap(on: c)
+                } else if let here = locationManager.userLocation {
+                    setLaunch(here)
+                } else {
+                    needsPad = true
+                }
+                if first { showSaved() }
                 layer.isAbout(launchCoord)
             }
             // Offline with no pad yet: the saved area.
@@ -137,11 +171,8 @@ struct DriftPredictionView: View {
                 if let area, launchCoord == nil { mapRegion = area.mapRegion }
             }
             .onDisappear { locationManager.stopUpdates() }
-            // The pad defaults to where the phone is, once per open, unless
-            // the user already placed it.
             .onReceive(locationManager.$userLocation) { coord in
-                guard let coord, !didAutoSeed else { return }
-                didAutoSeed = true
+                guard let coord, needsPad else { return }
                 setLaunch(coord)
             }
             // A result is for the inputs it was made from.
@@ -173,7 +204,6 @@ struct DriftPredictionView: View {
                     boostLine: [],
                     region: $mapRegion,
                     onTap: { coord in
-                        didAutoSeed = true
                         setLaunch(coord, recenter: false)
                     },
                     landingTitle: "Predicted Landing"
@@ -219,7 +249,7 @@ struct DriftPredictionView: View {
                     }
                 }
             }
-            RecoveryFields(rocket: rocket) { updateRocket($0) }
+            RecoveryFields(rocket: rocket, main: store.settings(of: rocketId)?.pyroMain) { updateRocket($0) }
         } header: {
             Text("Rocket")
         } footer: {
@@ -235,6 +265,7 @@ struct DriftPredictionView: View {
         Section {
             coordRow("Latitude", text: $launchLat)
             coordRow("Longitude", text: $launchLon)
+            if let far = padFar { Text(far).font(.footnote).foregroundColor(.secondary) }
             DatePicker("Time", selection: $launchTime,
                        displayedComponents: [.date, .hourAndMinute])
         } header: {
@@ -266,20 +297,26 @@ struct DriftPredictionView: View {
         Section("Landing") {
             row("Position", String(format: "%.5f, %.5f", p.landingLat, p.landingLon))
             row("Distance", UnitFormatter.distance(p.distanceM, system: unitSystem))
-            row("Bearing", String(format: "%.0f° ", p.bearingDeg) + compassLabel(p.bearingDeg))
-            row("Descent", Self.durationLabel(p.descentTimeS))
-            row("Winds for", p.windProfile.fetchTime.replacingOccurrences(of: "T", with: " "))
+            row("Bearing", DriftPredictionText.bearing(p.bearingDeg))
+            row("Descent", DriftPredictionText.descent(p.descentTimeS))
+            if let hour = p.windProfile.hour { row("Winds for", Self.when(hour)) }
+            if let fetched = p.windProfile.fetchedAt { row("Forecast from", Self.when(fetched)) }
             row("Ground", UnitFormatter.altitude(ftToM(p.windProfile.groundElevFt),
                                                  system: unitSystem) + " ASL")
+            ShareLink(item: DriftPredictionText.share(
+                p, rocket: rocket.name, launch: Self.when(launchTime),
+                forecast: p.windProfile.fetchedAt.map { Self.when($0) }, system: unitSystem)) {
+                Label("Share", systemImage: "square.and.arrow.up")
+            }
         }
     }
 
     private func windSection(_ wp: WindProfile) -> some View {
         Section("Winds") {
             HStack {
-                Text("Alt (ft)").frame(maxWidth: .infinity, alignment: .trailing)
-                Text("Speed (kt)").frame(maxWidth: .infinity, alignment: .trailing)
-                Text("From (°)").frame(maxWidth: .infinity, alignment: .trailing)
+                Text("Altitude").frame(maxWidth: .infinity, alignment: .trailing)
+                Text("Speed").frame(maxWidth: .infinity, alignment: .trailing)
+                Text("From").frame(maxWidth: .infinity, alignment: .trailing)
             }
             .font(.caption.bold())
             .foregroundColor(.secondary)
@@ -287,9 +324,9 @@ struct DriftPredictionView: View {
             ForEach(wp.layers.indices, id: \.self) { i in
                 let layer = wp.layers[i]
                 HStack {
-                    Text(String(format: "%.0f", layer.altFt)).frame(maxWidth: .infinity, alignment: .trailing)
-                    Text(String(format: "%.1f", layer.speedKts)).frame(maxWidth: .infinity, alignment: .trailing)
-                    Text(String(format: "%.0f", layer.directionDeg)).frame(maxWidth: .infinity, alignment: .trailing)
+                    Text(UnitFormatter.altitude(ftToM(layer.altFt), system: unitSystem)).frame(maxWidth: .infinity, alignment: .trailing)
+                    Text(DriftPredictionText.wind(knots: layer.speedKts, system: unitSystem)).frame(maxWidth: .infinity, alignment: .trailing)
+                    Text(DriftPredictionText.bearing(layer.directionDeg)).frame(maxWidth: .infinity, alignment: .trailing)
                 }
                 .font(.callout.monospacedDigit())
                 .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
@@ -318,16 +355,19 @@ struct DriftPredictionView: View {
         }
     }
 
-    /// "2 min 35 s", or "48 s" under a minute.
-    static func durationLabel(_ seconds: Double) -> String {
-        let s = Int(seconds.rounded())
-        return s < 60 ? "\(s) s" : "\(s / 60) min \(s % 60) s"
-    }
-
     // MARK: - Actions
+
+    private var padFar: String? {
+        guard let pad = launchCoord, let here = locationManager.userLocation else { return nil }
+        return DriftPredictionText.padFar(
+            meters: LocationManager.haversineDistance(lat1: here.latitude, lon1: here.longitude,
+                                                      lat2: pad.latitude, lon2: pad.longitude),
+            system: unitSystem)
+    }
 
     private func padMoved() {
         result = nil
+        needsPad = false
         layer.isAbout(launchCoord)
     }
 
@@ -344,8 +384,20 @@ struct DriftPredictionView: View {
 
     private func useGPS() {
         guard let coord = locationManager.userLocation else { return }
-        didAutoSeed = true
         setLaunch(coord)
+    }
+
+    /// The prediction made before, again from the winds that were saved then.
+    private func showSaved() {
+        guard Self.keptLaunchTime() == launchTime, inputsValid, let pad = launchCoord,
+              let wind = winds.saved(lat: pad.latitude, lon: pad.longitude, at: launchTime) else { return }
+        let r = rocket
+        let p = predictLanding(
+            launchLat: pad.latitude, launchLon: pad.longitude, apogeeAglFt: r.apogeeAglFt,
+            drogueRateFps: r.rateAboveMainFps, mainRateFps: r.mainRateFps,
+            mainDeployAglFt: r.mainDeployAltAglFt, windProfile: wind)
+        result = p
+        fitMap(p)
     }
 
     private func compute() {
@@ -363,9 +415,10 @@ struct DriftPredictionView: View {
                     apogeeAglFt: r.apogeeAglFt,
                     drogueRateFps: r.rateAboveMainFps, mainRateFps: r.mainRateFps,
                     mainDeployAglFt: r.mainDeployAltAglFt,
-                    launchTimeUTC: time)
+                    launchTimeUTC: time, winds: winds)
                 await MainActor.run {
                     result = p
+                    UserDefaults.standard.set(time.timeIntervalSince1970, forKey: Self.launchTimeKey)
                     isComputing = false
                     fitMap(p)
                 }

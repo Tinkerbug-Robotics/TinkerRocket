@@ -496,6 +496,9 @@ struct DashboardView: View {
         // #1939: the landing predictor is the fleet's and runs with the map
         // closed; it reads the active rocket's recovery settings from here.
         fleet.landingPredictor.profileStore = profileStore
+        fleet.recoveryOf = { [weak profileStore] unitID in
+            profileStore?.profile(boundToUnitID: unitID).map { RecoveryProfile($0) }
+        }
 
         // Settings only go over a direct rocket link; the base station is a
         // read-only display and never receives any.
@@ -789,6 +792,11 @@ struct ConnectedDashboardView: View {
         let phase = lost?.poweringOff == true ? .powerOffSent : DisplayPhase.of(telemetry, relayed: relayed)
         let gone = lost != nil
         let fix = subject?.key.flatMap { fleet.lastValidRocketFixes[$0] } ?? device.lastValidRocketFix
+        let away = fix.flatMap { fix in
+            relayed || gone ? locationManager.userLocation.map { PinnedRow.Away(from: $0, to: fix.coordinate) } : nil
+        }
+        let order = DashboardCard.order(in: phase)
+        let seen = fleet.flightSeen(of: subject?.key)
         let pyroSettings = profileStore.pyroSettings(of: unitID, frame: telemetry,
                                                      state: relayed || gone ? nil : syncer.state(of: device))
         let known = PadVerdict.Known(
@@ -804,7 +812,7 @@ struct ConnectedDashboardView: View {
 
         let fade = opacity(now: now)
         if phase != .powerOffSent { attention(phase).disabled(gone) }
-        ForEach(DashboardCard.order(in: phase), id: \.self) { card in
+        ForEach(order, id: \.self) { card in
             switch card {
             case .rocket:
                 ActiveRocketHeader(device: device).greyed(gone)
@@ -819,7 +827,7 @@ struct ConnectedDashboardView: View {
                 }
                 .opacity(fade)
             case .flight:
-                FlightCard(telemetry: telemetry).opacity(fade)
+                FlightCard(telemetry: telemetry, seen: seen, now: now).opacity(fade)
                     .overlay(alignment: .topTrailing) {
                         if gone {
                             Text("Last Values").font(.footnote.weight(.semibold)).foregroundColor(TRColor.rowCaution)
@@ -828,12 +836,10 @@ struct ConnectedDashboardView: View {
                     }
             case .recovery:
                 if let fix {
-                    RecoveryCard(fix: fix, away: relayed || gone ? locationManager.userLocation.map {
-                        PinnedRow.Away(from: $0, to: fix.coordinate)
-                    } : nil, now: now) { mapLink }
+                    RecoveryCard(fix: fix, away: away, now: now) { mapLink }
                 }
             case .signal:
-                signal(fix: fix, now: now)
+                signal(fix: fix, now: now, saysTheWay: away == nil || !order.contains(.recovery))
             case .pyro:
                 if phase == .powerOffSent {
                     PyroNotKnownCard()
@@ -843,7 +849,8 @@ struct ConnectedDashboardView: View {
                 }
             case .position:
                 if DashboardVisibility.showValueViews(dataStatus) {
-                    PositionCard(telemetry: telemetry, fix: fix, receiver: relayed ? nil : device.fcGnss, fade: fade)
+                    PositionCard(telemetry: telemetry, fix: fix, now: now,
+                                 receiver: relayed ? nil : device.fcGnss, fade: fade)
                 }
             case .battery:
                 BatteryView(rocket: telemetry, fade: fade, station: relayed ? device : fleet.foregroundBaseStation)
@@ -857,7 +864,7 @@ struct ConnectedDashboardView: View {
                 RecordingCard(device: device).greyed(gone)
             case .summary:
                 if DashboardVisibility.showValueViews(dataStatus) {
-                    FlightSummaryView(telemetry: telemetry).opacity(fade)
+                    FlightSummaryView(telemetry: telemetry, seen: seen, now: now).opacity(fade)
                 }
             case .tools:
                 TestingControlsView(device: device, activeSheet: $activeSheet,
@@ -1078,7 +1085,7 @@ struct ConnectedDashboardView: View {
     /// With a base station connected the radio and the way to the rocket are in
     /// it on its own link too (user, 2026-12-28): they are what is left of it
     /// once the phone is out of Bluetooth range.
-    private func signal(fix: LastValidRocketFix?, now: Date) -> some View {
+    private func signal(fix: LastValidRocketFix?, now: Date, saysTheWay: Bool = true) -> some View {
         let station = radioStation
         return SignalStrengthView(
             telemetry: telemetry,
@@ -1088,6 +1095,9 @@ struct ConnectedDashboardView: View {
             isBaseStation: relayed,
             locationManager: relayed || station != nil ? locationManager : nil,
             rocketFix: fix,
+            saysTheWay: saysTheWay,
+            now: now,
+            oldAfter: Double(LoraPadPacing.staleAfterMs(gapMs: subject?.padGapMs ?? 0)) / 1000,
             trackingHealthy: dataStatus == .live,
             baseNetworkID: device.unitID.isEmpty ? 0 : Int(device.networkID),
             gnssDetail: relayed ? nil : device,
@@ -1096,7 +1106,7 @@ struct ConnectedDashboardView: View {
     }
 
     private var mapLink: some View {
-        NavigationLink("Open map") {
+        NavigationLink("Map") {
             MapView(device: device, locationManager: locationManager, landingPredictor: fleet.landingPredictor,
                     fleet: fleet, landingLog: fleet.landingLog)
         }
@@ -2020,6 +2030,14 @@ struct GPSView: View {
     /// the title: a V9 finds its receiver at boot, and this is how the pad
     /// sees which. nil shows nothing.
     var receiver: String? = nil
+    /// The last position, which stands while the newest packet has none.
+    var fix: LastValidRocketFix?
+    var now = Date()
+
+    private var coordinates: String {
+        if let fix { return RocketPlateText.position(fix.coordinate) }
+        return telemetry.latitude == nil ? ArrowText.noFixYet : telemetry.coordinatesDisplay
+    }
 
     var body: some View {
         if compact {
@@ -2034,7 +2052,7 @@ struct GPSView: View {
                                 .foregroundColor(.secondary)
                         }
                     }
-                    Text(telemetry.coordinatesDisplay)
+                    Text(coordinates)
                         .font(.system(.caption, design: .monospaced))
                     Spacer()
                     Text("\(telemetry.num_sats) sats")
@@ -2060,7 +2078,8 @@ struct GPSView: View {
                 Text("GPS")
                     .font(.headline)
 
-                DataItem(label: "Coordinates", value: telemetry.coordinatesDisplay)
+                DataItem(label: "Coordinates", value: coordinates)
+                if let fix { LastFixAge(telemetry: telemetry, fix: fix, now: now) }
 
                 HStack(spacing: 20) {
                     DataItem(label: "Satellites", value: "\(telemetry.num_sats)")
@@ -2481,10 +2500,12 @@ struct FlightSummaryView: View {
     let telemetry: TelemetryData
     /// Roll, pitch and yaw are on the Details page.
     var showsAttitude = false
+    var seen: FlightSeen?
+    var now = Date()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Flight").font(.headline)
+            FlightTitle(seen: seen, now: now)
             // Column headers
             HStack(spacing: 0) {
                 Text("")
@@ -2561,6 +2582,7 @@ struct FlightSummaryView: View {
                 }
             } else {
                 FlightEventFlagsView(telemetry: telemetry)
+                FlightSeenLines(seen: seen, now: now)
             }
         }
         .padding()
@@ -3220,6 +3242,12 @@ struct SignalStrengthView: View {
     /// Set while a base station is connected: the arrow, and the LoRa bar.
     var locationManager: LocationManager? = nil
     var rocketFix: LastValidRocketFix? = nil
+    /// False right under the Recovery card, which has the distance, the bearing
+    /// and the age.
+    var saysTheWay = true
+    var now = Date()
+    /// Longer on the pad for a rocket that spaces its packets out there.
+    var oldAfter = RocketFreshness.staleAfter
     /// #390: true while the BS is live-tracking its focused rocket — the
     /// netid-drops line renders as info instead of a warning then.
     var trackingHealthy: Bool = false
@@ -3250,15 +3278,9 @@ struct SignalStrengthView: View {
                    let fix = rocketFix,
                    let phoneLoc = locMgr.userLocation {
 
-                    let dist = LocationManager.haversineDistance(
-                        lat1: phoneLoc.latitude, lon1: phoneLoc.longitude,
-                        lat2: fix.latitude, lon2: fix.longitude
-                    )
-                    let bear = LocationManager.bearing(
-                        lat1: phoneLoc.latitude, lon1: phoneLoc.longitude,
-                        lat2: fix.latitude, lon2: fix.longitude
-                    )
-                    let arrowAngle = bear - locMgr.heading
+                    let away = PinnedRow.Away(from: phoneLoc, to: fix.coordinate)
+                    let arrowAngle = away.bearingDeg - locMgr.heading
+                    let age = max(0, now.timeIntervalSince(fix.fixDate))
 
                     VStack(spacing: 6) {
                         Image(systemName: "location.north.fill")
@@ -3267,21 +3289,34 @@ struct SignalStrengthView: View {
                             .rotationEffect(.degrees(arrowAngle))
                             .animation(.easeOut(duration: 0.3), value: arrowAngle)
 
-                        if let phoneAlt = locMgr.userAltitude,
-                           let rocketAlt = telemetry.gnss_alt ?? telemetry.pressure_alt {
-                            let altDiff = Double(rocketAlt) - phoneAlt
-                            Text("\(UnitFormatter.altitude(abs(altDiff), system: unitSystem)) \(altDiff >= 0 ? "Up" : "Down")")
-                                .font(.system(.caption, design: .monospaced))
-                                .foregroundColor(.primary)
+                        let height = ArrowText.height(rocketM: fix.altitude?.aboveEllipsoidM, phone: locMgr.userHeight,
+                                                      system: unitSystem)
+                        Group {
+                            if saysTheWay {
+                                Text("\(UnitFormatter.distance(away.distanceM, system: unitSystem)) Away")
+                                Text(ArrowText.bearing(away.bearingDeg))
+                            }
+                            if let height {
+                                // Breaks before "Above", if at all.
+                                Text(height.replacingOccurrences(of: " You", with: "\u{a0}You"))
+                                    .multilineTextAlignment(.center)
+                                    .frame(maxWidth: 84)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundColor(.primary)
 
-                        Text("\(UnitFormatter.distance(dist, system: unitSystem)) Away")
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundColor(.primary)
-
-                        Text("Rocket")
-                            .font(.caption2)
-                            .foregroundColor(.secondary)
+                        // Old, in the colours that the row's age has.
+                        if saysTheWay, age > oldAfter {
+                            Text(ArrowText.lastFix(ageS: age))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundColor(age > RocketFreshness.lostAfter ? TRColor.rowStop : TRColor.rowCaution)
+                        } else if saysTheWay || height == nil {
+                            Text("Rocket")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
                     }
                 } else if let locMgr = locationManager {
                     // Say why the arrow is hidden instead of showing nothing.

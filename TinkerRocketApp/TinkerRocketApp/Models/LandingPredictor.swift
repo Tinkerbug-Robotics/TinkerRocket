@@ -61,7 +61,7 @@ struct LandingPrediction: Equatable {
     let snapshotAltAglFt: Double
     let snapshotSource: LandingSnapshotSource
     let computedAt: Date
-    /// `Date()` when the underlying telemetry sample arrived — staleness =
+    /// When the rocket was heard with the telemetry sample — staleness =
     /// now() - sampleAt.  Frozen at the last live sample once telemetry
     /// stops.
     let sampleAt: Date
@@ -78,6 +78,8 @@ struct LandingPrediction: Equatable {
     /// The reachable set from the last known state is what it was — the
     /// map's staleness badge, not the radius, carries "how old is this".
     let uncertaintyMeters: Double
+    /// False: made without winds, straight down from where it was.
+    var hasWinds = true
 
     static func == (lhs: LandingPrediction, rhs: LandingPrediction) -> Bool {
         // Equality used only to suppress redundant @Published emissions.
@@ -123,11 +125,12 @@ final class LandingPredictor: ObservableObject {
     /// launch another until the first fetch succeeded.
     private var windFetchInFlight = false
     /// #1051: after a failure, no retry before this (45 s, not the next frame).
-    private var windRetryNotBefore: Date?
+    private(set) var windRetryNotBefore: Date?
     private let windRetryAfterFailureS: TimeInterval = 45
-    /// The fetch seam (tests inject a stub; production is the Open-Meteo fetch).
+    /// The fetch seam (tests inject a stub; production is the forecast, or the
+    /// one saved on the phone).
     var windFetcher: (Double, Double, Date) async throws -> WindProfile = { lat, lon, t in
-        try await fetchWinds(lat: lat, lon: lon, timeUTC: t)
+        try await WindForecasts.shared.winds(lat: lat, lon: lon, at: t)
     }
     private var landed: Bool = false
 
@@ -227,13 +230,19 @@ final class LandingPredictor: ObservableObject {
                     snapshot: last.snapshot, snapshotAltAglFt: last.snapshotAltAglFt,
                     snapshotSource: .latched,
                     computedAt: now, sampleAt: last.sampleAt,
-                    uncertaintyMeters: last.uncertaintyMeters
+                    uncertaintyMeters: last.uncertaintyMeters, hasWinds: last.hasWinds
                 )
                 prediction = frozen
                 onPrediction?(frozen, t)
             }
             return
         }
+
+        // The base station repeats a silent rocket's last packet. It is the
+        // sample this prediction was made from, not a new one.
+        let heardAt = t.heardAt(now: now)
+        if t.data_status == .stale, let last = prediction, last.hasWinds == (windProfile != nil),
+           heardAt.timeIntervalSince(last.sampleAt) < 1 { return }
 
         // Phase: descent if the apogee flag is set OR vertical rate is non-
         // positive; post-burnout coast predicts via the ascent ballistic
@@ -249,7 +258,7 @@ final class LandingPredictor: ObservableObject {
             velocityHistory = GnssVelocityCheck.trimmed(
                 history: velocityHistory,
                 appending: GnssVelocityCheck.Sample(
-                    t: now, latDeg: lat, lonDeg: lon,
+                    t: heardAt, latDeg: lat, lonDeg: lon,
                     hAccM: t.gnss_h_acc_m,
                     velE: Double(ve), velN: Double(vn)))
         }
@@ -325,8 +334,8 @@ final class LandingPredictor: ObservableObject {
             landing: landing, descentTrack: track,
             snapshot: snapshot, snapshotAltAglFt: altAglFt,
             snapshotSource: source,
-            computedAt: now, sampleAt: now,
-            uncertaintyMeters: uncertainty
+            computedAt: now, sampleAt: heardAt,
+            uncertaintyMeters: uncertainty, hasWinds: windProfile != nil
         )
 
         // Suppress no-op republishes (avoids map redraw thrash when nothing
@@ -378,7 +387,11 @@ final class LandingPredictor: ObservableObject {
                     guard let self, self.windGeneration == generation else { return }
                     self.windProfile = wp
                     self.windFetchError = nil
-                    self.windRetryNotBefore = nil
+                    // The one saved earlier, for want of a connection: use it,
+                    // and go on asking for a new one as after a failure.
+                    let saved = wp.fetchedAt.map { Date().timeIntervalSince($0) >= self.windRefetchAfterS } ?? false
+                    self.windRetryNotBefore = saved ? Date().addingTimeInterval(backoff) : nil
+                    if saved { self.lastWindFetchAt = nil }
                     self.windFetchInFlight = false
                 }
             } catch {
@@ -417,7 +430,7 @@ func simulateDescentForLanding(
     // Empty wind = "no drift" placeholder.
     let windToUse = wind ?? WindProfile(
         layers: [WindLayer(altFt: 0, speedKts: 0, directionDeg: 0)],
-        groundElevFt: 0, fetchTime: "", location: (startLat, startLon)
+        groundElevFt: 0, location: (startLat, startLon)
     )
 
     var drogueRate = profile.rateAboveMainFps

@@ -989,25 +989,59 @@ public class FleetManager<S : Any>(
      * one.
      */
     public fun recordRocketFix(telemetry: TelemetryData, key: RocketKey): LastValidRocketFix? {
-        val fresh = LastValidRocketFix.fromTelemetry(telemetry, key.rocketId, nowMillis())
+        val cached = _lastValidRocketFixes.value[key]
+        val fresh = LastValidRocketFix.fromTelemetry(telemetry, key.rocketId, nowMillis())?.keepingAltitude(cached)
         if (fresh != null) {
+            // A repeat of an old packet: the direct link may have heard more since.
+            if (telemetry.dataStatus == TelemetryData.DataStatus.STALE && cached != null &&
+                cached.fixEpochMillis >= fresh.fixEpochMillis
+            ) return cached
             _lastValidRocketFixes.value = _lastValidRocketFixes.value + (key to fresh)
             return fresh
         }
-        return _lastValidRocketFixes.value[key]
+        return cached
     }
 
     public fun lastValidRocketFix(key: RocketKey): LastValidRocketFix? =
         _lastValidRocketFixes.value[key]
 
+    private val flightWatches = mutableMapOf<RocketKey, FlightWatch>()
+    private val _flightsSeen = MutableStateFlow<Map<RocketKey, FlightSeen>>(emptyMap())
+
+    /**
+     * What was seen of each rocket's flight, for its Flight card
+     * ([FlightWatch.of]). On the fleet for the reason [flownRockets] is.
+     */
+    public val flightsSeen: StateFlow<Map<RocketKey, FlightSeen>> = _flightsSeen.asStateFlow()
+
     /**
      * Every rocket frame a session decodes, relayed or direct, under the
-     * rocket's own key (iOS `BLEFleet.noteRocketFrame`): the flown latch,
+     * rocket's own key (iOS `BLEFleet.noteRocketFrame`): the flown latch, what
+     * the Flight card says ([padGapMs] and [recovery]: [FlightWatch.note]),
      * then the fix cache. Wire [DeviceSession]'s `onRocketFix` here.
      */
-    public fun noteRocketFrame(telemetry: TelemetryData, key: RocketKey): LastValidRocketFix? {
+    public fun noteRocketFrame(
+        telemetry: TelemetryData,
+        key: RocketKey,
+        padGapMs: () -> Long = { 0 },
+        recovery: () -> RecoveryProfile? = { null },
+    ): LastValidRocketFix? {
         noteFlightProgress(telemetry, key)
+        watchFlight(telemetry, key, padGapMs, recovery)
         return recordRocketFix(telemetry, key)
+    }
+
+    private fun watchFlight(
+        telemetry: TelemetryData, key: RocketKey, padGapMs: () -> Long, recovery: () -> RecoveryProfile?,
+    ) {
+        val known = FlightWatch.of(key, flightWatches)?.toPair()
+        val watch = known?.second ?: FlightWatch()
+        watch.note(telemetry, nowMillis(), padGapMs, recovery)
+        // Under its network as soon as that is known.
+        val now = known?.first?.takeIf { it.networkId != 0 } ?: key
+        if (known != null && known.first != now) flightWatches.remove(known.first)
+        flightWatches[now] = watch
+        _flightsSeen.value = flightWatches.mapValues { it.value.seen }
     }
 
     /** #1676: latch [key] into [flownRockets] off one frame (iOS `BLEFleet.noteFlightProgress`). */

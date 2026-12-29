@@ -1540,8 +1540,8 @@ The original DriftCast model, unchanged:
 - Layers 1000 ft thick from the ground up, split at the main deploy altitude.
 - Drogue rate above the main deploy altitude, main rate below it. With no drogue, the main rate all the way.
 - Drift: with the wind at the layer's middle altitude, all the way down.
-- Winds: the Open-Meteo forecast at the launch site for the launch hour in UTC. When the API answers with an error,
-  its `reason` is shown.
+- Winds: the Open-Meteo forecast at the launch site for the launch hour. When the API answers with an error,
+  its `reason` is shown. The forecast is kept on the phone ("Kept for the field", below).
 
 `predictLanding(launchLat, launchLon, apogee, drogueRate, mainRate, mainDeploy, launchTimeUTC)` returns the
 landing point, the track (apogee first), the wind profile, distance (m) and bearing (deg) from the pad, and the
@@ -1562,11 +1562,33 @@ k ± 50% spread), uses a fixed k = 0.0005 1/m (`coastDragK`), right for 54 to 65
   here, else the active one, else the first). Fields: Apogee,
   the Drogue switch, Drogue Rate, Main Deploy, Main Rate (as on the rocket page, below). Edits save to the rocket. With no rockets the fields stand alone, unsaved,
   with the line "Add a rocket to save these."
-- **Launch:** latitude and longitude (from GPS on open), date and time (default: the next whole hour). Caption:
-  "Forecast winds, up to 16 days ahead."
+- **Launch:** latitude and longitude, date and time, as they were left (#2157 `GAP-U11`). Only the first pad comes
+  from the phone's GPS; Use GPS moves it there. More than 1 km away it says "The pad is 42.25 mi from this phone." A
+  time that passed over an hour ago is replaced by the next whole hour. Caption: "Forecast winds, up to 16 days ahead."
 - **Predict** button.
 - **Landing:** position, distance from the pad, bearing (degrees and 16-point compass, e.g. "62° ENE"), descent
-  time, winds for (the forecast hour, UTC), ground elevation. Then the wind table.
+  time, winds for (the forecast hour, in the phone's time zone), forecast from (when the phone got it), ground
+  elevation, **Share**. Then the wind table, in the flier's units: heights in ft or m, speeds in mph or m/s.
+
+### Kept for the field (2026-12-28, #2157 `GAP-U9`, C6)
+
+A field often has no signal, and a prediction made at home was gone there. What is kept is the forecast, not the
+result (iOS and Android `WindForecasts`):
+
+- Each fetch asks for the hourly winds of the whole launch day at the field (one or two UTC days) and keeps the
+  answer: the newest 12, each until the day after its last day. Where a new forecast cannot be had, the newest kept one
+  for that day within 25 km is used, and "Forecast from" says how old it is. So offline it predicts for any hour of that
+  day, with another apogee or rate too.
+- The screen opens on the prediction made before, cast again from the kept winds, while its launch time stands.
+- Reverse Drift Cast and the live landing prediction get their winds the same way. The live one goes on asking for a
+  new forecast every 45 s while its winds are over an hour old.
+- **Share** sends the landing, the pad, the launch time and the age of the winds as text, for the recovery crew.
+
+On the map, the live prediction reads "Predicted landing, within about 820 ft", "Updated 12 s ago", and without
+winds "No wind data: drift is not counted" (`T06-S3`). Words and rules of both apps:
+`tests_cpp/fixtures/app_behavior/drift_prediction.json`.
+
+Not built: a wind typed in by hand (the rest of C6).
 
 ### From a connected page (user, 2026-12-27)
 
@@ -1599,7 +1621,15 @@ follows; the fall-backs; every icon of the bar is out at 375 to 440 pt and up to
 ### Rocket page and settings
 
 Recovery, in this order: Apogee, the Drogue switch, Drogue Rate, Main Deploy, Main Rate. With the switch off:
-Apogee, the switch, Descent Rate. Footer: "For landing predictions; kept in the app."
+Apogee, the switch, Descent Rate. Footer: "For landing predictions and voice callouts. Never sent to the rocket."
+
+**One main deploy height** (decided 2026-12-28, #2157 `T09-S5`). When a pyro channel of the rocket fires on altitude,
+Main Deploy is that channel's height, and it cannot be typed: under it stands "From CH2, which fires at this height.
+Change it there." With more than one, the highest is the main and the others are its backup. Without one it is free to
+set, for a chute release, and starts from the height it had. The store keeps the number in step
+(`RocketProfileStore`, `PyroMain`), so the landing predictions and the voice callouts read one number. A rocket saved
+before this takes the channel's height when the app opens. The same row is in Settings, on the rocket page, in Drift
+Prediction and in Reverse Drift Cast.
 
 ### Tests (both platforms)
 

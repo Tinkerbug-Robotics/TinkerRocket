@@ -26,7 +26,9 @@ import com.tinkerbug.tinkerrocket.session.TransportFactory
 import com.tinkerbug.tinkerrocket.session.givenNameOf
 import com.tinkerbug.tinkerrocket.session.baseStationTakingOver
 import com.tinkerbug.tinkerrocket.session.hasLostRow
+import com.tinkerbug.tinkerrocket.session.padGapMs
 import com.tinkerbug.tinkerrocket.session.pageDeviceId
+import com.tinkerbug.tinkerrocket.session.recoveryOf
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -148,6 +150,10 @@ class AppContainer(app: Application) {
 
     /** Phone GPS + heading (ref-counted; consumers start/stop). */
     val phoneLocation = PhoneLocationManager(app)
+    /** The winds of every landing prediction, saved for a field with no signal (#2157 `GAP-U9`). */
+    var windForecasts = com.tinkerbug.tinkerrocket.session.WindForecasts(File(app.filesDir, "winds/forecasts.json"))
+        @androidx.annotation.VisibleForTesting set
+
     /**
      * #1056: ONE landing predictor for the app, so the pinned prediction and
      * the cached wind profile outlive tab switches and reconnects. #1939: it
@@ -157,7 +163,7 @@ class AppContainer(app: Application) {
      * tab up it fetched no pad winds and made no predictions. iOS holds its
      * predictor the same way, on BLEFleet.
      */
-    val landingPredictor = com.tinkerbug.tinkerrocket.session.LandingPredictor(fleetScope)
+    val landingPredictor = com.tinkerbug.tinkerrocket.session.LandingPredictor(fleetScope, windForecasts)
 
     /**
      * Saved landings: the last three flights' landing information, on disk,
@@ -398,7 +404,16 @@ class AppContainer(app: Application) {
                     onIdentity = { msg, pusher -> fleetRef.onIdentityReadback(deviceId, msg, pusher) },   // #1041
                     onRocketFix = { t, key ->
                         landingLog.noteFrame(t, key)
-                        fleetRef.noteRocketFrame(t, key)   // #1676 flown latch + #140 fix
+                        val link = fleetRef.devices.value[deviceId]?.session
+                        fleetRef.noteRocketFrame(   // #1676 flown latch, the Flight card + #140 fix
+                            t, key,
+                            padGapMs = { link?.padGapMs(key.rocketId) ?: 0 },
+                            recovery = {
+                                link?.let {
+                                    profileStore.recoveryOf(it, key.rocketId, knownDevices, System.currentTimeMillis())
+                                }
+                            },
+                        )
                     },
                     fixLookup = fleetRef::lastValidRocketFix,
                     hiddenRockets = { fleetRef.hiddenRocketKeys.value },

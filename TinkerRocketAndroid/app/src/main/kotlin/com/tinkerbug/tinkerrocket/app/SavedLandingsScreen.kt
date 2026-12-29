@@ -12,8 +12,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -32,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
@@ -122,7 +128,7 @@ fun SavedLandingsPanel(
                     Modifier
                         .fillMaxWidth()
                         .clickable { onSelect(l) }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        .padding(start = 16.dp, end = 4.dp).padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -157,10 +163,64 @@ fun SavedLandingsPanel(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        SavedLandingText.places(l).firstOrNull()?.let {
+                            Text(
+                                it.position,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            )
+                        }
                     }
+                    LandingPlacesMenu(l)
                 }
             }
         }
+    }
+}
+
+/**
+ * What can be done with a saved landing's coordinates.  Copy is first: with no
+ * signal another map app may open on a blank map.
+ */
+@Composable
+private fun LandingPlacesMenu(landing: SavedLanding) {
+    val places = SavedLandingText.places(landing)
+    if (places.isEmpty()) return
+    val actions = positionActions()
+    var open by remember { mutableStateOf(false) }
+    var noMapApp by remember { mutableStateOf(false) }
+
+    @Composable
+    fun item(text: String, onClick: () -> Unit) =
+        DropdownMenuItem({ Text(text) }, onClick = { open = false; onClick() })
+
+    Box {
+        IconButton({ open = true }) {
+            Icon(Icons.Filled.MoreVert, contentDescription = "Position of ${landing.rocketName}")
+        }
+        DropdownMenu(open, onDismissRequest = { open = false }) {
+            places.forEachIndexed { n, place ->
+                if (n > 0) HorizontalDivider()
+                Text(
+                    place.title, Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                item("Copy Position") { actions.copy(place.position) }
+                item("Share Position") { actions.share(place.shared) }
+                item("Open in Maps") {
+                    noMapApp = !actions.openInMaps(
+                        place.latitude, place.longitude, "${landing.rocketName}, ${place.title}",
+                    )
+                }
+            }
+        }
+    }
+    if (noMapApp) {
+        AlertDialog(
+            onDismissRequest = { noMapApp = false },
+            confirmButton = { TextButton({ noMapApp = false }) { Text("OK") } },
+            title = { Text("No Map App") },
+            text = { Text("This phone has no app that opens a position. Copy it instead.") },
+        )
     }
 }
 
@@ -192,6 +252,7 @@ fun SavedLandingsScreen(container: AppContainer, onBack: () -> Unit) {
                     proxy = container.tileProxy,
                     session = null,
                     layer = layer,
+                    units = system,
                     predictor = null,
                     phoneLocation = container.phoneLocation,
                     googleAvailable = container.googleMapsAvailable,

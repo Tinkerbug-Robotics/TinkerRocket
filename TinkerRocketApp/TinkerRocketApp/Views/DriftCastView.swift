@@ -792,7 +792,11 @@ struct DriftCastView: View {
                 if castHasDrogue {
                     paramRow(label: "Drogue rate", value: $drogueRate, unit: "fps")
                     paramRow(label: "Main rate", value: $mainRate, unit: "fps")
-                    paramRow(label: "Main deploy", value: $mainDeploy, unit: "ft")
+                    if let main = castMain {
+                        PyroMainRow(main: main)
+                    } else {
+                        paramRow(label: "Main deploy", value: $mainDeploy, unit: "ft")
+                    }
                 } else {
                     paramRow(label: "Descent rate", value: $mainRate, unit: "fps")
                 }
@@ -1043,6 +1047,9 @@ struct DriftCastView: View {
     /// no rocket (the fields stand alone) always.
     private var castHasDrogue: Bool { castRocket?.hasDrogue ?? true }
 
+    /// The pyro channel that has the say about its main deploy height.
+    private var castMain: PyroMain? { profileStore.settings(of: castRocket?.id)?.pyroMain }
+
     /// Mirror the rocket's recovery fields into the editable strings.
     /// Unconditional overwrite (unlike the GPS auto-seed): the rocket is the
     /// per-airframe source of truth, and any stale @AppStorage value it
@@ -1082,7 +1089,7 @@ struct DriftCastView: View {
         let rocket = castRocket
         let twoRates = rocket?.hasDrogue ?? true
         guard let dRate = twoRates ? Double(drogueRate) : mRate,
-              let mDeploy = twoRates ? Double(mainDeploy) : rocket?.mainDeployAltAglFt else { return }
+              let mDeploy = twoRates && castMain == nil ? Double(mainDeploy) : rocket?.mainDeployAltAglFt else { return }
 
         isComputing = true
         errorMessage = nil

@@ -3,6 +3,7 @@ package com.tinkerbug.tinkerrocket.app
 import android.Manifest
 import android.bluetooth.BluetoothManager
 import android.content.Context
+import android.content.Intent
 import android.os.Looper
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
@@ -49,6 +50,7 @@ import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BleTransport
 import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.FakeFirmware
+import com.tinkerbug.tinkerrocket.session.FlightWatch
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.PreflightItemKind
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
@@ -56,6 +58,9 @@ import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.TrCharacteristic
 import com.tinkerbug.tinkerrocket.session.TransportEvent
 import com.tinkerbug.tinkerrocket.session.TransportFactory
+import com.tinkerbug.tinkerrocket.session.WindAnswer
+import com.tinkerbug.tinkerrocket.session.WindFetchResult
+import com.tinkerbug.tinkerrocket.session.WindForecasts
 import java.io.File
 import java.io.IOException
 import java.net.Proxy
@@ -662,6 +667,18 @@ class TinkerRocketAppTest {
         assertEquals("Bench 3", container.landingLog.nameFor(RocketKey(5, 3)))
     }
 
+    /** `T07-S8`: every rocket a base station hears, with the voice off. */
+    @Test
+    fun aFlight_isWatchedFromThePadOn() {
+        val station = connect("bs:01", "STATION", type = "B")
+        station.report("""{"type":"config_identity","uid":"STATION","dt":"B","nid":5}""")
+        station.report("""{"rid":3,"run":"Bench 3","st":"PRELAUNCH","palt":1.0}""")
+        station.report("""{"rid":3,"run":"Bench 3","st":"INFLIGHT","fs":1,"palt":40.0,"arate":80}""")
+        waitFor("it left the pad") {
+            FlightWatch.of(RocketKey(5, 3), container.fleet.flightsSeen.value)?.value?.launchedAtMs != null
+        }
+    }
+
     /**
      * The connected bar's wind icon opens Drift Prediction on the rocket that
      * the connected board flies in, whichever one was used there last (user,
@@ -688,6 +705,57 @@ class TinkerRocketAppTest {
             assertEquals("aa:01", container.fleet.activeDeviceId.value)
         }
         assertEquals("the rocket used there from now on", atlas.toString(), prefs.getString("rocketId", null))
+    }
+
+    /**
+     * `GAP-U9`: predicted at home, and there again at the field with no
+     * signal.  `GAP-U11`: the pad stays where it was put.
+     */
+    @Test
+    fun driftPrediction_madeAtHome_isThereAtTheField() {
+        val hours = (0 until 72).toList()
+        var online = true
+        container.windForecasts = WindForecasts(null) { _, _, _, _ ->
+            if (!online) return@WindForecasts WindAnswer.Failed(WindFetchResult.NO_CONNECTION)
+            WindAnswer.Body(
+                """{"elevation":0.0,"hourly":{"time":[${hours.joinToString { "\"t$it\"" }}],
+                "wind_speed_1000hPa":[${hours.joinToString { "10" }}],
+                "wind_direction_1000hPa":[${hours.joinToString { "270" }}]}}""",
+            )
+        }
+        rocket("Atlas", "BOARD1")
+        fun phoneAt(lat: Double, lon: Double) = container.phoneLocation.onFix(PhoneLocationManager.PhoneFix(lat, lon, null))
+        phoneAt(40.125, -105.25)
+        fun openIt() {
+            compose.onNodeWithContentDescription(DRIFT_PREDICTION_TITLE).performClick()
+            waitFor("Drift Prediction is open") { count("Forecast winds, up to 16 days ahead.") == 1 }
+        }
+        open {
+            connect("aa:01", "BOARD1")
+            openIt()
+            assertEquals("the first pad is where the phone is", 1, count("40.125000"))
+            assertEquals("nothing was predicted yet", 0, count("Landing"))
+            tap("Predict")
+            waitFor("it is predicted") { count("Landing") == 1 }
+            assertTrue("the unit setting", count("12 mph") > 0)
+            tap("Done")
+
+            online = false
+            phoneAt(40.2, -105.25)
+            openIt()
+            assertEquals("the pad stays", listOf(1, 1), listOf(count("40.125000"), count("-105.250000")))
+            assertEquals(1, count("The pad is 5.18 mi from this phone."))
+            assertEquals("the prediction is there", 1, count("Landing"))
+            tap("Predict")
+            waitFor("again, with no signal") { count("Landing") == 1 && count("Predict") == 1 }
+            assertEquals(0, count(WindFetchResult.NO_CONNECTION))
+            assertEquals(1, count("Forecast from"))
+            tap("Share")
+            val sent = shadowOf(app).nextStartedActivity.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+            val text = sent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            assertEquals("Atlas, predicted landing", text.lines().first())
+            assertTrue(text, "Pad: 40.125000, -105.250000" in text.lines())
+        }
     }
 
     /**

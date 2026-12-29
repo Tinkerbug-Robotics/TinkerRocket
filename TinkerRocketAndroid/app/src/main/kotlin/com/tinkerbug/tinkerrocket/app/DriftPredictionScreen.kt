@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.app
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -59,14 +60,18 @@ import com.tinkerbug.tinkerrocket.app.theme.TrSpacing
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DriftCast
 import com.tinkerbug.tinkerrocket.session.DriftPrediction
+import com.tinkerbug.tinkerrocket.session.DriftPredictionText
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LandingForecast
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import com.tinkerbug.tinkerrocket.session.UnitSystem
+import com.tinkerbug.tinkerrocket.session.WindFetchResult
+import com.tinkerbug.tinkerrocket.session.WindForecasts
 import com.tinkerbug.tinkerrocket.session.predictLanding
 import com.tinkerbug.tinkerrocket.session.rocketNamed
+import com.tinkerbug.tinkerrocket.session.pyroMain
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -116,9 +121,11 @@ import java.util.UUID
  * Map: the pad (red; a tap moves it), the predicted landing (green flag) and
  * the descent track.  Rocket: a picker and the rocket's descent figures,
  * which save to the rocket (with no rockets they stand alone, unsaved).
- * Launch: the pad and the launch time.  Predict fetches the Open-Meteo
- * forecast for that hour (UTC) and casts the descent from an apogee
- * straight over the pad, the drogue open from apogee down to the main.
+ * Launch: the pad and the launch time, which stay as they were left.  Predict
+ * fetches the Open-Meteo forecast for that hour and casts the descent from an
+ * apogee straight over the pad, the drogue open from apogee down to the main.
+ * The winds of the launch day stay on the phone ([WindForecasts]), so it
+ * predicts with no signal too, and opens on the prediction made before.
  */
 internal const val DRIFT_PREDICTION_TITLE: String = "Drift Prediction"
 
@@ -190,32 +197,53 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit, openOn: U
         }
     }
 
-    // ── Launch: the pad (GPS on open) and the time (the next whole hour) ──
+    // ── Launch: the pad and the time, as they were left. The first pad is
+    //    where the phone is, and a time that has passed is the next whole hour ──
     fun pref(key: String) = (prefs.getString(key, "") ?: "").replace(',', '.')
     var padLat by remember { mutableStateOf(pref("padLat")) }
     var padLon by remember { mutableStateOf(pref("padLon")) }
-    var padEdited by remember { mutableStateOf(false) }
-    var launchAtMs by remember { mutableLongStateOf(nextWholeHourMs(System.currentTimeMillis())) }
-    fun setPad(lat: Double, lon: Double, byUser: Boolean) {
+    fun pad(): Pair<Double, Double>? = padLat.toDoubleOrNull()?.let { la -> padLon.toDoubleOrNull()?.let { la to it } }
+    var needsPad by remember { mutableStateOf(pad() == null) }
+    val keptLaunchMs = remember { keptLaunchMs(prefs.getLong("launchAtMs", 0), System.currentTimeMillis()) }
+    var launchAtMs by remember { mutableLongStateOf(keptLaunchMs ?: nextWholeHourMs(System.currentTimeMillis())) }
+    fun setPad(lat: Double, lon: Double) {
         padLat = fmtCoord(lat)
         padLon = fmtCoord(lon)
-        if (byUser) padEdited = true
+        needsPad = false
         prefs.edit().putString("padLat", padLat).putString("padLon", padLon).apply()
     }
     LaunchedEffect(phoneFix) {
         val f = phoneFix ?: return@LaunchedEffect
-        if (!padEdited) {
-            setPad(f.lat, f.lon, byUser = false)
-            padEdited = true   // GPS on open, once: later fixes leave the pad alone
-        }
+        if (needsPad) setPad(f.lat, f.lon)
     }
 
-    var forecast by remember { mutableStateOf<DriftPrediction?>(null) }
+    fun predict(r: Rocket, lat: Double, lon: Double, at: Long, winds: (Double, Double, Long) -> WindFetchResult) =
+        predictLanding(
+            launchLat = lat, launchLon = lon,
+            apogeeAglFt = r.apogeeAglFt,
+            drogueRateFps = r.rateAboveMainFps,
+            mainRateFps = r.mainRateFps,
+            mainDeployAglFt = r.mainDeployAltAglFt,
+            launchTimeUtcMs = at,
+            fetchWinds = winds,
+        )
+
+    // The prediction made before, again from the winds that were saved then.
+    var forecast by remember {
+        mutableStateOf(
+            keptLaunchMs?.let { at ->
+                val (lat, lon) = pad() ?: return@let null
+                container.windForecasts.saved(lat, lon, at)?.let { winds ->
+                    (predict(rocket, lat, lon, at) { _, _, _ -> WindFetchResult.Fetched(winds) }
+                        as? LandingForecast.Predicted)?.prediction
+                }
+            },
+        )
+    }
     var computing by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     // ── Map ──────────────────────────────────────────────────────────────
-    fun pad(): Pair<Double, Double>? = padLat.toDoubleOrNull()?.let { la -> padLon.toDoubleOrNull()?.let { la to it } }
     val layer = rememberMapLayer(container, pad())
     val basemap = layer.basemap(container.googleMapsAvailable)
     var offlineMaps by remember { mutableStateOf(false) }
@@ -279,7 +307,7 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit, openOn: U
     LaunchedEffect(mapRef) {
         val map = mapRef ?: return@LaunchedEffect
         map.addOnMapClickListener { latLng ->
-            setPad(latLng.latitude, latLng.longitude, byUser = true)
+            setPad(latLng.latitude, latLng.longitude)
             forecast = null
             true
         }
@@ -342,7 +370,7 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit, openOn: U
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TextButton(onClick = {
-                phoneFix?.let { f -> setPad(f.lat, f.lon, byUser = true); forecast = null }
+                phoneFix?.let { f -> setPad(f.lat, f.lon); forecast = null }
             }, enabled = phoneFix != null) { Text("Use GPS") }
             Text(DRIFT_PREDICTION_TITLE, style = MaterialTheme.typography.titleMedium)
             TextButton(onClick = onBack) { Text("Done") }
@@ -386,7 +414,7 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit, openOn: U
                     }
                     // Keyed on the rocket so its fields re-seed on a switch.
                     androidx.compose.runtime.key(savedRocket?.id) {
-                        RocketRecoveryFields(rocket, editRocket)
+                        RocketRecoveryFields(rocket, savedRocket?.let { store.settingsOf(it.id) }?.pyroMain, editRocket)
                     }
                 }
             }
@@ -397,14 +425,20 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit, openOn: U
                     Text("Launch", style = MaterialTheme.typography.titleMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         CoordField("Latitude", padLat, Modifier.weight(1f)) {
-                            padLat = it; padEdited = true; forecast = null
+                            padLat = it; needsPad = false; forecast = null
                             prefs.edit().putString("padLat", it).apply()
                         }
                         CoordField("Longitude", padLon, Modifier.weight(1f)) {
-                            padLon = it; padEdited = true; forecast = null
+                            padLon = it; needsPad = false; forecast = null
                             prefs.edit().putString("padLon", it).apply()
                         }
                     }
+                    val far = phoneFix?.let { f ->
+                        pad()?.let { (la, lo) ->
+                            DriftPredictionText.padFar(DriftCast.haversineM(f.lat, f.lon, la, lo), units)
+                        }
+                    }
+                    far?.let { PlainCaption(it) }
                     LaunchTimeRow(launchAtMs) { launchAtMs = it; forecast = null }
                     PlainCaption("Forecast winds, up to 16 days ahead.")
                 }
@@ -429,18 +463,14 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit, openOn: U
                         val at = launchAtMs
                         scope.launch {
                             val outcome = withContext(Dispatchers.IO) {
-                                predictLanding(
-                                    launchLat = lat, launchLon = lon,
-                                    apogeeAglFt = r.apogeeAglFt,
-                                    drogueRateFps = r.rateAboveMainFps,
-                                    mainRateFps = r.mainRateFps,
-                                    mainDeployAglFt = r.mainDeployAltAglFt,
-                                    launchTimeUtcMs = at,
-                                )
+                                predict(r, lat, lon, at, container.windForecasts::winds)
                             }
                             computing = false
                             when (outcome) {
-                                is LandingForecast.Predicted -> forecast = outcome.prediction
+                                is LandingForecast.Predicted -> {
+                                    forecast = outcome.prediction
+                                    prefs.edit().putLong("launchAtMs", at).apply()
+                                }
                                 is LandingForecast.Failed -> { forecast = null; errorMessage = outcome.message }
                             }
                         }
@@ -452,7 +482,7 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit, openOn: U
             }
 
             // ── Landing ──────────────────────────────────────────────────
-            forecast?.let { f -> LandingCard(f, units) }
+            forecast?.let { f -> LandingCard(f, savedRocket?.name.orEmpty(), launchAtMs, units) }
         }
     }
 }
@@ -488,7 +518,7 @@ private fun LaunchTimeRow(launchAtMs: Long, onChange: (Long) -> Unit) {
             Text(local.format(DateTimeFormatter.ofPattern("EEE d MMM yyyy", Locale.getDefault())))
         }
         OutlinedButton(onClick = { pickTime = true }) {
-            Text(local.format(DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())))
+            Text(clockLabel(context, launchAtMs))
         }
     }
     if (pickDate) {
@@ -535,7 +565,9 @@ private fun LaunchTimeRow(launchAtMs: Long, onChange: (Long) -> Unit) {
 }
 
 @Composable
-private fun LandingCard(f: DriftPrediction, units: UnitSystem) {
+private fun LandingCard(f: DriftPrediction, rocket: String, launchAtMs: Long, units: UnitSystem) {
+    val context = LocalContext.current
+    val fetched = f.windProfile.fetchedAtMs?.let { whenLabel(context, it) }
     Card {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("Landing", style = MaterialTheme.typography.titleMedium)
@@ -543,11 +575,17 @@ private fun LandingCard(f: DriftPrediction, units: UnitSystem) {
             Metric("Distance from pad", UnitFormatter.distance(f.distanceM, units))
             Metric("Bearing", DriftCast.bearingLabel(f.bearingDeg))
             Metric("Descent time", descentTimeLabel(f.descentTimeS))
-            Metric("Winds for", forecastHourLabel(f.windProfile.fetchTime))
+            f.windProfile.hourMs?.let { Metric("Winds for", whenLabel(context, it)) }
+            fetched?.let { Metric("Forecast from", it) }
             Metric(
                 "Ground elevation",
                 UnitFormatter.altitude(DriftCast.ftToM(f.windProfile.groundElevFt), units),
             )
+            TextButton(onClick = {
+                val text = DriftPredictionText.share(f, rocket, whenLabel(context, launchAtMs), fetched, units)
+                val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
+                context.startActivity(Intent.createChooser(send, null))
+            }) { Text("Share") }
 
             HorizontalDivider(Modifier.padding(vertical = 6.dp))
             Text("Winds", style = MaterialTheme.typography.titleSmall)
@@ -559,7 +597,7 @@ private fun LandingCard(f: DriftPrediction, units: UnitSystem) {
             f.windProfile.layers.forEach { l ->
                 Row(Modifier.fillMaxWidth()) {
                     TableCell(UnitFormatter.altitude(DriftCast.ftToM(l.altFt), units), Modifier.weight(1f))
-                    TableCell(UnitFormatter.speed(DriftCast.ktsToMps(l.speedKts), units), Modifier.weight(1f))
+                    TableCell(DriftPredictionText.wind(l.speedKts, units), Modifier.weight(1f))
                     TableCell(
                         rootFmt("%.0f° ", l.directionDeg) + DriftCast.compassLabel(l.directionDeg),
                         Modifier.weight(1f),
@@ -610,13 +648,19 @@ internal fun nextWholeHourMs(nowMs: Long, zone: ZoneId = ZoneId.systemDefault())
     Instant.ofEpochMilli(nowMs).atZone(zone).truncatedTo(ChronoUnit.HOURS).plusHours(1)
         .toInstant().toEpochMilli()
 
-/** "2026-11-28T15:00Z" (the fetch's forecast hour) → "2026-11-28 15:00 UTC". */
-internal fun forecastHourLabel(fetchTime: String): String =
-    if (fetchTime.endsWith("Z") && fetchTime.contains('T')) {
-        fetchTime.removeSuffix("Z").replace('T', ' ') + " UTC"
-    } else {
-        fetchTime
-    }
+/** The launch time used last, until an hour after it: then it says nothing about the next flight. */
+internal fun keptLaunchMs(savedMs: Long, nowMs: Long): Long? = savedMs.takeIf { it + 3_600_000 > nowMs }
+
+/** "1:00 PM" or "13:00", as the phone's clock is set. */
+private fun clockLabel(context: Context, ms: Long): String =
+    android.text.format.DateFormat.getTimeFormat(context).format(java.util.Date(ms))
+
+/** "Tue, Dec 29, 1:00 PM", in the phone's time zone and language. */
+internal fun whenLabel(context: Context, ms: Long): String {
+    val locale = Locale.getDefault()
+    val day = java.text.SimpleDateFormat(android.text.format.DateFormat.getBestDateTimePattern(locale, "EEEMMMd"), locale)
+    return "${day.format(java.util.Date(ms))}, ${clockLabel(context, ms)}"
+}
 
 /** Seconds as "m:ss" (and the seconds), e.g. 155 → "2:35 (155 s)". */
 internal fun descentTimeLabel(seconds: Double): String {

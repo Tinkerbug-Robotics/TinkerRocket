@@ -1,5 +1,8 @@
 package com.tinkerbug.tinkerrocket.app
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -7,15 +10,18 @@ import android.graphics.Color
 import android.view.MotionEvent
 import androidx.activity.ComponentDialog
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
@@ -359,6 +365,19 @@ class OwnerCodeScreensTest : BoardTestBench() {
         whole("Enter")
         tap(OwnerCopy.LOST_CODE)
         whole("Lost Code")
+    }
+
+    @Test
+    fun aPastedMessage_bringsItsSender() {
+        show { EnterOwnerCodeDialog(owner, request) {} }
+        val message = OwnerCopy.message(code = "K7QF2MRX", from = "Bob's Rockets")
+        val clipboard = ApplicationProvider.getApplicationContext<Context>().getSystemService(ClipboardManager::class.java)
+        compose.runOnUiThread { clipboard.setPrimaryClip(ClipData.newPlainText("", message)) }
+        codeField.performClick()
+        codeField.performSemanticsAction(SemanticsActions.PasteText)
+        compose.waitForIdle()
+        codeField.assertTextContains("K7QF-2MRX")
+        compose.onNodeWithText("Bob's Rockets").assertExists()
     }
 
     /** The swipe that leaves the app starts below the page: whoever gets the code from a message comes back to it. */

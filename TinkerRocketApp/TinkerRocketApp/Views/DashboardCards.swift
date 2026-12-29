@@ -232,9 +232,48 @@ struct DotDetailSheet: View {
 
 // MARK: - In the air
 
+/// "Flight", and beside it the clock from launch.
+struct FlightTitle: View {
+    let seen: FlightSeen?
+    let now: Date
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text("Flight").font(.headline)
+            if let clock = seen?.clock(now: now) {
+                Text(clock).font(.headline).monospacedDigit().foregroundColor(.secondary)
+            }
+        }
+    }
+}
+
+/// Each parachute the app saw open, and about when the rocket is down.
+struct FlightSeenLines: View {
+    let seen: FlightSeen?
+    let now: Date
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
+
+    var body: some View {
+        if let seen {
+            let touchdown = seen.touchdown(now: now)
+            if touchdown != nil || !seen.canopies.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(seen.canopyLines(system: unitSystem), id: \.self) { Text($0).fontWeight(.semibold) }
+                    if let touchdown { Text(touchdown) }
+                }
+                .font(.footnote)
+                .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
 /// Boost and coast: the two numbers that matter, large, with their highest.
 struct FlightCard: View {
     let telemetry: TelemetryData
+    var seen: FlightSeen?
+    var now = Date()
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     /// "548 ft/s, Mach 0.49", by the speed of sound at sea level.
@@ -245,7 +284,7 @@ struct FlightCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Flight").font(.headline)
+            FlightTitle(seen: seen, now: now)
             HStack(alignment: .top) {
                 number("Altitude AGL", PinnedRow.Headline.altitudeText(telemetry.pressure_alt.map(Double.init)),
                        "Max \(PinnedRow.Headline.altitudeText(telemetry.max_alt_m.map(Double.init)))")
@@ -253,6 +292,7 @@ struct FlightCard: View {
                 number("Vertical speed", rate, "Max \(Self.topSpeedText(telemetry.max_speed_mps))")
             }
             FlightEventFlagsView(telemetry: telemetry)
+            FlightSeenLines(seen: seen, now: now)
         }
         .dashboardCard()
     }
@@ -280,7 +320,7 @@ struct CoordinateLine<More: View>: View {
     @ViewBuilder var more: More
 
     var body: some View {
-        let text = String(format: "%.6f, %.6f", coordinate.latitude, coordinate.longitude)
+        let text = RocketPlateText.position(coordinate)
         VStack(alignment: .leading, spacing: 10) {
             Text(text).font(.system(.footnote, design: .monospaced)).textSelection(.enabled)
             // Under each other where large text leaves no room side by side.
@@ -324,7 +364,7 @@ struct RecoveryCard<Map: View>: View {
             if let away {
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(UnitFormatter.distance(away.distanceM)).font(.title.weight(.bold)).monospacedDigit()
-                    Text("\(compassLabel(away.bearingDeg)), \(Int(away.bearingDeg.rounded()) % 360)°").fontWeight(.semibold)
+                    Text(ArrowText.bearing(away.bearingDeg)).fontWeight(.semibold)
                 }
             }
             CoordinateLine(coordinate: fix.coordinate) { openMap }
@@ -335,9 +375,24 @@ struct RecoveryCard<Map: View>: View {
     private var title: some View { Text("Recovery").font(.headline) }
 
     private var lastFix: some View {
-        Text("Last Fix \(RocketFreshness.ageText(age)) Ago")
+        Text(ArrowText.lastFix(ageS: age))
             .font(.footnote.weight(.semibold))
             .foregroundColor(age > RocketFreshness.lostAfter ? TRColor.rowStop : .secondary)
+    }
+}
+
+/// Over a position that the rocket's newest packet does not have any more: how
+/// old it is.
+struct LastFixAge: View {
+    let telemetry: TelemetryData
+    let fix: LastValidRocketFix
+    let now: Date
+
+    var body: some View {
+        if LastValidRocketFix.fromTelemetry(telemetry, rocketID: fix.rocketID) == nil {
+            Text(ArrowText.lastFix(ageS: now.timeIntervalSince(fix.fixDate)))
+                .font(.footnote.weight(.semibold)).foregroundColor(TRColor.rowCaution)
+        }
     }
 }
 
@@ -345,6 +400,7 @@ struct RecoveryCard<Map: View>: View {
 struct PositionCard: View {
     let telemetry: TelemetryData
     var fix: LastValidRocketFix?
+    var now = Date()
     /// The receiver the flight computer found ("u-blox", "mosaic-G5"): a V9
     /// finds its receiver at boot, and this is how the pad sees which.
     var receiver: String?
@@ -354,7 +410,8 @@ struct PositionCard: View {
 
     private var status: String {
         let slot = PinnedRow.gnssSlot(telemetry, phase: .onPad).text
-        let fixText = slot.hasPrefix("3D") ? "3D Fix · \(telemetry.num_sats) Satellites" : slot
+        let fixText = slot.hasPrefix("3D") ? "3D Fix · \(telemetry.num_sats) Satellites"
+            : slot == "No Fix" && fix == nil ? ArrowText.noFixYet : slot
         return [fixText, telemetry.gnss_h_acc_m.map { "±\(UnitFormatter.distance(Double($0)))" }, receiver]
             .compactMap { $0 }.joined(separator: " · ")
     }
@@ -368,7 +425,10 @@ struct PositionCard: View {
                 Text(line).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                     .opacity(fade)
             }
-            if let fix { CoordinateLine(coordinate: fix.coordinate) { EmptyView() } }
+            if let fix {
+                LastFixAge(telemetry: telemetry, fix: fix, now: now)
+                CoordinateLine(coordinate: fix.coordinate) { EmptyView() }
+            }
         }
         .dashboardCard()
     }
@@ -396,7 +456,11 @@ struct RocketDetailsView: View {
                         orientationName: relayed ? telemetry.relayedOrientationName : device.imuOrientationName,
                         orientationMode: relayed ? telemetry.relayedOrientationMode : device.imuOrientationMode)
                 if relayed { LoRaSignalView(telemetry: telemetry) }
-                GPSView(telemetry: telemetry, receiver: relayed ? nil : device.fcGnss)
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    GPSView(telemetry: telemetry, receiver: relayed ? nil : device.fcGnss,
+                            fix: subject?.key.flatMap { fleet.lastValidRocketFixes[$0] } ?? device.lastValidRocketFix,
+                            now: context.date)
+                }
                 BatteryView(rocket: telemetry, station: relayed ? device : fleet.foregroundBaseStation)
                 // #1096: a climbing Frames Dropped means the link between the
                 // two computers is losing sensor data.

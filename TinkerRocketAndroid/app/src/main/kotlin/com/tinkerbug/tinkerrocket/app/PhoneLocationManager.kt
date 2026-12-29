@@ -21,6 +21,7 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import com.tinkerbug.tinkerrocket.session.PhoneHeight
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -54,6 +55,8 @@ class PhoneLocationManager(private val app: Application) {
         val hAccM: Double? = null,
         /** When the fix was taken, wall clock ms (Location.time); #2031. */
         val timeMs: Long? = null,
+        /** For the height of the rocket over the phone, which must not use [altMslM]. */
+        val height: PhoneHeight? = null,
     )
 
     private val _location = MutableStateFlow<PhoneFix?>(null)
@@ -72,6 +75,11 @@ class PhoneLocationManager(private val app: Application) {
     // site so every caller shares one budget (iOS does the same).
     private var lastFixSentAtMs: Long? = null
     private var lastFixSentFrom: PhoneFix? = null
+
+    /** Google's location service gives them; a test has none, and calls this. */
+    internal fun onFix(fix: PhoneFix) {
+        _location.value = fix
+    }
 
     fun hasPermission(): Boolean =
         ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -97,10 +105,17 @@ class PhoneLocationManager(private val app: Application) {
                 loc.hasAltitude() -> loc.altitude // ellipsoid (geoid caveat)
                 else -> null
             }
-            _location.value = PhoneFix(
-                loc.latitude, loc.longitude, msl,
-                hAccM = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null,
-                timeMs = loc.time.takeIf { it > 0 },
+            onFix(
+                PhoneFix(
+                    loc.latitude, loc.longitude, msl,
+                    hAccM = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null,
+                    timeMs = loc.time.takeIf { it > 0 },
+                    height = if (loc.hasAltitude() && loc.hasVerticalAccuracy()) {
+                        PhoneHeight(loc.altitude, loc.verticalAccuracyMeters.toDouble())
+                    } else {
+                        null
+                    },
+                ),
             )
             declinationDeg = GeomagneticField(
                 loc.latitude.toFloat(), loc.longitude.toFloat(),

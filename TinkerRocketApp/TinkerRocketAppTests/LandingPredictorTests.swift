@@ -27,7 +27,7 @@ final class LandingPredictorTests: XCTestCase {
                 WindLayer(altFt: 500,  speedKts: 8,  directionDeg: 250),
                 WindLayer(altFt: 2000, speedKts: 10, directionDeg: 250),
             ],
-            groundElevFt: 0, fetchTime: "", location: (launchLat, launchLon)
+            groundElevFt: 0, location: (launchLat, launchLon)
         )
     }
 
@@ -141,7 +141,7 @@ final class LandingPredictorTests: XCTestCase {
         // mean = 5.14444 m/s, radius = 0.2 × 5.14444 × 100.
         let wind = WindProfile(
             layers: [WindLayer(altFt: 0, speedKts: 10, directionDeg: 250)],
-            groundElevFt: 0, fetchTime: "", location: (launchLat, launchLon)
+            groundElevFt: 0, location: (launchLat, launchLon)
         )
         let track = [
             TrackPoint(lat: launchLat, lon: launchLon, altAglFt: 1000, timeS: 0),

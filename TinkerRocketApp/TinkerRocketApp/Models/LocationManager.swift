@@ -16,6 +16,9 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     @Published var userLocation: CLLocationCoordinate2D?
     @Published var userAltitude: Double?  // Phone GPS altitude in meters (MSL)
+    /// For the height of the rocket over the phone, which must not use
+    /// `userAltitude`: the rocket's height is not above sea level.
+    @Published var userHeight: PhoneHeight?
     @Published var userAccuracy: Double?  // Horizontal accuracy in meters; nil when invalid
     @Published var heading: Double = 0    // True north compass heading in degrees
 
@@ -172,12 +175,13 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
                 // #1087: negative vertical accuracy means the ALTITUDE is
                 // invalid, exactly as the horizontal branch below treats
                 // horizontalAccuracy. Without the else the last good altitude
-                // stayed published: cmd 47 kept sending it and the recovery
-                // arrow kept showing "N Up/Down" long after the fix degraded.
+                // stayed published, and cmd 47 kept sending it.
                 // Android rebuilds its PhoneFix per callback, so it has always
                 // yielded null here.
                 userAltitude = nil
             }
+            userHeight = loc.verticalAccuracy > 0
+                ? PhoneHeight(aboveEllipsoidM: loc.ellipsoidalAltitude, accuracyM: loc.verticalAccuracy) : nil
             // Negative means the fix is invalid, per CLLocation — publish nil
             // rather than a negative "accuracy" that would log as garbage.
             userAccuracy = loc.horizontalAccuracy >= 0 ? loc.horizontalAccuracy : nil

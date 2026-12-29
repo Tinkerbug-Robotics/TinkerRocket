@@ -61,6 +61,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.LocalLinkDropped
 import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
@@ -85,6 +86,7 @@ import com.tinkerbug.tinkerrocket.protocol.showValueViews
 import com.tinkerbug.tinkerrocket.session.AccelSixFace
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
+import com.tinkerbug.tinkerrocket.session.ArrowText
 import com.tinkerbug.tinkerrocket.session.BoardPage
 import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.DashboardCard
@@ -105,6 +107,8 @@ import com.tinkerbug.tinkerrocket.session.LoraPadPacing
 import com.tinkerbug.tinkerrocket.session.LostLink
 import com.tinkerbug.tinkerrocket.session.NamedRow
 import com.tinkerbug.tinkerrocket.session.DotDetail
+import com.tinkerbug.tinkerrocket.session.FlightSeen
+import com.tinkerbug.tinkerrocket.session.FlightWatch
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
 import com.tinkerbug.tinkerrocket.session.PowerOffPrompt
@@ -114,6 +118,7 @@ import com.tinkerbug.tinkerrocket.session.PyroRocket
 import com.tinkerbug.tinkerrocket.session.PyroTestText
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
+import com.tinkerbug.tinkerrocket.session.RocketPlateText
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.RocketRoster
 import com.tinkerbug.tinkerrocket.session.StartRefusal
@@ -379,7 +384,7 @@ private fun DeviceCards(
     val station = if (relayed) device.takeUnless { gone } else fleet.foregroundStation()
 
     @Composable
-    fun Signal() = SignalCard(
+    fun Signal(saysTheWay: Boolean = true) = SignalCard(
         telemetry,
         // Of a base station whose link dropped the last value, as the rest.
         radio = if (relayed && gone) telemetry else station?.let { section?.subject?.radioFrame(it, nowMs) },
@@ -395,6 +400,9 @@ private fun DeviceCards(
         // frequently arrive without them (#140).
         rocketFix = fix,
         isLost = gone,
+        saysTheWay = saysTheWay,
+        nowMs = nowMs,
+        oldAfterMs = LoraPadPacing.staleAfterMs(section?.subject?.padGapMs ?: 0),
     )
 
     @Composable
@@ -444,6 +452,10 @@ private fun DeviceCards(
         minOf(if (shownStatus == TelemetryData.DataStatus.STALE) 0.5f else 1f, freshness.cardOpacity),
     )
     val order = DashboardCard.order(phase)
+    val flights by fleet.flightsSeen.collectAsState()
+    val seen = FlightWatch.of(section?.subject?.key, flights)?.value
+    val phone = phoneLocation?.takeIf { relayed || gone }?.location?.collectAsState()?.value
+    val away = fix?.let { f -> phone?.let { PinnedRow.Away.between(it.lat to it.lon, f) } }
 
     @Composable
     fun Header() = BoardHeader(session, rocket, syncer, fleet.knownDevices, demo, onOpenRocket = { onTool("rockets") })
@@ -486,14 +498,9 @@ private fun DeviceCards(
                     )
                 },
             )
-            DashboardCard.FLIGHT -> FlightCard(telemetry, faded, isLast = gone)
-            DashboardCard.RECOVERY -> if (fix != null) {
-                val phone = phoneLocation?.takeIf { relayed || gone }?.location?.collectAsState()?.value
-                RecoveryCard(
-                    fix, phone?.let { PinnedRow.Away.between(it.lat to it.lon, fix) }, nowMs, onOpenMap = onOpenMap,
-                )
-            }
-            DashboardCard.SIGNAL -> Signal()
+            DashboardCard.FLIGHT -> FlightCard(telemetry, faded, isLast = gone, seen, nowMs)
+            DashboardCard.RECOVERY -> if (fix != null) RecoveryCard(fix, away, nowMs, onOpenMap = onOpenMap)
+            DashboardCard.SIGNAL -> Signal(saysTheWay = away == null || DashboardCard.RECOVERY !in order)
             DashboardCard.PYRO -> if (phase == DisplayPhase.POWER_OFF_SENT) {
                 PyroNotKnownCard()
             } else {
@@ -513,7 +520,7 @@ private fun DeviceCards(
                 )
             }
             DashboardCard.POSITION -> if (showValues) {
-                PositionCard(telemetry, fix, receiver = if (relayed) null else identity.fcGnss, faded)
+                PositionCard(telemetry, fix, receiver = if (relayed) null else identity.fcGnss, faded, nowMs)
             }
             DashboardCard.BATTERY -> {
                 BatteryCard(telemetry, if (relayed) session else station?.session, faded)
@@ -524,7 +531,7 @@ private fun DeviceCards(
                 }
             }
             DashboardCard.RECORDING -> RecordingCard(session, telemetry, section)
-            DashboardCard.SUMMARY -> if (showValues) FlightSummaryCard(telemetry, faded)
+            DashboardCard.SUMMARY -> if (showValues) FlightSummaryCard(telemetry, faded, seen = seen, nowMs = nowMs)
             DashboardCard.TOOLS -> Tools(phase)
             DashboardCard.POWER -> if (!relayed) {
                 PowerButton(session, telemetry, phase, freshness.staleAgeSec(nowMs), nowMs) {
@@ -1193,8 +1200,9 @@ private fun rememberLocationAsk(phoneLocation: PhoneLocationManager): LocationAs
 }
 
 /**
- * Which way the rocket is, how far, and how much higher: the first of the
- * Signal card's columns.  Arrow angle = bearing(phone→rocket) − phone heading,
+ * Which way the rocket is, how far, how much higher, and how old that is: the
+ * first of the Signal card's columns.  Without [saysTheWay] the Recovery card,
+ * right above, has all but the height.  Arrow angle = bearing(phone→rocket) − phone heading,
  * so the arrow points where the operator should walk.  While it cannot be drawn
  * it says WHY instead of showing nothing.
  */
@@ -1202,7 +1210,9 @@ private fun rememberLocationAsk(phoneLocation: PhoneLocationManager): LocationAs
 private fun DirectionToRocket(
     phoneLocation: PhoneLocationManager,
     fix: LastValidRocketFix?,
-    rocketAltM: Double?,
+    saysTheWay: Boolean,
+    nowMs: Long,
+    oldAfterMs: Long,
 ) = Column(
     Modifier.width(96.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
@@ -1228,19 +1238,24 @@ private fun DirectionToRocket(
         tint = TrTheme.colors.accent,
     )
     val units = LocalUnitSystem.current
-    val phoneAlt = phone.altMslM
-    if (phoneAlt != null && rocketAltM != null) {
-        val higher = rocketAltM - phoneAlt
+    // Breaks before "Above", if at all.
+    val height = ArrowText.height(fix.altitude?.aboveEllipsoidM, phone.height, units)?.replace(" You", "\u00a0You")
+    listOfNotNull(
+        "${UnitFormatter.distance(away.distanceM, units)} Away".takeIf { saysTheWay },
+        ArrowText.bearing(away.bearingDeg).takeIf { saysTheWay },
+        height,
+    ).forEach { Text(it, style = MaterialTheme.typography.bodySmall, textAlign = center) }
+    // Old, in the colours that the row's age has.
+    val ageMs = nowMs - fix.fixEpochMillis
+    if (saysTheWay && ageMs > oldAfterMs) {
         Text(
-            UnitFormatter.altitude(kotlin.math.abs(higher), units) + if (higher >= 0) " up" else " down",
-            style = MaterialTheme.typography.bodySmall, textAlign = center,
+            ArrowText.lastFix(ageMs),
+            style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, textAlign = center,
+            color = if (ageMs > RocketFreshness.LOST_AFTER_MS) TrTheme.colors.rowStop else TrTheme.colors.rowCaution,
         )
+    } else if (saysTheWay || height == null) {
+        Text("Rocket", style = MaterialTheme.typography.bodySmall, color = quiet)
     }
-    Text(
-        "${UnitFormatter.distance(away.distanceM, units)} away",
-        style = MaterialTheme.typography.bodySmall, textAlign = center,
-    )
-    Text("Rocket", style = MaterialTheme.typography.bodySmall, color = quiet)
 }
 
 /**
@@ -1762,7 +1777,13 @@ private fun rememberBootDwellSeconds(telemetry: TelemetryData): Int {
  * global setting (#160).
  */
 @Composable
-internal fun FlightSummaryCard(telemetry: TelemetryData, modifier: Modifier = Modifier, showsAttitude: Boolean = false) {
+internal fun FlightSummaryCard(
+    telemetry: TelemetryData,
+    modifier: Modifier = Modifier,
+    showsAttitude: Boolean = false,
+    seen: FlightSeen? = null,
+    nowMs: Long = 0,
+) {
     val units = com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem.current
     val mono = androidx.compose.ui.text.font.FontFamily.Monospace
     val caption = MaterialTheme.typography.bodySmall
@@ -1786,7 +1807,7 @@ internal fun FlightSummaryCard(telemetry: TelemetryData, modifier: Modifier = Mo
 
     Card(modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("Flight", style = MaterialTheme.typography.titleMedium)
+            FlightTitle(seen, nowMs)
             Row(Modifier.fillMaxWidth()) {
                 Text("", modifier = Modifier.width(70.dp))
                 Text(
@@ -1814,6 +1835,7 @@ internal fun FlightSummaryCard(telemetry: TelemetryData, modifier: Modifier = Mo
             )
             if (!showsAttitude) {
                 FlightFlags(telemetry)
+                FlightSeenLines(seen, nowMs)
                 return@Column
             }
             val roll = telemetry.roll
@@ -1880,6 +1902,11 @@ internal fun SignalCard(
     rocketFix: LastValidRocketFix? = null,
     /** The link dropped: the bars are of before.  The arrow still points. */
     isLost: Boolean = false,
+    /** False right under the Recovery card, which has the distance, the bearing and the age. */
+    saysTheWay: Boolean = true,
+    nowMs: Long = 0,
+    /** Longer on the pad for a rocket that spaces its packets out there. */
+    oldAfterMs: Long = RocketFreshness.STALE_AFTER_MS,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     val bar = Modifier.alpha(if (isLost) 0.5f else 1f)
@@ -1897,9 +1924,7 @@ internal fun SignalCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (phoneLocation != null && ask == null) {
-                    DirectionToRocket(
-                        phoneLocation, rocketFix, (telemetry.gnssAlt ?: telemetry.pressureAlt)?.toDouble(),
-                    )
+                    DirectionToRocket(phoneLocation, rocketFix, saysTheWay, nowMs, oldAfterMs)
                 }
                 if (showsRadio) {
                     val lora = radio?.rssi
@@ -2325,7 +2350,13 @@ internal fun ImuCard(
  * GpsRowTest.
  */
 @Composable
-internal fun GpsRow(telemetry: TelemetryData, receiver: String? = null) {
+internal fun GpsRow(
+    telemetry: TelemetryData,
+    receiver: String? = null,
+    /** The last position, which stands while the newest packet has none. */
+    fix: LastValidRocketFix? = null,
+    nowMs: Long = 0,
+) {
     val mono = androidx.compose.ui.text.font.FontFamily.Monospace
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(16.dp)) {
@@ -2341,10 +2372,9 @@ internal fun GpsRow(telemetry: TelemetryData, receiver: String? = null) {
                     }
                 }
                 Text(
-                    // #1071: was `latitude ?: 0.0`, which printed the null island
-                    // as a six-decimal fix. The formatter is in :core:protocol
-                    // beside the iOS twin so both platforms answer identically.
-                    telemetry.coordinatesDisplay,
+                    // #1071: never the null island as a six-decimal fix.
+                    fix?.let { RocketPlateText.position(it) }
+                        ?: if (telemetry.latitude == null) ArrowText.NO_FIX_YET else telemetry.coordinatesDisplay,
                     style = MaterialTheme.typography.bodyMedium.copy(fontFamily = mono),
                     modifier = Modifier.weight(1f),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -2354,6 +2384,7 @@ internal fun GpsRow(telemetry: TelemetryData, receiver: String? = null) {
                     style = MaterialTheme.typography.bodyMedium.copy(fontFamily = mono),
                 )
             }
+            fix?.let { LastFixAge(telemetry, it, nowMs) }
             // Before the first fix "0 sats" is the satellites in the fix, not
             // what the receiver hears: where the rocket says what it tracks
             // ("gt"), one line under the row says so. iOS GPSView twin.
