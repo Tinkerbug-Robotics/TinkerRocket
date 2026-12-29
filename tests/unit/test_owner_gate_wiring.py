@@ -140,8 +140,9 @@ def test_one_change_at_a_time():
 
 def test_no_owner_change_is_written_in_flight():
     store = between(BLE, "bool TR_BLE_To_APP::storeOwner(", "void TR_BLE_To_APP::")
-    assert store.index("if (!otaSelfFlashPermitted())") < store.index("store.begin(")
-    assert "ble_app.setOtaPermitCallback(ocOtaSelfFlashPermitted, nullptr);" in OC
+    assert store.index("if (otaVeto() != nullptr)") < store.index("store.begin(")
+    assert "ble_app.setOtaVetoCallback(ocOtaVeto, nullptr);" in OC
+    assert "ble_app.setOtaVetoCallback(bsOtaVeto, nullptr);" in BS
 
 
 def test_the_event_is_made_after_the_stack_that_holds_it():
