@@ -290,21 +290,20 @@ class LandingLogTest {
                 override fun saveActiveId(id: String?) { this.id = id }
             }) { 1_000 }
             val rocket = store.addRocket("Log")
-            store.moveBoard("u", rocket.id)
-            store.setActive(rocket.id)
-            val predictor = LandingPredictor(backgroundScope, windFetcher = { _, _ -> null }, clock = { nowMs })
+            store.moveBoard("a1b2c3d4", rocket.id)
+            val predictor = LandingPredictor(backgroundScope, KnownDeviceStore(InMemoryKnownStorage()), windFetcher = { _, _ -> null }, clock = { nowMs })
             val fw = FakeFirmware(backgroundScope)
             val session = DeviceSession(scope = backgroundScope, transport = fw, connectedDeviceName = "TR-R-Log", clock = { nowMs })
             session.start()
             predictor.onPrediction = { p, f, s -> s?.let { LandingLog.keyFor(it, f) }?.let { log.notePrediction(p, f, it) } }
             predictor.attach(session, store, deviceKey = "dev:log")
             runCurrent()
+            fw.emitTelemetryJson(FakeFirmware.DEFAULT_IDENTITY_JSON)   // Board ID 3
+            runCurrent()
 
-            // The session has no identity readback here, so the frames name the
-            // rocket the way a base station's relay does ("rid").
             log.noteFrame(descent(39.002, 300.0), RocketKey(0, 3))
             predictor.handleTelemetry(
-                frame("""{"st":"INFLIGHT","fs":1537,"rid":3,"lat":39.002,"lon":-76.1,"nsat":8,"palt":300.0,"arate":-20.0}"""),
+                frame("""{"st":"INFLIGHT","fs":1537,"lat":39.002,"lon":-76.1,"nsat":8,"palt":300.0,"arate":-20.0}"""),
             )
             log.flush()
             val saved = log.landings.value.single()

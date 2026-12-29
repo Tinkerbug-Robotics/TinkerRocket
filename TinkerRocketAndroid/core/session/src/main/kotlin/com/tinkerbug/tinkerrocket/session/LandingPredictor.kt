@@ -29,7 +29,7 @@ import kotlin.coroutines.cancellation.CancellationException
  * the recovery walk has a target.
  *
  * Descent (alt_apo or vU ≤ 0.5): cast from the current GNSS position with
- * the active rocket's rates + cached wind.  Post-burnout coast (#191 item 1):
+ * the rates of the rocket the frame is about + cached wind.  Post-burnout coast (#191 item 1):
  * ballistic-with-drag on the EKF velocity to apogee, then the descent
  * cast.  Boost never predicts — no thrust model.
  *
@@ -44,11 +44,17 @@ import kotlin.coroutines.cancellation.CancellationException
  */
 public class LandingPredictor(
     private val scope: CoroutineScope,
+    /** To tell which board a base station hears, and so which rocket it is. */
+    private val knownDevices: KnownDeviceStore,
     private val windFetcher: suspend (lat: Double, lon: Double) -> WindProfile?,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     /** The app's own: [winds] for the hour it is now. */
-    public constructor(scope: CoroutineScope, winds: WindForecasts) : this(scope, windFetcher = { lat, lon ->
+    public constructor(
+        scope: CoroutineScope,
+        knownDevices: KnownDeviceStore,
+        winds: WindForecasts,
+    ) : this(scope, knownDevices, windFetcher = { lat, lon ->
         // #1044: the fetch is blocking HttpURLConnection (15 s
         // connect + 15 s read). This class runs on the fleet scope — ONE
         // thread that also decodes every BLE notification, runs the announcer
@@ -106,6 +112,8 @@ public class LandingPredictor(
     private val windRetryAfterFailureMs = 45_000L
     /** #1056: which device the retained prediction/wind belong to; another one resets them. */
     private var attachedDeviceKey: String? = null
+    /** Which of its rockets the prediction is of, by the ID a base station relays it under. */
+    private var rocketId: Int? = null
 
     /**
      * Subscribe to a session. #1056: iOS `attach` swaps the subscription and
@@ -166,6 +174,7 @@ public class LandingPredictor(
     public fun reset() {
         detach()
         attachedDeviceKey = null
+        rocketId = null
         windGeneration++
         windJob?.cancel()
         windJob = null
@@ -182,9 +191,27 @@ public class LandingPredictor(
     /** #552: recent frames, for the GNSS-vs-filter velocity check. */
     private var velocityHistory: List<GnssVelocityCheck.Sample> = emptyList()
 
+    /**
+     * The settings of the rocket that [t] is about: the one a base station
+     * relays, or the one the connected board is in. Not the active rocket's,
+     * which is the one whose board was synced last.
+     */
+    private fun settingsOf(t: TelemetryData, now: Long): RocketProfile? =
+        session?.let { profileStore?.settingsOf(it, t.sourceRocketId ?: 0, knownDevices, now) }
+
     // ── Telemetry handling (iOS handleTelemetry verbatim) ────────────────
 
     internal fun handleTelemetry(t: TelemetryData) {
+        // The base station follows another rocket: the last one's landing is
+        // not this one's. The winds are the field's and stay.
+        val id = t.sourceRocketId?.takeIf { it > 0 }
+        if (id != null && id != rocketId) {
+            rocketId = id
+            _prediction.value = null
+            landed = false
+            velocityHistory = emptyList()
+        }
+
         // No prediction before anything resembling a GPS position — the
         // latched lastValidRocketFix is the recovery anchor already.
         val lat = t.latitude ?: return
@@ -236,7 +263,7 @@ public class LandingPredictor(
 
         val vU = (t.altitudeRate ?: 0f).toDouble()
         val descending = t.pastApogee || vU <= 0.5
-        val profile = profileStore?.activeProfile ?: return
+        val profile = settingsOf(t, now) ?: return
 
         // pressure_alt is baro; operators tare to launch → treat as AGL.
         val altAglFt = DriftCast.mToFt((t.pressureAlt ?: 0f).toDouble())

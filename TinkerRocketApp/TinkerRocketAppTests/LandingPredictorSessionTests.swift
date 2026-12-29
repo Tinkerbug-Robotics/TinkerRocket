@@ -86,12 +86,11 @@ final class LandingPredictorSessionTests: XCTestCase {
         let store = RocketProfileStore(directory: tempDir, defaults: defaults)
         let rocketProfile = store.addRocket(name: "Follow")
         store.moveBoard("U1", to: rocketProfile.id)
-        store.setActive(rocketProfile.id)
-        XCTAssertNotNil(store.activeProfile)
+        XCTAssertNotNil(store.profile(boundToUnitID: "U1"))
 
         let fetches = Counter()
         let w = wind()
-        fleet.landingPredictor.profileStore = store
+        fleet.settingsOf = { store.profile(boundToUnitID: $0) }
         fleet.landingPredictor.windFetcher = { _, _, _ in fetches.n += 1; return w }
 
         let rocket = LinkedDevice(link, name: "TR-R-Follow")
@@ -103,6 +102,7 @@ final class LandingPredictorSessionTests: XCTestCase {
     /// edge is what re-routes (see AnnouncerRoutingTests).
     private func join(_ device: BLEDevice, to fleet: BLEFleet) {
         device.fleet = fleet
+        device.unitID = "U1"
         fleet.devices.append(device)
         device.isConnected = true
     }
@@ -304,6 +304,69 @@ final class LandingPredictorSessionTests: XCTestCase {
         rig.fleet.routeDeviceBindings()
         await settle(0.1)
         XCTAssertEqual(predictor.prediction, first, "no replayed frame re-predicted")
+    }
+
+    // MARK: - Whose recovery settings
+
+    /// Atlas is the active rocket: its board is the one that was synced last.
+    /// The base station follows Comet, and after it Atlas.
+    func testOverTheBaseStation_thePredictionTakesTheFollowedRocketsSettings() async throws {
+        let store = RocketProfileStore(directory: tempDir, defaults: defaults)
+        let atlas = store.addRocket(name: "Atlas").id, comet = store.addRocket(name: "Comet").id
+        // From 300 m at 20 m/s: 51 s under Atlas's two chutes, 15 s under Comet's one.
+        store.updateRocket(atlas) { $0.mainRateFps = 15; $0.mainDeployAltAglFt = 700 }
+        store.updateRocket(comet) { $0.hasDrogue = false; $0.mainRateFps = 30 }
+        store.moveBoard("BOARD1", to: atlas)
+        store.moveBoard("BOARD2", to: comet)
+        store.setActive(atlas)
+
+        let fleet = BLEFleet(knownDevices: KnownDeviceStore(defaults: defaults))
+        defer { fleet.disconnectAll() }
+        for (unit, rid) in [("BOARD1", UInt8(1)), ("BOARD2", 2)] {
+            fleet.knownDevices.deviceDidReportIdentity(unitID: unit, name: "Board \(rid)", deviceType: .rocket,
+                                                       networkID: 5, rocketID: rid, pusher: nil)
+        }
+        let predictor = fleet.landingPredictor
+        fleet.settingsOf = { store.profile(boundToUnitID: $0) }
+        predictor.windFetcher = { _, _, _ in throw URLError(.notConnectedToInternet) }
+        let link = UUID()
+        let station = LinkedDevice(link, name: "TR-B-Test")
+        fleet.linkDidConnect(station, link: link, name: "TR-B-Test")
+        fleet.routeDeviceBindings()
+        station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B", "nid": 5])
+
+        /// Falling at 20 m/s from 300 m: how long until it is down.
+        func fall(_ rid: Int, lat: Double) async -> Double? {
+            fleet.setFocus(baseStation: station, rocketID: UInt8(rid))
+            station.receive(#"{"rid":\#(rid),"run":"Board \#(rid)","st":"INFLIGHT","fs":5,"lat":\#(lat),"lon":-76.1,"nsat":8,"palt":300.0,"arate":-20.0}"#)
+            await waitUntil { predictor.prediction?.snapshot.latitude == lat }
+            return predictor.prediction.flatMap { $0.snapshot.latitude == lat ? $0.descentTrack.last?.timeS : nil }
+        }
+        let followed = await fall(2, lat: 39.0)
+        XCTAssertEqual(try XCTUnwrap(followed), 15, accuracy: 1, "Comet has one chute, and it is out")
+        let active = await fall(1, lat: 39.1)
+        XCTAssertEqual(try XCTUnwrap(active), 51, accuracy: 1, "slower under Atlas's main, from 700 ft")
+        XCTAssertEqual(store.activeId, atlas)
+
+        // A board that this phone does not know: not Atlas's landing, and none
+        // made with Atlas's settings.
+        let unknown = await fall(3, lat: 39.2)
+        XCTAssertNil(unknown)
+        XCTAssertNil(predictor.prediction)
+    }
+
+    /// The board on the link is in Follow; the active rocket is another, whose
+    /// main is slow from 700 ft.
+    func testOnADirectLink_theSettingsAreThoseOfTheRocketTheBoardIsIn() async throws {
+        let rig = makeRig()
+        rig.store.updateRocket(try XCTUnwrap(rig.store.rockets.first).id) { $0.hasDrogue = false; $0.mainRateFps = 30 }
+        let active = rig.store.addRocket(name: "Atlas").id
+        rig.store.updateRocket(active) { $0.mainRateFps = 15; $0.mainDeployAltAglFt = 700 }
+        rig.store.setActive(active)
+        rig.rocket.parseTelemetryData(descentFrame(lat: 39.0))
+        await waitUntil { rig.fleet.landingPredictor.prediction != nil }
+        let track = try XCTUnwrap(rig.fleet.landingPredictor.prediction).descentTrack
+        XCTAssertEqual(try XCTUnwrap(track.last).timeS, 15, accuracy: 1)
     }
 }
 

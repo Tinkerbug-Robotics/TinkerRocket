@@ -163,7 +163,7 @@ class AppContainer(app: Application) {
      * tab up it fetched no pad winds and made no predictions. iOS holds its
      * predictor the same way, on BLEFleet.
      */
-    val landingPredictor = com.tinkerbug.tinkerrocket.session.LandingPredictor(fleetScope, windForecasts)
+    val landingPredictor = com.tinkerbug.tinkerrocket.session.LandingPredictor(fleetScope, knownDevices, windForecasts)
 
     /**
      * Saved landings: the last three flights' landing information, on disk,

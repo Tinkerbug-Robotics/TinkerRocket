@@ -78,6 +78,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -709,6 +710,50 @@ class TinkerRocketAppTest {
         }
         for (boardId in listOf(2, 1, 3)) fall(boardId)
         assertEquals(listOf("Main out.", "Drogue out.", "Chute out."), chutesCalled())
+    }
+
+    /** The same two rockets, and the map's landing prediction. */
+    @Test
+    fun theLandingPrediction_takesTheSettingsOfTheRocketItIsAbout() {
+        val atlas = rocket("Atlas", "BOARD1")
+        val comet = rocket("Comet", "BOARD2")
+        onFleet {
+            // From 300 m at 20 m/s: 51 s under Atlas's two chutes, 15 s under Comet's one.
+            container.profileStore.updateRocket(atlas) { it.copy(mainRateFps = 15.0, mainDeployAltAglFt = 700.0) }
+            container.profileStore.updateRocket(comet) { it.copy(hasDrogue = false, mainRateFps = 30.0) }
+            container.knownDevices.deviceDidReportIdentity("BOARD2", "Bench 2", BleDeviceType.ROCKET, 5, 2, null)
+        }
+        val station = connect("bs:01", "STATION", type = "B")
+        station.report("""{"type":"config_identity","uid":"STATION","dt":"B","nid":5}""")
+        connect("aa:01", "BOARD1").run {
+            report("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":5,"rid":1}""")
+            settingsAreRead()
+        }
+        assertEquals(atlas, container.profileStore.activeId.value)
+        assertEquals("bs:01", container.fleet.activeDeviceId.value)
+
+        /** Falling at 20 m/s from 300 m: how long until it is down. */
+        fun fall(boardId: Int, lat: Double): Double {
+            onFleet { session("bs:01").setFocusRocket(boardId) }
+            station.report(
+                """{"rid":$boardId,"run":"Bench $boardId","st":"INFLIGHT","fs":5,""" +
+                    """"lat":$lat,"lon":-76.1,"nsat":8,"palt":300.0,"arate":-20.0}""",
+            )
+            waitFor("it is predicted") { container.landingPredictor.prediction.value?.snapshotLat == lat }
+            return container.landingPredictor.prediction.value!!.descentTrack.last().timeS
+        }
+        assertEquals("Comet has one chute, and it is out", 15.0, fall(2, lat = 39.0), 1.0)
+        assertEquals("slower under Atlas's main, from 700 ft", 51.0, fall(1, lat = 39.1), 1.0)
+        assertEquals(atlas, container.profileStore.activeId.value)
+
+        // A board that this phone does not know: not Atlas's landing, and none made with Atlas's settings.
+        onFleet { session("bs:01").setFocusRocket(3) }
+        station.report(
+            """{"rid":3,"run":"Bench 3","st":"INFLIGHT","fs":5,"lat":39.2,"lon":-76.1,"nsat":8,"palt":300.0,"arate":-20.0}""",
+        )
+        waitFor("it is heard") { session("bs:01").telemetry.value.sourceRocketId == 3 }
+        onFleet()
+        assertNull(container.landingPredictor.prediction.value)
     }
 
     /**

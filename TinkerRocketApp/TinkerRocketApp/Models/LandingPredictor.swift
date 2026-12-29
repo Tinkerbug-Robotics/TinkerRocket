@@ -13,8 +13,8 @@
 //  Algorithm mirrors the Python validation tool at
 //  `Data_Analysis/landing_predictor.py`.
 //  Descent branch (past_apogee latched, or vu <= 0): drift-cast forward from
-//  the current position using the active RocketProfile's drogue/main rates
-//  and the cached wind profile.  When a fresh GNSS fix is available, the
+//  the current position using the drogue/main rates of the rocket the frame
+//  is about and the cached wind profile.  When a fresh GNSS fix is available, the
 //  snapshot position is taken from raw GNSS rather than EKF — bypasses the
 //  post-blackout EKF recovery oscillation seen in flight #176 replay.
 //  Ascent branch (#191 item 1, post-burnout coast ONLY): integrate
@@ -107,13 +107,18 @@ final class LandingPredictor: ObservableObject {
 
     /// The link whose telemetry feeds the predictor; nil while detached.
     private(set) weak var device: BLEDevice?
-    /// The active rocket's recovery settings.  Set once by the dashboard,
-    /// which owns the store; weak, like `FlightAnnouncer.profileStore`.
-    weak var profileStore: RocketProfileStore?
+    /// The settings of the rocket that a frame of the link is about: the one a
+    /// base station relays, or the one the connected board is in.  Not the
+    /// active rocket's, which is the one whose board was synced last.  Set by
+    /// the fleet; nil when it is not known which rocket that is.
+    var settings: (TelemetryData, BLEDevice) -> RocketProfile? = { _, _ in nil }
     private var cancellables = Set<AnyCancellable>()
     /// #1939 (Android #1056's rule): which device the kept prediction and
     /// winds belong to.  Attaching another one resets them.
     private(set) var attachedDeviceKey: String?
+    /// Which of its rockets the prediction is of, by the ID a base station
+    /// relays it under.
+    private var rocketID: Int?
     /// Bumped by `reset()`, so a wind fetch started for the previous device
     /// cannot land on the next one.
     private var windGeneration = 0
@@ -193,6 +198,7 @@ final class LandingPredictor: ObservableObject {
     func reset() {
         detach()
         attachedDeviceKey = nil
+        rocketID = nil
         windGeneration += 1
         windFetchInFlight = false   // #1051: the old fetch's answer is dropped
         windRetryNotBefore = nil
@@ -208,6 +214,15 @@ final class LandingPredictor: ObservableObject {
     // MARK: - Telemetry handling
 
     private func handleTelemetry(_ t: TelemetryData) {
+        // The base station follows another rocket: the last one's landing is
+        // not this one's.  The winds are the field's and stay.
+        if let id = t.source_rocket_id, id > 0, id != rocketID {
+            rocketID = id
+            prediction = nil
+            landed = false
+            velocityHistory = []
+        }
+
         // Skip predictions before the rocket has anything resembling a GPS
         // position — the cached lastValidRocketFix is the recovery anchor
         // and shows on the map already, no point synthesizing a prediction
@@ -250,7 +265,7 @@ final class LandingPredictor: ObservableObject {
         let vU = Double(t.altitude_rate ?? 0)
         let descending = t.past_apogee || vU <= 0.5
 
-        guard let profile = profileStore?.activeProfile else { return }
+        guard let device, let profile = settings(t, device) else { return }
 
         // #552: the velocity check needs position and filter velocity from the
         // SAME frame, so record before any branch below can return.
