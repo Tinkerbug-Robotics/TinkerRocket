@@ -1301,6 +1301,7 @@ add_executable(test_bs_hop_follow test_bs_hop_follow.cpp)
 target_include_directories(test_bs_hop_follow PRIVATE
     ${SHIM_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
     ${LIB_DIR}/TR_RocketComputerTypes
 )
 target_link_libraries(test_bs_hop_follow GTest::gtest_main)
@@ -1431,6 +1432,28 @@ target_compile_definitions(test_lora_uplink_mark PRIVATE
 )
 target_link_libraries(test_lora_uplink_mark GTest::gtest_main)
 gtest_discover_tests(test_lora_uplink_mark)
+
+# ---------- test_lora_pyro_report ----------
+# #2157: which charges fired, over the radio: the rocket's byte and how long the
+# base station keeps it.
+add_executable(test_lora_pyro_report test_lora_pyro_report.cpp)
+target_include_directories(test_lora_pyro_report PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_lora_pyro_report GTest::gtest_main)
+gtest_discover_tests(test_lora_pyro_report)
+
+# ---------- test_fired_first_policy ----------
+# #2157: a charge that just fired does not wait for the SLOW frame's turn.
+add_executable(test_fired_first_policy test_fired_first_policy.cpp)
+target_include_directories(test_fired_first_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_fired_first_policy GTest::gtest_main)
+gtest_discover_tests(test_fired_first_policy)
 
 # ---------- test_ble_download_chunk ----------
 # #1160 / #1155 item 2: a log frame larger than the chunk capacity used to be

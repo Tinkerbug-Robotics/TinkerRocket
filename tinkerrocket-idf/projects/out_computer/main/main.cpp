@@ -98,6 +98,8 @@ static inline std::string itos(int v)
 #include "pack_sleep_policy.h"        // #2157: when this computer switches itself off to save a LiPo
 #include "battery_return_policy.h"    // #2157: the battery taken off and put back, which opens the way to a new owner
 #include "LoraUplinkMark.h"           // #2157: commands by radio carry the owner's mark
+#include "LoraPyroReport.h"           // #2157: which charges fired, in the SLOW frame
+#include "fired_first_policy.h"       // #2157: and that frame goes at once after a firing
 #include "arm_consent_policy.h"       // #1168: when the OC gives its half of the Beetle's pyro arm
 #include "pyro_fault_trip_policy.h"   // #1553: drop that consent on a shorted e-match mid-pulse
 #include "snapshot_answer_policy.h"   // when the OC may answer the FC's snapshot ask with "no flight"
@@ -1161,15 +1163,19 @@ static bool boot_rail_restored = false;  // this boot re-asserted the FC rail
 // move the rocket with cmd 10, and the slow rendezvous still visits the preset
 // after 15 s without an uplink if the BS is not on the session channel.
 struct LoraSessionRtc { uint32_t magic; float freq_mhz; float bw_khz;
-                        uint8_t sf; uint8_t cr; int8_t tx_dbm; };
+                        uint8_t sf; uint8_t cr; int8_t tx_dbm;
+                        uint8_t base_listens; };   // kLoraRtcBaseListens, or anything else for no
 static constexpr uint32_t kLoraSessionRtcMagic = 0x4C534553;  // "LSES"
+// Not a plain 1: a record from before this field holds whatever was in memory.
+static constexpr uint8_t kLoraRtcBaseListens = 0xB5;
 RTC_NOINIT_ATTR static LoraSessionRtc lora_session_rtc;
 
 // Stamp the channel we are operating on, so a restore boot can come back to it.
 static inline void loraSessionRtcStore(float freq_mhz, uint8_t sf, float bw_khz,
-                                       uint8_t cr, int8_t tx_dbm)
+                                       uint8_t cr, int8_t tx_dbm, bool base_listens)
 {
     lora_session_rtc.magic    = kLoraSessionRtcMagic;
+    lora_session_rtc.base_listens = base_listens ? kLoraRtcBaseListens : 0;
     lora_session_rtc.freq_mhz = freq_mhz;
     lora_session_rtc.bw_khz   = bw_khz;
     lora_session_rtc.sf       = sf;
@@ -2647,6 +2653,16 @@ static void loraSlotUnlock(const char* why)
 // proto v4 — see loraHopDwellForConfig() for why u8 was insufficient.
 // Wraps mod 65536; resets to 0 on reboot.
 static uint16_t lora_tx_seq = 0;
+static FiredFirst::Order lora_tx_order;   // #2157: the frame types' order, with a firing out of turn
+// Listening turns (LoraHopSchedule.h). base_listens: the base station that put
+// this rocket on its radio setting knows them (cmd 10); without that it takes
+// none. next: the next turn is one, the last frame named the channel after it
+// (named_ch). listened: the last turn was one.
+static bool     lora_base_listens = false;
+static bool     lora_listen_next  = false;
+static bool     lora_listened     = false;
+static uint8_t  lora_named_ch     = 0;
+static uint32_t lora_listen_turns = 0;   // taken since boot, for the stats line
 // lora_in_rx_mode forward-declared up with the hop state.
 static uint32_t lora_uplink_rx_count = 0;
 // CRC-passing decodes whose SNR was below loraMinValidSnrDb(current_sf)
@@ -6190,6 +6206,32 @@ static void fillPyroFaultTelem(TR_BLE_To_APP::TelemetryData& t)
     }
 }
 
+// Whether the flight computer's last NonSensorData speaks for now: it is fresh,
+// and not the previous session's while the FC restarts on the ground. The same
+// test as "ds" LIVE on a direct link.
+static bool fcWordCurrent()
+{
+    const uint32_t rx_ms = latest_non_sensor_rx_ms;   // read before millis(): never a negative age
+    return latest_non_sensor_valid
+        && !FcRebootDisplay::groundReboot(latest_rocket_state,
+                                          fc_boot_status_valid && !fc_ns_since_boot)
+        && (uint32_t)(millis() - rx_ms) <= config::FC_FRAME_STALE_MS;
+}
+
+// #2157: the SLOW frame's pyro byte, LORA_PYRO_*: which charges fired, and
+// whether this computer cut a pulse short. ns: the caller's sample.
+static uint8_t loraPyroNow(const NonSensorData& ns)
+{
+    bool fault_trip = false;
+    if constexpr (config::ARM_CONSENT_PIN >= 0)
+    {
+        portENTER_CRITICAL(&pyro_fault_mux);
+        fault_trip = pyro_fault.trips != 0;
+        portEXIT_CRITICAL(&pyro_fault_mux);
+    }
+    return lora_pyro::pack(ns.pyro_status, fcWordCurrent(), fault_trip);
+}
+
 static void serviceArmConsent()
 {
     if constexpr (config::ARM_CONSENT_PIN >= 0)
@@ -8437,6 +8479,18 @@ static void serviceI2CIngress()
 // ==========================================================================
 // SECTION: LoRa downlink: telemetry payload and beacon
 // ==========================================================================
+// A listening turn (LoraHopSchedule.h) follows the frame with this seq and state
+// byte: a frame of the hop schedule, on a hop channel, on the ground, not a
+// start-of-hopping frame or one off the schedule.
+static bool loraListenTurnFollows(uint8_t rocket_state, uint16_t seq)
+{
+    return lora_base_listens && hop_active_ &&
+           hop_fallback_state == HopFallbackState::NORMAL && !rendezvousOwnsRadio() &&
+           !loraHopStepperInBootstrap(&hop_stepper_) &&
+           loraHopNeedsListenTurns(lora_sf, lora_bw_khz, lora_cr) &&
+           loraHopListensInState(rocket_state) && loraHopListenTurnAfter(seq);
+}
+
 // #850: builds ONE of the two downlink frames. The caller picks the type —
 // the TX path from the slot schedule, the debug printer always FAST so its
 // dump shows the full picture. out_len reports what actually went in, because
@@ -8640,9 +8694,19 @@ static bool buildLoRaPayload(uint8_t out_payload[SIZE_OF_LORA_BUDGET], uint16_t 
     // And why the navigation filter started without GNSS, which the FAST
     // frame's health word reports without a reason; bits 4-5.
     lora.no_gnss_why = fcNoGnssWhyNow();
+    // That it skips a frame now and then to hear commands, while it hops at a
+    // modulation whose frames leave no room for them; bit 6. A frame with such
+    // a turn after it names the channel of the frame after that.
+    lora.listen_turns = lora_base_listens && loraHopNeedsListenTurns(lora_sf, lora_bw_khz, lora_cr);
+    if (loraListenTurnFollows(lora.rocket_state, seq))
+    {
+        lora.next_channel_idx = loraHopStepperAfterTurn(&hop_stepper_, hopOrder());
+    }
     // v7: the region this rocket transmits under, for the base station to
     // follow and the apps to show.
     lora.region = g_lora_active_region;
+    // v8: which charges fired, and a pyro fault trip.
+    lora.pyro = loraPyroNow(ns);
 
     if (frame_type == LORA_FRAME_SLOW)
     {
@@ -8748,18 +8812,39 @@ static void serviceLoRa()
     {
         return;
     }
+
+    // A listening turn (LoraHopSchedule.h): the last frame told the base station
+    // that no frame comes now. The radio stays on this turn's channel, where a
+    // command can come until the next one. Nothing else moves: the seq
+    // waits, and the hop position counts periods, so the next frame counts this
+    // one. A rocket that has launched since, or left its hop schedule, sends
+    // after all.
+    if (lora_listen_next)
+    {
+        lora_listen_next = false;
+        if (hop_active_ && hop_fallback_state == HopFallbackState::NORMAL &&
+            !rendezvousOwnsRadio() && loraHopListensInState(latest_rocket_state) &&
+            lora_slot_follow::skipTurn(lora_slot, now_ms, last_lora_tx_ms, period_ms))
+        {
+            lora_listen_turns++;
+            lora_listened = true;
+            return;
+        }
+    }
+
     if (!lora_comms.canSend())
     {
         return;
     }
 
     // #850: five FAST frames then one SLOW, so the slow set rides every 6th
-    // transmission (3.0 s at LORA_TX_RATE_HZ = 2). Keyed off the SAME seq that
-    // goes on the wire, so the base station can predict the type from the seq
-    // alone if it ever needs to.
+    // transmission (3.0 s at LORA_TX_RATE_HZ = 2). #2157: except after a
+    // firing, when the next two frames are SLOW, so that it is known on the
+    // ground in about 1 s. The base station reads the type from the header.
     uint8_t payload[SIZE_OF_LORA_BUDGET] = {0};
     size_t  payload_len = 0;
-    const uint8_t frame_type = loraFrameTypeForSlot(lora_tx_seq);
+    lora_tx_order.onReport(loraPyroNow(snapshotNonSensor()));
+    const uint8_t frame_type = lora_tx_order.typeFor(loraFrameTypeForSlot(lora_tx_seq));
     const uint32_t frame_toa_ms = loraTimeOnAirMs(
         frame_type == LORA_FRAME_SLOW ? SIZE_OF_LORA_SLOW : SIZE_OF_LORA_FAST,
         lora_sf, lora_bw_khz, lora_cr, config::LORA_PREAMBLE_LEN);
@@ -8780,8 +8865,8 @@ static void serviceLoRa()
 
     // LoRa region: no region, no transmission; a region with an hourly airtime
     // limit spaces the pad's frames and keeps a flight's worth in reserve.  A
-    // held frame keeps its seq, so the frame types stay on their 5:1 pattern
-    // and the base station sees no gap that was not on the air.
+    // held frame keeps its seq and its type, so the frame types stay on their
+    // pattern and the base station sees no gap that was not on the air.
     if (!loraRegionTxGate(now_ms, frame_toa_ms))
     {
         loraRegionLogHeld(now_ms);
@@ -8802,9 +8887,13 @@ static void serviceLoRa()
     // it there and learns the new order from the channel it names.  Late by a
     // period or more, or early after a random phase: the schedule's channel
     // for this period, not the one the radio waited on.
-    const bool on_time = had_last && hop_stepper_.step == step_prev + 1u;
-    if (hop_active_ && !on_time &&
-        hopRetarget(loraHopStepperChannel(&hop_stepper_, hopOrder())) &&
+    // After a listening turn on time is two periods, and the channel the last
+    // frame named is not the one the radio waited on.
+    const bool on_time = had_last && hop_stepper_.step == step_prev + (lora_listened ? 2u : 1u);
+    const bool to_named = on_time && lora_listened;
+    lora_listened = false;
+    if (hop_active_ && (!on_time || to_named) &&
+        hopRetarget(to_named ? lora_named_ch : loraHopStepperChannel(&hop_stepper_, hopOrder())) &&
         hop_fallback_state == HopFallbackState::NORMAL && !rendezvousOwnsRadio())
     {
         hop_needs_retune_ = !hopApplyRetune();
@@ -8830,6 +8919,7 @@ static void serviceLoRa()
     if (lora_comms.send(payload, payload_len))
     {
         lora_tx_ok++;
+        lora_tx_order.onSent(frame_type);
         loraRegionTxRecord(send_ms, frame_toa_ms);
 
         // Transmit slots: remember when this seq went, so an uplink 82 that
@@ -8840,10 +8930,10 @@ static void serviceLoRa()
                                       frame_type == LORA_FRAME_SLOW);
 
         // Persist the exact bytes that just went on the air as a LORA_MSG
-        // (0xF1) record.  #850: that is now 55 B (FAST) or 22 B (SLOW), so
+        // (0xF1) record.  #850: that is now 55 B (FAST) or 25 B (SLOW), so
         // this logs payload_len, NOT sizeof(payload) — the buffer is sized for
         // the larger frame and a slow frame would otherwise be recorded with
-        // 33 bytes of trailing zeros that every parser would read as data.  The type has always been in the wire format and
+        // 30 bytes of trailing zeros that every parser would read as data.  The type has always been in the wire format and
         // every decoder already knows it, but nothing had emitted it — so
         // the rocket log carried no evidence the radio had even keyed up,
         // and a lost base-station log meant the whole downlink measurement
@@ -8865,7 +8955,7 @@ static void serviceLoRa()
         // log record carries.
         //
         // enqueueFrame() drops the frame when no session is open, so this
-        // costs nothing off-session; on-session it averages (5x55 + 22)/6 = 50 B
+        // costs nothing off-session; on-session it averages (5x55 + 25)/6 = 50 B
         // plus 8 B of framing at LORA_TX_RATE_HZ (~116 B/s at 2 Hz, down from
         // 146).  Name beacons are still NOT logged — they are a third,
         // variable-length payload and carry no LoRaFrameHeader to dispatch on.
@@ -8880,6 +8970,13 @@ static void serviceLoRa()
                 if (logger.enqueueFrame(lora_frame, lora_frame_len)) lora_tx_logged++;
             }
         }
+
+        // By the state the frame carries: the base station goes by that one.
+        LoRaFrameHeader hdr;
+        memcpy(&hdr, payload, sizeof(hdr));
+        lora_listen_next = loraListenTurnFollows((uint8_t)((hdr.flags_state >> LORA_STATE_SHIFT) & 0x07u),
+                                                 lora_tx_seq);
+        lora_named_ch    = hdr.next_channel_idx;
 
         // Advance the seq AFTER a successful send — failed startTransmit()
         // means nothing went over the air, so the BS shouldn't see a gap.
@@ -9927,9 +10024,11 @@ static void applyTxSlotAdjust(const uint8_t* payload, uint8_t target_rid)
 // "base station is on rendezvous" adoption (rocketAdoptRendezvousOnUplink) so
 // the two cannot drift: RAM copy, NVS, the skip-mask rule, the RTC session
 // stamp and the slot unlock all move together.
+// base_listens: the base station that asked for it knows listening turns.
 static void loraCommitSessionConfig(float freq_mhz, float bw_khz, uint8_t sf,
-                                    uint8_t cr, int8_t tx_power)
+                                    uint8_t cr, int8_t tx_power, bool base_listens = false)
 {
+    lora_base_listens = base_listens;
     const float old_bw = lora_bw_khz;
     lora_freq_mhz = freq_mhz;
     lora_bw_khz   = bw_khz;
@@ -9963,7 +10062,7 @@ static void loraCommitSessionConfig(float freq_mhz, float bw_khz, uint8_t sf,
     // RTC memory so an in-flight reboot resumes here instead of on the
     // rendezvous preset the BS is not listening on.
     loraSessionRtcStore(lora_freq_mhz, lora_sf, lora_bw_khz,
-                        lora_cr, lora_tx_power);
+                        lora_cr, lora_tx_power, lora_base_listens);
 
     // The caller put the radio on this config at tx_power; the hop state
     // (hopping, or the power rule for the link mode in force) may want another
@@ -10256,7 +10355,8 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
     }
     else if (cmd == 10 && payload_len >= 11)
     {
-        // LoRa reconfiguration via uplink: [freq:4f][bw:4f][sf:1][cr:1][txpwr:1]
+        // LoRa reconfiguration via uplink: [freq:4f][bw:4f][sf:1][cr:1][txpwr:1],
+        // and since 2026-12-28 [flags:1] (LORA_SESSION_FLAGS_AT)
 
         // Reject reconfigures while the link is "committed" — either
         // freq-locked for flight (issue #71) or actively hopping
@@ -10317,7 +10417,9 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         {
             // RAM, NVS, skip-mask, RTC session stamp (#1147 item 7) and the
             // slot unlock, in one place shared with the rendezvous adoption.
-            loraCommitSessionConfig(new_freq, new_bw, new_sf, new_cr, new_pwr);
+            loraCommitSessionConfig(new_freq, new_bw, new_sf, new_cr, new_pwr,
+                                    payload_len > LORA_SESSION_FLAGS_AT &&
+                                    (payload[LORA_SESSION_FLAGS_AT] & LORA_SESSION_BASE_LISTENS) != 0);
 
             ESP_LOGI("LORA", "UPLINK LoRa reconfigured + saved: %.1f MHz SF%u BW%.0f CR%u %d dBm",
                           (double)lora_freq_mhz, (unsigned)lora_sf,
@@ -11639,7 +11741,7 @@ static void printLoRaPayloadDebug()
                   (double)decoded.altitude_rate,
                   (double)decoded.max_alt,
                   (double)decoded.max_speed);
-    ESP_LOGI("LORA", "LoRa tx state/flags=%u/%u%u%u%u | acc=%.1f,%.1f,%.1f | gyro=%.1f,%.1f,%.1f | v/i/soc=%.2f/%.0f/%.0f",
+    ESP_LOGI("LORA", "LoRa tx state/flags=%u/%u%u%u%u | acc=%.1f,%.1f,%.1f | gyro=%.1f,%.1f,%.1f | v/i/soc=%.2f/%.0f/%.0f | pyro=0x%02x",
                   (unsigned)decoded.rocket_state,
                   decoded.launch_flag ? 1U : 0U,
                   decoded.vel_u_apogee_flag ? 1U : 0U,
@@ -11653,7 +11755,8 @@ static void printLoRaPayloadDebug()
                   (double)decoded.gyro_z,
                   (double)decoded.voltage,
                   (double)decoded.current,
-                  (double)decoded.soc);
+                  (double)decoded.soc,
+                  (unsigned)decoded.pyro);
 }
 
 // #398: per-task CPU utilization sampler.
@@ -12260,7 +12363,7 @@ static void printStats()
             // logged= counts LORA_MSG records the flight-log ring accepted.
             // Expect it to track tx= once a session is open, and to stay at 0
             // on the pad with no session — see lora_tx_logged.
-            ESP_LOGI("LORA", "LoRa tx=%lu/%lu logged=%lu rx=%lu crc_fail=%lu low_snr=%lu isr=%lu uplink_rx=%lu ul_logged=%lu nid_drop=%lu owner_drop=%lu rxmode=%c",
+            ESP_LOGI("LORA", "LoRa tx=%lu/%lu logged=%lu rx=%lu crc_fail=%lu low_snr=%lu isr=%lu uplink_rx=%lu ul_logged=%lu nid_drop=%lu owner_drop=%lu listen_turns=%lu rxmode=%c",
                           (unsigned long)ls.tx_ok,
                           (unsigned long)ls.tx_fail,
                           (unsigned long)lora_tx_logged,
@@ -12272,6 +12375,7 @@ static void printStats()
                           (unsigned long)lora_uplink_logged,
                           (unsigned long)lora_uplink_nid_drops,
                           (unsigned long)lora_uplink_owner_drops,
+                          (unsigned long)lora_listen_turns,
                           ls.rx_mode ? 'Y' : 'N');
         }
 
@@ -13732,6 +13836,7 @@ void initPeripherals(bool restore_boot = false)
             lora_bw_khz   = lora_session_rtc.bw_khz;
             lora_cr       = lora_session_rtc.cr;
             lora_tx_power = lora_session_rtc.tx_dbm;
+            lora_base_listens = lora_session_rtc.base_listens == kLoraRtcBaseListens;
             ESP_LOGW("CFG", "#1147: %s restore — resuming the SESSION "
                             "channel %.1f MHz SF%u BW%.0f CR%u %d dBm instead of "
                             "the rendezvous preset (the BS is listening there)",
@@ -14383,6 +14488,7 @@ static void setup_oc()
             lora_bw_khz   = lora_session_rtc.bw_khz;
             lora_cr       = lora_session_rtc.cr;
             lora_tx_power = lora_session_rtc.tx_dbm;
+            lora_base_listens = lora_session_rtc.base_listens == kLoraRtcBaseListens;
             ESP_LOGW("CFG", "#1147: %s restore — resuming the SESSION "
                             "channel %.1f MHz SF%u BW%.0f CR%u %d dBm instead of "
                             "the rendezvous preset (the BS is listening there)",

@@ -2534,6 +2534,10 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
         if (data.pyro_fired[3]) ps |= 0x100u;
         if (ps != 0) { addInt("ps", (int)ps); }
     }
+    // #2157: the same over the radio, from the base station. Tier 1: after a
+    // landing it says which charge is still live. At most 9 B, and only on a
+    // relayed frame, which has no "ps".
+    if (data.pyro_reported) { addUint("pr", data.pyro_report); }
 
     // Sensor health scorecard bitfield (#303): 2 bits/sensor, NA/OK/DEGRADED/BAD.
     // Omitted when zero (nothing reported) to save MTU; iOS unpacks per SH_*_SHIFT.

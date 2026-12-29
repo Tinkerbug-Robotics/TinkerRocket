@@ -517,7 +517,11 @@ void SensorConverter::packLoRaHeader(const LoRaDataSI& in, LoRaFrameHeader& out,
     out.rocket_id        = in.rocket_id;
     out.next_channel_idx = in.next_channel_idx;
     out.seq              = in.seq;
-    out.ver_type         = loraVerType(LORA_PROTO_VERSION, frame_type);
+    // v8 grew the SLOW frame only, so FAST keeps v7's number and a base station
+    // from before v8 still takes it.
+    out.ver_type         = loraVerType(frame_type == LORA_FRAME_SLOW ? LORA_PROTO_VERSION
+                                                                     : LORA_PROTO_VERSION_FAST,
+                                       frame_type);
 
     // flags + rocket_state in 1 byte. Shared by both frames so the state is
     // never more than one packet stale, whichever frame arrives.
@@ -720,14 +724,19 @@ void SensorConverter::packLoRaSlow(const LoRaDataSI& in, LoRaSlowData& out)
     out.servo_ma = encodeRailMilliamps(in.servo_current);
 
     // v6: the gnss-sdr-dev board's IMU aiding (a SensorHealthState), (#1755)
-    // an AUTO mounting's pad confirmation (another), and why the navigation
-    // filter started without GNSS (FCS_NO_GNSS_WHY_*); the spare bits stay 0.
+    // an AUTO mounting's pad confirmation (another), why the navigation filter
+    // started without GNSS (FCS_NO_GNSS_WHY_*), and whether the rocket takes
+    // listening turns (LoraHopSchedule.h); the spare bit stays 0.
     out.status = (uint8_t)((in.gnss_imu & LORA_SLOW_GNSS_IMU_MASK)
                          | ((in.mount << LORA_SLOW_MOUNT_SHIFT) & LORA_SLOW_MOUNT_MASK)
-                         | ((in.no_gnss_why << LORA_SLOW_NO_GNSS_SHIFT) & LORA_SLOW_NO_GNSS_MASK));
+                         | ((in.no_gnss_why << LORA_SLOW_NO_GNSS_SHIFT) & LORA_SLOW_NO_GNSS_MASK)
+                         | (in.listen_turns ? LORA_SLOW_LISTENS_MASK : 0u));
 
     // v7: the LoRa region the rocket transmits under.
     out.region = in.region;
+
+    // v8: which charges fired, and the pyro fault trip (LoraPyroReport.h).
+    out.pyro = in.pyro;
 }
 
 void SensorConverter::unpackLoRaSlow(const LoRaSlowData& in, LoRaDataSI& out)
@@ -748,13 +757,18 @@ void SensorConverter::unpackLoRaSlow(const LoRaSlowData& in, LoRaDataSI& out)
     // v6. A v5 frame (a rocket from before it) reaches here through
     // unpackLoRaSlowV5Bytes with the byte 0: no board reported, no mounting
     // state and no reason; a rocket from before #1755 sends bits 2-3 as 0 too,
-    // and one from before no_gnss_why bits 4-5.
+    // one from before no_gnss_why bits 4-5, and one without listening turns bit 6.
     out.gnss_imu = (uint8_t)(in.status & LORA_SLOW_GNSS_IMU_MASK);
     out.mount    = (uint8_t)((in.status & LORA_SLOW_MOUNT_MASK) >> LORA_SLOW_MOUNT_SHIFT);
     out.no_gnss_why = (uint8_t)((in.status & LORA_SLOW_NO_GNSS_MASK) >> LORA_SLOW_NO_GNSS_SHIFT);
+    out.listen_turns = (in.status & LORA_SLOW_LISTENS_MASK) != 0;
 
     // v7. A v6 or v5 frame reaches here with the byte 0: no region reported.
     out.region   = in.region;
+
+    // v8. An older frame reaches here with the byte 0, which is not a report:
+    // the base station goes by the frame's version (lora_pyro::Kept).
+    out.pyro     = in.pyro;
 }
 
 // --- byte-level wrappers -----------------------------------------------------
@@ -784,6 +798,13 @@ void SensorConverter::unpackLoRaSlowBytes(const uint8_t in_bytes[SIZE_OF_LORA_SL
 {
     LoRaSlowData p{};
     memcpy(&p, in_bytes, sizeof(LoRaSlowData));
+    unpackLoRaSlow(p, out);
+}
+
+void SensorConverter::unpackLoRaSlowV7Bytes(const uint8_t in_bytes[SIZE_OF_LORA_SLOW_V7], LoRaDataSI& out)
+{
+    LoRaSlowData p{};   // pyro stays 0: a v7 frame has none
+    memcpy(&p, in_bytes, SIZE_OF_LORA_SLOW_V7);
     unpackLoRaSlow(p, out);
 }
 

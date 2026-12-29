@@ -317,3 +317,76 @@ TEST(LoraHopAirtime, ThreeRocketsOnOneChannelFitTheBudget)
         }
     }
 }
+
+// ---- listening turns -------------------------------------------------------------
+
+// Two frames, then a listening turn, and once in 100 frames one is left out, so
+// a rocket that hops sends two frames in three turns.
+TEST(LoraHopListen, ATurnAfterEverySecondFrame)
+{
+    EXPECT_FALSE(loraHopListenTurnAfter(0));
+    EXPECT_TRUE(loraHopListenTurnAfter(1));
+    EXPECT_FALSE(loraHopListenTurnAfter(2));
+    EXPECT_TRUE(loraHopListenTurnAfter(97));
+    EXPECT_FALSE(loraHopListenTurnAfter(99));
+    EXPECT_TRUE(loraHopListenTurnAfter(101));
+    EXPECT_TRUE(loraHopListenTurnAfter(65535));   // the wrap: 65535, a turn, 0, 1, a turn
+    EXPECT_FALSE(loraHopListenTurnAfter(0));
+    // Every SLOW frame of the 5:1 pattern is followed by one, but for the slip.
+    for (uint16_t q = 0; q < 99; q++)
+        if (loraFrameTypeForSlot(q) == LORA_FRAME_SLOW) EXPECT_TRUE(loraHopListenTurnAfter(q)) << q;
+
+    EXPECT_TRUE(loraHopListensInState(PRELAUNCH));
+    EXPECT_FALSE(loraHopListensInState(INFLIGHT));
+    EXPECT_TRUE(loraHopListensInState(LANDED));
+}
+
+// The rules want every channel used equally. Over 149 cycles of the order every
+// channel carries exactly 100 frames, whatever the number of channels; without
+// the slip a count that divides by three left a third of them unused for good.
+TEST(LoraHopListen, EveryChannelIsUsedEqually)
+{
+    for (uint32_t n = 10; n <= LORA_HOP_MAX_CHANNELS; n++)
+    {
+        std::vector<uint32_t> used(n, 0);
+        uint16_t seq = 0;
+        for (uint32_t turn = 0; turn < 149u * n; turn++)
+        {
+            used[turn % n]++;
+            if (loraHopListenTurnAfter(seq)) turn++;   // silent on the next one
+            seq = (uint16_t)((seq + 1u) % 100u);       // the pattern repeats, so no 16-bit wrap in the count
+        }
+        for (uint32_t c = 0; c < n; c++) ASSERT_EQ(used[c], 100u) << n << " channels, channel " << c;
+    }
+}
+
+// What a frame before a listening turn names: the channel of the next frame.
+TEST(LoraHopListen, AFrameBeforeOneNamesTheChannelAfterIt)
+{
+    LoraHopOrder o;
+    loraHopOrderBuild(&o, 7, 69, nullptr);
+    LoraHopStepper st;
+    loraHopStepperSeed(&st, 66);
+    loraHopStepperAttempt(&st, 1000, 500);
+    for (uint32_t t = 1000; t < 90000; t += 1000)
+    {
+        const uint8_t named = loraHopStepperAfterTurn(&st, &o);
+        loraHopStepperAttempt(&st, t + 1000, 500);
+        ASSERT_EQ(loraHopStepperChannel(&st, &o), named) << t;
+    }
+    LoraHopOrder none;
+    EXPECT_EQ(loraHopStepperAfterTurn(&st, &none), LORA_NEXT_CH_NO_HOP);
+}
+
+// Which settings need them: test_bs_hop_follow.cpp goes through every region.
+TEST(LoraHopListen, OnlyWhereAFrameLeavesNoRoom)
+{
+    const uint8_t was = g_lora_active_region;
+    loraSetActiveRegion(1);   // US
+    EXPECT_TRUE(loraHopNeedsListenTurns(10, 250.0f, 5));
+    EXPECT_FALSE(loraHopNeedsListenTurns(9, 250.0f, 5));
+    EXPECT_FALSE(loraHopNeedsListenTurns(8, 250.0f, 5));
+    EXPECT_FALSE(loraHopNeedsListenTurns(11, 250.0f, 5));   // does not hop at all
+    EXPECT_FALSE(loraHopNeedsListenTurns(10, 250.0f, 8));   // nor at another coding rate
+    loraSetActiveRegion(was);
+}

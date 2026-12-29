@@ -15289,8 +15289,9 @@ static void loop_fc()
                 ESP_LOGI(TAG, "[MAGCAL] READ -> publish status from NVS");
                 publishMagCalStatusFromNVS();
             }
-            // Issue #132 — app pushes a saved sensor cal (gyro + high-g) back
-            // into NVS and applies it.  Gated to READY like the pad cal.
+            // Issue #132 — the app pushes the sensor cal (gyro + high-g) it has
+            // saved for this board, at every connect.  Stored and applied only
+            // where the board has none (sensor_cal::takesSavedCopy, #2157).
             else if (out_pending_command == SENSOR_CAL_APPLY_PENDING)
             {
                 // #1138 item 4: the stated hazard is "mid-flight or mid-cal",
@@ -15317,34 +15318,44 @@ static void loop_fc()
                         SensorCalApplyData ap;
                         memcpy(&ap, cfg_payload, sizeof(ap));
 
-                        sensor_collector_hw.gyro_cal_x = ap.gyro_x;
-                        sensor_collector_hw.gyro_cal_y = ap.gyro_y;
-                        sensor_collector_hw.gyro_cal_z = ap.gyro_z;
-                        sensor_converter.setHighGBias(ap.hg_x, ap.hg_y, ap.hg_z);
-                        out_status_query_data.hg_bias_x_cmss = encodeHgBiasCmss(ap.hg_x);
-                        out_status_query_data.hg_bias_y_cmss = encodeHgBiasCmss(ap.hg_y);
-                        out_status_query_data.hg_bias_z_cmss = encodeHgBiasCmss(ap.hg_z);
-
+                        // Only what the board has none of its own of (#2157)
                         prefs.begin("cal", false);
-                        // The push of a profile's saved cal: a bias equal to the
-                        // one stored (the app saved the six faces' into the
-                        // profile) keeps what wrote it; any other is a pad
-                        // calibration's.
-                        const bool same_hg = prefs.isKey("hgbx") && prefs.getFloat("hgbx", 0.0f) == ap.hg_x &&
-                                             prefs.getFloat("hgby", 0.0f) == ap.hg_y &&
-                                             prefs.getFloat("hgbz", 0.0f) == ap.hg_z;
-                        prefs.putFloat("hgbx", ap.hg_x);
-                        prefs.putFloat("hgby", ap.hg_y);
-                        prefs.putFloat("hgbz", ap.hg_z);
-                        if (!same_hg) prefs.putUChar("hgsrc", HG_BIAS_SRC_PAD);
-                        prefs.putShort("gx", ap.gyro_x);
-                        prefs.putShort("gy", ap.gyro_y);
-                        prefs.putShort("gz", ap.gyro_z);
+                        const bool take_gyro = sensor_cal::takesSavedCopy(prefs.isKey("gx"));
+                        const bool take_hg   = sensor_cal::takesSavedCopy(prefs.isKey("hgbx"));
+                        if (take_gyro)
+                        {
+                            const int16_t moved[3] = {
+                                (int16_t)(ap.gyro_x - sensor_collector_hw.gyro_cal_x),
+                                (int16_t)(ap.gyro_y - sensor_collector_hw.gyro_cal_y),
+                                (int16_t)(ap.gyro_z - sensor_collector_hw.gyro_cal_z)};
+                            sensor_collector_hw.gyro_cal_x = ap.gyro_x;
+                            sensor_collector_hw.gyro_cal_y = ap.gyro_y;
+                            sensor_collector_hw.gyro_cal_z = ap.gyro_z;
+                            // The filters may be running.  A sim's samples take no offset.
+                            if (!sensor_collector.isSimActive()) gyroOffsetHandOff(moved);
+                            prefs.putShort("gx", ap.gyro_x);
+                            prefs.putShort("gy", ap.gyro_y);
+                            prefs.putShort("gz", ap.gyro_z);
+                        }
+                        if (take_hg)
+                        {
+                            sensor_converter.setHighGBias(ap.hg_x, ap.hg_y, ap.hg_z);
+                            out_status_query_data.hg_bias_x_cmss = encodeHgBiasCmss(ap.hg_x);
+                            out_status_query_data.hg_bias_y_cmss = encodeHgBiasCmss(ap.hg_y);
+                            out_status_query_data.hg_bias_z_cmss = encodeHgBiasCmss(ap.hg_z);
+                            prefs.putFloat("hgbx", ap.hg_x);
+                            prefs.putFloat("hgby", ap.hg_y);
+                            prefs.putFloat("hgbz", ap.hg_z);
+                            prefs.putUChar("hgsrc", HG_BIAS_SRC_PAD);
+                        }
                         prefs.end();
 
-                        ESP_LOGI(TAG, "[SENSORCAL] APPLY+saved: gyro=(%d,%d,%d) hg=(%.3f,%.3f,%.3f)",
+                        ESP_LOGI(TAG, "[SENSORCAL] phone's copy: gyro=(%d,%d,%d) %s, hg=(%.3f,%.3f,%.3f) %s",
                                  (int)ap.gyro_x, (int)ap.gyro_y, (int)ap.gyro_z,
-                                 (double)ap.hg_x, (double)ap.hg_y, (double)ap.hg_z);
+                                 take_gyro ? "taken+saved" : "refused, the board has its own",
+                                 (double)ap.hg_x, (double)ap.hg_y, (double)ap.hg_z,
+                                 take_hg ? "taken+saved" : "refused, the board has its own");
+                        // What the board uses, whichever it was
                         publishSensorCalFromNVS();
                     }
                     else

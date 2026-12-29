@@ -140,14 +140,16 @@ Since 2026-12-25 the beacon also says which board is sending it:
 ID is the last four bytes of the out computer's MAC, the same value the apps key My Devices
 by (`unit_id`). It sits behind a NUL because every Base Station build since the tracker was added
 copies the bytes after the header and reads them as a C string: an older Base Station sees
-the name it always did. An older rocket's beacon has at most two bytes after its first NUL
+the name it always did. A beacon without an ID has at most three bytes after its first NUL
 (the length pad), so it is never read as carrying an ID. If the ID does not fit it is left
 out, never the name. The pad that keeps a beacon off the telemetry lengths goes last.
 
 A telemetry frame from network id 190 would have `0xBE` as its first byte and parse as a
-beacon, shadowing all telemetry from that network. The disambiguator is length: beacons
-are short and telemetry is exactly `SIZE_OF_LORA_DATA`, so the beacon branch requires
-`rx_len != SIZE_OF_LORA_DATA` (#384).
+beacon, shadowing all telemetry from that network. So a frame is telemetry, not a beacon, when its
+header's version, its type and its length agree (`loraTelemetryLenOk`, #384): 55 bytes for a FAST
+frame, 22 to 25 for a SLOW one of version 5 to 8. A rocket pads its beacon past all of those
+lengths. One from before version 8 can still send a 25-byte beacon, which its version byte tells
+apart.
 
 Packets are then filtered by network id — that is the layer that keeps two users at the
 same field from seeing each other's rockets — and an SNR floor rejects noise-floor
@@ -223,7 +225,7 @@ matters when several people are flying on one ground station.
 
 ## Staying in contact
 
-This is the part worth understanding, because it is most of the file. Six independent
+This is the part worth understanding, because it is most of the file. Seven independent
 mechanisms, each catching a different failure:
 
 - **Heartbeat** — every 10 s, a quiet uplink telling the rocket "we hear you". Without it
@@ -233,6 +235,21 @@ mechanisms, each catching a different failure:
   channel an uplink would go to, and the Base Station needs those frames to learn the
   rocket's grid. On the hop bench of 2026-12-11 a first start frame came 405 ms late, and
   the uplinks that followed it took the radio off the frames that would have corrected it.
+- **Listening turns** — at the slowest hopping settings (SF10/BW250, SF9/BW125, SF11/BW500,
+  and SF9/BW250 in Taiwan and Hong Kong) a rocket's own frame uses up the airtime a channel
+  may carry, so no uplink ever fitted beside it: no command, and no heartbeat. On the ground
+  the rocket now leaves out one frame in three and listens on that turn's channel instead
+  ([Out Computer](out-computer.md)). `bs_hop_follow::listenTurnNow` finds the turn from the
+  sequence number of the frame just heard, `hopUplinkPlan` sends in it, and the follow
+  counts it as no miss. A command goes out about every 1.5 s, twice in a turn when it is
+  short; in flight none does. After a frame it did not hear, the Base Station leaves the
+  next listening turn unused, because the rocket may have launched; and also where the
+  frame shows that the two channel lists differ, because it cannot say then on which
+  channel the rocket listens. In Taiwan and Hong Kong one command goes per turn, and with
+  only 10 of the 13 channels in use none fits (`listenBudgetMs`). A rocket without the
+  feature is sent nothing at these settings, as before. What waits for the landing and
+  would be refused in flight is dropped (`bs_start_relay::dropInFlight`), so that no camera
+  or logging command and no simulation starts at touchdown.
 - **Silence recovery** — after 10 s of hearing nothing from any rocket, a two-phase hunt.
   Phase A tunes to the factory rendezvous channel and listens for 30 s. Phase B sweeps
   ±2 MHz around the NVS frequency in 21 steps of 200 kHz, dwelling one beacon cycle each.

@@ -7182,7 +7182,7 @@
 		)
 		(uuid "29aa8bcc-4e29-5c63-9bf2-52240eb28728")
 	)
-	(text "eFuse U19: current limit 0.91 A (R48 1 k). UVLO on at 6.96 V, off at 6.38 V.\nOVLO off at 10.59 V, on again at 9.70 V. All four are set by the R44/R45/R85\ndivider against the 1.2 V rising / 1.1 V falling pin thresholds. Igniters tap\nVBAT_CON ahead of this eFuse, so its limit does not bound a firing pulse."
+	(text "eFuse U19: current limit 0.91 A (R48 1 k). UVLO on at 6.26 V, off at 5.74 V.\nOVLO off at 10.84 V, on again at 9.93 V. All four are set by the R44/R45/R85\ndivider against the 1.2 V rising / 1.1 V falling pin thresholds. Igniters tap\nVBAT_CON ahead of this eFuse, so its limit does not bound a firing pulse."
 		(exclude_from_sim no)
 		(at 83.82 193.8 0)
 		(effects
@@ -7363,7 +7363,7 @@
 		)
 		(uuid "b7909371-4aeb-5b7d-a0cf-f23fc57066c0")
 	)
-	(text "OV2 tied to GND (V2): battery over-voltage\nis the eFuse OVLO, U19 10.59 V"
+	(text "OV2 tied to GND (V2): battery over-voltage\nis the eFuse OVLO, U19 10.84 V"
 		(exclude_from_sim no)
 		(at 90.5 46.355 0)
 		(effects
@@ -13062,7 +13062,7 @@
 				(justify left)
 			)
 		)
-		(property "Value" "SMF10A"
+		(property "Value" "SMF12A"
 			(at 191.77 115.57 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -13084,7 +13084,7 @@
 				)
 			)
 		)
-		(property "Datasheet" "https://datasheet.lcsc.com/datasheet/pdf/e2079ce6902d97aebf17ffdc9542d2e7.pdf?productCode=C353245"
+		(property "Datasheet" "https://www.lcsc.com/datasheet/lcsc_datasheet_2401290930_MDD-Microdiode-Electronics-SMF12A_C123800.pdf"
 			(at 193.675 113.665 0)
 			(hide yes)
 			(show_name no)
@@ -13095,7 +13095,7 @@
 				)
 			)
 		)
-		(property "Description" "at Q11 S pins 1-3 (VBAT_Terminal): TVS, unidirectional, 10 V standoff, 11.1 V breakdown min, 17 V clamp at 11.8 A Ipp, 200 W, SOD-123FL"
+		(property "Description" "at Q11 S pins 1-3 (VBAT_Terminal): TVS, unidirectional, 12 V standoff, 13.3 V breakdown min, 19.9 V clamp at 10 A Ipp, 200 W, SOD-123FL"
 			(at 193.675 113.665 0)
 			(hide yes)
 			(show_name no)
@@ -13106,7 +13106,7 @@
 				)
 			)
 		)
-		(property "MPN" "SMF10A"
+		(property "MPN" "SMF12A"
 			(at 193.675 113.665 0)
 			(hide yes)
 			(show_name no)
@@ -13117,7 +13117,7 @@
 				)
 			)
 		)
-		(property "Mfr" "Jingdao Microelectronics"
+		(property "Mfr" "MDD (Microdiode)"
 			(at 193.675 113.665 0)
 			(hide yes)
 			(show_name no)
@@ -13139,7 +13139,7 @@
 				)
 			)
 		)
-		(property "Dist_PN" "C353245"
+		(property "Dist_PN" "C123800"
 			(at 193.675 113.665 0)
 			(hide yes)
 			(show_name no)
@@ -13150,7 +13150,7 @@
 				)
 			)
 		)
-		(property "Notes" "Breakdown (11.1 V min) sits above U19's 10.59 V OVLO and the 8.4 V full pack; the 17 V clamp stays under U19's 21 V abs max. Unidirectional is right here because Q11 blocks a reversed pack; at J3 it would need the SMF10CA."
+		(property "Notes" "Breakdown (13.3 V min) sits above a full 3S pack (12.6 V) plugged in by mistake, so CR4 stays off while U19's 10.84 V OVLO keeps the board off. The 19.9 V clamp stays under U19's 21 V abs max and the pyro P-FETs' 20 V. Unidirectional is right here because Q11 blocks a reversed pack; at J3 it would need the SMF12CA."
 			(at 193.675 113.665 0)
 			(hide yes)
 			(show_name no)
@@ -15373,7 +15373,7 @@
 				)
 			)
 		)
-		(property "Value" "7.15 k"
+		(property "Value" "10 k"
 			(at 48.895 166.37 90)
 			(show_name no)
 			(do_not_autoplace no)
@@ -15416,7 +15416,7 @@
 				)
 			)
 		)
-		(property "MPN" "RC0402FR-077K15L"
+		(property "MPN" "RC0402FR-0710KL"
 			(at 51.435 166.37 0)
 			(hide yes)
 			(show_name no)

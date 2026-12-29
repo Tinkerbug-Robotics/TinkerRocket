@@ -89,6 +89,18 @@ inline bool tooLate(const Entry& e, uint32_t now_ms, uint32_t moved_ms)
     return waited > kMaxWaitMs || (waited > kMaxStandstillMs && stood > kMaxStandstillMs);
 }
 
+// Commands a rocket in flight refuses (the rocket's InflightRefusalPolicy). At a
+// setting with listening turns (LoraHopSchedule.h) none reaches it before it has
+// landed. Held until then they would be carried out at touchdown: the camera
+// switched, the log stopped, a simulation started. So they are dropped, like the
+// rocket does with them at every other setting. A pyro test is on the rocket's
+// list too, but has its own limit here, which tells the app (bs_pyro_relay.h).
+inline constexpr bool dropInFlight(uint8_t cmd)
+{
+    return cmd == 1 || cmd == BLE_BS_CMD_SIM_CONFIG || cmd == BLE_BS_CMD_SIM_START ||
+           cmd == 23 || cmd == 28;
+}
+
 // The rockets whose last simulation config was refused, or left the queue before
 // it was out in full. Their start would fly the config of the simulation before,
 // so none goes out until a newer config is queued.
