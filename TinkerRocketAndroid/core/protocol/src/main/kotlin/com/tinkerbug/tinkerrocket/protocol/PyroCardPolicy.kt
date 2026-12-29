@@ -56,42 +56,6 @@ public object PyroCardPolicy {
     public fun configSource(isBaseStation: Boolean): ConfigSource =
         if (isBaseStation) ConfigSource.BOUND_PROFILE else ConfigSource.ROCKET_READBACK
 
-    /**
-     * #1676: the line under a relay's tiles when the followed board is not
-     * known to hold its rocket's settings (never on a direct link, in no
-     * rocket, or still to be sent them). A board that has none stored gives
-     * its rocket none, however often it is connected: they must be set there.
-     * iOS `PyroChannelsView.unboundRelayPyroNote`. The stand-back
-     * test fire still works: it needs no settings.
-     */
-    public const val UNBOUND_RELAY_NOTE: String =
-        "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them, " +
-            "or set them in its settings."
-
-    /**
-     * The relay note, or null: only on a relay, only while the settings are
-     * not known. [notSent]: why the app does not send them to the board, when
-     * the rocket would refuse them. Connecting to it does not help then.
-     */
-    public fun unboundNote(isBaseStation: Boolean, settingsKnown: Boolean, notSent: String? = null): String? =
-        if (isBaseStation && !settingsKnown) notSent ?: UNBOUND_RELAY_NOTE else null
-
-    /**
-     * A tile's trigger line: "Trigger unknown" on a relay while the settings
-     * are not known (not "Disabled", which would claim a reading), else the
-     * channel's trigger or "Disabled". iOS `pyroTileForChannel`.
-     */
-    public fun tileText(
-        isBaseStation: Boolean,
-        settingsKnown: Boolean,
-        enabled: Boolean,
-        trigger: () -> String,
-    ): String = when {
-        isBaseStation && !settingsKnown -> "Trigger unknown"
-        enabled -> trigger()
-        else -> "Disabled"
-    }
-
     /** Card title; the relay form says where the numbers came from. */
     public fun title(isBaseStation: Boolean, armed: Boolean): String = when {
         isBaseStation -> "Pyro Channels (via LoRa)"

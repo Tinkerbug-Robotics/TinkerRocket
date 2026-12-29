@@ -694,8 +694,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 PyroChannelPageHost(
-                    container.pyroChannelPage, container.profileStore, container.syncer, container.knownDevices,
-                    container.fleetScope, rememberBoardLinks(fleet),
+                    container.pyroChannelPage, fleet, container.profileStore, container.syncer,
+                    container.knownDevices, container.fleetScope, rememberBoardLinks(fleet),
                 )
                 }
             }

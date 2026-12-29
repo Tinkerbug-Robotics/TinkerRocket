@@ -107,16 +107,17 @@ import com.tinkerbug.tinkerrocket.session.PinnedRow
 import com.tinkerbug.tinkerrocket.session.PowerOffPrompt
 import com.tinkerbug.tinkerrocket.session.PowerOffWatch
 import com.tinkerbug.tinkerrocket.session.PyroReading
+import com.tinkerbug.tinkerrocket.session.PyroRocket
+import com.tinkerbug.tinkerrocket.session.PyroTestText
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.RocketRoster
-import com.tinkerbug.tinkerrocket.session.SettingsLimits
 import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.StatusLevel
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
-import com.tinkerbug.tinkerrocket.session.boardIdShared
 import com.tinkerbug.tinkerrocket.session.foregroundStation
+import com.tinkerbug.tinkerrocket.session.pyroRocket
 import com.tinkerbug.tinkerrocket.session.pyroSettings
 import com.tinkerbug.tinkerrocket.session.scopedRockets
 import com.tinkerbug.tinkerrocket.session.radioFrame
@@ -229,9 +230,16 @@ fun DashboardScreen(
             return
         }
     }
-    // #1650: the test fire for one pyro channel, on this device's link.
-    pyroTestChannel(tool)?.let { ch ->
-        PyroTestFireScreen(session, ch, onClose = { onTool(null) })
+    // What they show and fire is the rocket that was on this link when they were
+    // opened.
+    pyroChannelOf(tool)?.let { ch ->
+        val rocket = remember(session) { fleet.pyroRocket(session, profileStore, syncer, System.currentTimeMillis()) }
+        PyroChannelInfoScreen(session, rocket, ch, onBack = { onTool(null) })
+        return
+    }
+    if (tool == PYRO_TEST_TOOL) {
+        val rocket = remember(session) { fleet.pyroRocket(session, profileStore, syncer, System.currentTimeMillis()) }
+        PyroTestPicker(session, rocket, onBack = { onTool(null) })
         return
     }
 
@@ -480,7 +488,8 @@ private fun DeviceCards(
                 PyroNotKnownCard()
             } else {
                 PyroCard(
-                    session, telemetry, dataStatus, phase, profileStore, fleet.knownDevices, inRocket = rocket != null,
+                    session, rememberPyroRocket(fleet, session, profileStore, syncer), telemetry, dataStatus, phase,
+                    profileStore, fleet.knownDevices, inRocket = rocket != null,
                     safing = safingLine(phase, telemetry, relayed, verdict), syncer = syncer, onTool = onTool,
                     onChannel = LocalPyroChannelPage.current?.let { page ->
                         { ch ->
@@ -837,11 +846,12 @@ private fun safingLine(phase: DisplayPhase, t: TelemetryData, relayed: Boolean, 
 @Composable
 private fun PyroCard(
     session: DeviceSession,
+    /** Whose channels the tiles are. */
+    pyro: PyroRocket,
     telemetry: TelemetryData,
     dataStatus: TelemetryData.DataStatus,
     phase: DisplayPhase,
     profileStore: RocketProfileStore,
-    /** Names the followed board whose settings the tiles show on a relay (#1676). */
     knownDevices: KnownDeviceStore,
     inRocket: Boolean,
     safing: String?,
@@ -853,7 +863,6 @@ private fun PyroCard(
 ) {
     val connected by session.isConnected.collectAsState()
     val identity by session.identity.collectAsState()
-    val focusRocketId by session.focusRocketId.collectAsState()
     // #1060: time since a frame reached this phone — distinct from the relayed
     // rocket's own age stamp.
     val telemetryAgeMs by session.telemetryAgeMs.collectAsState()
@@ -868,67 +877,6 @@ private fun PyroCard(
     // a zero as a reading (iOS relayMode does the same).
     val armed = PyroCardPolicy.armed(relay, telemetry.pyroArmed)
 
-    // iOS pyroChannelConfig(_:): no readback yet → (false, 0, 0),
-    // which renders "Disabled" until the cmd-20 burst lands (~1 s).
-    //
-    // On a relay there is no cmd-20 readback to wait for — the config
-    // never arrives over LoRa — so the settings of the rocket the
-    // FOLLOWED board is in stand in (#1676, iOS configProvider):
-    // which board it is ([KnownDeviceStore.heardBoard]'s rule) → its My
-    // Devices record → its rocket. Never
-    // the active rocket's: that is the one last on Bluetooth, with
-    // three rockets on one base station usually another one. Where the
-    // board is not known to have them (never on a direct link, or
-    // still owed them) the tiles say so, and the line under them what
-    // to do: change them, where the rocket would refuse them. They are
-    // what the board last confirmed over Bluetooth, not what the rocket
-    // echoes, which is why the card is labelled "(via LoRa)".
-    val (profile, notSent) = if (relay) {
-        // Collected so the tiles follow a focus switch, a My Devices
-        // change and a settings edit.
-        val remotes by session.remoteRockets.collectAsState()
-        val registry by knownDevices.devices.collectAsState()
-        val sets by profileStore.profiles.collectAsState()
-        val boards by profileStore.boards.collectAsState()
-        val shared = boardIdShared(session, focusRocketId)
-        remember(focusRocketId, identity.networkId, remotes, registry, sets, boards, shared) {
-            fun settings(group: ConfigGroup? = null) = focusRocketId?.let { rid ->
-                val remote = remotes.firstOrNull { it.rocketId == rid }
-                profileStore.profileFor(
-                    networkId = identity.networkId ?: 0,
-                    rocketId = rid,
-                    name = remote?.unitName,
-                    knownDevices = knownDevices,
-                    group = group,
-                    relayedId = remote?.relayedUnitId,
-                    shared = shared,
-                )
-            }
-            settings(ConfigGroup.PYRO) to settings()?.takeIf { ConfigGroup.PYRO in it.ownedGroups }
-                ?.let { SettingsLimits.notSentText(ConfigGroup.PYRO, it) }
-        }
-    } else {
-        null to null
-    }
-    val settingsKnown = if (relay) profile != null else config != null || !dropped
-    fun channelConfig(ch: Int): Triple<Boolean, Int, Float> {
-        profile?.let { p ->
-            return when (ch) {
-                1 -> Triple(p.pyro1Enabled, p.pyro1TriggerMode, p.pyro1TriggerValue)
-                2 -> Triple(p.pyro2Enabled, p.pyro2TriggerMode, p.pyro2TriggerValue)
-                3 -> Triple(p.pyro3Enabled, p.pyro3TriggerMode, p.pyro3TriggerValue)
-                else -> Triple(p.pyro4Enabled, p.pyro4TriggerMode, p.pyro4TriggerValue)
-            }
-        }
-        val c = config ?: return Triple(false, 0, 0f)
-        return when (ch) {
-            1 -> Triple(c.pyro1Enabled, c.pyro1TriggerMode, c.pyro1TriggerValue)
-            2 -> Triple(c.pyro2Enabled, c.pyro2TriggerMode, c.pyro2TriggerValue)
-            3 -> Triple(c.pyro3Enabled, c.pyro3TriggerMode, c.pyro3TriggerValue)
-            else -> Triple(c.pyro4Enabled, c.pyro4TriggerMode, c.pyro4TriggerValue)
-        }
-    }
-
     @Composable
     fun tile(ch: Int, fired: Boolean, modifier: Modifier) {
         val continuity = pyroContinuityOf(
@@ -942,21 +890,17 @@ private fun PyroCard(
             // verdict ages even when no frames arrive.
             telemetryAgeMs = telemetryAgeMs,
         )
-        val (enabled, mode, value) = channelConfig(ch)
+        val set = pyro.channels?.get(ch - 1)
         PyroTile(
             ch = ch,
-            text = PyroCardPolicy.tileText(relay || dropped, settingsKnown, enabled) {
-                UnitFormatter.pyroTrigger(mode, value, units)
-            },
+            text = PyroTestText.trigger(set, units),
             fired = fired,
-            reading = PyroReading.of(telemetry, ch, continuity, relayed = relay, enabled = enabled),
+            reading = PyroReading.of(telemetry, ch, continuity, relayed = relay, enabled = set?.enabled == true),
             modifier = modifier,
-            // On a relay the tile opens the stand-back test fire, as on
-            // iOS; the screen does the guarding. On the board's own link, or
-            // once that has dropped, the channel's page, unless the board is
+            // The channel's page: on a relay only to look at.  None for a board
             // in no rocket: it is the rocket's channels that are set.
             onTap = when {
-                relay -> if (dropped) null else ({ onTool(pyroTestTool(ch)) })
+                relay -> if (dropped) null else ({ onTool(pyroChannelTool(ch)) })
                 inRocket && identity.unitId.isNotEmpty() -> onChannel?.let { { it(ch) } }
                 else -> null
             },
@@ -999,7 +943,7 @@ private fun PyroCard(
             // not once the charges have had their chance: nobody goes back to
             // Bluetooth for a trigger then (owner, 2026-12-28).
             (PyroCardPolicy.provenanceNote(relay, config, telemetry.pwrPinOn, inRocket = inRocket)
-                ?: if (landing) null else PyroCardPolicy.unboundNote(relay, settingsKnown, notSent))?.let { note ->
+                ?: pyro.note.takeUnless { landing })?.let { note ->
                 Text(
                     note,
                     style = MaterialTheme.typography.labelSmall,
@@ -1008,6 +952,20 @@ private fun PyroCard(
             }
             if (!relay && inRocket && syncer != null) {
                 PendingPyroSettings(session, identity.unitId, connected && !dropped, telemetry, profileStore, syncer, knownDevices)
+            }
+            val block = rememberPyroTestBlock(session, pyro.boardId)
+            Column(
+                Modifier.fillMaxWidth(), Arrangement.spacedBy(4.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                TextButton(
+                    onClick = { onTool(PYRO_TEST_TOOL) },
+                    modifier = Modifier.fillMaxWidth()
+                        .background(TrTheme.colors.cardSecondary, RoundedCornerShape(8.dp)),
+                    enabled = block == null,
+                ) {
+                    Text(PyroTestText.BUTTON, color = if (block == null) TrTheme.colors.statusWarn else Color.Unspecified)
+                }
+                PyroTestNote(block, relayed = relay)
             }
         }
     }
@@ -1421,7 +1379,7 @@ private fun PyroTile(
     fired: Boolean,
     reading: PyroReading?,
     modifier: Modifier = Modifier,
-    /** Opens the channel's page; on a relay the stand-back test fire (#1650, iOS relayMode onTest). */
+    /** Opens the channel's page. */
     onTap: (() -> Unit)? = null,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors

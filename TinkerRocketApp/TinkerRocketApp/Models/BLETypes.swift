@@ -89,16 +89,6 @@ enum PyroPathBlock: Equatable {
         case .noTelemetry: return "No telemetry from the board"
         }
     }
-
-    /// What the test-fire screen says when this stops the fire at T-0.
-    var noFireText: String { "\(text) — no fire command sent" }
-
-    var symbolName: String {
-        switch self {
-        case .sendingFile: return "arrow.down.doc"
-        case .noTelemetry: return "antenna.radiowaves.left.and.right.slash"
-        }
-    }
 }
 
 struct FileInfo: Identifiable, Codable, Equatable {

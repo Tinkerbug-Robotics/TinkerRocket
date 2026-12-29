@@ -45,9 +45,7 @@ struct PyroChannelView: View {
                     AnyView(PyroChannelFields(draft: Binding(get: { self.draft ?? draft }, set: { typed?.draft = $0 })))
                     AnyView(state)
                     if !scope.offline {
-                        PyroChannelTestControls(device: device, channel: channel) {
-                            test = PyroTestRun(channel: channel, device: device)
-                        }
+                        PyroChannelTestControls(device: device, rocket: rocket, channel: channel, test: $test)
                     }
                 } else {
                     Text(syncer.waitingText(for: device)).foregroundColor(.secondary)
@@ -56,12 +54,7 @@ struct PyroChannelView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .principal) {
-                    VStack(spacing: 0) {
-                        Text(PyroChannelText.title(channel)).font(.headline)
-                        if let rocket = scope.rocket { Text(rocket.name).font(.caption).foregroundColor(.secondary) }
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(.isHeader)
+                    PyroPageTitle(title: PyroChannelText.title(channel), rocket: scope.rocket?.name)
                 }
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { leave() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -85,7 +78,7 @@ struct PyroChannelView: View {
         } message: {
             Text(PyroChannelText.leaveMessage(channel, held: held))
         }
-        .fullScreenCover(item: $test) { PyroTestView(device: $0.device, channel: $0.channel) }
+        .pyroTest($test)
         .onAppear { load() }
         .onChange(of: scope.pyroReady) { _ in load() }
         .onChange(of: scope.rocketId) { _ in load() }
@@ -116,6 +109,9 @@ struct PyroChannelView: View {
     }
 
     // MARK: - What the board has
+
+    /// A test fires what the board holds, whatever is typed here.
+    private var rocket: PyroRocket { fleet.pyroRocket(on: device, store: store, syncer: syncer) }
 
     private var held: PyroHeld? {
         scope.offline || !device.isConnected ? nil
@@ -167,16 +163,19 @@ extension RocketConfig {
     }
 }
 
-/// A test fire, held on the link it was started on. The screen follows the
-/// fleet's live instance, but a test must not: if its link drops before T-0,
-/// PyroTestView aborts ("Link lost before fire", #292), and following would
-/// send the fire over the rebuilt link instead — after a continuity check and a
-/// focus latch made on the old one. Closing the test and opening it again
-/// starts one on the live link.
-private struct PyroTestRun: Identifiable {
-    let channel: Int
-    let device: BLEDevice
-    var id: Int { channel }
+/// Its title, and under it the rocket.
+private struct PyroPageTitle: View {
+    let title: String
+    let rocket: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(title).font(.headline)
+            if let rocket { Text(rocket).font(.caption).foregroundColor(.secondary) }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
 }
 
 // MARK: - The fields
@@ -191,10 +190,9 @@ private struct PyroChannelFields: View {
             Toggle("Enabled", isOn: $draft.enabled)
             if draft.enabled {
                 Picker("Trigger", selection: Binding(get: { draft.mode }, set: { draft.pick($0) })) {
-                    Text("Time after apogee").tag(PyroTriggerRule.modeTimeAfterApogee)
-                    Text("Altitude on descent").tag(PyroTriggerRule.modeAltitudeOnDescent)
-                    Text("Time after launch").tag(PyroTriggerRule.modeTimeAfterLaunch)
-                    Text("Time after burnout").tag(PyroTriggerRule.modeTimeAfterBurnout)
+                    ForEach(PyroTriggerRule.modeNames.indices, id: \.self) {
+                        Text(PyroTriggerRule.modeNames[$0]).tag(UInt8($0))
+                    }
                 }
                 .pickerStyle(.menu)
                 row(PyroTriggerRule.valueLabel(mode: draft.mode, untilOn: draft.untilOn), $draft.value,
@@ -301,62 +299,165 @@ struct PyroDeliveryLine: View {
     }
 }
 
+// MARK: - Through a base station
+
+/// The page of a channel whose rocket is on the radio, where nothing can be
+/// changed: what the board holds as far as the app knows, and the test (owner,
+/// 2026-12-28).
+struct PyroChannelInfoView: View {
+    @ObservedObject var device: BLEDevice
+    let rocket: PyroRocket
+    let channel: Int
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
+    @State private var test: PyroTestRun?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if let channel = rocket.channels?[channel - 1] {
+                        ForEach(PyroTestText.rows(channel, unitSystem), id: \.label) { row in
+                            SideBySide { Text(row.label) } trailing: { Text(row.value).foregroundColor(.secondary) }
+                                .accessibilityElement(children: .combine)
+                        }
+                    } else {
+                        Text(PyroTestText.unknown)
+                    }
+                } footer: {
+                    Text(rocket.note ?? PyroTestText.toChange)
+                }
+                PyroChannelTestControls(device: device, rocket: rocket, channel: channel, test: $test)
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    PyroPageTitle(title: PyroChannelText.title(channel), rocket: rocket.name)
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+        .pyroTest($test)
+    }
+}
+
 // MARK: - The test
+
+/// A test fire, held on the link it was started on. The screen follows the
+/// fleet's live instance, but a test must not: if its link drops before T-0,
+/// PyroTestView aborts (#292), and following would send the fire over the
+/// rebuilt link instead, after a continuity check made on the old one. Closing
+/// the test and opening it again starts one on the live link.
+struct PyroTestRun: Identifiable {
+    let device: BLEDevice
+    let target: PyroTestTarget
+    var id: Int { target.channel }
+}
+
+private extension View {
+    func pyroTest(_ run: Binding<PyroTestRun?>) -> some View {
+        fullScreenCover(item: run) { PyroTestView(device: $0.device, target: $0.target) }
+    }
+}
+
+/// Which channel to test, from the button under the tiles.
+struct PyroTestPicker: View {
+    @ObservedObject var device: BLEDevice
+    let rocket: PyroRocket
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
+    @State private var test: PyroTestRun?
+
+    var body: some View {
+        let block = device.pyroTestBlock(of: rocket.boardID)
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(1...4, id: \.self) { channel in
+                        Button {
+                            test = PyroTestRun(device: device, target: rocket.target(channel, unitSystem))
+                        } label: { row(channel, canTest: block == nil) }
+                        .disabled(block != nil)
+                    }
+                } footer: {
+                    PyroTestNote(block: block, relayed: device.isBaseStation)
+                }
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) { PyroPageTitle(title: PyroTestText.title, rocket: rocket.name) }
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+            }
+        }
+        .pyroTest($test)
+    }
+
+    private func row(_ channel: Int, canTest: Bool) -> some View {
+        let set = rocket.channels?[channel - 1]
+        return HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                SideBySide {
+                    Text(PyroChannelText.title(channel)).fontWeight(.semibold).foregroundColor(.primary)
+                } trailing: {
+                    if device.reaches(rocket.boardID),
+                       let reading = device.pyroReading(channel: channel, enabled: set?.enabled ?? false) {
+                        PyroContinuityBadge(reading: reading)
+                    }
+                }
+                Text(PyroTestText.trigger(set, unitSystem)).font(.subheadline).foregroundColor(.secondary)
+            }
+            Text("Test").fontWeight(.semibold).foregroundColor(canTest ? .orange : .secondary).padding(.leading, 12)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Under a button that opens a test: why it is gray, or how far to stand.
+struct PyroTestNote: View {
+    let block: PyroTestBlock?
+    let relayed: Bool
+
+    var body: some View {
+        if let block {
+            Text(block.text).foregroundColor(.orange)
+        } else if relayed {
+            Text(PyroTestText.standBack)
+        }
+    }
+}
 
 /// Continuity and the test fire of one channel. A child view: what it reads is
 /// live, and live rows beside a text field that is typed in hung the keyboard
 /// (#361: a negative TUIKeyplane width on the first focus of the Delay).
 ///
-/// The reading is the tile's (`PyroReading`). The test button hides once armed,
-/// fired or in flight.
+/// The reading is the tile's (`PyroReading`).
 private struct PyroChannelTestControls: View {
     @ObservedObject var device: BLEDevice
+    let rocket: PyroRocket
     let channel: Int
-    /// Open the full-screen test fire.
-    let onTestFire: () -> Void
+    @Binding var test: PyroTestRun?
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     var body: some View {
-        if device.isConnected && !device.isBaseStation {
-            Section { rows }
-        }
-    }
-
-    @ViewBuilder
-    private var rows: some View {
-        if let reading = device.pyroReading(channel: channel,
-                                            enabled: device.rocketConfig?.pyroTrigger(channel).enabled ?? false) {
-            HStack {
-                Text("Continuity")
-                Spacer()
-                PyroContinuityBadge(reading: reading, font: .subheadline.weight(.semibold))
+        let block = device.pyroTestBlock(of: rocket.boardID)
+        Section {
+            if device.reaches(rocket.boardID),
+               let reading = device.pyroReading(channel: channel,
+                                                enabled: rocket.channels?[channel - 1].enabled ?? false) {
+                HStack {
+                    Text("Continuity")
+                    Spacer()
+                    PyroContinuityBadge(reading: reading, font: .subheadline.weight(.semibold))
+                }
+                .accessibilityElement(children: .combine)
             }
-            .accessibilityElement(children: .combine)
-        }
-
-        let blocked = device.telemetry.pyro_armed
-            || device.telemetry.pyroFired(channel: channel)
-            || device.telemetry.state == "INFLIGHT"
-        if !blocked {
-            // Rail gate: with the FC powered off the OC refuses cmd 35/36
-            // outright (a queued test would deliver its fire/ARM pulse at
-            // the next power-on), so don't offer a button that can only be
-            // refused. #377: pwr_pin_on reads false until the first
-            // telemetry frame, which fails safe to disabled here.
-            let railOn = device.telemetry.pwr_pin_on
-            // Nor while the rocket sends a file, or nothing at all: a test
-            // would wait there and run later.
-            let pathBlock = device.pyroPathBlock
-            let canTest = railOn && pathBlock == nil
-            Button(PyroChannelText.test) { onTestFire() }
-                .foregroundColor(canTest ? .orange : .secondary)
-                .disabled(!canTest)
-            if let pathBlock {
-                Label(pathBlock.text, systemImage: pathBlock.symbolName)
-                    .font(.caption).foregroundColor(.orange)
-            } else if !railOn {
-                Label("Power on the rocket to test.", systemImage: "bolt.slash")
-                    .font(.caption).foregroundColor(.orange)
+            Button(PyroChannelText.test) {
+                test = PyroTestRun(device: device, target: rocket.target(channel, unitSystem))
             }
+            .foregroundColor(block == nil ? .orange : .secondary)
+            .disabled(block != nil)
+        } footer: {
+            PyroTestNote(block: block, relayed: device.isBaseStation)
         }
     }
 }

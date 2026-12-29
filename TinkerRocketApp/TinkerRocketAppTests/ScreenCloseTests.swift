@@ -44,7 +44,8 @@ final class ScreenCloseTests: XCTestCase {
                     get: { opened.channel.map(Channel.init) },
                     set: { opened.channel = $0?.id }
                 )) { channel in
-                    PyroTestView(device: device, channel: channel.id)
+                    PyroTestView(device: device, target: PyroTestTarget(channel: channel.id, rocket: "Atlas", boardID: nil,
+                                                                        setting: PyroTestText.unknown))
                 }
         }
     }

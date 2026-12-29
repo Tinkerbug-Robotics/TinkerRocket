@@ -10,11 +10,6 @@ import Combine
 import CoreBluetooth
 import CoreLocation
 
-struct IdentifiableInt: Identifiable {
-    let value: Int
-    var id: Int { value }
-}
-
 /// Which modal sheet is currently presented from the dashboard.
 /// #390: sheets carry their target device — with one section per rocket
 /// on screen, "the active device" no longer identifies which unit a
@@ -25,6 +20,10 @@ enum DashboardSheet: Identifiable {
     /// A pyro channel's page, from its tile. `unitID`: a rebuilt BLEDevice says
     /// which board it is only a moment after a reconnect.
     case pyroChannel(Int, BLEDevice, unitID: String)
+    /// The same through a base station, where it only shows.
+    case relayedPyroChannel(Int, BLEDevice, PyroRocket)
+    /// Which channel to test fire, on either link.
+    case pyroTest(BLEDevice, PyroRocket)
     /// A base station's logs, from its line: the bar's Files are the rocket's.
     case files(BLEDevice)
     case servoTest(BLEDevice)
@@ -40,6 +39,8 @@ enum DashboardSheet: Identifiable {
         case .simulator(let d):     return "simulator-\(d.peripheralID?.uuidString ?? "")"
         case .settings(let d):      return "settings-\(d.peripheralID?.uuidString ?? "")"
         case .pyroChannel(let ch, let d, _): return "pyroChannel-\(ch)-\(d.peripheralID?.uuidString ?? "")"
+        case .relayedPyroChannel(let ch, let d, _): return "relayedPyroChannel-\(ch)-\(d.peripheralID?.uuidString ?? "")"
+        case .pyroTest(let d, _):   return "pyroTest-\(d.peripheralID?.uuidString ?? "")"
         case .files(let d):         return "files-\(d.peripheralID?.uuidString ?? "")"
         case .servoTest(let d):     return "servoTest-\(d.peripheralID?.uuidString ?? "")"
         case .driftCast:            return "driftCast"
@@ -56,8 +57,8 @@ enum DashboardSheet: Identifiable {
     /// the one that speaks for its board now.
     func link(in fleet: BLEFleet, store: RocketProfileStore) -> UUID? {
         switch self {
-        case .simulator(let d), .settings(let d), .pyroChannel(_, let d, _), .files(let d), .servoTest(let d),
-             .frequencyScan(let d):
+        case .simulator(let d), .settings(let d), .pyroChannel(_, let d, _), .relayedPyroChannel(_, let d, _),
+             .pyroTest(let d, _), .files(let d), .servoTest(let d), .frequencyScan(let d):
             return d.peripheralID
         case .preflight(let list):
             return fleet.link(to: list, in: store)?.device.peripheralID
@@ -84,6 +85,9 @@ enum DashboardSheet: Identifiable {
         case .simulator(let d):     return .simulator(fleet.liveDevice(for: d))
         case .settings(let d):      return .settings(fleet.liveDevice(for: d))
         case .pyroChannel(let ch, let d, let unitID): return .pyroChannel(ch, fleet.liveDevice(for: d), unitID: unitID)
+        case .relayedPyroChannel(let ch, let d, let rocket):
+            return .relayedPyroChannel(ch, fleet.liveDevice(for: d), rocket)
+        case .pyroTest(let d, let rocket): return .pyroTest(fleet.liveDevice(for: d), rocket)
         case .files(let d):         return .files(fleet.liveDevice(for: d))
         case .servoTest(let d):     return .servoTest(fleet.liveDevice(for: d))
         case .driftCast:            return self      // a rocket, not a link
@@ -401,6 +405,10 @@ struct DashboardView: View {
                     SettingsView(device: device)
                 case .pyroChannel(let channel, let device, let unitID):
                     PyroChannelView(device: device, openedRocketId: nil, unitID: unitID, channel: channel)
+                case .relayedPyroChannel(let channel, let device, let rocket):
+                    PyroChannelInfoView(device: device, rocket: rocket, channel: channel)
+                case .pyroTest(let device, let rocket):
+                    PyroTestPicker(device: device, rocket: rocket)
                 case .files(let device):
                     NavigationView {
                         FileManagerView(device: device).toolbar {
@@ -654,8 +662,6 @@ struct ConnectedDashboardView: View {
     /// trigger text comes from the settings of the focused rocket's board.
     @EnvironmentObject private var profileStore: RocketProfileStore
     @EnvironmentObject private var syncer: ActiveRocketSyncer
-    /// Channel whose stand-back LoRa test cover is up (BS links only).
-    @State private var pyroTestChannel: Int?
     /// The last question of Power Off.
     @State private var asksPowerOff: PowerOffQuestion.Asked?
 
@@ -1164,55 +1170,17 @@ struct ConnectedDashboardView: View {
     @ViewBuilder
     private func pyro(_ phase: DisplayPhase, verdict: PadVerdict, isLive: Bool) -> some View {
         let title = phase == .descent || phase == .landed ? "Pyro & Safing" : nil
-        if !relayed {
-            // Said only of live Bluetooth data (docs/glossary.md).
-            let safe = phase == .off && isLive
-            PyroChannelsView(device: device, title: safe ? "Pyro SAFE" : title, note: safe ? LinkLoss.safe : nil,
-                             safing: safing(phase, verdict),
-                             open: { activeSheet = .pyroChannel($0, device, unitID: device.unitID) })
-        } else {
-            // Same cards on a base-station link, driven by the relay: no
-            // armed/fired bits exist on this path, continuity comes from
-            // the health scorecard, and a tile tap opens the stand-back
-            // LoRa test rather than the channel's page.
-            // The FOCUSED rocket's own settings — the active rocket is
-            // whichever was last connected over Bluetooth, which with three
-            // rockets on one base station is usually another one. Its board
-            // not known to hold them (never on a direct link, or owed an
-            // edit): the triggers are unknown, and the line under the tiles
-            // says what to do. Connecting to the board does not help while
-            // the rocket would refuse them.
-            let settings = { (group: ConfigGroup?) in
-                profileStore.profile(ofBoardFollowedBy: device, knownDevices: fleet.knownDevices, holding: group)
-            }
-            let focusedSettings = settings(.pyro)
-            let notSent = settings(nil).flatMap {
-                $0.owned.contains(.pyro) ? SettingsLimits.notSentText(.pyro, $0) : nil
-            }
-            PyroChannelsView(
-                device: device,
-                relayMode: true,
-                title: title,
-                safing: safing(phase, verdict),
-                configProvider: { ch in
-                    let p = focusedSettings
-                    switch ch {
-                    case 1: return (p?.pyro1Enabled ?? false, p?.pyro1TriggerMode ?? 0, p?.pyro1TriggerValue ?? 0)
-                    case 2: return (p?.pyro2Enabled ?? false, p?.pyro2TriggerMode ?? 0, p?.pyro2TriggerValue ?? 0)
-                    case 3: return (p?.pyro3Enabled ?? false, p?.pyro3TriggerMode ?? 0, p?.pyro3TriggerValue ?? 0)
-                    default: return (p?.pyro4Enabled ?? false, p?.pyro4TriggerMode ?? 0, p?.pyro4TriggerValue ?? 0)
-                    }
-                },
-                open: { pyroTestChannel = $0 },
-                unknownConfigNote: focusedSettings == nil ? notSent ?? PyroChannelsView.unboundRelayPyroNote : nil)
-            // Stand-back pyro test over LoRa.
-            .fullScreenCover(item: Binding<IdentifiableInt?>(
-                get: { pyroTestChannel.map { IdentifiableInt(value: $0) } },
-                set: { pyroTestChannel = $0?.value }
-            )) { item in
-                PyroTestView(device: device, channel: item.value)
-            }
-        }
+        // Said only of live Bluetooth data (docs/glossary.md).
+        let safe = phase == .off && isLive && !relayed
+        let rocket = fleet.pyroRocket(on: device, store: profileStore, syncer: syncer)
+        PyroChannelsView(
+            device: device, rocket: rocket, title: safe ? "Pyro SAFE" : title, note: safe ? LinkLoss.safe : nil,
+            safing: safing(phase, verdict),
+            open: {
+                activeSheet = relayed ? .relayedPyroChannel($0, device, rocket)
+                    : .pyroChannel($0, device, unitID: device.unitID)
+            },
+            test: { activeSheet = .pyroTest(device, rocket) })
     }
 }
 
@@ -2635,32 +2603,21 @@ struct PyroChannelsView: View {
     @ObservedObject var device: BLEDevice
     @EnvironmentObject private var store: RocketProfileStore
     @EnvironmentObject private var syncer: ActiveRocketSyncer
-    /// Base-station relay mode. The LoRa downlink carries no pyro_status, so
-    /// the armed/fired bits simply do not exist on this path, and the BS sends
-    /// no config_pyro — hence the caller supplies the trigger config and a
-    /// tile tap opens the LoRa test instead of the channel's page.
-    var relayMode: Bool = false
+    let rocket: PyroRocket
     /// In place of "Pyro Channels", once the charges have had their chance.
     var title: String? = nil
     /// What that title means.
     var note: String? = nil
     /// What to know before anyone touches the rocket.
     var safing: String? = nil
-    /// Trigger config source for relay mode; nil = read the device readback.
-    var configProvider: ((Int) -> (enabled: Bool, mode: UInt8, value: Float))? = nil
-    /// What a tap on a tile opens: the channel's page, or on a relay link the
-    /// stand-back LoRa test for it.
+    /// The page of a channel, from its tile.
     let open: (Int) -> Void
-    /// Relay mode when the rocket's trigger settings are not known: the tiles
-    /// say so instead of "Disabled" and this line says why. The stand-back
-    /// test still works — it needs none.
-    var unknownConfigNote: String? = nil
+    /// The test fire, from the button under the tiles.
+    let test: () -> Void
 
-    /// A board that has none stored gives its rocket none, however often it is
-    /// connected: they must be set there.
-    static let unboundRelayPyroNote =
-        "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them, "
-        + "or set them in its settings."
+    /// The LoRa downlink carries no pyro_status, so the armed/fired bits do not
+    /// exist on this path.
+    private var relayMode: Bool { device.isBaseStation }
 
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
@@ -2705,10 +2662,30 @@ struct PyroChannelsView: View {
             if let pending { PyroDeliveryLine(delivery: pending).font(.caption) }
             // Not once the charges have had their chance (`title`): nobody
             // goes back to Bluetooth for a trigger then (owner, 2026-12-28).
-            if relayMode, title == nil, let unknownConfigNote {
-                Text(unknownConfigNote)
+            if title == nil, let note = rocket.note {
+                Text(note)
                     .font(.caption2)
                     .foregroundColor(.secondary)
+            }
+
+            let block = device.pyroTestBlock(of: rocket.boardID)
+            VStack(spacing: 4) {
+                Button(action: test) {
+                    Text(PyroTestText.button)
+                        .font(.body.weight(.semibold))
+                        .foregroundColor(block == nil ? .orange : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color(.systemGray5))
+                        .cornerRadius(8)
+                }
+                .buttonStyle(.plain)
+                .disabled(block != nil)
+                PyroTestNote(block: block, relayed: relayMode)
+                    .font(.caption)
+                    .multilineTextAlignment(.center)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding()
@@ -2748,22 +2725,11 @@ struct PyroChannelsView: View {
         }
     }
 
-    /// Pull the right enabled/mode/value for the channel from rocketConfig —
-    /// or from the caller in relay mode, where the base station sends no
-    /// config_pyro readback and every channel would otherwise read "Disabled".
-    private func pyroChannelConfig(_ ch: Int) -> (enabled: Bool, mode: UInt8, value: Float) {
-        if let provider = configProvider { return provider(ch) }
-        return config?.pyroTrigger(ch) ?? (false, 0, 0)
-    }
-
     private func pyroTileForChannel(_ ch: Int) -> some View {
-        let cfg = pyroChannelConfig(ch)
+        let set = rocket.channels?[ch - 1]
         // Whether it fired is not sent over LoRa.
         let fired = !relayMode && device.telemetry.pyroFired(channel: ch)
-        // Tap to configure — or, on a relay link, to open the stand-back
-        // LoRa test. Configuring is not possible there: cmd 34 would go to
-        // the base station, which has no pyro config to set. Nor is it for
-        // a board in no rocket: it is the rocket's channels that are set.
+        // A board in no rocket has no channels to set: they are the rocket's.
         return Button {
             open(ch)
         } label: {
@@ -2784,13 +2750,11 @@ struct PyroChannelsView: View {
                         }
                     }
                 } trailing: {
-                    if let reading = device.pyroReading(channel: ch, enabled: cfg.enabled) {
+                    if let reading = device.pyroReading(channel: ch, enabled: set?.enabled ?? false) {
                         PyroContinuityBadge(reading: reading)
                     }
                 }
-                Text((relayMode && unknownConfigNote != nil) || (device.droppedAt != nil && !relayMode && config == nil)
-                     ? "Trigger unknown"
-                     : (cfg.enabled ? triggerDescription(mode: cfg.mode, value: cfg.value) : "Disabled"))
+                Text(PyroTestText.trigger(set, unitSystem))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -2802,12 +2766,6 @@ struct PyroChannelsView: View {
         }
         .buttonStyle(.plain)
         .disabled(!relayMode && store.rocketOfBoard(device.unitID) == nil)
-    }
-
-    /// An ascent channel (staging, air start) shows its own trigger
-    /// ("1.25s after burnout"): it is not a deployment.
-    func triggerDescription(mode: UInt8, value: Float) -> String {
-        PyroTriggerRule.triggerDescription(mode: mode, value: value, unitSystem: unitSystem)
     }
 }
 

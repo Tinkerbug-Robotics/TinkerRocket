@@ -1,0 +1,56 @@
+{
+  "_comment": [
+    "The test of a pyro channel, and its page through a base station (owner, 2026-12-28; docs/design-language.md, Pyro tiles).",
+    "Both apps' tests read it: PyroTestTargetTests.swift and PyroTestTargetTest.kt.",
+    "blocks: why a test cannot run now (`text`, null: it can), and what is said when that stops the fire at zero (`noFire`). Left out:",
+    "connected, on its own link, powered on, heard, READY. `path` is file or silent; `follows` whether the base station still follows",
+    "the rocket the test is for.",
+    "settings: what the test screen says a channel is set to; `set` null: the app does not know.",
+    "rows: a channel on its page through a base station (what is not given is a new channel's, as in pyro_channel.json).",
+    "texts: the words of the button, the pages and the test screen, for CH1 of Big Blue."
+  ],
+  "blocks": [
+    {"name": "on its own link, on the pad", "text": null},
+    {"name": "on its own link, pad-ready", "state": "PRELAUNCH", "text": null},
+    {"name": "through a base station", "relay": true, "text": null},
+    {"name": "the radio does not say whether the flight computer is on", "relay": true, "power": false, "text": null},
+    {"name": "no link", "connected": false, "path": "silent", "text": "Not connected", "noFire": "Not connected — no fire command sent"},
+    {"name": "a file", "path": "file", "text": "The board is sending a file", "noFire": "The board is sending a file — no fire command sent"},
+    {"name": "silence comes before the power, which is as old as the last frame", "path": "silent", "power": false, "text": "No telemetry from the board", "noFire": "No telemetry from the board — no fire command sent"},
+    {"name": "off", "power": false, "text": "The flight computer is off", "noFire": "The flight computer is off — no fire command sent"},
+    {"name": "not heard", "relay": true, "heard": false, "text": "The base station does not hear this rocket now", "noFire": "The base station does not hear this rocket now — no fire command sent"},
+    {"name": "not heard says nothing of the state it had", "relay": true, "heard": false, "state": "LANDED", "text": "The base station does not hear this rocket now"},
+    {"name": "another rocket", "relay": true, "follows": false, "state": "LANDED", "text": "The base station now follows another rocket", "noFire": "The base station now follows another rocket — no fire command sent"},
+    {"name": "two under one ID", "relay": true, "shared": true, "text": "Two boards may be using this board ID — pyro testing is blocked"},
+    {"name": "a pulse", "firing": true, "text": "A channel is firing now", "noFire": "A channel is firing now — no fire command sent"},
+    {"name": "in flight", "state": "INFLIGHT", "text": "The rocket is in flight", "noFire": "The rocket is in flight — no fire command sent"},
+    {"name": "in flight, through a base station", "relay": true, "state": "INFLIGHT", "text": "The rocket is in flight"},
+    {"name": "landed", "state": "LANDED", "text": "The rocket has landed. Restart the flight computer to test.", "noFire": "The rocket has landed — no fire command sent"},
+    {"name": "landed, through a base station", "relay": true, "state": "LANDED", "text": "The rocket has landed. Restart the flight computer to test."},
+    {"name": "a simulated flight has landed", "state": "LANDED", "sim": true, "text": "The simulated flight has landed. Stop the simulation to test.", "noFire": "The simulated flight has landed — no fire command sent"},
+    {"name": "magnetometer calibration", "state": "MAG_CAL", "text": "The magnetometer is being calibrated", "noFire": "The magnetometer is being calibrated — no fire command sent"}
+  ],
+  "settings": [
+    {"set": {"enabled": true, "mode": 0, "value": 1}, "tile": "1.0s after apogee", "line": "Set to 1.0s after apogee"},
+    {"set": {"enabled": true, "mode": 1, "value": 91.44}, "tile": "300ft on descent", "line": "Set to 300ft on descent"},
+    {"set": {"enabled": true, "mode": 1, "value": 91.44}, "units": "metric", "tile": "91m on descent", "line": "Set to 91m on descent"},
+    {"set": {"enabled": false, "mode": 1, "value": 91.44}, "tile": "Disabled", "line": "Disabled. The test fires it anyway."},
+    {"set": null, "tile": "Trigger unknown", "line": "Trigger unknown"}
+  ],
+  "rows": [
+    {"stored": {"enabled": true, "mode": 0, "value": 1}, "rows": [["Enabled", "Yes"], ["Trigger", "Time after apogee"], ["Delay", "1.0 s"]]},
+    {"stored": {"enabled": true, "mode": 1, "value": 91.44}, "rows": [["Enabled", "Yes"], ["Trigger", "Altitude on descent"], ["Altitude", "300 ft"]]},
+    {"stored": {"enabled": true, "mode": 1, "value": 91.44}, "units": "metric", "rows": [["Enabled", "Yes"], ["Trigger", "Altitude on descent"], ["Altitude", "91 m"]]},
+    {"stored": {"enabled": false, "mode": 1, "value": 91.44}, "rows": [["Enabled", "No"]]},
+    {"stored": {"enabled": true, "mode": 2, "value": 1.25}, "rows": [["Enabled", "Yes"], ["Trigger", "Time after launch"], ["Delay", "1.25 s"], ["Max tilt since launch", "60°"], ["Max tilt when it fires", "20°"], ["Min height above pad", "49 ft"], ["Min climb rate", "49 ft/s"]]},
+    {"stored": {"enabled": true, "mode": 3, "value": 2, "until": true}, "units": "metric", "rows": [["Enabled", "Yes"], ["Trigger", "Time after burnout"], ["Min time", "2.00 s"], ["Max tilt since launch", "60°"], ["Max tilt when it fires", "20°"], ["Min height above pad", "15 m"], ["Min climb rate", "15 m/s"], ["Predicted tilt", "10°"], ["Max delay", "10.00 s"]]}
+  ],
+  "texts": {
+    "button": "Test Pyro Channel…",
+    "title": "Test Pyro Channel",
+    "standBack": "Works over the radio: stand back.",
+    "tooLongAgo": "The base station did not hear the rocket in the last 3 s — no fire command sent",
+    "toChange": "To change this, connect to the rocket over Bluetooth.",
+    "heading": "Big Blue, CH1"
+  }
+}

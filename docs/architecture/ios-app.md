@@ -227,7 +227,14 @@ on the last known position — which is exactly what you want when you are walki
 its loop. It takes no command and sends no telemetry until the file is out, and nothing stops
 the stream, not even an app that gave up on it. On a direct link `pyroCommandPathReady` is
 therefore false while this app downloads and once the last frame is more than 3 s old
-(`BLEDevice.pyroPathBlock`). FIRE and Test This Channel… show the reason, and nothing is sent.
+(`BLEDevice.pyroPathBlock`). FIRE, Test Pyro Channel… and Test This Channel… show the reason, and
+nothing is sent.
+
+**The app has to say why a pyro test cannot run.** The rocket refuses one in flight, after
+landing and while its magnetometer is calibrated, and over the radio its refusal does not come
+back. `PyroTestBlock` holds the reasons, for the buttons, for FIRE and for the last look at zero.
+A test belongs to the rocket it was opened for (`PyroTestTarget`), not to whichever the base
+station follows by then.
 
 **`"tr"` means the frame was trimmed, not that a sensor died.** The firmware drops
 low-priority tail fields when a worst-case frame will not fit the BLE MTU (#282). `"tr":2`

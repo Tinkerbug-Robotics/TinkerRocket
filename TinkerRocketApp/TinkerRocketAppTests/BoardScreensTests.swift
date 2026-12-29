@@ -1486,10 +1486,11 @@ final class BoardScreensTests: XCTestCase {
         board.fcBoardRev = "V10"
         report(board)
         let root = await host(ScrollView {
-            PyroChannelsView(device: board, open: { opened.append($0) })
+            PyroChannelsView(device: board, rocket: PyroRocket(name: "Atlas", boardID: nil, channels: nil),
+                             open: { opened.append($0) }, test: {})
             TestingControlsView(device: board, activeSheet: .constant(nil))
         })
-        try await root.tap("CH 1, Not Read, Disabled", disabled: true)
+        try await root.tap("CH 1, Not Read, Trigger unknown", disabled: true)
         try await root.tap("Servo Test", disabled: true)
         await settle()
         XCTAssertEqual(opened, [])
@@ -1497,7 +1498,7 @@ final class BoardScreensTests: XCTestCase {
         rocket("Atlas", board: "BOARD1")
         await settle()
         try await root.tap("Servo Test")
-        try await root.tap("CH 1, Not Read, Disabled")
+        try await root.tap("CH 1, Not Read, Trigger unknown")
         XCTAssertEqual(opened, [1])
     }
 
@@ -1541,11 +1542,11 @@ final class BoardScreensTests: XCTestCase {
         })
         func firstTile() -> String? { root.labels.first { $0.hasPrefix("CH 1") } }
         XCTAssertTrue(firstTile()?.hasSuffix("Trigger unknown") == true, "\(root.labels)")
-        XCTAssertTrue(root.labels.contains(PyroChannelsView.unboundRelayPyroNote), "\(root.labels)")
+        XCTAssertTrue(root.labels.contains(PyroRocket.unknownNote), "\(root.labels)")
         store.delivered([.pyro], to: "BOARD1")
         await settle()
         XCTAssertTrue(firstTile()?.hasSuffix("2.0s after apogee") == true, "\(root.labels)")
-        XCTAssertFalse(root.labels.contains(PyroChannelsView.unboundRelayPyroNote), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains(PyroRocket.unknownNote), "\(root.labels)")
 
         // What the rocket would refuse does not get to the board, however often
         // it is connected.
@@ -1554,7 +1555,7 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertTrue(firstTile()?.hasSuffix("Trigger unknown") == true, "\(root.labels)")
         XCTAssertTrue(root.labels.contains("Pyro settings not sent: channel 1's trigger is outside what the rocket"
                                            + " accepts. Change it in the rocket's settings."), "\(root.labels)")
-        XCTAssertFalse(root.labels.contains(PyroChannelsView.unboundRelayPyroNote), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains(PyroRocket.unknownNote), "\(root.labels)")
     }
 
     /// A rocket that nobody set the channels of gets none from a board that has
@@ -1596,7 +1597,7 @@ final class BoardScreensTests: XCTestCase {
             ConnectedDashboardView(device: station, fleet: fleet, locationManager: LocationManager(),
                                    activeSheet: .constant(nil))
         })
-        XCTAssertTrue(root.labels.contains(PyroChannelsView.unboundRelayPyroNote), "\(root.labels)")
+        XCTAssertTrue(root.labels.contains(PyroRocket.unknownNote), "\(root.labels)")
         XCTAssertFalse(root.labels.contains { $0.contains("not sent") }, "\(root.labels)")
         root = await host(ServoTestSheet(device: station).environmentObject(fleet))
         XCTAssertTrue(root.labels.contains(ServoTestView.unboundRelayReason), "\(root.labels)")
@@ -1936,7 +1937,8 @@ final class BoardScreensTests: XCTestCase {
     func testTheNoteOfAFlightComputerWithNoPyroConfig() async throws {
         let board = board()
         report(board, pyro: ["fnv": false])
-        let root = await host(PyroChannelsView(device: board, open: { _ in }))
+        let root = await host(PyroChannelsView(
+            device: board, rocket: PyroRocket(name: "Atlas", boardID: nil, channels: nil), open: { _ in }, test: {}))
         let note = "Flight computer has no deployment settings. Set a channel to store them."
         XCTAssertFalse(root.labels.contains(note), "\(root.labels)")
         rocket("Atlas", board: "BOARD1")
