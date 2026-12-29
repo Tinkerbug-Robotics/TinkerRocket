@@ -378,7 +378,7 @@ extension KnownDeviceStore {
 /// it has the front page's Scan button, which also says when Bluetooth is off.
 private struct AddDeviceSheet: View {
     @ObservedObject var fleet: BLEFleet
-    /// A device was tapped, and connects.
+    /// A device was tapped: it connects, or its code is asked for.
     let onPick: () -> Void
     @Environment(\.dismiss) private var dismiss
 

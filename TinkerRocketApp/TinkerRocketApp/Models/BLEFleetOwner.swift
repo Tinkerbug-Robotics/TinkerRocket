@@ -139,6 +139,15 @@ extension BLEFleet {
         return true
     }
 
+    /// A board of a scan list that needs a code was tapped. The page for it is
+    /// the dashboard's (BoardPrompts), not the list's: the list goes away when
+    /// the board connects, or the scan stops, and would take the page with it,
+    /// "Make It Mine" too.
+    func askForCode(_ request: OwnerCodeRequest) {
+        stopScanning()
+        codeRequest = request
+    }
+
     private func askForCode(_ device: BLEDevice, link id: UUID, changed: Bool) {
         let label = owners.label(ofLink: id).flatMap { $0.isEmpty ? nil : $0 }
         codeRequest = OwnerCodeRequest(id: id, name: device.connectedDeviceName,

@@ -16,7 +16,7 @@ final class OwnerConnectionTests: XCTestCase {
 
     /// A board as the phone sees it over one link.
     @MainActor
-    private final class Board {
+    final class Board {
         let link = UUID()
         let unitID: String
         var type = "R"
