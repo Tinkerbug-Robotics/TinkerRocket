@@ -45,10 +45,57 @@ final class PyroTestTargetTests: XCTestCase {
         }
     }
 
+    func testWhichBoardFires() throws {
+        for one in try cases("boards") {
+            func id(_ key: String) -> UInt8? { (one[key] as? NSNumber)?.uint8Value }
+            XCTAssertEqual(PyroTestText.board(relayed: one["relay"] as? Bool ?? false, followed: id("followed"),
+                                              own: try XCTUnwrap(id("own"))),
+                           one["text"] as? String, "\(one)")
+        }
+    }
+
+    private static let readings: [BLEDevice.PyroContinuity] = [.present, .open, .untested, .noData]
+
+    func testWhetherTheRocketFired() throws {
+        let cases = try cases("results")
+        XCTAssertEqual(cases.count, 15, "the file lost its cases")
+        for one in cases {
+            func reading(_ key: String) -> BLEDevice.PyroContinuity {
+                switch one[key] as? String {
+                case "present": return .present
+                case "open": return .open
+                case "untested": return .untested
+                default: return .noData
+                }
+            }
+            let result = PyroDirectResult.of(was: try XCTUnwrap(one["was"] as? Bool), now: try XCTUnwrap(one["now"] as? Bool),
+                                             before: reading("before"), after: reading("after"))
+            XCTAssertEqual(result.text(1), one["text"] as? String, "\(one)")
+            XCTAssertEqual(result == .fired, one["good"] as? Bool ?? false, "\(one)")
+        }
+    }
+
+    /// Green takes a channel that went from CONT to OPEN, and the rocket's own word.
+    func testEveryOtherResultSaysToTreatTheChargeAsLive() {
+        for was in [false, true] {
+            for now in [false, true] {
+                for before in Self.readings {
+                    for after in Self.readings {
+                        let result = PyroDirectResult.of(was: was, now: now, before: before, after: after)
+                        let good = now && before == .present && after == .open
+                        XCTAssertEqual(result == .fired, good, "\(was) \(now) \(before) \(after)")
+                        XCTAssertEqual(result.text(1).contains("as live"), !good, "\(was) \(now) \(before) \(after)")
+                    }
+                }
+            }
+        }
+    }
+
     func testTheWords() throws {
         XCTAssertEqual([
             "button": PyroTestText.button, "title": PyroTestText.title, "standBack": PyroTestText.standBack,
             "tooLongAgo": PyroTestText.tooLongAgo, "toChange": PyroTestText.toChange,
+            "covered": PyroTestText.covered,
             "heading": PyroRocket(name: "Big Blue", boardID: 1, channels: nil).target(1, .imperial).heading,
         ], try SharedCases.file("pyro_test.json")["texts"] as? [String: String])
     }

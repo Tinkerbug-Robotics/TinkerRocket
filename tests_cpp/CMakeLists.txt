@@ -2186,6 +2186,26 @@ target_include_directories(test_inflight_refusal_policy PRIVATE
 target_link_libraries(test_inflight_refusal_policy GTest::gtest_main)
 gtest_discover_tests(test_inflight_refusal_policy)
 
+# ---------- test_ota_veto_policy (#2157) ----------
+# When the OC refuses an update of either computer: in flight, and while the
+# pyro arm line is up. Pure header in the OC project.
+add_executable(test_ota_veto_policy test_ota_veto_policy.cpp)
+target_include_directories(test_ota_veto_policy PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_ota_veto_policy GTest::gtest_main)
+gtest_discover_tests(test_ota_veto_policy)
+
+# ---------- test_bs_last_fix (#2157) ----------
+# The last usable position the base station keeps for a phone that connects
+# later. Pure header in the base station project.
+add_executable(test_bs_last_fix test_bs_last_fix.cpp)
+target_include_directories(test_bs_last_fix PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+)
+target_link_libraries(test_bs_last_fix GTest::gtest_main)
+gtest_discover_tests(test_bs_last_fix)
+
 # ---------- test_restore_radio_defer_policy ----------
 # #1715: on a restore boot the OC brings its LoRa radio up after the FC is
 # heard, so the radio's probe cannot hold arm consent low.
