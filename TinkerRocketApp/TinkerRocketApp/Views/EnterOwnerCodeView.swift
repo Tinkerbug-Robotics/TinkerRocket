@@ -172,8 +172,10 @@ struct LostOwnerCodeView: View {
         .navigationTitle(OwnerCopy.lostTitle)
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: isTaken) { if $0 { onTaken() } }
-        .onChange(of: fleet.takeBackTooLate) { if $0 { fleet.watch(request.id) } }
+        // Not taken: it can be tried again.
+        .onChange(of: fleet.takingBack) { if $0 == nil, !isTaken { fleet.watch(request.id) } }
         .onAppear { fleet.takeBackTooLate = false }
+        .onDisappear { fleet.takingBack = nil }
     }
 
     private var isTaken: Bool {

@@ -130,7 +130,8 @@ extension BLEFleet {
     /// too, and a base station must be looked for again in flight, so a code that
     /// is the board's by its broadcast is wrong only the second time.
     func proofFailed(_ device: BLEDevice?, link id: UUID) -> Bool {
-        guard let device, !device.isLetIn, let entry = device.ownerEntry, takingBack != id else { return false }
+        if takeBackEnded(id) { return true }
+        guard let device, !device.isLetIn, let entry = device.ownerEntry else { return false }
         wrongCodes[id, default: 0] += 1
         guard owners.label(ofLink: id) != entry.label || wrongCodes[id, default: 0] >= 2 else { return false }
         wrongCodes[id] = nil
@@ -263,5 +264,15 @@ extension BLEFleet {
         takingBack = id
         takeBackTooLate = false
         connect(link: id, name: name)
+    }
+
+    /// There was no connection for it, or it ended before the board had its new
+    /// owner. Nothing takes the board at a later one: "Make It Mine" is tapped
+    /// again.
+    @discardableResult
+    func takeBackEnded(_ id: UUID) -> Bool {
+        guard takingBack == id else { return false }
+        takingBack = nil
+        return true
     }
 }

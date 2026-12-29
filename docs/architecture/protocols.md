@@ -140,8 +140,9 @@ dispatch, not across them.
 there to stop accidents, a tap on somebody else's board at a shared field, and not somebody who
 sets out to take a board over. The design is in [the plan](../plans/2157-owner-code.md), the rules
 in `OwnerGate.h`, the exact bytes in `tests_cpp/fixtures/ble_wire_format/owner_code_v1.json`. Both
-boards get it from `TR_BLE_To_APP`. No app uses it yet, and a board without an owner behaves as
-it did before: every phone gets in.
+boards get it from `TR_BLE_To_APP`. A board without an owner behaves as it did before: every phone
+gets in. In the apps it is `BLEFleetOwner.swift` and `FleetOwner.kt`, with the rules they share in
+`tests_cpp/fixtures/app_behavior/owner_code.json`.
 
 - **The key.** The phone makes 16 bytes from the eight-character code: PBKDF2-HMAC-SHA256 over
   the code in upper case without its dash, salt `TinkerRocket owner code 1`, 200,000 rounds. The

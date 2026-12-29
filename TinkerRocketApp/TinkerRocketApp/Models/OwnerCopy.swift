@@ -63,9 +63,9 @@ nonisolated enum OwnerCopy {
         let steps: [String]
         switch isBaseStation {
         case true?: steps = ["Switch the Tinker Base off and wait 10 seconds.", "Switch it on again."]
-        case false?: steps = ["Disconnect the battery and wait 10 seconds.", "Connect it again. Do not power on the rocket."]
+        case false?: steps = ["Disconnect the battery and wait 10 seconds.", "Connect it again."]
         case nil: steps = ["Disconnect the battery and wait 10 seconds. Switch a Tinker Base off instead.",
-                           "Connect it, or switch it on, again. Do not power on the rocket."]
+                           "Connect it, or switch it on, again."]
         }
         return steps + ["Tap \(makeItMine) within 2 minutes."]
     }

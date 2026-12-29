@@ -61,11 +61,11 @@ public object OwnerCopy {
         true -> listOf("Switch the Tinker Base off and wait 10 seconds.", "Switch it on again.")
         false -> listOf(
             "Disconnect the battery and wait 10 seconds.",
-            "Connect it again. Do not power on the rocket.",
+            "Connect it again.",
         )
         null -> listOf(
             "Disconnect the battery and wait 10 seconds. Switch a Tinker Base off instead.",
-            "Connect it, or switch it on, again. Do not power on the rocket.",
+            "Connect it, or switch it on, again.",
         )
     } + "Tap $MAKE_IT_MINE within 2 minutes."
 

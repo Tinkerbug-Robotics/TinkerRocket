@@ -44,6 +44,9 @@ class OwnerConnectionTest {
         /** Firmware from before owner codes. */
         var isOld = false
 
+        /** It is out of range. */
+        var fails = false
+
         /** The hello was sent before the phone listened. */
         var losesHello = false
         var isOpen = false
@@ -66,6 +69,8 @@ class OwnerConnectionTest {
             ignored = mutableListOf()
             val fw = fw
             return object : BleTransport by fw {
+                override suspend fun connect() = if (fails) error("out of range") else fw.connect()
+
                 override suspend fun enableNotifications(char: TrCharacteristic) {
                     fw.enableNotifications(char)
                     if (char == TrCharacteristic.FILE_OPS && !isOld && !losesHello) hello()
@@ -307,7 +312,9 @@ class OwnerConnectionTest {
         storage.isBroken = true
         assertEquals(OwnerCopy.NOT_SAVED, owner.enterCode("AAAA0000", OwnerCodeUse.ALWAYS, null, request))
         storage.isBroken = false
+        owner.ask(request)
         assertNull(owner.enterCode("AAAA0000", OwnerCodeUse.ALWAYS, "Night Owl", request))
+        assertNull(owner.codeRequest.value, "its page closes")
         test.runCurrent()
         assertTrue(board.isOpen)
     }
@@ -557,6 +564,29 @@ class OwnerConnectionTest {
         connect(other)
         assertEquals(theirs, other.owner)
         assertEquals(other.link, request?.deviceId)
+    }
+
+    /** It is tapped again: no later connection takes the board by itself. */
+    @Test
+    fun makeItMineEndsWithItsConnection() = rig {
+        val board = board("a1", theirs)
+        val asked = OwnerCodeRequest(board.link, "Bench", false, theirs.scanLabel)
+        see(board)
+        for (fails in listOf(true, false)) {
+            board.fails = fails
+            board.losesHello = true
+            owner.takeBack(asked)
+            test.runCurrent()
+            if (!fails) drop(board)
+            assertNull(owner.takeBack.value)
+            assertTrue(fleet.lostLinks.value.isEmpty())
+            assertEquals(1, sightings.subscriptionCount.value, "the page goes on watching the board")
+        }
+        board.takeBackSeconds = 100
+        board.losesHello = false
+        connect(board)
+        assertEquals(theirs, board.owner)
+        assertEquals(board.link, request?.deviceId)
     }
 
     @Test

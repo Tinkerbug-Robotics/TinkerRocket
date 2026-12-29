@@ -40,13 +40,13 @@ final class OwnerConnectionTests: XCTestCase {
             self.owner = owner
         }
 
-        func connect(_ fleet: BLEFleet, before: (BLEDevice) -> Void = { _ in }) {
+        func connect(_ fleet: BLEFleet, saysHello: Bool = true, before: (BLEDevice) -> Void = { _ in }) {
             device = BLEFleetLinkDropTests.LinkedDevice(link, name: "TR-\(type)-\(unitID)")
             (isOpen, dropped, taken, ignored) = (owner == nil, false, [], [])
             device.commandTap = { [unowned self] in take($0, $1) }
             fleet.linkDidConnect(device, link: link, name: device.connectedDeviceName)
             before(device)
-            if !isOld { hello() }
+            if !isOld && saysHello { hello() }
         }
 
         var state: String { "\(owner == nil ? "no owner" : isOpen ? "open" : "closed")" }
@@ -449,6 +449,24 @@ final class OwnerConnectionTests: XCTestCase {
         other.connect(fleet)
         XCTAssertEqual(other.owner, theirs)
         XCTAssertEqual(fleet.codeRequest?.id, other.link)
+    }
+
+    /// It is tapped again: no later connection takes the board by itself.
+    func testMakeItMineEndsWithItsConnection() {
+        let board = Board("a1", owner: theirs)
+        see(board)
+        fleet.takingBack = board.link
+        board.connect(fleet, saysHello: false)
+        drop(board)
+        XCTAssertNil(fleet.takingBack)
+        XCTAssertEqual(fleet.lostLinks.count, 0)
+        fleet.takingBack = board.link
+        fleet.connectDidFail(board.link) {}
+        XCTAssertNil(fleet.takingBack)
+        board.takeBackSeconds = 100
+        board.connect(fleet)
+        XCTAssertEqual(board.owner, theirs)
+        XCTAssertEqual(fleet.codeRequest?.id, board.link)
     }
 
     func testADamagedCodeIsSaidOnce() throws {

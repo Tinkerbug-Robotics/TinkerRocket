@@ -926,6 +926,7 @@ class BLEFleet: NSObject, ObservableObject {
         guard let peripheral = discoveredDevices.first(where: { $0.id == id })?.peripheral
                 ?? centralManager.retrievePeripherals(withIdentifiers: [id]).first else {
             statusMessage = "Connection failed"
+            takeBackEnded(id)
             return
         }
         connect(peripheral, name: name)
@@ -1391,6 +1392,7 @@ extension BLEFleet {
         reconnectWatchdogs.removeValue(forKey: id)?.invalidate()
         userInitiatedDisconnects.forget(id)
         statusMessage = "Connection failed"
+        takeBackEnded(id)
         // #1087: a failure mid-reconnect takes the next attempt instead of
         // ending the reconnect. scheduleReconnect re-asks whether the update
         // still waits.

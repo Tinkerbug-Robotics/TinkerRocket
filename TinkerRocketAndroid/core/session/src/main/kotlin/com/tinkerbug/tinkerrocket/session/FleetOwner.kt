@@ -124,9 +124,17 @@ public class FleetOwner(
     /** Proofs in a row that a link ended on. */
     private val wrongCodes = mutableMapOf<String, Int>()
 
+    /** A board that needs a code was tapped. */
+    public fun ask(request: OwnerCodeRequest) {
+        _codeRequest.value = request
+    }
+
     public fun closeRequest() {
         _codeRequest.value = null
     }
+
+    /** A day may be over since the codes were read. */
+    public fun reload(): Job = scope.launch { owners.reload() }
 
     public fun closeNotice() {
         _notice.value = null
@@ -147,6 +155,7 @@ public class FleetOwner(
         if (isTakingBack(id)) {
             if (hello.takeBackSeconds == 0) {
                 _takeBack.value = TakeBack(id, TakeBack.State.TOO_LATE)
+                watch(id)
                 return fleet().disconnect(id)
             }
             val isNew = owners.own == null
@@ -175,7 +184,10 @@ public class FleetOwner(
     override fun boardLetIn(session: DeviceSession, hello: OwnerHello) {
         val id = session.deviceId
         wrongCodes.remove(id)
-        if (isTakingBack(id)) _takeBack.value = TakeBack(id, TakeBack.State.DONE)
+        if (isTakingBack(id)) {
+            _takeBack.value = TakeBack(id, TakeBack.State.DONE)
+            closeRequest()
+        }
         if (!hello.hasOwner) owners.noteLink(id, null) else session.owner.entry?.let { owners.noteLink(id, it.label) }
         takeOwnerStep(session)
     }
@@ -188,8 +200,12 @@ public class FleetOwner(
      */
     public fun proofFailed(session: DeviceSession): Boolean {
         val id = session.deviceId
+        if (isTakingBack(id)) {
+            takeBackEnded(id)
+            return true
+        }
         val entry = session.owner.entry
-        if (session.owner.isLetIn || entry == null || isTakingBack(id)) return false
+        if (session.owner.isLetIn || entry == null) return false
         val times = (wrongCodes[id] ?: 0) + 1
         wrongCodes[id] = times
         if (owners.labelOfLink(id) == entry.label && times < 2) return false
@@ -386,6 +402,7 @@ public class FleetOwner(
         if (request != null) {
             owners.noteLink(request.deviceId, key.scanLabel)
             stopWatching().join()
+            closeRequest()
             fleet().connect(request.deviceId, request.name)
         }
         null
@@ -393,8 +410,21 @@ public class FleetOwner(
 
     /** Asks a board that has just been reconnected to its battery for "Make It Mine". */
     public fun takeBack(request: OwnerCodeRequest): Job = scope.launch {
-        _takeBack.value = TakeBack(request.deviceId, TakeBack.State.CONNECTING)
-        fleet().connect(request.deviceId, request.name)
+        val id = request.deviceId
+        _takeBack.value = TakeBack(id, TakeBack.State.CONNECTING)
+        stopWatching().join()
+        fleet().connect(id, request.name).join()
+        if (isTakingBack(id) && id !in fleet().devices.value) takeBackEnded(id)
+    }
+
+    /**
+     * There was no connection for it, or it ended before the board had its new
+     * owner.  Nothing takes the board at a later one: "Make It Mine" is tapped
+     * again.
+     */
+    private fun takeBackEnded(deviceId: String) {
+        _takeBack.value = null
+        watch(deviceId)
     }
 
     /** The page for it is opened, or left. */

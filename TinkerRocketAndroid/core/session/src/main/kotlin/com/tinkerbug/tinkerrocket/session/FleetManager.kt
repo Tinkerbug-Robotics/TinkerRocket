@@ -462,7 +462,7 @@ public class FleetManager<S : Any>(
      * identity when available (name + registry type hint); falls back to
      * [otherwiseNamed], or "Unknown", for a caller-supplied id that is not in the list.
      */
-    public fun connect(deviceId: String, otherwiseNamed: String? = null) {
+    public fun connect(deviceId: String, otherwiseNamed: String? = null): Job {
         stopScanning()
         val discovered = _discoveredDevices.value.firstOrNull { it.deviceId == deviceId }
         val name = discovered?.name ?: otherwiseNamed ?: "Unknown"
@@ -475,11 +475,11 @@ public class FleetManager<S : Any>(
         stopLooking(deviceId)
         refreshLinkActive()
         // A failed connect is the user's to retry: no ladder follows it.
-        connectJobs[deviceId] = scope.launch {
+        return scope.launch {
             if (!tryConnect(deviceId, name)) {
                 _statusMessage.value = "Connection failed"
             }
-        }
+        }.also { connectJobs[deviceId] = it }
     }
 
     /**
