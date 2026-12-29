@@ -7,6 +7,7 @@
 //  tests_cpp/fixtures/app_behavior/map_plate.json.
 //
 
+import CoreLocation
 import Foundation
 
 enum RocketPlateText {
@@ -16,12 +17,13 @@ enum RocketPlateText {
 
     /// "1840 ft NE, 47°".
     static func away(_ away: PinnedRow.Away, system: UnitSystem) -> String {
-        "\(UnitFormatter.distance(away.distanceM, system: system)) \(compassLabel(away.bearingDeg)), "
-            + "\(Int(away.bearingDeg.rounded()) % 360)°"
+        "\(UnitFormatter.distance(away.distanceM, system: system)) \(ArrowText.bearing(away.bearingDeg))"
     }
 
     /// What a tap copies: what a map app takes, and nothing else.
-    static func position(_ fix: LastValidRocketFix) -> String {
-        String(format: "%.6f, %.6f", fix.latitude, fix.longitude)
+    static func position(_ fix: LastValidRocketFix) -> String { position(fix.coordinate) }
+
+    static func position(_ at: CLLocationCoordinate2D) -> String {
+        String(format: "%.6f, %.6f", at.latitude, at.longitude)
     }
 }

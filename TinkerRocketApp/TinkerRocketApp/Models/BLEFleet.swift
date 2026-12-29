@@ -113,11 +113,45 @@ class BLEFleet: NSObject, ObservableObject {
     /// (lost, last fix) when it goes quiet on the ground. In-memory only.
     @Published private(set) var flownRockets: Set<RocketKey> = []
 
+    /// What was seen of each rocket's flight, for its Flight card. On the
+    /// fleet for the reason `flownRockets` is. Not `@Published`: it changes with
+    /// a frame, and that redraws the card.
+    private var flightWatches: [RocketKey: FlightWatch] = [:]
+
+    /// The recovery settings of the rocket that a board, by its hardware ID, is
+    /// in. Set by the dashboard, which has them.
+    var recoveryOf: (String) -> RecoveryProfile? = { _ in nil }
+
+    func flightSeen(of key: RocketKey?) -> FlightSeen? {
+        key.flatMap { flightWatches[watchKey(of: $0)] }?.seen
+    }
+
+    /// In the first second of a link the network is not known yet
+    /// (`LandingLog.sameRocket`).
+    private func watchKey(of key: RocketKey) -> RocketKey {
+        flightWatches[key] != nil ? key : flightWatches.keys.first { LandingLog.sameRocket($0, key) } ?? key
+    }
+
+    private func watchFlight(_ telemetry: TelemetryData, key: RocketKey, from device: BLEDevice) {
+        let known = watchKey(of: key)
+        var watch = flightWatches.removeValue(forKey: known) ?? FlightWatch()
+        watch.note(telemetry, now: device.nowProvider(), padGapMs: {
+            guard device.isBaseStation else { return 0 }
+            return device.remoteRockets.first { $0.rocketID == key.rocketID }?.padGapMs(baseStation: device.rocketConfig) ?? 0
+        }, recovery: {
+            let board = device.isBaseStation
+                ? knownDevices.heardBoard(boardID: key.rocketID, by: device)?.unitID : device.unitID
+            return board.flatMap(recoveryOf)
+        })
+        flightWatches[known.networkID == 0 ? key : known] = watch
+    }
+
     /// Every rocket frame `BLEDevice` decodes, relayed or direct, under the
-    /// rocket's own key: the flown latch, and the saved landings (the virtual
-    /// rocket's scripted flights are not saved).
+    /// rocket's own key: the flown latch, what the Flight card says, and the
+    /// saved landings (the virtual rocket's scripted flights are not saved).
     func noteRocketFrame(_ telemetry: TelemetryData, key: RocketKey, from device: BLEDevice) {
         noteFlightProgress(telemetry, key: key)
+        watchFlight(telemetry, key: key, from: device)
         if device.peripheralID != VirtualRocketDriver.peripheralID {
             landingLog.noteFrame(telemetry, key: key)
         }
@@ -1076,14 +1110,14 @@ class BLEFleet: NSObject, ObservableObject {
     @discardableResult
     func recordRocketFix(from telemetry: TelemetryData,
                          key: RocketKey) -> LastValidRocketFix? {
-        if let fresh = LastValidRocketFix.fromTelemetry(telemetry, rocketID: key.rocketID) {
+        let cached = lastValidRocketFixes[key]
+        if let fresh = LastValidRocketFix.fromTelemetry(telemetry, rocketID: key.rocketID)?.keepingAltitude(of: cached) {
             // A repeat of an old packet: the direct link may have heard more since.
-            if telemetry.data_status == .stale, let cached = lastValidRocketFixes[key],
-               cached.fixDate >= fresh.fixDate { return cached }
+            if telemetry.data_status == .stale, let cached, cached.fixDate >= fresh.fixDate { return cached }
             lastValidRocketFixes[key] = fresh
             return fresh
         }
-        return lastValidRocketFixes[key]
+        return cached
     }
 }
 

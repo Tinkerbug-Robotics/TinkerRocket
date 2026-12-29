@@ -1,7 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
 import java.util.Locale
-import kotlin.math.roundToInt
 
 /**
  * What the map says about the rocket it follows (#2157 `T06-S7`). Same words on
@@ -14,8 +13,7 @@ public object RocketPlateText {
 
     /** "1840 ft NE, 47°". */
     public fun away(away: PinnedRow.Away, units: UnitSystem): String =
-        "${UnitFormatter.distance(away.distanceM, units)} ${DriftCast.compassLabel(away.bearingDeg)}, " +
-            "${away.bearingDeg.roundToInt() % 360}°"
+        "${UnitFormatter.distance(away.distanceM, units)} ${ArrowText.bearing(away.bearingDeg)}"
 
     /** What a tap copies: what a map app takes, and nothing else. */
     public fun position(latitude: Double, longitude: Double): String =

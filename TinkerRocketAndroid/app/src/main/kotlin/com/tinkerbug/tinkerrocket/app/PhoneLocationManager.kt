@@ -21,6 +21,7 @@ import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import com.tinkerbug.tinkerrocket.session.PhoneHeight
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -54,6 +55,8 @@ class PhoneLocationManager(private val app: Application) {
         val hAccM: Double? = null,
         /** When the fix was taken, wall clock ms (Location.time); #2031. */
         val timeMs: Long? = null,
+        /** For the height of the rocket over the phone, which must not use [altMslM]. */
+        val height: PhoneHeight? = null,
     )
 
     private val _location = MutableStateFlow<PhoneFix?>(null)
@@ -107,6 +110,11 @@ class PhoneLocationManager(private val app: Application) {
                     loc.latitude, loc.longitude, msl,
                     hAccM = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null,
                     timeMs = loc.time.takeIf { it > 0 },
+                    height = if (loc.hasAltitude() && loc.hasVerticalAccuracy()) {
+                        PhoneHeight(loc.altitude, loc.verticalAccuracyMeters.toDouble())
+                    } else {
+                        null
+                    },
                 ),
             )
             declinationDeg = GeomagneticField(

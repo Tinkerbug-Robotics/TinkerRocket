@@ -73,6 +73,36 @@ enum SavedLandingMapContent {
         return l.prediction?.coordinate ?? l.lastPosition?.coordinate
     }
 
+    /// A place to go to or to pass on, and which one it is.
+    struct Place: Equatable, Identifiable {
+        /// "Last Heard" or "Predicted Landing".
+        let title: String
+        let coordinate: CLLocationCoordinate2D
+        let position: String
+        /// What Share sends: who, which, from when and where. A helper must see
+        /// that it is a guess, or how old it is.
+        let shared: String
+
+        var id: String { title }
+
+        static func == (a: Place, b: Place) -> Bool { a.shared == b.shared && a.position == b.position }
+    }
+
+    /// Where to walk first, then the other one if there are two.
+    static func places(_ l: SavedLanding, date: Date.FormatStyle = .dateTime) -> [Place] {
+        func place(_ title: String, _ words: String, _ at: CLLocationCoordinate2D, _ time: Date) -> Place {
+            let position = RocketPlateText.position(at)
+            let when = time.formatted(date.month(.abbreviated).day().hour().minute())
+            return Place(title: title, coordinate: at, position: position,
+                         shared: "\(l.rocketName), \(words) \(when): \(position)")
+        }
+        let heard = l.lastPosition.map { place("Last Heard", "last heard", $0.coordinate, $0.heardAt) }
+        let predicted = l.prediction.map {
+            place("Predicted Landing", "predicted landing as of", $0.coordinate, $0.madeAt)
+        }
+        return (l.landedAt != nil ? [heard, predicted] : [predicted, heard]).compactMap { $0 }
+    }
+
     /// "Launched Dec 6, 2:14 PM", plus "· Landed" when it reported LANDED.
     static func launchLine(_ l: SavedLanding) -> String {
         let when = l.launchedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute())
@@ -148,10 +178,13 @@ struct SavedLandingsPanel: View {
                         VStack(spacing: 0) {
                             ForEach(landings) { l in
                                 Divider()
-                                Button { onSelect(l) } label: {
-                                    row(l, now: context.date)
+                                HStack(spacing: 0) {
+                                    Button { onSelect(l) } label: {
+                                        row(l, now: context.date)
+                                    }
+                                    .buttonStyle(.plain)
+                                    LandingPlacesMenu(landing: l)
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -179,14 +212,53 @@ struct SavedLandingsPanel: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
+                if let place = SavedLandingMapContent.places(l).first {
+                    Text(place.position).font(.system(.caption, design: .monospaced))
+                }
             }
             Spacer()
             Image(systemName: "scope")
                 .foregroundColor(.secondary)
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, 16)
+        .padding(.trailing, SavedLandingMapContent.places(l).isEmpty ? 16 : 0)
         .padding(.vertical, 8)
         .contentShape(Rectangle())
+    }
+}
+
+/// What can be done with a saved landing's coordinates. Copy is first: with no
+/// signal another map app may open on a blank map.
+struct LandingPlacesMenu: View {
+    let landing: SavedLanding
+
+    var body: some View {
+        let places = SavedLandingMapContent.places(landing)
+        if !places.isEmpty {
+            Menu {
+                ForEach(places) { place in
+                    Section(place.title) {
+                        Button { UIPasteboard.general.string = place.position } label: {
+                            Label("Copy Position", systemImage: "doc.on.doc")
+                        }
+                        ShareLink(item: place.shared) { Label("Share Position", systemImage: "square.and.arrow.up") }
+                        Button { open(place) } label: { Label("Open in Maps", systemImage: "map") }
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .padding(.trailing, 6)
+            .accessibilityLabel("Position of \(landing.rocketName)")
+        }
+    }
+
+    private func open(_ place: SavedLandingMapContent.Place) {
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: place.coordinate))
+        item.name = "\(landing.rocketName), \(place.title)"
+        item.openInMaps()
     }
 }
 

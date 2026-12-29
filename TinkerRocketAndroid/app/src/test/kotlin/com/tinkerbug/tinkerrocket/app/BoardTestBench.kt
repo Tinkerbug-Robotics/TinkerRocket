@@ -392,13 +392,16 @@ abstract class BoardTestBench {
     protected val boardSettingsOpened = mutableListOf<String>()
 
     /** With [beside] connected too; the tools and the gear are those of the [active] one. */
-    protected fun showDashboard(active: Board, vararg beside: Board): FleetManager<DeviceSession> {
-        val fleet = fleetOf(active, *beside)
+    protected fun showDashboard(
+        active: Board, vararg beside: Board, phone: PhoneLocationManager? = null,
+        flown: (FleetManager<DeviceSession>) -> Unit = {},
+    ): FleetManager<DeviceSession> {
+        val fleet = fleetOf(active, *beside).also(flown)
         show {
             val devices by fleet.devices.collectAsState()
             val id by fleet.activeDeviceId.collectAsState()
             DashboardScreen(
-                fleet, devices[id] ?: active.device, syncer = syncer, profileStore = store,
+                fleet, devices[id] ?: active.device, syncer = syncer, phoneLocation = phone, profileStore = store,
                 onOpenSettings = { boardSettingsOpened += it },
             )
         }

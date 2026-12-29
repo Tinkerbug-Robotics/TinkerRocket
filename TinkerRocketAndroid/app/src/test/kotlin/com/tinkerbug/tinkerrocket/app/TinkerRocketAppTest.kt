@@ -50,6 +50,7 @@ import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BleTransport
 import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.FakeFirmware
+import com.tinkerbug.tinkerrocket.session.FlightWatch
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.PreflightItemKind
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
@@ -664,6 +665,18 @@ class TinkerRocketAppTest {
         station.report("""{"rid":3,"run":"Bench 3","st":"READY","palt":1.0}""")
         waitFor("the board is heard") { session("bs:01").remoteRockets.value.isNotEmpty() }
         assertEquals("Bench 3", container.landingLog.nameFor(RocketKey(5, 3)))
+    }
+
+    /** `T07-S8`: every rocket a base station hears, with the voice off. */
+    @Test
+    fun aFlight_isWatchedFromThePadOn() {
+        val station = connect("bs:01", "STATION", type = "B")
+        station.report("""{"type":"config_identity","uid":"STATION","dt":"B","nid":5}""")
+        station.report("""{"rid":3,"run":"Bench 3","st":"PRELAUNCH","palt":1.0}""")
+        station.report("""{"rid":3,"run":"Bench 3","st":"INFLIGHT","fs":1,"palt":40.0,"arate":80}""")
+        waitFor("it left the pad") {
+            FlightWatch.of(RocketKey(5, 3), container.fleet.flightsSeen.value)?.value?.launchedAtMs != null
+        }
     }
 
     /**

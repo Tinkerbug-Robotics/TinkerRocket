@@ -1,0 +1,35 @@
+{
+  "_comment": [
+    "Walking to the rocket (#2157 T07-S1, T06-S6). Both apps read this (iOS WalkToRocketTests, Android WalkToRocketTest).",
+    "heights: how much higher the rocket is than the phone, both above the ellipsoid, in m; accuracyM is the phone's own.",
+    "null where a height is missing or the two are as good as level. fixHeights: the height a packet's fix keeps.",
+    "places: what a saved landing has to go to and what Share sends, where to walk first; times are UTC, in US English."
+  ],
+  "heights": [
+    {"name": "up a hill", "rocketM": 300, "phoneM": 200, "accuracyM": 5, "system": "imperial", "text": "330 ft Above You"},
+    {"name": "down in a valley", "rocketM": 98, "phoneM": 200, "accuracyM": 5, "system": "metric", "text": "100 m Below You"},
+    {"name": "still flying", "rocketM": 1732, "phoneM": 200, "accuracyM": 5, "system": "metric", "text": "1.53 km Above You"},
+    {"name": "beside each other", "rocketM": 214, "phoneM": 200, "accuracyM": 4, "system": "imperial", "text": null},
+    {"name": "a phone that does not know its own height well", "rocketM": 225, "phoneM": 200, "accuracyM": 30, "system": "imperial", "text": null},
+    {"name": "below sea level", "rocketM": -80, "phoneM": -50, "accuracyM": 5, "system": "metric", "text": "30 m Below You"},
+    {"name": "the rocket sent no height", "rocketM": null, "phoneM": 1240, "accuracyM": 5, "system": "imperial", "text": null},
+    {"name": "the phone has none", "rocketM": 1240, "phoneM": null, "accuracyM": null, "system": "imperial", "text": null}
+  ],
+  "fixHeights": [
+    {"name": "through a base station", "packet": {"st": "INFLIGHT", "lat": 39.0, "lon": -76.1, "nsat": 8, "galt": 512.5, "palt": 300}, "altitudeM": 512.5},
+    {"name": "never the height above the pad", "packet": {"st": "INFLIGHT", "lat": 39.0, "lon": -76.1, "nsat": 8, "palt": 300}, "altitudeM": null}
+  ],
+  "places": [
+    {"name": "Atlas", "landed": true, "heard": {"lat": 34.49612, "lon": -116.95904, "ms": 1796566440000},
+     "predicted": {"lat": 34.4971, "lon": -116.9581, "ms": 1796566380000},
+     "places": [["Last Heard", "Atlas, last heard Dec 6, 2:14 PM: 34.496120, -116.959040"],
+                ["Predicted Landing", "Atlas, predicted landing as of Dec 6, 2:13 PM: 34.497100, -116.958100"]]},
+    {"name": "Atlas", "landed": false, "heard": {"lat": 34.49612, "lon": -116.95904, "ms": 1796566440000},
+     "predicted": {"lat": 34.4971, "lon": -116.9581, "ms": 1796566440000},
+     "places": [["Predicted Landing", "Atlas, predicted landing as of Dec 6, 2:14 PM: 34.497100, -116.958100"],
+                ["Last Heard", "Atlas, last heard Dec 6, 2:14 PM: 34.496120, -116.959040"]]},
+    {"name": "Rocket 3", "landed": false, "heard": {"lat": 34.49612, "lon": -116.95904, "ms": 1796566440000}, "predicted": null,
+     "places": [["Last Heard", "Rocket 3, last heard Dec 6, 2:14 PM: 34.496120, -116.959040"]]},
+    {"name": "Atlas", "landed": true, "heard": null, "predicted": null, "places": []}
+  ]
+}

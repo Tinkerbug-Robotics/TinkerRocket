@@ -1,9 +1,12 @@
 package com.tinkerbug.tinkerrocket.app
 
+import android.app.Application
+import android.content.Intent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -19,12 +22,14 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.app.theme.TrColorsLight
 import com.tinkerbug.tinkerrocket.protocol.BatteryText
@@ -33,16 +38,27 @@ import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.DashboardSection
+import com.tinkerbug.tinkerrocket.session.DeploymentKind
+import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.FlightSeen
 import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.LoraRegionTable
 import com.tinkerbug.tinkerrocket.session.PadVerdict
+import com.tinkerbug.tinkerrocket.session.PhoneHeight
+import com.tinkerbug.tinkerrocket.session.RecoveryProfile
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RowTap
+import com.tinkerbug.tinkerrocket.session.SavedLanding
+import com.tinkerbug.tinkerrocket.session.SavedLandingText
+import com.tinkerbug.tinkerrocket.session.UnitSystem
+import com.tinkerbug.tinkerrocket.session.recoveryOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -638,6 +654,166 @@ class FleetDashboardScreenTest : BoardTestBench() {
             val room = compose.onRoot().getUnclippedBoundsInRoot().bottom - (72 + 48).dp
             assertTrue("$state: the card ends at $bottom of $room", bottom <= room)
         }
+    }
+
+    /** The same with the way to the rocket, all it can say: from high above, and heard long ago. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w360dp-h740dp")
+    fun theSignalCard_isOnTheFirstScreen_withTheArrow() {
+        val phone = phoneAt(39.0, -76.1, height = 100.0)
+        station.hears(boardId = 2, name = "Backup Beetle")
+        for ((state, fs) in listOf("PRELAUNCH" to 16, "INFLIGHT" to 17, "INFLIGHT" to 0x411, "LANDED" to 0x419)) {
+            station.says("""{"rid":1,"run":"Main Mantis","st":"$state","fs":$fs,"nsat":3,"palt":420,"arate":-20,"h":${0x100555}}""")
+            showDashboard(station, phone = phone) { it.heard(state, fs, agoMs = 42_000, altM = 1732f) }
+            tap("Main Mantis")
+            // The Position and Battery cards, further down, have the last line too.
+            val under = if (count("Recovery") == 1) "Above\u00a0You" else "Last Fix 4"
+            val last = compose.onAllNodes(hasText(under, substring = true))[0]
+            val bottom = maxOf(
+                compose.onNodeWithText("BLE").getUnclippedBoundsInRoot().bottom, last.getUnclippedBoundsInRoot().bottom,
+            ) + 12.dp
+            val room = compose.onRoot().getUnclippedBoundsInRoot().bottom - (72 + 48).dp
+            assertTrue("$state $fs: the card ends at $bottom of $room", bottom <= room)
+        }
+    }
+
+    // ── The way to it, and its flight ────────────────────────────────────
+
+    private fun phoneAt(lat: Double, lon: Double, height: Double): PhoneLocationManager {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        shadowOf(app).grantPermissions(*PhoneLocationManager.PERMISSIONS)
+        return PhoneLocationManager(app).also {
+            it.onFix(PhoneLocationManager.PhoneFix(lat, lon, 130.0, height = PhoneHeight(height, 5.0)))
+        }
+    }
+
+    /** A packet of the rocket on board ID 1, from 1 km to the north-east. */
+    private fun FleetManager<DeviceSession>.heard(state: String, fs: Int, agoMs: Long = 0, altM: Float? = null) =
+        noteRocketFrame(
+            TelemetryData(
+                state = state, flightStatusBits = fs, latitude = 39.00636, longitude = -76.09182, numSats = 9,
+                gnssAlt = altM, dataAgeMs = agoMs,
+                dataStatus = if (agoMs > 0) TelemetryData.DataStatus.STALE else TelemetryData.DataStatus.LIVE,
+            ),
+            RocketKey(NETWORK, 1),
+        )
+
+    /** Nothing is said twice: right under the Recovery card the arrow has the height alone. */
+    @Test
+    fun theArrow_saysTheWayAndHowOldItIs() {
+        val phone = phoneAt(39.0, -76.1, height = 100.0)
+        val way = listOf("ft Away", "NE, 45°", "330 ft Above\u00a0You")
+        station.hears(boardId = 1, name = "Bench 1", state = "INFLIGHT")
+        showDashboard(station, phone = phone) { it.heard("INFLIGHT", 17, agoMs = 250_000, altM = 200f) }
+        assertEquals(0, count("Recovery"))
+        assertEquals(listOf(1, 1, 1), way.map { count(it, substring = true) })
+        assertEquals("under the arrow, and on Position", 2, count("Last Fix 4 min Ago"))
+
+        station.hears(boardId = 1, name = "Bench 1", state = "LANDED")
+        showDashboard(station, phone = phone) { it.heard("LANDED", 25, agoMs = 250_000, altM = 200f) }
+        assertEquals(
+            "the bearing on Recovery alone", listOf(1, 0, 1, 1),
+            (listOf("Recovery") + way).map { count(it, substring = true) },
+        )
+        assertEquals("on Recovery and on Position", 2, count("Last Fix 4 min Ago"))
+
+        // As high as the phone, as near as the two can tell.
+        showDashboard(station, phone = phone) { it.heard("LANDED", 25, altM = 110f) }
+        assertEquals(0, count("You", substring = true))
+    }
+
+    @Test
+    fun aRocketWithNoFixYet_saysSo() {
+        station.says("""{"rid":1,"run":"Bench 1","st":"PRELAUNCH","fs":16,"nsat":0}""")
+        showDashboard(station)
+        assertEquals(1, count("No Fix Yet", substring = true))
+        assertEquals(0, count("Last Fix", substring = true))
+    }
+
+    /** `T07-S8`: on the Flight card, also once it is down. */
+    @Test
+    fun theFlightCard_hasTheClockAndWhatWasSeen() {
+        fun flown(fleet: FleetManager<DeviceSession>, landed: Boolean = false) {
+            fleet.heard("PRELAUNCH", 16)
+            fleet.heard("INFLIGHT", 17)
+            if (landed) fleet.heard("LANDED", 25)
+        }
+        station.hears(boardId = 1, name = "Bench 1", state = "PRELAUNCH")
+        showDashboard(station) { it.heard("PRELAUNCH", 16) }
+        assertEquals(0, count("T+", substring = true))
+        for (state in listOf("INFLIGHT", "LANDED")) {
+            station.hears(boardId = 1, name = "Bench 1", state = state)
+            showDashboard(station) { flown(it, landed = state == "LANDED") }
+            assertEquals(state, 1, count("T+", substring = true))
+        }
+        val seen = FlightSeen(
+            launchedAtMs = 0, canopies = listOf(FlightSeen.Canopy(DeploymentKind.DROGUE, 476.0, 23_000)),
+            touchdownAtMs = 70_000, overdueAtMs = 70_000,
+        )
+        for (card in listOf<@Composable () -> Unit>(
+            { FlightCard(TelemetryData(), seen = seen, nowMs = 26_000) },
+            { FlightSummaryCard(TelemetryData(), seen = seen, nowMs = 26_000) },
+        )) {
+            show { card() }
+            assertEquals(
+                listOf(1, 1, 1),
+                listOf("T+26 s", "Drogue Seen T+23 s at 1562 ft", "Touchdown in About 45 s").map(::count),
+            )
+        }
+    }
+
+    /** What the parachutes are named by: never by another rocket's settings. */
+    @Test
+    fun aFlight_isWatchedByItsOwnRocketsRecoverySettings() {
+        val atlas = rocket("Atlas", board = "BOARD1")
+        knows("BOARD1", "Bench 1", fcBoard = "V10")
+        store.setActive(atlas)
+        station.hears(boardId = 1, name = "Bench 1")
+        station.hears(boardId = 2, name = "Bench 2")
+        val board = Board("BOARD1").also { it.reports() }
+        val own = RecoveryProfile.from(store.settingsOf(atlas)!!)
+        fun of(link: Board, id: Int) = store.recoveryOf(link.session, id, known, nowMs)
+        assertEquals("over the radio, and on its own link", listOf(own, own), listOf(of(station, 1), of(board, 1)))
+        assertEquals("the active rocket is not this one", null, of(station, 2))
+        station.hears(boardId = 1, name = "Bench 1", shared = true)
+        assertEquals("two boards on the ID, one of them known", own, of(station, 1))
+        knows("BOARD3", "Bench 3", fcBoard = "V10")
+        assertEquals("either of them", null, of(station, 1))
+    }
+
+    /** `T06-S6`: a landing's place can be passed on, first the one to walk to. */
+    @Test
+    fun aSavedLanding_hasItsPositionToPassOn() {
+        val landing = SavedLanding(
+            id = "1", rocketName = "Atlas", networkId = NETWORK, rocketId = 1, launchedAtMs = 0, lastHeardAtMs = 0,
+            lastPosition = SavedLanding.Position(34.49612, -116.95904, null, 8, 0),
+            prediction = SavedLanding.Prediction(34.4971, -116.9581, 40.0, 100.0, 0), landedAtMs = 0,
+        )
+        var opened = 0
+        show {
+            SavedLandingsPanel(listOf(landing), true, {}, phone = null, UnitSystem.IMPERIAL, onSelect = { opened++ })
+        }
+        assertEquals(listOf(1, 0), listOf("34.496120, -116.959040", "34.497100, -116.958100").map(::count))
+        fun menu() {
+            compose.onNodeWithContentDescription("Position of Atlas").performClick()
+            compose.waitForIdle()
+        }
+        menu()
+        assertEquals(listOf(1, 1, 2), listOf("Last Heard", "Predicted Landing", "Share Position").map(::count))
+        compose.onAllNodesWithText("Share Position")[0].performClick()
+        compose.waitForIdle()
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val sent = shadowOf(app).nextStartedActivity.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+        assertEquals(SavedLandingText.places(landing).first().shared, sent.getStringExtra(Intent.EXTRA_TEXT))
+        menu()
+        compose.onAllNodesWithText("Open in Maps")[1].performClick()
+        compose.waitForIdle()
+        assertEquals(
+            "geo:34.497100,-116.958100?q=34.497100,-116.958100(Atlas%2C%20Predicted%20Landing)",
+            shadowOf(app).nextStartedActivity.dataString,
+        )
+        assertEquals("the map stayed where it was", 0, opened)
     }
 
     /** On a narrow phone, over the radio and beside it, in each part of a flight. */
