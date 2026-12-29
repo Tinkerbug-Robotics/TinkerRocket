@@ -77,6 +77,8 @@ import com.tinkerbug.tinkerrocket.protocol.BatteryCode
 import com.tinkerbug.tinkerrocket.protocol.BatteryText
 import com.tinkerbug.tinkerrocket.protocol.BatteryType
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
+import com.tinkerbug.tinkerrocket.session.FleetOwner
+import com.tinkerbug.tinkerrocket.session.OwnerCopy
 import com.tinkerbug.tinkerrocket.session.ScanChannelPick
 import com.tinkerbug.tinkerrocket.session.LoraRegion
 import com.tinkerbug.tinkerrocket.session.LoraRegionText
@@ -475,6 +477,7 @@ fun SettingsScreen(
                 // section.
                 if (network != null && knownDevices != null && (board != null || station != null)) {
                     NetworkSection(board, station, network, knownDevices, store)
+                    LocalFleetOwner.current?.let { OwnerCodeSection(it, network, knownDevices, store) }
                 }
                 key(station) {
                     if (station != null) {
@@ -2355,6 +2358,21 @@ internal fun NetworkSection(
             },
             onClose = { showPage = false },
         )
+    }
+}
+
+/** The way to the Share Access page.  Over Settings, as the Network page. */
+@Composable
+private fun OwnerCodeSection(
+    owner: FleetOwner,
+    network: AppNetworkStore,
+    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore,
+    rockets: RocketProfileStore,
+) {
+    var showPage by remember { mutableStateOf(false) }
+    Section(OwnerCopy.OWNER_CODE) { ValueRow(OwnerCopy.SHARE_ACCESS, "") { showPage = true } }
+    if (showPage) {
+        ShareAccessDialog(owner, knownDevices, rockets, network.name.collectAsState().value) { showPage = false }
     }
 }
 

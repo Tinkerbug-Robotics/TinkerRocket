@@ -43,6 +43,7 @@ enum SettingsCopy {
 /// always meets one of these: every flash ends in a reboot.
 enum SettingsScreen: Hashable {
     case network
+    case shareAccess
     case region
     case frequency
     case frequencyScan
@@ -91,6 +92,9 @@ struct SettingsHome: View {
                 } else {
                     if hasRocket { ChangesUnsavedSection() }
                     AnyView(networkSection)
+                    Section(OwnerCopy.ownerCode) {
+                        NavigationLink(OwnerCopy.shareAccess, value: SettingsScreen.shareAccess)
+                    }
                     if hasStation {
                         RadioLinkSection(station: station, rocket: device, hasRocket: hasRocket)
                     } else {
@@ -104,6 +108,7 @@ struct SettingsHome: View {
             .navigationDestination(for: SettingsScreen.self) { screen in
                 switch screen {
                 case .network: NetworkView(fleet: fleet)
+                case .shareAccess: ShareAccessView(fleet: fleet)
                 case .region: LoraRegionView(station: station, rocket: device, hasRocket: hasRocket, hasStation: hasStation)
                 case .frequency: FrequencyEntryView(device: station)
                 case .frequencyScan: FrequencyScanView(device: station, isPage: true)

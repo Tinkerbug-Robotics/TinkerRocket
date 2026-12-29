@@ -11,6 +11,7 @@ import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BleTransport
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.FleetOwner
 import com.tinkerbug.tinkerrocket.session.FleetSessionFactory
 import com.tinkerbug.tinkerrocket.session.HttpIonosphereFetch
 import com.tinkerbug.tinkerrocket.session.IonosphereCache
@@ -18,6 +19,8 @@ import com.tinkerbug.tinkerrocket.session.IonosphereSource
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStorage
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LeftOpenSettings
+import com.tinkerbug.tinkerrocket.session.OwnerCodeStorage
+import com.tinkerbug.tinkerrocket.session.OwnerCodeStore
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.TransportFactory
 import com.tinkerbug.tinkerrocket.session.givenNameOf
@@ -370,6 +373,13 @@ class AppContainer(app: Application) {
      */
     internal var testTransports: TransportFactory? = null
 
+    private val scanner = AndroidBleScanner(app)
+
+    /** The owner codes on this phone, and what the app does with them on its connections. */
+    val fleetOwner = FleetOwner(
+        fleetScope, OwnerCodeStore(PrefsOwnerCodes(app)), knownDevices, scanner, fleet = { fleet },
+    )
+
     val fleet: FleetManager<DeviceSession> = run {
         lateinit var fleetRef: FleetManager<DeviceSession>
         val sessionFactory = object : FleetSessionFactory<DeviceSession> {
@@ -399,6 +409,8 @@ class AppContainer(app: Application) {
                     isFlown = fleetRef::isFlown,   // #1676: the heal spares a flown rocket
                     ionosphere = ionosphere,   // command 84 on each rocket link
                     leftOpenSettings = leftOpenSettings,
+                    deviceId = deviceId,
+                    ownerEvents = fleetOwner,
                 )
                 seedFocusRocket?.let { session.seedFocusRocket(it) }
                 session.start()
@@ -414,10 +426,11 @@ class AppContainer(app: Application) {
             override fun isPoweringOff(session: DeviceSession) = session.isPoweringOff
             override fun comesBackFromPowerOff(session: DeviceSession) = session.comesBackFromPowerOff
             override fun awaitPowerOff(session: DeviceSession) = session.awaitPowerOff()
+            override fun proofFailed(session: DeviceSession) = fleetOwner.proofFailed(session)
         }
         fleetRef = FleetManager(
             scope = fleetScope,
-            scanner = AndroidBleScanner(app),
+            scanner = scanner,
             transportFactory = object : TransportFactory {
                 private val bluetooth = AndroidTransportFactory(app)
                 override fun create(deviceId: String, autoConnect: Boolean) =
@@ -434,6 +447,7 @@ class AppContainer(app: Application) {
             takeOver = { dropped -> baseStationTakingOver(dropped) },
             onScreen = { pageDeviceId() },
             hasRow = { hasLostRow(it) },
+            onSighting = { fleetOwner.onSighting(it.deviceId, it.owner) },
             onVoiceLink = { connected ->
                 // Another base station speaks from here on, of another flight.
                 if (!connected && fleetRef.voiceDevice() != null) announcer.reset()
@@ -624,6 +638,22 @@ private class PrefsKnownStorage(app: Application) : KnownDeviceStorage {
     }
     override fun loadLegacyKnownIds(): List<String>? = null
     override fun removeLegacyKnownIds() = Unit
+}
+
+/**
+ * The owner codes, in the app's own storage: Android copies it to the user's
+ * next phone with the rest of the app (iOS: the Keychain, synced by iCloud).
+ */
+private class PrefsOwnerCodes(app: Application) : OwnerCodeStorage {
+    private val prefs = app.getSharedPreferences("owner_codes", Context.MODE_PRIVATE)
+    override fun loadCodes(): String? = prefs.getString("codes", null)
+
+    // commit: a board is given a code only when this phone has it for certain.
+    override fun saveCodes(json: String): Boolean = prefs.edit().putString("codes", json).commit()
+    override fun loadBoards(): String? = prefs.getString("boards", null)
+    override fun saveBoards(json: String) {
+        prefs.edit().putString("boards", json).apply()
+    }
 }
 
 /**

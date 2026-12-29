@@ -13,7 +13,8 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- #1673: the pyro test fire's video (CameraX, saved to Movies/TinkerRocket
          through MediaStore, which needs no storage permission from API 29).
-         Not required: without a camera the test runs with no video. -->
+         Not required: without a camera the test runs with no video.
+         #2157: also an owner code's QR code, which can be typed in as well. -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
