@@ -292,6 +292,11 @@ mechanisms, each catching a different failure:
   hears from each rocket on the ground (INITIALIZATION, READY, MAG_CALIBRATION, not
   hopping) after its list changed sends that rocket the list, so both hop over the same
   channels from the hop start.
+- **A scan asked for from the app** is refused while a rocket is in flight, by the same lock
+  that refuses a channel change (`freqLockedForRetune`, up to 20 minutes after a rocket fell
+  silent in flight): it would take the radio off the flight channel for its whole length. The app
+  gets `[0xD6][60][2]` ([Protocols](protocols.md)). An update of the base station is refused by
+  the same lock (`inflight_refused`), because it ends in a restart, and so is a change of its owner.
 - **Auto-acquire** — one shot per power cycle: wait to hear a rocket, then converge on it.
 - **Resync services** — `serviceMaskDriftRepush`, `serviceHopModeResync`, and
   `serviceHopDisableDrain` each re-push a setting when received frames show the rocket

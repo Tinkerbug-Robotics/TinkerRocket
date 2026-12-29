@@ -12,6 +12,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
@@ -24,6 +26,10 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TinkerRocketTheme
@@ -32,6 +38,7 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
 import com.tinkerbug.tinkerrocket.session.PyroDelivery
+import com.tinkerbug.tinkerrocket.session.PyroDirectResult
 import com.tinkerbug.tinkerrocket.session.PyroRocket
 import com.tinkerbug.tinkerrocket.session.PyroTestText
 import com.tinkerbug.tinkerrocket.session.UnitSystem
@@ -343,7 +350,8 @@ class PyroChannelScreenTest : BoardTestBench() {
     /** The button under the tiles asks which channel, and an unused one can be tested, too. */
     @Test
     fun theButtonUnderTheTiles_asksWhichChannel() {
-        showTiles(atlasWithItsBoard()!!)
+        val board = atlasWithItsBoard()!!
+        showTiles(board)
         assertEquals("on its own link nobody stands back by radio", 0, count(PyroTestText.STAND_BACK))
         tap(PyroTestText.BUTTON)
         assertEquals(
@@ -352,6 +360,9 @@ class PyroChannelScreenTest : BoardTestBench() {
         )
         tap("CH3")
         assertEquals(listOf(1, 1, 1), says("Atlas, CH3", "Disabled. The test fires it anyway.", "FIRE"))
+        assertEquals("it has not said which board it is", 0, count("Board ID 1"))
+        board.says("""{"type":"config_identity","uid":"BOARD1","dt":"R","rid":1}""")
+        assertEquals(1, count("Board ID 1"))
         goBack()
         assertEquals("back to the list", 1, count("Test Pyro Channel · Atlas"))
         goBack()
@@ -381,6 +392,70 @@ class PyroChannelScreenTest : BoardTestBench() {
         compose.onNodeWithText(PyroTestText.BUTTON).assertIsEnabled()
     }
 
+    /** The countdown ran on behind the lock screen, a call or the shade, with its stop button out of reach. */
+    @Test
+    fun aCoveredScreen_stopsTheCountdown() {
+        val board = atlasWithItsBoard()!!
+        val phone = Phone()
+        val target = PyroRocket("Atlas", boardId = null, channels = null).target(1, UnitSystem.IMPERIAL)
+        show {
+            TinkerRocketTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides phone, LocalWindowInfo provides phone) {
+                    PyroTestFireScreen(board.session, target, onClose = {})
+                }
+            }
+        }
+        for (cover in listOf(phone::pause, phone::pullTheShade)) {
+            compose.onNodeWithText("FIRE").performClick()
+            assertEquals(listOf(1, 0, 0), says("STOP", "FIRE", PyroTestText.COVERED))
+            cover()
+            assertEquals(listOf(0, 1, 1), says("STOP", "FIRE", PyroTestText.COVERED))
+            phone.back()
+            assertEquals("it does not go on by itself", listOf(0, 1, 1), says("STOP", "FIRE", PyroTestText.COVERED))
+        }
+        assertEquals("nothing was fired", emptyList<List<Byte>>(), board.sent(36))
+    }
+
+    /** The rocket refuses a fire without a word, and the screen said only that the command was sent. */
+    @Test
+    fun overBluetooth_theTestScreenSaysWhetherTheRocketFired() {
+        val board = atlasWithItsBoard()!!
+        fun reads(health: Int, pyro: Int) = board.says("""{"st":"READY","fs":16,"h":${health shl 24},"ps":$pyro}""")
+        fun fire() {
+            compose.onNodeWithText("FIRE").performClick()
+            compose.mainClock.advanceTimeBy(10_500)
+            assertEquals(1, count("FIRE SENT"))
+        }
+        reads(health = 1, pyro = 2)
+        showTiles(board)
+        tap(PyroTestText.BUTTON)
+        tap("CH1")
+        fire()
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals(1, count(PyroDirectResult.NOT_REPORTED.text(1)))
+        assertEquals(listOf<List<Byte>>(listOf(36, 1)), board.sent(36))
+        reads(health = 3, pyro = 4)
+        assertEquals("a report that comes late", listOf(1, 0), says(PyroDirectResult.FIRED.text(1), PyroDirectResult.NOT_REPORTED.text(1)))
+
+        fire()
+        assertEquals("not before this one is over", 0, count(PyroDirectResult.FIRED.text(1)))
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals(listOf(1, 0), says(PyroDirectResult.FIRED_EARLIER.text(1), PyroDirectResult.FIRED.text(1)))
+    }
+
+    private inner class Phone : LifecycleOwner, WindowInfo {
+        private val state = LifecycleRegistry.createUnsafe(this).apply { currentState = Lifecycle.State.RESUMED }
+        override val lifecycle: Lifecycle get() = state
+        override var isWindowFocused by mutableStateOf(true)
+
+        fun pause() = compose.runOnIdle { state.currentState = Lifecycle.State.STARTED }
+        fun pullTheShade() = compose.runOnIdle { isWindowFocused = false }
+        fun back() = compose.runOnIdle {
+            state.currentState = Lifecycle.State.RESUMED
+            isWindowFocused = true
+        }
+    }
+
     // ── Through a base station ───────────────────────────────────────────
 
     /** Atlas and Big Blue are on the radio, and the base station follows Atlas. */
@@ -407,7 +482,7 @@ class PyroChannelScreenTest : BoardTestBench() {
         )
         assertEquals(0, compose.onAllNodes(isToggleable()).fetchSemanticsNodes().size)
         tap(PyroChannelText.TEST)
-        assertEquals(listOf(1, 1, 1), says("Atlas, CH1", "Set to 300ft on descent", "VIA LoRa"))
+        assertEquals(listOf(1, 1, 1, 1), says("Atlas, CH1", "Board ID 1", "Set to 300ft on descent", "VIA LoRa"))
         goBack()
         goBack()
         tap("CH 3")
@@ -427,7 +502,7 @@ class PyroChannelScreenTest : BoardTestBench() {
             says("CH1 · Big Blue", PyroTestText.UNKNOWN, PyroRocket.UNKNOWN_NOTE, PyroTestText.TO_CHANGE),
         )
         tap(PyroChannelText.TEST)
-        assertEquals(listOf(1, 1), says("Big Blue, CH1", PyroTestText.UNKNOWN))
+        assertEquals(listOf(1, 1, 1), says("Big Blue, CH1", "Board ID 2", PyroTestText.UNKNOWN))
     }
 
     /** The page and the test are of the rocket they were opened for, whichever the base station follows by then. */
@@ -445,7 +520,7 @@ class PyroChannelScreenTest : BoardTestBench() {
         assertEquals(0, count(moved))
         tap(PyroChannelText.TEST)
         station.session.setFocusRocket(2)
-        assertEquals(listOf(1, 1), says("Atlas, CH1", moved))
+        assertEquals(listOf(1, 1, 1), says("Atlas, CH1", "Board ID 1", moved))
         compose.onNodeWithText("FIRE").performClick()
         assertEquals("no countdown", 1, count("FIRE"))
     }

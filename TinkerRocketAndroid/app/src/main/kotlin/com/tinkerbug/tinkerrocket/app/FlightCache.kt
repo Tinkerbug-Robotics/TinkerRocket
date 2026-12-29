@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.core.content.FileProvider
 import java.io.File
 import java.time.Instant
+import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.BsLogCsvGenerator
 import com.tinkerbug.tinkerrocket.protocol.CsvGenerator
 import com.tinkerbug.tinkerrocket.protocol.FlightFigures
@@ -176,6 +177,10 @@ internal object FlightCache {
             isLoraLog -> radioFlights == null
             else -> (figures.version ?: 1) < FlightSummary.CURRENT_VERSION
         }
+
+        /** The family of the board that flew it; null when neither the summary nor the log says. */
+        val boardFamily: BoardFamily?
+            get() = BoardFamily.of(source?.fcBoard ?: fcBoard, source?.ocBoard, source?.fcFw, source?.ocFw)
 
         /** Its highest altitude and speed, for a list. */
         fun headline(system: UnitSystem): String? =
@@ -370,13 +375,16 @@ internal object FlightCache {
         ).forEach { runCatching { it.delete() } }
     }
 
-    fun share(context: Context, flight: SavedFlight) = shareFlight(
-        context,
-        listOf(flight.bin, flight.csv, summaryFileFor(context, flight.bsLogName ?: flight.name)),
-    )
+    /**
+     * What sharing them sends: each one's CSV, log and summary, once: the
+     * rockets of one base station log share its .bin and its summary.
+     */
+    fun files(context: Context, flights: List<SavedFlight>): List<File> = flights
+        .flatMap { listOfNotNull(it.bin, it.csv, summaryFileFor(context, it.bsLogName ?: it.name)) }
+        .filter { it.exists() }.distinct()
 
-    private fun shareFlight(context: Context, files: List<File?>) {
-        val present = files.filterNotNull().filter { it.exists() }
+    fun share(context: Context, flights: List<SavedFlight>) {
+        val present = files(context, flights)
         if (present.isEmpty()) return
         val uris = ArrayList(present.map {
             FileProvider.getUriForFile(context, "${context.packageName}.files", it)
@@ -389,7 +397,7 @@ internal object FlightCache {
                     putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 },
-                "Share ${label.removeSuffix(".bin")}",
+                "Share ${if (flights.size > 1) "${flights.size} flights" else label.removeSuffix(".bin")}",
             ),
         )
     }
