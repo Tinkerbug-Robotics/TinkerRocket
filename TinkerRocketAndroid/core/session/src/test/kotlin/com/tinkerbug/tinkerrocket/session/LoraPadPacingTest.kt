@@ -36,25 +36,25 @@ class LoraPadPacingTest {
 
     /**
      * Printed from the firmware's own loraTimeOnAirMs / loraRegionPadGapMs
-     * (RocketComputerTypes.h, LoraRegion.h) for the 55-byte FAST and 24-byte
+     * (RocketComputerTypes.h, LoraRegion.h) for the 55-byte FAST and 25-byte
      * SLOW frames, CR 4/5, 12-symbol preamble.
      */
     @Test
     fun timeOnAir_matchesFirmware() {
         assertEquals(102L, LoraPadPacing.timeOnAirMs(55, 8, 250.0, 5))
-        assertEquals(61L, LoraPadPacing.timeOnAirMs(24, 8, 250.0, 5))
+        assertEquals(61L, LoraPadPacing.timeOnAirMs(25, 8, 250.0, 5))
         assertEquals(112L, LoraPadPacing.timeOnAirMs(55, 7, 125.0, 5))
-        assertEquals(66L, LoraPadPacing.timeOnAirMs(24, 7, 125.0, 5))
+        assertEquals(66L, LoraPadPacing.timeOnAirMs(25, 7, 125.0, 5))
         assertEquals(203L, LoraPadPacing.timeOnAirMs(55, 8, 125.0, 5))
         assertEquals(345L, LoraPadPacing.timeOnAirMs(55, 10, 250.0, 5))
-        assertEquals(202L, LoraPadPacing.timeOnAirMs(24, 10, 250.0, 5))
+        assertEquals(222L, LoraPadPacing.timeOnAirMs(25, 10, 250.0, 5))
         assertEquals(690L, LoraPadPacing.timeOnAirMs(55, 10, 125.0, 5))
     }
 
     @Test
     fun padGap_matchesFirmware() {
         assertEquals(1211L, LoraPadPacing.padGapMs(duty(eu), 8, 250.0, 5))
-        assertEquals(7419L, LoraPadPacing.padGapMs(duty(eu), 10, 250.0, 5))
+        assertEquals(7513L, LoraPadPacing.padGapMs(duty(eu), 10, 250.0, 5))
         assertEquals(81200L, LoraPadPacing.padGapMs(duty(israel), 8, 125.0, 5))
         assertEquals(44800L, LoraPadPacing.padGapMs(duty(israel), 7, 125.0, 5))
         assertEquals(276000L, LoraPadPacing.padGapMs(duty(israel), 10, 125.0, 5))

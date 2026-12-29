@@ -31,7 +31,8 @@ def _frame(rid, seq, slow=False):
     size = bs_log.SIZE_OF_LORA_SLOW if slow else bs_log.SIZE_OF_LORA_FAST
     ftype = bs_log.LORA_FRAME_SLOW if slow else bs_log.LORA_FRAME_FAST
     b = bytearray(size)
-    ver_type = (bs_log.LORA_PROTO_VERSION << 4) | ftype
+    ver = bs_log.LORA_PROTO_VERSION if slow else bs_log.LORA_PROTO_VERSION_V7   # as a v8 rocket stamps them
+    ver_type = (ver << 4) | ftype
     b[0:7] = struct.pack(bs_log.FMT_LORA_HDR, 240, rid, 0xFF, seq & 0xFFFF, ver_type, 0x10)
     return bytes(b)
 

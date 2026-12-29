@@ -3761,7 +3761,15 @@ static constexpr uint8_t IDENTITY_NVS_SCHEMA_VERSION = 1;
 //       region never tells it which region it is in, so the base station
 //       keeps the region the user picked, the phone's, or its saved one
 //       (with none of those it only listens).
-static constexpr uint8_t LORA_PROTO_VERSION = 7;
+//   v8: SLOW frame 25 B, appending `pyro` (which charges fired, and the pyro
+//       fault trip, LORA_PYRO_*, #2157). The FAST frame is unchanged and stays
+//       stamped 7: a base station drops every frame of a version it does not
+//       know, so one from before v8 loses the SLOW frames of a v8 rocket
+//       (battery, maxima, region) but keeps its position, altitude and state.
+//       A v8 base station still reads v7, v6 and v5.
+static constexpr uint8_t LORA_PROTO_VERSION = 8;      // the SLOW frame's
+static constexpr uint8_t LORA_PROTO_VERSION_FAST = 7; // the FAST frame's: its layout is v7's
+static constexpr uint8_t LORA_PROTO_VERSION_V7 = 7;   // still read: no pyro byte
 static constexpr uint8_t LORA_PROTO_VERSION_V6 = 6;   // still read: no region byte
 static constexpr uint8_t LORA_PROTO_VERSION_V5 = 5;   // still read: see v6 above
 
@@ -3938,22 +3946,31 @@ typedef struct __attribute__((packed))
     // which region's rules to transmit under; 922.5 MHz alone is the
     // rendezvous of 14 regions.
     uint8_t  region;
+
+    // v8: which charges fired, LORA_PYRO_* below. LoraPyroReport.h has what it
+    // means and how long it holds.
+    uint8_t  pyro;
 } LoRaSlowData;
 
-static_assert(sizeof(LoRaSlowData) == 24, "LoRaSlowData must be 24 bytes");
+static_assert(sizeof(LoRaSlowData) == 25, "LoRaSlowData must be 25 bytes");
 static constexpr uint8_t LORA_SLOW_GNSS_IMU_MASK = 0x03u;   // LoRaSlowData.status bits 0-1
 static constexpr uint8_t LORA_SLOW_MOUNT_SHIFT   = 2;       // LoRaSlowData.status bits 2-3 (#1755)
 static constexpr uint8_t LORA_SLOW_MOUNT_MASK    = (uint8_t)(0x3u << LORA_SLOW_MOUNT_SHIFT);
 static constexpr uint8_t LORA_SLOW_NO_GNSS_SHIFT = 4;       // LoRaSlowData.status bits 4-5 (FCS_NO_GNSS_WHY_*)
 static constexpr uint8_t LORA_SLOW_NO_GNSS_MASK  = (uint8_t)(0x3u << LORA_SLOW_NO_GNSS_SHIFT);
 static constexpr uint8_t LORA_SLOW_LISTENS_MASK  = (1u << 6);   // LoRaSlowData.status bit 6: listening turns
+static constexpr uint8_t LORA_PYRO_FIRED_MASK = 0x0Fu;        // LoRaSlowData.pyro bits 0-3: CH1 to CH4 fired
+static constexpr uint8_t LORA_PYRO_FC_CURRENT = (1u << 4);    // the flight computer's word is current (0: bits 0-3 are 0)
+static constexpr uint8_t LORA_PYRO_FAULT_TRIP = (1u << 5);    // a pyro fault trip since the out computer started
+                                                              // bits 6-7 spare (0)
 
 // The two frames MUST agree on the shared prefix, or dispatch reads garbage.
 static_assert(offsetof(LoRaFastData, hdr) == 0, "header must lead the fast frame");
 static_assert(offsetof(LoRaSlowData, hdr) == 0, "header must lead the slow frame");
 
 // Slot schedule: five FAST then one SLOW, so SLOW rides every 6th transmission
-// (3.0 s at the 2 Hz LORA_TX_RATE_HZ).
+// (3.0 s at the 2 Hz LORA_TX_RATE_HZ). After a firing two SLOW frames go out of
+// turn (#2157), so a receiver takes the type from ver_type, never from the seq.
 static constexpr uint8_t LORA_SLOT_CYCLE     = 6;
 static constexpr uint8_t LORA_SLOW_SLOT      = 5;   // 0-based index within the cycle
 
@@ -4073,6 +4090,8 @@ typedef struct
                                     // at this modulation (LoraHopSchedule.h)
     uint8_t region;                 // v7 SLOW byte 23: the LoRa region the rocket transmits
                                     // under (LoraRegion.h; 0 = not reported, a v6/v5 rocket)
+    uint8_t pyro;                   // v8 SLOW byte 24: LORA_PYRO_*, which charges fired. 0 from
+                                    // an older rocket too: lora_pyro::Kept knows which it is
 } LoRaDataSI;
 
 
@@ -4721,7 +4740,8 @@ typedef struct __attribute__((packed))
     int16_t  snr_db_x10;     // dB  * 10
     uint32_t rx_freq_hz;     // channel it was received on (hop state)
     // The raw LoRa frame follows immediately: SIZE_OF_LORA_FAST or
-    // SIZE_OF_LORA_SLOW bytes (SIZE_OF_LORA_SLOW_V5 from a v5 rocket),
+    // SIZE_OF_LORA_SLOW bytes (a byte less for each older version, down to
+    // SIZE_OF_LORA_SLOW_V5),
     // verbatim, self-describing through its own ver_type. NOT repeated here — the record's length byte gives the frame
     // length as (payload_len - sizeof(BsLoRaRxHeader)), so the two can never
     // disagree the way a duplicated length field can.
@@ -6298,7 +6318,7 @@ static constexpr size_t SIZE_OF_NON_SENSOR_DATA = sizeof(NonSensorData);
 // loud compile error on firmware and host builds alike. Values were
 // derived from the declared layouts; the compiler proves each line.
 static_assert(sizeof(LoRaFastData) == 55, "LoRaFastData wire size");
-static_assert(sizeof(LoRaSlowData) == 24, "LoRaSlowData wire size");
+static_assert(sizeof(LoRaSlowData) == 25, "LoRaSlowData wire size");
 // Shared header — byte-identical in both frames, which is what makes
 // dispatch-before-you-know-the-size safe. If these ever diverge, a receiver
 // reads ver_type out of the middle of a payload field.
@@ -6345,6 +6365,7 @@ static_assert(offsetof(LoRaSlowData, cam_ma) == 18, "slow.cam_ma moved");
 static_assert(offsetof(LoRaSlowData, servo_ma) == 20, "slow.servo_ma moved");
 static_assert(offsetof(LoRaSlowData, status) == 22, "slow.status moved");
 static_assert(offsetof(LoRaSlowData, region) == 23, "slow.region moved");
+static_assert(offsetof(LoRaSlowData, pyro) == 24, "slow.pyro moved");
 
 static_assert(sizeof(GNSSData) == 42, "GNSSData wire size");
 static_assert(offsetof(GNSSData, time_us) == 0, "GNSSData.time_us moved");
@@ -6447,8 +6468,12 @@ static_assert(sizeof(LoRaChannelSetSelection) == 1 + LORA_SKIP_MASK_MAX_BYTES,
 
 static constexpr size_t SIZE_OF_LORA_FAST       = sizeof(LoRaFastData);
 static constexpr size_t SIZE_OF_LORA_SLOW       = sizeof(LoRaSlowData);
+// A v7 rocket's SLOW frame: v8's without its last byte (pyro). Still read.
+static constexpr size_t SIZE_OF_LORA_SLOW_V7    = SIZE_OF_LORA_SLOW - 1;
+static_assert(offsetof(LoRaSlowData, pyro) == SIZE_OF_LORA_SLOW_V7,
+              "v8 only appends to the v7 SLOW frame");
 // A v6 rocket's SLOW frame: v7's without its last byte (region). Still read.
-static constexpr size_t SIZE_OF_LORA_SLOW_V6    = SIZE_OF_LORA_SLOW - 1;
+static constexpr size_t SIZE_OF_LORA_SLOW_V6    = SIZE_OF_LORA_SLOW_V7 - 1;
 static_assert(offsetof(LoRaSlowData, region) == SIZE_OF_LORA_SLOW_V6,
               "v7 only appends to the v6 SLOW frame");
 // A v5 rocket's SLOW frame: v6's without its last byte (status). Still read.
@@ -6460,13 +6485,21 @@ static_assert(offsetof(LoRaSlowData, status) == SIZE_OF_LORA_SLOW_V5,
 static inline constexpr size_t loraSlowLenForVersion(uint8_t version)
 {
     return version == LORA_PROTO_VERSION    ? SIZE_OF_LORA_SLOW
+         : version == LORA_PROTO_VERSION_V7 ? SIZE_OF_LORA_SLOW_V7
          : version == LORA_PROTO_VERSION_V6 ? SIZE_OF_LORA_SLOW_V6
          : version == LORA_PROTO_VERSION_V5 ? SIZE_OF_LORA_SLOW_V5
          : 0;
 }
 
+// Whether a length is one of the telemetry frames': the FAST one, or any SLOW
+// one this build reads.
+static inline constexpr bool loraIsTelemetryLen(size_t len)
+{
+    return len == SIZE_OF_LORA_FAST || (len >= SIZE_OF_LORA_SLOW_V5 && len <= SIZE_OF_LORA_SLOW);
+}
+
 // Whether a received frame is telemetry this build reads: its header's
-// version and type, and its length, agree. v7, v6 and v5 frames (the same
+// version and type, and its length, agree. v8, v7, v6 and v5 frames (the same
 // FAST frame; each older SLOW frame a byte shorter). Anything else is a beacon (if it
 // starts with LORA_BEACON_SYNC), corrupt, or another build's.
 static inline constexpr bool loraTelemetryLenOk(uint8_t version, uint8_t frame_type, size_t len)
@@ -6482,7 +6515,8 @@ static inline constexpr bool loraTelemetryLenOk(uint8_t version, uint8_t frame_t
 // The beacon is [0xBE][network_id][rocket_id][unit_name...] with no length
 // field, and the base station tells beacons from telemetry PURELY by length:
 // `rx_len >= 3 && rx_len != SIZE_OF_LORA_FAST && rx_len != SIZE_OF_LORA_SLOW
-// && rx_buf[0] == LORA_BEACON_SYNC`.  SIZE_OF_LORA_SLOW was 22 (v5), so a
+// && rx_buf[0] == LORA_BEACON_SYNC` (since v6 by the header's version and type
+// too, loraTelemetryLenOk).  SIZE_OF_LORA_SLOW was 22 (v5), so a
 // 19-character rocket name produced exactly 22 bytes and fell through to the
 // telemetry branch, where ver_type is read from unit_name[2] and almost never
 // matches LORA_PROTO_VERSION -- so the beacon was counted as a version
@@ -6498,14 +6532,15 @@ static inline constexpr bool loraTelemetryLenOk(uint8_t version, uint8_t frame_t
 // Loops rather than returning a flat 1 so that a future frame size landing on
 // beacon_len + 1 cannot silently reintroduce the collision. v6: v5's SLOW
 // size too, since a v6 base station still reads v5 frames (and a v5 base
-// station reads that length as telemetry).
+// station reads that length as telemetry). v8: a rocket from before it pads to
+// exactly 25 bytes, the v8 SLOW length. A base station tells the two apart by
+// the header's version nibble (loraTelemetryLenOk): in a beacon that byte is
+// the name's third letter, and only 0x81 there, the second half of a letter
+// like "Á", would read as a v8 SLOW frame.
 static inline size_t loraBeaconPadBytes(size_t beacon_len)
 {
     size_t pad = 0;
-    while ((beacon_len + pad) == SIZE_OF_LORA_FAST ||
-           (beacon_len + pad) == SIZE_OF_LORA_SLOW ||
-           (beacon_len + pad) == SIZE_OF_LORA_SLOW_V6 ||
-           (beacon_len + pad) == SIZE_OF_LORA_SLOW_V5)
+    while (loraIsTelemetryLen(beacon_len + pad))
     {
         pad++;
     }
@@ -6527,7 +6562,7 @@ static inline size_t loraBeaconPadBytes(size_t beacon_len)
 // No air-format break: every base station copies rx_len - 3 bytes and ends the
 // string with a NUL (loraBeaconPadBytes above relies on the same), so a base
 // station from before this reads the name it always read and nothing else. An
-// older rocket's beacon has at most two bytes behind its first NUL (its pad),
+// beacon without an ID has at most three bytes behind its first NUL (its pad),
 // so it can never look like one that carries an ID.
 //
 // The ID rides the beacon only: the telemetry frames have no room for it
