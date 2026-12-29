@@ -96,6 +96,8 @@ static inline std::string itos(int v)
 #include "pack_overvoltage_policy.h"  // a pack over 9 V on the Beetle: report it, refuse fire tests
 #include "BatteryType.h"              // what the 2S pack is, and how each kind is judged (cmd 88)
 #include "pack_sleep_policy.h"        // #2157: when this computer switches itself off to save a LiPo
+#include "battery_return_policy.h"    // #2157: the battery taken off and put back, which opens the way to a new owner
+#include "LoraUplinkMark.h"           // #2157: commands by radio carry the owner's mark
 #include "arm_consent_policy.h"       // #1168: when the OC gives its half of the Beetle's pyro arm
 #include "pyro_fault_trip_policy.h"   // #1553: drop that consent on a shorted e-match mid-pulse
 #include "snapshot_answer_policy.h"   // when the OC may answer the FC's snapshot ask with "no flight"
@@ -2601,6 +2603,7 @@ static uint32_t lora_uplink_logged = 0;
 // the periodic LoRa stats line) because the #133-era nid-drift regression
 // was invisible precisely because this drop path said nothing.
 static uint32_t lora_uplink_nid_drops = 0;
+static uint32_t lora_uplink_owner_drops = 0;   // #2157: our network, without our owner's mark
 static uint32_t last_lora_tx_ms = 0;
 
 // Transmit slots (three rockets on one base station).  The base station times
@@ -10810,6 +10813,7 @@ static void serviceLoRaUplink()
         }
 
         // Uplink format v2: [0xCA][network_id][target_rid][next_channel_idx][cmd][len][payload...]
+        // and the owner's mark behind it (LoraUplinkMark.h).
         if (rx_len >= 6 && rx_buf[0] == config::UPLINK_SYNC_BYTE)
         {
             uint8_t pkt_nid = rx_buf[1];
@@ -10822,7 +10826,8 @@ static void serviceLoRaUplink()
                 // Phase 2 will hop to loraChannelMHz(bw, idx) here unless == 0xFF.
                 uint8_t cmd = rx_buf[4];
                 uint8_t payload_len = rx_buf[5];
-                if (rx_len >= (size_t)(6 + payload_len))
+                const auto mark = lora_uplink_mark::check(rx_buf, rx_len, ble_app.radioMark());
+                if (mark == lora_uplink_mark::Verdict::Ok)
                 {
                     // Read before the command runs: a cmd 10 retunes the radio.
                     const bool heard_on_visit = rendezvousVisiting();
@@ -10844,6 +10849,17 @@ static void serviceLoRaUplink()
                     {
                         rendezvousAdoptMeetingPoint();
                     }
+                }
+                else if (mark == lora_uplink_mark::Verdict::OtherOwner)
+                {
+                    // #2157: a base station on our network ID that is not our
+                    // owner's, or whose firmware is too old to send the mark.
+                    // Like a wrong network ID: it is not heard, to everything
+                    // that asks when a base station was.
+                    lora_uplink_owner_drops++;
+                    logUplinkRx(ls, cmd, LORA_UL_OWNER_DROP);
+                    ESP_LOGW("LORA", "Uplink cmd %u ignored: it does not carry this rocket's owner's mark",
+                             (unsigned)cmd);
                 }
                 else
                 {
@@ -12244,7 +12260,7 @@ static void printStats()
             // logged= counts LORA_MSG records the flight-log ring accepted.
             // Expect it to track tx= once a session is open, and to stay at 0
             // on the pad with no session — see lora_tx_logged.
-            ESP_LOGI("LORA", "LoRa tx=%lu/%lu logged=%lu rx=%lu crc_fail=%lu low_snr=%lu isr=%lu uplink_rx=%lu ul_logged=%lu nid_drop=%lu rxmode=%c",
+            ESP_LOGI("LORA", "LoRa tx=%lu/%lu logged=%lu rx=%lu crc_fail=%lu low_snr=%lu isr=%lu uplink_rx=%lu ul_logged=%lu nid_drop=%lu owner_drop=%lu rxmode=%c",
                           (unsigned long)ls.tx_ok,
                           (unsigned long)ls.tx_fail,
                           (unsigned long)lora_tx_logged,
@@ -12255,6 +12271,7 @@ static void printStats()
                           (unsigned long)lora_uplink_rx_count,
                           (unsigned long)lora_uplink_logged,
                           (unsigned long)lora_uplink_nid_drops,
+                          (unsigned long)lora_uplink_owner_drops,
                           ls.rx_mode ? 'Y' : 'N');
         }
 
@@ -14647,6 +14664,13 @@ static void setup_oc()
     }
 #endif
 
+    // #2157: the owner code. This board takes the radio mark of the network it
+    // is on. And a battery that was just connected lets a new owner in for two
+    // minutes, but not with the flight computer on: a board that restored a
+    // flight above is in one.
+    ble_app.setTakesRadioMark(true);
+    if (esp_reset_reason() == ESP_RST_POWERON && !pwr_pin_on) ble_app.openTakeBack();
+
     // Only BLE starts at boot — everything else is behind PWR_PIN
     if (!ble_app.begin())
     {
@@ -15527,6 +15551,10 @@ static void loop_oc()
                     const bool read_ok =
                         ina230.readBusVoltage_V(&bus_v) == TR_INA230_OK &&
                         ina230.readCurrent_A(&current_a) == TR_INA230_OK;
+                    // #2157: put back on after a while without: the same as a
+                    // start on a fresh battery (setup_oc).
+                    static BatteryReturn::Watch battery_return;
+                    if (battery_return.onReading(read_ok, bus_v)) ble_app.openTakeBack();
                     // Same validity + SOC + commit policy as the rail-on path
                     // (#272).  Continuous mode is free-running — no CVRF to check.
                     commitPowerSample(read_ok ? bus_v : 0.0f, read_ok ? current_a : 0.0f);
@@ -15785,8 +15813,12 @@ static void loop_oc()
         sendPyroConfigReadback();
     }
 
-    // Service the BLE library's poll-style work — currently just the OTA
-    // deferred-restart watchdog. handleOtaFinish() sets the boot partition and
+    // #2157: nobody takes this board over with the flight computer on. Before
+    // ble_app.loop(), which is where a new owner is stored.
+    if (pwr_pin_on) ble_app.closeTakeBack();
+
+    // Service the BLE library's poll-style work — the owner code's flash
+    // writes and the OTA deferred-restart watchdog. handleOtaFinish() sets the boot partition and
     // schedules esp_restart() ~500 ms out, but the reboot only fires from here.
     // Without this, an OTA completes and sets ota_1 yet the device never reboots
     // into the new image (#8 Phase-3 OC bench finding; loop_bs always called it).

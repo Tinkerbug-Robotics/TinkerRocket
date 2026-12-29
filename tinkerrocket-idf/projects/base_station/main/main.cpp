@@ -90,6 +90,8 @@
 // the same number, or a command the queue accepts is one the rocket drops.
 static_assert(bs_uplink_queue::kMaxPacket == LORA_UPLINK_MAX_PACKET,
               "bs_uplink_queue::kMaxPacket must equal LORA_UPLINK_MAX_PACKET");
+static_assert(bs_uplink_queue::kMarkBytes == LORA_UPLINK_MARK_BYTES,
+              "bs_uplink_queue::kMarkBytes must equal LORA_UPLINK_MARK_BYTES");
 
 // The Tinker-Base V2 (TR_BS_BOARD=5) boots from the 4 MB inside its
 // ESP32-S3FH4R2. Declaring more is the fatal direction: the bootloader finds
@@ -3916,7 +3918,8 @@ static bool buildUplinkPacket(uint8_t cmd, const uint8_t* payload, size_t payloa
     const auto res = uplink_q.push(config::UPLINK_SYNC_BYTE,   // 0xCA
                                    network_id, target_rid,
                                    LORA_NEXT_CH_NO_HOP,        // phase 1: hop logic deferred
-                                   cmd, payload, payload_len, retries, millis() - age_ms);
+                                   cmd, payload, payload_len, retries, millis() - age_ms,
+                                   ble_app.radioMark());       // #2157: every command, whoever asked
     sim_gate.offered(cmd, target_rid, res == bs_uplink_queue::PushResult::Queued);
 
     switch (res)
@@ -5507,7 +5510,8 @@ static void applyBsPhoneRegion(uint8_t code)
 // free, so it never waits on the meter in front of a command.
 static uint32_t bsHeartbeatToaMs()
 {
-    return loraTimeOnAirMs(bs_uplink_queue::kHeaderBytes, lora_sf, lora_bw_khz, lora_cr,
+    const size_t mark = ble_app.radioMark() != 0 ? bs_uplink_queue::kMarkBytes : 0;   // #2157
+    return loraTimeOnAirMs(bs_uplink_queue::kHeaderBytes + mark, lora_sf, lora_bw_khz, lora_cr,
                            LORA_TELEM_PREAMBLE_SYMS);
 }
 static uint32_t bsHeartbeatIntervalMs()
@@ -6819,6 +6823,9 @@ static void setup_bs()
                  boot_scan_unexpected_reset_ ? " (unexpected: no boot scan)"
                  : boot_scan_power_on_       ? " (power-on)"
                                              : " (not a power-on: no boot scan)");
+        // #2157: switched off and on: for two minutes a new owner may take this
+        // board, if the owner code is lost. Before ble_app.begin().
+        if (boot_scan_power_on_) ble_app.openTakeBack();
     }
 
     // OTA boot-state check (#8). If this image was just OTA-installed it
