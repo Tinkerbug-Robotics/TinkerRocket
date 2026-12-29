@@ -117,7 +117,7 @@ final class StaleTelemetryTreatmentTests: XCTestCase {
     func testTheAgeWordsEachTier() {
         let now = Date()
         func age(_ f: RocketFreshness) -> PinnedRow.Slot { PinnedRow.ageSlot(f, now: now) }
-        XCTAssertEqual(age(.live), .init("Live"))
+        XCTAssertEqual(age(.live), .init("Now"))
         XCTAssertEqual(age(.stale(age: 47)), .init("47 s Old", .caution))
         XCTAssertEqual(age(.lost(lastSeen: now.addingTimeInterval(-300))), .init("Lost 5 min", .stop))
         XCTAssertEqual(age(.lost(lastSeen: nil)), .init("Not Heard Yet", .stop))

@@ -136,7 +136,10 @@ final class MultiRocketWireTests: XCTestCase {
                 RocketKey(networkID: 7, rocketID: 2),
                 RocketKey(networkID: 7, rocketID: 3)])
         }
-        let pins = MapView.rocketPins(for: fleet.dashboardRockets, fixes: fleet.lastValidRocketFixes,
+        // Hidden from the dashboard, a rocket keeps its pin.
+        fleet.hiddenRocketKeys = [RocketKey(networkID: 7, rocketID: 3)]
+        XCTAssertEqual(fleet.dashboardRockets.count, 2)
+        let pins = MapView.rocketPins(for: fleet.scopedRockets, fixes: fleet.lastValidRocketFixes,
                                       focused: RocketKey(networkID: 7, rocketID: 1)) { _ in nil }
         XCTAssertEqual(pins.map(\.title).sorted(), ["Booster", "Dart", "Pad Rocket"])
         XCTAssertEqual(pins.filter(\.focused).map(\.title), ["Booster"])
