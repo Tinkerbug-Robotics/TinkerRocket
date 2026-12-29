@@ -414,8 +414,7 @@ struct PyroMainRow: View {
             HStack {
                 Text("Main Deploy")
                 Spacer()
-                Text(main.altitudeFt == main.altitudeFt.rounded()
-                     ? String(Int(main.altitudeFt)) : String(main.altitudeFt))
+                Text(main.altitudeFt, format: .number)
                 Text("ft").foregroundColor(.secondary).font(.caption)
             }
             Text(main.source).font(.caption).foregroundColor(.secondary)

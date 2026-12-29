@@ -109,7 +109,7 @@ final class PyroMainTests: XCTestCase {
         AccessibilityAutomation.set(1)
         defer { AccessibilityAutomation.set(was) }
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
-        for main in [PyroMain(channel: 2, altitudeM: 152.4), nil] {
+        for main in [PyroMain(channel: 2, altitudeM: 457.2), nil] {
             let controller = UIHostingController(rootView: Form {
                 RecoveryFields(rocket: Rocket(name: "Atlas"), main: main) { _ in }
             })
@@ -124,7 +124,7 @@ final class PyroMainTests: XCTestCase {
             XCTAssertEqual(fields(controller.view), main == nil ? 4 : 3)
             let said = controller.labels.joined(separator: " | ")
             XCTAssertEqual(said.contains("From CH2, which fires at this height"), main != nil, said)
-            if main != nil { XCTAssertTrue(said.contains("500"), said) }
+            if main != nil { XCTAssertTrue(said.contains(1500.0.formatted(.number)), said) }
         }
     }
 }
