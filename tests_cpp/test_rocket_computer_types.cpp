@@ -3549,6 +3549,13 @@ TEST(LoraSlowStatus, TheNoGnssBitsSitAboveTheMount) {
     EXPECT_EQ(LORA_PROTO_VERSION, 7u);
 }
 
+// Bit 6 that the rocket takes listening turns (LoraHopSchedule.h), the same way.
+TEST(LoraSlowStatus, TheListeningBitSitsAboveTheNoGnssBits) {
+    EXPECT_EQ(LORA_SLOW_LISTENS_MASK, 0x40u);
+    EXPECT_EQ(LORA_SLOW_LISTENS_MASK &
+              (LORA_SLOW_GNSS_IMU_MASK | LORA_SLOW_MOUNT_MASK | LORA_SLOW_NO_GNSS_MASK), 0u);
+}
+
 // ============================================================================
 // GNSS_RTCM_MSG (0x95): raw RTCM3 frames split into I2S-sized parts
 // ============================================================================

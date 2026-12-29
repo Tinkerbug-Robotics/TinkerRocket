@@ -220,9 +220,10 @@ static inline uint8_t loraHopStepperNextChannel(const LoraHopStepper* s, const L
 }
 
 // The channel byte the attempt's frame carries: the schedule's channel one
-// period on, for every frame, start-of-hopping ones included. Since the
-// position counts periods, one frame tells a base station where the rocket is
-// in its order and where it will be k periods later; a start-of-hopping frame
+// period on, for every frame, start-of-hopping ones included (two periods on
+// before a listening turn, see below). Since the position counts periods, one
+// frame tells a base station where the rocket is in its order and where it will
+// be k periods later; a start-of-hopping frame
 // only adds that the next frame or two may still be on the session channel.
 // (Under #150 these frames named the entry channel and the base station parked
 // there; with three rockets it has to keep following the other two, so it
@@ -231,4 +232,77 @@ static inline uint8_t loraHopStepperAnnounce(const LoraHopStepper* s, const Lora
 {
     if (o->n_active == 0) return LORA_NEXT_CH_NO_HOP;
     return loraHopStepperNextChannel(s, o);
+}
+
+// ---- listening turns -----------------------------------------------------------
+// A rocket that hops hears commands on the channel of its next frame, and that
+// channel may carry LORA_HOP_DWELL_BUDGET_MS in all, the rocket's frame and the
+// command together. At the slowest settings the frame leaves nothing: 45 ms at
+// SF10/BW250 (the shortest command takes 140), 24 at SF9/BW125, 86 at
+// SF11/BW500, and 24 at SF9/BW250 in Taiwan and Hong Kong, where a channel comes
+// round twice in the rule's window. So there no command ever reached a hopping
+// rocket, on the pad or after landing.
+//
+// Splitting a command up does not help: a packet with nothing in it is already
+// 120 ms at SF10/BW250. What helps is a turn without the rocket's frame. On the
+// ground such a rocket keeps silent on one turn in three and listens on that
+// turn's channel, which is then all the base station's (decided 2026-12-28, in
+// place of giving up hopping at SF10/BW250). In flight it sends every turn, as
+// it always did, and takes no commands at these settings.
+//
+// Both ends work out from a frame's seq whether a listening turn follows it, so
+// a rocket that skips one keeps its seq and the base station counts no loss.
+//
+// A frame before a listening turn names the channel of the next frame, two
+// periods on, and not the one the rocket listens on in between. So the base
+// station hears every frame whatever its channel list; if the two lists differ
+// it may only miss the channel to send a command on, and tries the next turn.
+// (Naming the listening channel left the next frame's to a guess from the list:
+// one channel's difference lost the rocket for minutes, in the host test.)
+//
+// Each end says that it knows them, because the other would misread them: the
+// base station in the command that puts the rocket on its radio setting (cmd 10,
+// LORA_SESSION_BASE_LISTENS), the only way onto one of these settings; the
+// rocket, which takes them only then, in its SLOW frame (LORA_SLOW_LISTENS_MASK).
+static constexpr size_t  LORA_SESSION_FLAGS_AT     = 11;        // behind the 11 bytes of cmd 10
+static constexpr uint8_t LORA_SESSION_BASE_LISTENS = 1u << 0;
+
+// Whether this modulation needs them: with one rocket, a channel's frames leave
+// no room for the longest command. Counted at the fewest channels the skip mask
+// may leave, as loraHopDwellForLink does, so both ends agree whatever their
+// masks.
+static inline bool loraHopNeedsListenTurns(uint8_t sf, float bw_khz, uint8_t cr)
+{
+    if (loraHopDwellForLink(sf, bw_khz, SIZE_OF_LORA_BUDGET, cr) == 0) return false;
+    const uint32_t visits = loraHopVisitsPerWindow(loraFhssMinChannels(bw_khz), 1, bw_khz);
+    const uint32_t frame  = loraTimeOnAirMs(SIZE_OF_LORA_FAST, sf, bw_khz, cr, LORA_TELEM_PREAMBLE_SYMS);
+    const uint32_t cmd    = loraTimeOnAirMs(LORA_UPLINK_MAX_PACKET, sf, bw_khz, cr, LORA_TELEM_PREAMBLE_SYMS);
+    return visits * frame + cmd > LORA_HOP_DWELL_BUDGET_MS;
+}
+
+// Not in flight: no frame is given up there.
+static inline bool loraHopListensInState(uint8_t rocket_state)
+{
+    return rocket_state != INFLIGHT;
+}
+
+// Whether the turn after the frame with this seq is a listening turn (at a
+// modulation that needs them, in a state that has them): after every second
+// frame, but not after every hundredth. Without that slip a channel count that
+// divides by three would keep a third of the channels silent for good, and the
+// rules want every channel used equally. 100 frames take 149 turns, a prime
+// above LORA_HOP_MAX_CHANNELS, so every channel meets every place of the
+// pattern equally often.
+static constexpr uint16_t LORA_HOP_LISTEN_SLIP_FRAMES = 100;
+
+static inline bool loraHopListenTurnAfter(uint16_t seq)
+{
+    return (seq & 1u) != 0 && (seq % LORA_HOP_LISTEN_SLIP_FRAMES) != LORA_HOP_LISTEN_SLIP_FRAMES - 1u;
+}
+
+// The channel a frame names when a listening turn follows it.
+static inline uint8_t loraHopStepperAfterTurn(const LoraHopStepper* s, const LoraHopOrder* o)
+{
+    if (o->n_active == 0) return LORA_NEXT_CH_NO_HOP;
+    return loraHopOrderChannel(o, s->step + 2);
 }

@@ -515,6 +515,26 @@ hop bench of 2026-12-11 the flight log's pre-create at `PRELAUNCH` held the LoRa
 405 ms, and the first start-of-hopping frame, sent that late, gave the base station a
 phase off the rocket's grid. On one channel a late frame still goes out.
 
+**Listening turns.** At the slowest hopping settings the rocket's frame uses up the airtime
+its channel may carry, so the base station had no room for a command. Outside `INFLIGHT`
+the rocket there sends two frames, then keeps silent for one turn and listens on that turn's
+channel (`loraHopNeedsListenTurns`, `loraHopListenTurnAfter` in `LoraHopSchedule.h`;
+`lora_slot_follow::skipTurn`). So the ground sees about 1.3 frames a second on the pad and
+after landing, and 2 in flight as at every other setting. The frame that is left out keeps
+its sequence number, and the hop position counts time, so nothing else moves. Once in 100
+frames the turn is left out, which keeps every channel in equal use. A rocket that launches
+sends in the listening turn it had announced.
+
+The frame before a listening turn names the channel of the next frame, two turns on, so the
+base station hears every frame even when its channel list differs from the rocket's. An
+older base station would misread that. So the rocket takes listening turns only if the base
+station that put it on its radio setting said that it knows them (`LORA_SESSION_BASE_LISTENS`,
+a flags byte behind the 11 bytes of cmd 10; older rockets ignore it). That is enough,
+because a rocket starts every power-on on the rendezvous preset and leaves it by cmd 10
+only. In return the slow frame's status byte says that the rocket takes them (bit 6). A second
+base station with older firmware that follows the same rocket has no say in this and can lose
+frames while the rocket is on the ground.
+
 The Beetle's on-board radio receives only while its receive enable (`L_RXEN`, GPIO42) is
 high. The board header names the pin and the radio driver switches it, high in receive and
 low otherwise. Every other board leaves it at −1: the pin is on the LoRa daughterboard, or

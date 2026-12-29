@@ -714,7 +714,7 @@ TEST_F(LoRaRoundtripTest, MountRidesTheSlowFrameStatusBesideTheGnssImu) {
 
 /// Why the navigation filter started without GNSS rides the same byte, bits 4-5:
 /// every code round-trips beside every pair of the other two, each without
-/// disturbing the others, and the spare bits 6-7 go out 0.
+/// disturbing the others, and bits 6-7 go out 0.
 TEST_F(LoRaRoundtripTest, NoGnssWhyRidesTheSlowFrameStatusBesideTheOthers) {
     for (uint8_t why : {uint8_t{FCS_NO_GNSS_WHY_NONE}, uint8_t{FCS_NO_GNSS_WHY_NO_ANSWER},
                         uint8_t{FCS_NO_GNSS_WHY_NO_FIX}, uint8_t{FCS_NO_GNSS_WHY_LEFT_OUT}}) {
@@ -741,7 +741,7 @@ TEST_F(LoRaRoundtripTest, NoGnssWhyRidesTheSlowFrameStatusBesideTheOthers) {
     in.no_gnss_why = 0xFF;   // never more than its two bits, and never into the spare ones
     LoRaSlowData s{}; conv.packLoRaSlow(in, s);
     EXPECT_EQ(s.status, 0x30u);
-    s.status = 0xC0;         // the spare bits are not read
+    s.status = 0xC0;         // the bits above are not read into it
     LoRaDataSI acc{};
     acc.no_gnss_why = 1;
     conv.unpackLoRaSlow(s, acc);
@@ -751,6 +751,33 @@ TEST_F(LoRaRoundtripTest, NoGnssWhyRidesTheSlowFrameStatusBesideTheOthers) {
     LoRaFastData f{}; conv.packLoRaFast(in, f);
     conv.unpackLoRaFast(f, acc);
     EXPECT_EQ(acc.no_gnss_why, 2u);
+}
+
+/// That the rocket takes listening turns rides bit 6, beside the others; a
+/// rocket from before it sends 0, which clears what the accumulator held.
+TEST_F(LoRaRoundtripTest, ListenTurnsRideTheSlowFrameStatusBesideTheOthers) {
+    LoRaDataSI in = makeNominal();
+    in.gnss_imu = 1;
+    in.mount = 2;
+    in.no_gnss_why = 2;
+    in.listen_turns = true;
+    LoRaSlowData s{}; conv.packLoRaSlow(in, s);
+    EXPECT_EQ(s.status, 0x69u);
+    LoRaDataSI out{};
+    conv.unpackLoRaSlow(s, out);
+    EXPECT_TRUE(out.listen_turns);
+    EXPECT_EQ(out.gnss_imu, 1u);
+    EXPECT_EQ(out.mount, 2u);
+    EXPECT_EQ(out.no_gnss_why, 2u);
+    // The fast frame neither carries nor clears it.
+    LoRaFastData f{}; conv.packLoRaFast(in, f);
+    conv.unpackLoRaFast(f, out);
+    EXPECT_TRUE(out.listen_turns);
+    in.listen_turns = false;
+    conv.packLoRaSlow(in, s);
+    EXPECT_EQ(s.status, 0x29u);
+    conv.unpackLoRaSlow(s, out);
+    EXPECT_FALSE(out.listen_turns);
 }
 
 /// A rocket from before it sends bits 4-5 as 0: no reason, whatever the
