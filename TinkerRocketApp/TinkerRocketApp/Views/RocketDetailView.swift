@@ -259,7 +259,9 @@ struct RocketDetailView: View {
     private func recoverySection(_ rocket: Rocket) -> some View {
         Section(header: Text("Recovery"),
                 footer: Text(RecoveryFields.footer)) {
-            RecoveryFields(rocket: rocket) { mutate in store.updateRocket(rocketId, mutate) }
+            RecoveryFields(rocket: rocket, main: store.settings(of: rocketId)?.pyroMain) { mutate in
+                store.updateRocket(rocketId, mutate)
+            }
         }
     }
 
@@ -363,10 +365,12 @@ struct RocketSettingsHost: View {
 /// Descent Rate (user, 2026-12-27).
 struct RecoveryFields: View {
     let rocket: Rocket
+    /// The pyro channel its main deploy height is that of, if one fires on altitude.
+    var main: PyroMain?
     /// Applies an edit to the rocket (the store, or a scratch copy).
     let update: ((inout Rocket) -> Void) -> Void
 
-    static let footer = "For landing predictions; kept in the app."
+    static let footer = "For landing predictions and voice callouts. Never sent to the rocket."
     static let drogueLabel = "Drogue"
 
     /// What the main's rate is called: with no drogue it is the one rate the
@@ -386,14 +390,37 @@ struct RecoveryFields: View {
             RecoveryNumberField(label: "Drogue Rate", unit: "fps", value: rocket.drogueRateFps, min: 0.1) { v in
                 update { $0.drogueRateFps = v }
             }
-            RecoveryNumberField(label: "Main Deploy", unit: "ft", value: rocket.mainDeployAltAglFt, min: 1) { v in
-                update { $0.mainDeployAltAglFt = v }
+            if let main {
+                PyroMainRow(main: main)
+            } else {
+                RecoveryNumberField(label: "Main Deploy", unit: "ft", value: rocket.mainDeployAltAglFt, min: 1) { v in
+                    update { $0.mainDeployAltAglFt = v }
+                }
             }
         }
         RecoveryNumberField(label: Self.mainRateLabel(hasDrogue: rocket.hasDrogue), unit: "fps",
                             value: rocket.mainRateFps, min: 0.1) { v in
             update { $0.mainRateFps = v }
         }
+    }
+}
+
+/// The main deploy height where a pyro channel has the say: to read, not to type.
+struct PyroMainRow: View {
+    let main: PyroMain
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Main Deploy")
+                Spacer()
+                Text(main.altitudeFt == main.altitudeFt.rounded()
+                     ? String(Int(main.altitudeFt)) : String(main.altitudeFt))
+                Text("ft").foregroundColor(.secondary).font(.caption)
+            }
+            Text(main.source).font(.caption).foregroundColor(.secondary)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

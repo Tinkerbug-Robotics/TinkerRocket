@@ -107,6 +107,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.Locale
 import com.tinkerbug.tinkerrocket.session.WireBounds
+import com.tinkerbug.tinkerrocket.session.pyroMain
 
 /**
  * Phase 5 settings — iOS SettingsView port.  Rules carried over:
@@ -1432,7 +1433,7 @@ private fun AppOnlySections(
     store: RocketProfileStore,
     fleetScope: CoroutineScope,
 ) {
-    RocketRecoverySection(rocket) { mutate ->
+    RocketRecoverySection(rocket, main = store.settingsOf(rocket.id)?.pyroMain) { mutate ->
         fleetScope.launch { store.updateRocket(rocket.id, mutate) }
     }
     Section("Notes") {
@@ -1450,16 +1451,17 @@ private fun AppOnlySections(
 internal fun RocketRecoverySection(
     rocket: com.tinkerbug.tinkerrocket.session.Rocket,
     title: String = "Recovery",
+    main: com.tinkerbug.tinkerrocket.session.PyroMain? = null,
     edit: ((com.tinkerbug.tinkerrocket.session.Rocket) -> com.tinkerbug.tinkerrocket.session.Rocket) -> Unit,
 ) {
     Section(title) {
-        RocketRecoveryFields(rocket, edit)
+        RocketRecoveryFields(rocket, main, edit)
         Caption(RECOVERY_FOOTER)
     }
 }
 
 /** The Recovery section's footer. */
-internal const val RECOVERY_FOOTER = "For landing predictions; kept in the app."
+internal const val RECOVERY_FOOTER = "For landing predictions and voice callouts. Never sent to the rocket."
 
 /**
  * The rocket's descent figures, in the spec's order: Apogee, the Drogue
@@ -1470,12 +1472,16 @@ internal const val RECOVERY_FOOTER = "For landing predictions; kept in the app."
  * and the main deploy altitude are hidden, kept as they were, and the main's
  * rate is the descent rate (user, 2026-12-27).  iOS twin: RecoveryFields.
  *
+ * With a pyro channel that fires on altitude ([main]) the main deploy height is
+ * the channel's, to read and not to type (#2157 `T09-S5`).
+ *
  * iOS applyRecoveryConfig validation: apogee, rates and the main deploy must
  * be > 0 (a rate ≤ 0.1 fps degrades simulateDescent to "lands where it is").
  */
 @Composable
 internal fun RocketRecoveryFields(
     rocket: com.tinkerbug.tinkerrocket.session.Rocket,
+    main: com.tinkerbug.tinkerrocket.session.PyroMain? = null,
     edit: ((com.tinkerbug.tinkerrocket.session.Rocket) -> com.tinkerbug.tinkerrocket.session.Rocket) -> Unit,
 ) {
     NumField("Apogee ft AGL", fmtD(rocket.apogeeAglFt), Modifier.fillMaxWidth()) { s ->
@@ -1486,12 +1492,28 @@ internal fun RocketRecoveryFields(
         NumField("Drogue ft/s", fmtD(rocket.drogueRateFps), Modifier.fillMaxWidth()) { s ->
             s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(drogueRateFps = v) } }
         }
-        NumField("Main deploy ft AGL", fmtD(rocket.mainDeployAltAglFt), Modifier.fillMaxWidth()) { s ->
-            s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainDeployAltAglFt = v) } }
+        if (main != null) {
+            PyroMainRow(main)
+        } else {
+            NumField("Main deploy ft AGL", fmtD(rocket.mainDeployAltAglFt), Modifier.fillMaxWidth()) { s ->
+                s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainDeployAltAglFt = v) } }
+            }
         }
     }
     NumField(recoveryMainRateLabel(rocket.hasDrogue), fmtD(rocket.mainRateFps), Modifier.fillMaxWidth()) { s ->
         s.toDoubleOrNull()?.takeIf { it > 0 }?.let { v -> edit { it.copy(mainRateFps = v) } }
+    }
+}
+
+/** The main deploy height where a pyro channel has the say: to read, not to type. */
+@Composable
+internal fun PyroMainRow(main: com.tinkerbug.tinkerrocket.session.PyroMain) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Main deploy ft AGL")
+            Text(fmtD(main.altitudeFt))
+        }
+        Caption(main.source)
     }
 }
 

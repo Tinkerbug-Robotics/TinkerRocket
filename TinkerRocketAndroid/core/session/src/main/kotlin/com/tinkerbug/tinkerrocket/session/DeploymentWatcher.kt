@@ -74,8 +74,8 @@ public data class RecoveryProfile(
     /** AGL altitude the main is configured to fire at, metres. */
     val mainDeployAglM: Double,
     /**
-     * Where the flight computer's own main channel fires, metres AGL: the
-     * highest enabled pyro channel set to "altitude on descent". Null when no
+     * Where the flight computer's own main channel fires, metres AGL
+     * ([RocketProfile.pyroMain]). Null when no
      * channel fires on altitude (motor ejection, or one charge at apogee).
      * Unlike [mainDeployAglM], which always holds a value, this says whether
      * there is a main to come at all ([TouchdownPredictor]).
@@ -99,16 +99,7 @@ public data class RecoveryProfile(
             drogueMps = p.drogueRateFps * M_PER_FT,
             mainMps = p.mainRateFps * M_PER_FT,
             mainDeployAglM = p.mainDeployAltAglFt * M_PER_FT,
-            pyroMainAglM = listOf(
-                Triple(p.pyro1Enabled, p.pyro1TriggerMode, p.pyro1TriggerValue),
-                Triple(p.pyro2Enabled, p.pyro2TriggerMode, p.pyro2TriggerValue),
-                Triple(p.pyro3Enabled, p.pyro3TriggerMode, p.pyro3TriggerValue),
-                Triple(p.pyro4Enabled, p.pyro4TriggerMode, p.pyro4TriggerValue),
-            ).filter { (enabled, mode, value) ->
-                // Mode 1 only: an ascent channel (time after launch or
-                // burnout: staging, air start) is never the main.
-                enabled && mode == ALTITUDE_ON_DESCENT_MODE && value > 0f
-            }.maxOfOrNull { it.third.toDouble() },
+            pyroMainAglM = p.pyroMain?.altitudeM,
             hasDrogue = p.hasDrogue,
         )
     }

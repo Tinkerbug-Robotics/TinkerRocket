@@ -249,7 +249,7 @@ struct DriftPredictionView: View {
                     }
                 }
             }
-            RecoveryFields(rocket: rocket) { updateRocket($0) }
+            RecoveryFields(rocket: rocket, main: store.settings(of: rocketId)?.pyroMain) { updateRocket($0) }
         } header: {
             Text("Rocket")
         } footer: {
