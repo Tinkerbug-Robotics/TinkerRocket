@@ -351,7 +351,8 @@ public object BoardText {
         return sentences.joinToString(" ")
     }
 
-    private fun names(boards: List<String>): String =
+    /** "A", "A and B", "A, B and C". */
+    internal fun names(boards: List<String>): String =
         if (boards.size < 2) boards.joinToString() else "${boards.dropLast(1).joinToString()} and ${boards.last()}"
 
     /**

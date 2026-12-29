@@ -49,8 +49,7 @@ private struct PreflightRunRecorder: ViewModifier {
 }
 
 extension View {
-    fileprivate func recordingPreflight(_ seen: PreflightObservation,
-                                        for list: ChecklistID) -> some View {
+    func recordingPreflight(_ seen: PreflightObservation, for list: ChecklistID) -> some View {
         modifier(PreflightRunRecorder(list: list, seen: seen))
     }
 }
@@ -597,30 +596,25 @@ struct PreflightAdvisoryRow: View {
     /// Through a base station: the board heard on this ID; nil for the one it
     /// follows.
     var boardID: UInt8? = nil
-    /// In the card of them all (`PreflightLinesCard`), which names the board.
-    var inCard = false
     @EnvironmentObject var fleet: BLEFleet
     @EnvironmentObject var preflight: PreflightStore
     @EnvironmentObject var profileStore: RocketProfileStore
     @EnvironmentObject var syncer: ActiveRocketSyncer
-    @Environment(\.preflightLinesInCard) private var linesInCard
     /// Opens the checklist this row is showing.
     let onTap: (ChecklistID) -> Void
 
     var body: some View {
-        if inCard || !linesInCard {
-            switch fleet.checklistLine(for: BoardLink(device, boardID: boardID),
-                                       in: profileStore, preflight: preflight) {
-            case .list(let list):
-                progressRow(list)
-            case .cannotTell(let why):
-                Text(why)
-                    .font(.caption)
-                    .foregroundColor(.orange)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            case nil:
-                EmptyView()
-            }
+        switch fleet.checklistLine(for: BoardLink(device, boardID: boardID),
+                                   in: profileStore, preflight: preflight) {
+        case .list(let list):
+            progressRow(list)
+        case .cannotTell(let why):
+            Text(why)
+                .font(.caption)
+                .foregroundColor(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        case nil:
+            EmptyView()
         }
     }
 
@@ -639,69 +633,19 @@ struct PreflightAdvisoryRow: View {
             HStack(spacing: 6) {
                 Image(systemName: progress.isComplete ? "checkmark.circle.fill" : "checklist")
                     .foregroundColor(progress.isComplete ? .green : noSteps ? .secondary : .orange)
-                if inCard {
-                    // The other lines are other boards', of this rocket or not.
-                    Text(BoardText.checklistName(
-                        rocket: profileStore.rocket(list.rocketId)?.name ?? "Rocket",
-                        board: fleet.knownDevices.boardName(list.unitID ?? ""), others: true))
-                        .foregroundColor(.primary)
-                    Spacer(minLength: 8)
-                }
-                Text(noSteps ? (inCard ? "No steps yet" : "Preflight: no steps yet")
-                     : progress.isComplete ? (inCard ? "Complete" : "Preflight complete")
-                     : (inCard ? "" : "Preflight ") + "\(progress.done)/\(progress.total)")
+                Text(noSteps ? "Checklist: no steps yet"
+                     : progress.isComplete ? "Checklist complete"
+                     : "Checklist \(progress.done)/\(progress.total)")
                     .foregroundColor(quiet ? .secondary : .orange)
                 Image(systemName: "chevron.right")
                     .font(.caption2)
                     .foregroundColor(.secondary)
             }
-            .font(inCard ? .subheadline.weight(.semibold) : .caption.weight(.semibold))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, inCard ? 8 : 0)
+            .font(.footnote.weight(.semibold))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .recordingPreflight(reading.seen, for: list)
-    }
-}
-
-private struct PreflightLinesInCardKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
-extension EnvironmentValues {
-    /// The line of this section's checklist is somewhere else on the
-    /// dashboard, so the section leaves it out: in the card with every board's,
-    /// or in the first of two sections of one board.
-    var preflightLinesInCard: Bool {
-        get { self[PreflightLinesInCardKey.self] }
-        set { self[PreflightLinesInCardKey.self] = newValue }
-    }
-}
-
-/// The checklist line of every board on the dashboard, together at its top,
-/// while there is more than one: each section is several screens tall, so the
-/// second board's line under its own state banner would be far below the first.
-struct PreflightLinesCard: View {
-    let links: [BoardLink]
-    let onTap: (BoardLink, ChecklistID) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Preflight")
-                .font(.caption)
-                .foregroundColor(.secondary)
-            ForEach(Array(links.enumerated()), id: \.offset) { _, link in
-                PreflightAdvisoryRow(device: link.device, boardID: link.boardID, inCard: true) {
-                    onTap(link, $0)
-                }
-            }
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground))
-        .cornerRadius(10)
     }
 }
 

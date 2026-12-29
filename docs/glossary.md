@@ -48,7 +48,7 @@ exactly one of the five lines in the first table shows.
 | flight computer | The part of the board that Power On switches: sensors, flight logic and the pyro channels. GNSS and the radio come on with it. | "Rocket power"; "Power on the rocket"; "Power on the board"; FC | Power dialogs, verdict, settings, guides |
 | out computer | The part that is on whenever a battery is connected. It runs Bluetooth, the radio and logging. | OC | Firmware update, guides |
 | Power On / Power Off | The two buttons that switch the flight computer. Power On makes the board ARMED, Power Off makes it SAFE. | "Rocket power" card | Dashboard, guides |
-| battery type: LiPo or Li-ion, LiFePO4 | What the pack is made of, set for the rocket. The board judges its voltage by it. "Pack" is the plain noun in a sentence. | (new) | Settings, readiness line, guides |
+| battery type: LiPo or Li-ion, LiFePO4 | What the pack is made of, set for the rocket. The board judges its voltage by it. "Pack" is the plain noun in a sentence. | (new) | Settings, verdict, guides |
 | Tinker Base; base station | Product name in titles and guides; "base station" in sentences and speech. | Base Stn, Base | Everywhere |
 | Tinker Rocket | The app. | TinkerRocket | Titles, guides |
 
@@ -57,20 +57,21 @@ exactly one of the five lines in the first table shows.
 | Word | Exact meaning | Replaces | Where |
 |---|---|---|---|
 | Bluetooth | The phone's direct connection to a board or a base station. | BLE, Direct BLE, "directly" | Signal bar, row, sentences |
-| radio | The long-range link between a rocket and a base station. "LoRa" only where a setting is named. | via LoRa, VIA LoRa, relay | Row, pyro card, guides |
+| radio | The long-range link between a rocket and a base station. "LoRa" only where a setting is named, and as the label of the bar on the Signal card and of the health dot (user, 2026-12-28), where there is room for one short word. | via LoRa, VIA LoRa, relay | Row, pyro card, guides |
 | connected | This phone has a Bluetooth connection to it. | linked, "Direct" | My Devices, row |
+| Lost 8 s / Looking… | The Bluetooth connection to a board dropped by itself, that long ago; the app is trying to connect again. The time is the connection's, the row's age is the data's. | disconnected, link lost, Reconnecting | Row |
 | hears | The base station is receiving that rocket's radio packets. | tracked; "follows up to three" | Row, guides |
 | followed | The one rocket the base station's radio is pointed at. Commands go only to it. | Follow, Focus, focused, selected, "Current Rocket" in that sense | Row-tap question, pyro test, guides |
 | meeting channel | The fixed radio channel where a rocket and a base station find each other before hopping starts. | factory channel | Settings, guides |
 | now / 12 s old / lost | Data age: fresh / older / nothing for 60 s. | stale, cached, STALE DATA, Link lost; the row's age word "live" | Row, banners, guides |
-| Held | The Readiness verdict is frozen because the data is old. | (kept) | Readiness |
+| Held | The verdict is frozen because the data is old. | (kept) | Row |
 
 ## 5. Readiness and flight
 
 | Word | Exact meaning | Replaces | Where |
 |---|---|---|---|
-| Readiness | The card that says whether the rocket can fly, and why not. | Sensor Health | Dashboard |
-| Ready to fly / Not ready / Do not fly | Every required check is good / something is still settling or missing / a part the flight needs has failed, or the board is not on the pad. | (kept) | Readiness, row |
+| Readiness | The card with a dot for each sensor and subsystem, the checklist, and whether the board has the rocket's settings. A tap on a dot that is not green says why. Whether it can fly, and why not, is in the rocket's row. | Sensor Health | Dashboard |
+| Ready to fly / Not ready / Do not fly | Every required check is good, on the pad / something is still coming, weak or up to the flier, starting and calibrating included / a charge may not fire or the flight computer cannot fly the rocket, and waiting will not fix it. After landing the verdict is "Do not fly" too, until a restart. | (kept) | Row |
 | Nav | The flight computer's navigation filter: its running estimate of position, speed and attitude. "Navigation filter" in sentences. | EKF | Readiness dot, reasons, guides |
 | ON PAD, BOOST, COAST, DESCENT, LANDED (and OFF, STARTING, CALIBRATING) | The phase words on screen. The firmware's READY, PRELAUNCH and INFLIGHT stay in code, logs and files. | PRELAUNCH banner, INFLIGHT, INITIALIZATION, "pad-ready", "READY or PRELAUNCH" | Dashboard, sentences, guides |
 | AGL | Height above the pad by barometer, zeroed on the pad. Every height is AGL unless it says otherwise. | Unlabelled "Altitude", "above pad", "up" | Flight card, pyro triggers; guides say "above the pad (AGL)" at first use |

@@ -206,6 +206,12 @@ control writes through as soon as it changes. If you add a setting, wire it the 
 — a control that waits for a confirmation step is inconsistent with every other control
 on the screen, and the user will assume it took effect.
 
+Two exceptions, by the owner's decision of 2026-12-28 (#2157), change only on Save: **a
+pyro channel**, Enabled included (`PyroChannelView`, a page with Cancel and Save), and
+**the Board ID** (`BoardIDBox` in `DeviceManagerView`). Both keep what is typed in a draft
+that never reaches the store (`PyroChannelDraft`, `BoardIDDraft`), and the pyro page asks
+before a change is lost. Do not add a third without a decision of the same kind.
+
 **Never read live telemetry inside a `Form` section that holds a focused `TextField`
 (#361).** The section re-renders on every telemetry frame, which drops the keyboard
 mid-entry and makes the field feel frozen. Keep live readback and text entry in separate
@@ -221,7 +227,14 @@ on the last known position — which is exactly what you want when you are walki
 its loop. It takes no command and sends no telemetry until the file is out, and nothing stops
 the stream, not even an app that gave up on it. On a direct link `pyroCommandPathReady` is
 therefore false while this app downloads and once the last frame is more than 3 s old
-(`BLEDevice.pyroPathBlock`). FIRE and Test Continuity show the reason, and neither is sent.
+(`BLEDevice.pyroPathBlock`). FIRE, Test Pyro Channel… and Test This Channel… show the reason, and
+nothing is sent.
+
+**The app has to say why a pyro test cannot run.** The rocket refuses one in flight, after
+landing and while its magnetometer is calibrated, and over the radio its refusal does not come
+back. `PyroTestBlock` holds the reasons, for the buttons, for FIRE and for the last look at zero.
+A test belongs to the rocket it was opened for (`PyroTestTarget`), not to whichever the base
+station follows by then.
 
 **`"tr"` means the frame was trimmed, not that a sensor died.** The firmware drops
 low-priority tail fields when a worst-case frame will not fit the BLE MTU (#282). `"tr":2`

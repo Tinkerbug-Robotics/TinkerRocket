@@ -932,6 +932,29 @@ class PreflightTest {
     }
 
     /**
+     * Waiting brings no fix from a module that does not answer, or that the
+     * flight computer left out: the row says so.  One that answers reads as
+     * before.  iOS twin: testGnssFixRowSaysWhyNoneWillCome.
+     */
+    @Test
+    fun gnssFix_rowSaysWhyNoneWillCome() {
+        for ((code, text) in listOf(
+            1 to TelemetryData.NoGnssReason.NO_ANSWER.text, 2 to "No fix (0 sats)",
+            3 to TelemetryData.NoGnssReason.LEFT_OUT.text,
+        )) {
+            val ctx = connectedCtx(lat = 0.0, lon = 0.0).let {
+                it.copy(
+                    telemetry = it.telemetry.copy(
+                        numSats = 0, sensorHealth = it.telemetry.sensorHealth or (3 shl 22),
+                        flightStatusBits = it.telemetry.flightStatusBits or (code shl 11),
+                    ),
+                )
+            }
+            assertEquals(PreflightAutoStatus.Pending(text), PreflightChecklist.autoStatus(PreflightItemKind.GNSS_FIX, ctx))
+        }
+    }
+
+    /**
      * Before the first fix the count of satellites in the fix is 0 whatever
      * the receiver hears. Where the rocket says what it tracks ("gt"), the row
      * says so; the bar for the check itself does not move. iOS twin:
@@ -1131,7 +1154,7 @@ class PreflightTest {
         // ch3's bit clear: nobody has measured it, which is not an open
         // circuit.  The pyro cards read it the same way.
         assertEquals(
-            PreflightAutoStatus.Waiting("Ch 3 not tested"),
+            PreflightAutoStatus.Waiting("Ch 3 not read"),
             PreflightChecklist.autoStatus(
                 PreflightItemKind.PYRO_CONTINUITY, connectedCtx(ps = 0x002, profile = p),
             ),
@@ -1163,7 +1186,7 @@ class PreflightTest {
             ctx.copy(telemetry = ctx.telemetry.copy(sensorHealth = word))
 
         // Half heard: the health word, which carries continuity, has not
-        // come yet.  That is not "not tested".
+        // come yet.  That is not "not read".
         val half = connectedCtx(fs = 0x40, isRelay = true, profile = p)
         assertEquals(
             PreflightAutoStatus.Waiting("Waiting for telemetry"),
@@ -1178,12 +1201,12 @@ class PreflightTest {
         // The health word in, with nothing about pyro in it: nobody has tested.
         val bare = health(half, 1)
         assertEquals(
-            PreflightAutoStatus.Waiting("Ch 1, 2 not tested"),
+            PreflightAutoStatus.Waiting("Ch 1, 2 not read"),
             PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, bare),
         )
         assertTrue(PreflightChecklist.observe(listOf(cont), held, bare).isEmpty)
         assertEquals(
-            PreflightAutoState.Held(t0, "Ch 1, 2 not tested"),
+            PreflightAutoState.Held(t0, "Ch 1, 2 not read"),
             PreflightChecklist.autoState(cont, bare, held),
         )
 
@@ -2020,7 +2043,7 @@ class PreflightTest {
             PreflightChecklist.observe(listOf(cont), config, connectedCtx(ps = 0, profile = p)),
         )
         assertEquals(
-            PreflightAutoState.Pending("Ch 1 not tested"),
+            PreflightAutoState.Pending("Ch 1 not read"),
             PreflightChecklist.autoState(cont, connectedCtx(ps = 0, profile = p), config),
         )
         assertEquals(
@@ -2142,11 +2165,11 @@ class PreflightTest {
 
         val enabled = connectedCtx(ps = 0, profile = noPyro().copy(pyro1Enabled = true))
         assertEquals(
-            PreflightAutoStatus.Waiting("Ch 1 not tested"),
+            PreflightAutoStatus.Waiting("Ch 1 not read"),
             PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, enabled),
         )
         assertEquals(
-            PreflightAutoState.Pending("Ch 1 not tested"),
+            PreflightAutoState.Pending("Ch 1 not read"),
             PreflightChecklist.autoState(cont, enabled, config),
         )
         assertEquals(

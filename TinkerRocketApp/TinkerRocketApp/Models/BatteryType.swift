@@ -95,9 +95,12 @@ nonisolated enum BatteryText {
             return unfit(family: family)
         case .lifepo4:
             guard charge(code: code, volts: volts, health: health) == checkType else { return nil }
-            return "This is not a LiFePO4 pack: its voltage is too high for one. Check the battery type in the rocket's settings."
+            return notLifepo4 + " " + checkTheType
         }
     }
+
+    static let notLifepo4 = "This is not a LiFePO4 pack: its voltage is too high for one."
+    static let checkTheType = "Check the battery type in the rocket's settings."
 
     /// "slp": the board was gone because it went to sleep on a nearly empty
     /// LiPo (the out computer's pack_sleep_policy.h).

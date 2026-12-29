@@ -21,6 +21,9 @@ import com.tinkerbug.tinkerrocket.session.LeftOpenSettings
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.TransportFactory
 import com.tinkerbug.tinkerrocket.session.givenNameOf
+import com.tinkerbug.tinkerrocket.session.baseStationTakingOver
+import com.tinkerbug.tinkerrocket.session.hasLostRow
+import com.tinkerbug.tinkerrocket.session.pageDeviceId
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -89,6 +92,9 @@ class AppContainer(app: Application) {
         isForgotten = knownDevices::isForgotten,
         logError = { text, e -> Log.e("RocketProfileStore", text, e) },
     )
+
+    /** The pyro channel being edited: here, so that a turned phone or a dropped link does not lose it. */
+    val pyroChannelPage = PyroChannelPage()
 
     init {
         // Before the first board connects: a list of My Devices that could not
@@ -399,6 +405,11 @@ class AppContainer(app: Application) {
             // leaked its DeviceSession, its transport (and BluetoothGatt) and
             // its live events collector onto the app-lifetime fleetScope.
             override fun close(session: DeviceSession) = session.close()
+
+            override fun drop(session: DeviceSession, nowMs: Long) = session.drop(nowMs)
+            override fun isPoweringOff(session: DeviceSession) = session.isPoweringOff
+            override fun comesBackFromPowerOff(session: DeviceSession) = session.comesBackFromPowerOff
+            override fun awaitPowerOff(session: DeviceSession) = session.awaitPowerOff()
         }
         fleetRef = FleetManager(
             scope = fleetScope,
@@ -410,11 +421,20 @@ class AppContainer(app: Application) {
             },
             sessionFactory = sessionFactory,
             knownDevices = knownDevices,
-            // The one drop the fleet reconnects after on its own: the reboot a
-            // firmware update of the board's own computer causes, while the
-            // update still waits for it. Every other drop stays down until
-            // the user connects again (owner's rule, 2026-12-04).
+            // The reboot a firmware update of the board's own computer causes,
+            // while the update still waits for it: the fleet reconnects then.
+            // What else it does by itself after a drop is LinkLoss's.
             rebootReconnectExpected = { id -> otaSessions[id]?.awaitsRebootReconnect == true },
+            // A rocket that flies out of Bluetooth range stays on screen,
+            // through the base station that hears it.
+            takeOver = { dropped -> baseStationTakingOver(dropped) },
+            onScreen = { pageDeviceId() },
+            hasRow = { hasLostRow(it) },
+            onVoiceLink = { connected ->
+                // Another base station speaks from here on, of another flight.
+                if (!connected && fleetRef.voiceDevice() != null) announcer.reset()
+                announcer.baseStation(connected)
+            },
         )
         fleetRef
     }

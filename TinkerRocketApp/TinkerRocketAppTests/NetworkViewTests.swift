@@ -212,11 +212,9 @@ final class NetworkViewTests: XCTestCase {
 
         let root = await host(SettingsView(device: base))
         let shown = root.labels
-        XCTAssertTrue(shown.contains(NetworkCopy.yourNetwork), "\(shown)")
-        XCTAssertTrue(shown.contains("Test Field"), "\(shown)")
-        XCTAssertTrue(shown.contains(NetworkCopy.thisDevice), "\(shown)")
-        XCTAssertTrue(shown.contains(NetworkCopy.settingsFooter(mismatch: false)), "\(shown)")
-        XCTAssertFalse(root.buttons.contains { $0.hasPrefix("Set device to") }, "\(root.buttons)")
+        XCTAssertTrue(shown.isSuperset(of: ["Your Network, Test Field · 5", "Base Station, 5"]), "\(shown)")
+        XCTAssertTrue(shown.contains(NetworkCopy.settingsFooter(rocketIsOff: false, stationIsOff: false)), "\(shown)")
+        XCTAssertFalse(root.buttons.contains { $0.hasPrefix("Set ") }, "\(root.buttons)")
 
         try await root.tap(NetworkCopy.changeNetwork)
         XCTAssertTrue(root.buttons.contains(NetworkCopy.changeNameOrID), "\(root.buttons)")

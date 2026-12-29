@@ -41,9 +41,10 @@ import kotlinx.coroutines.launch
  * `linkActive` stays true across the drop-then-reconnect window, so the
  * service now simply never stops there.
  *
- * Since the 2026-12-04 no-auto-reconnect rule, that window exists only for a
- * firmware update's reboot; after an ordinary drop the board stays down, and
- * the service stops once no device is left.
+ * That window is a firmware update's reboot, and as long as the app looks for a
+ * board that dropped (LinkLoss: the base station's 2 minutes, the restart after
+ * Power off, and Reconnect until Stop).  After any other drop the board stays
+ * down (owner, 2026-12-04), and the service stops once no device is left.
  */
 class FleetService : Service() {
 
@@ -77,9 +78,8 @@ class FleetService : Service() {
             scope.launch {
                 fleet.devices.collect { devices ->
                     // Empty while the service still runs means a reconnect is
-                    // running (#829): since the no-auto-reconnect rule, only a
-                    // firmware update's reboot reconnect. Say so, rather than
-                    // leaving the last device's name up as if nothing happened.
+                    // running (#829). Say so, rather than leaving the last
+                    // device's name up as if nothing happened.
                     val text = if (devices.isEmpty()) {
                         "Reconnecting…"
                     } else {

@@ -128,18 +128,16 @@ final class MultiRocketSafetyTests: XCTestCase {
         XCTAssertEqual(bs.remoteRockets.count, 1, "one rid, one roster entry — that is the problem")
     }
 
-    func testSectionHeaderWarning_namesTheBoardID() {
+    func testTheWarningNamesTheBoardID() {
         let bs = makeBaseStation()
         bs.isConnected = true
         bs.parseTelemetryData(frame(rid: 2, name: "Dart", extra: #""dup":1"#))
         let subject = RocketRoster.build(devices: [bs], knownDevices: KnownDeviceStore(defaults: defaults)).first!
         // The whole sentence: it names pyro testing and nothing else (the
         // checklist says its own piece, where it applies).
-        XCTAssertEqual(RocketSectionHeader.duplicateIDWarning(for: subject),
+        XCTAssertEqual(RocketLink.duplicateIDWarning(for: subject),
                        "Two boards may be using board ID 2, so pyro testing is blocked. "
                            + "Disconnect, then give one a different ID in My Devices.")
-        XCTAssertTrue(RocketSectionHeader.needsHeaderWhenSolo(subject, flown: false),
-                      "the warning must show even when this is the only section")
     }
 
     // MARK: - Pyro refusal
@@ -272,13 +270,12 @@ final class MultiRocketSafetyTests: XCTestCase {
         XCTAssertNotNil(bs.lastValidRocketFix, "and its last fix stays latched for the walk")
         XCTAssertEqual(bs.telemetry.source_rocket_id, 1, "Dart's frames do not take over the mirror")
 
-        // Its section says lost — even alone on screen.
+        // Its row says lost.
         bs.isConnected = true
         let remote = bs.remoteRockets.first { $0.rocketID == 1 }!
         remote.lastSeen = Date().addingTimeInterval(-(RocketFreshness.lostAfter + 5))
         let subject = RocketRoster.build(devices: [bs], knownDevices: KnownDeviceStore(defaults: defaults)).first { $0.key?.rocketID == 1 }!
         guard case .lost = subject.freshness() else { return XCTFail("expected lost") }
-        XCTAssertTrue(RocketSectionHeader.needsHeaderWhenSolo(subject, flown: true))
 
         // Follow still moves it on purpose.
         fleet.setFocus(baseStation: bs, rocketID: 2)

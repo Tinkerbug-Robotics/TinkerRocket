@@ -39,16 +39,16 @@ class AddDeviceTest {
     )
 
     @Test
-    fun addChip_startsTheAdd_andIsGreyedWhileBluetoothCannotScan() {
+    fun add_startsTheScan_andIsGreyedWhileBluetoothCannotScan() {
         var enabled by mutableStateOf(true)
         var taps = 0
-        compose.setContent { AddChip(enabled = enabled) { taps++ } }
+        compose.setContent { AddDeviceButton(enabled = enabled) { taps++ } }
 
-        compose.onNodeWithText("Add").assertIsEnabled().performClick()
+        compose.onNodeWithText("+ Add").assertIsEnabled().performClick()
         assertEquals(1, taps)
 
         enabled = false
-        compose.onNodeWithText("Add").assertIsNotEnabled().performClick()
+        compose.onNodeWithText("+ Add").assertIsNotEnabled().performClick()
         assertEquals("a greyed Add does nothing", 1, taps)
     }
 

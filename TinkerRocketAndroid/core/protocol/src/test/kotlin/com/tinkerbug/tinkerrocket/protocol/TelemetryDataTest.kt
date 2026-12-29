@@ -503,7 +503,7 @@ class TelemetryDataTest {
         val t = decodeHealth(pack(baro = SH.OK, imu = SH.OK, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK))
         assertTrue(t.hasSensorHealth)
         assertEquals(TelemetryData.FlightReadiness.READY, t.flightReadiness)
-        assertEquals(6, t.sensorHealthRows.size)               // 6 core, no pyros
+        assertEquals(7, t.sensorHealthRows.size)               // 6 core + Pyro, none enabled
     }
 
     @Test
@@ -542,7 +542,7 @@ class TelemetryDataTest {
         assertEquals(TelemetryData.FlightReadiness.CAUTION, low.flightReadiness)
         val ok = decodeHealth(pack(baro = SH.OK, imu = SH.OK, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK, storage = SH.OK))
         assertEquals(TelemetryData.FlightReadiness.READY, ok.flightReadiness)
-        assertEquals(7, ok.sensorHealthRows.size)              // 6 core + Storage
+        assertEquals(8, ok.sensorHealthRows.size)              // 6 core + Pyro + Storage
         assertTrue(ok.sensorHealthRows.any { it.name == "Storage" })
         // N/A storage (older firmware / BS frame) is ignored: no row, still green.
         val naStor = decodeHealth(pack(baro = SH.OK, imu = SH.OK, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK))
@@ -627,7 +627,7 @@ class TelemetryDataTest {
         for (gi in listOf(null, "0")) {
             val t = decodeHealth(h, gi)
             assertFalse(t.sensorHealthRows.any { it.name == "GNSS IMU" }, "gi ${gi ?: "absent"}")
-            assertEquals(7, t.sensorHealthRows.size)              // 6 core + Storage
+            assertEquals(8, t.sensorHealthRows.size)              // 6 core + Pyro + Storage
         }
         // Without "gw" (older firmware, a base-station link), amber and red
         // say only the colour's own line.
@@ -638,9 +638,8 @@ class TelemetryDataTest {
         )
         for ((gi, state, detail) in expected) {
             val t = decodeHealth(h, gi)
-            // Right after Mag, its advisory sibling.
             assertEquals(
-                listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Storage"),
+                listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "EKF", "GNSS IMU", "IMU", "Baro"),
                 t.sensorHealthRows.map { it.name },
             )
             val row = t.sensorHealthRows.single { it.name == "GNSS IMU" }
@@ -724,7 +723,7 @@ class TelemetryDataTest {
         // Still the only row with a line of its own, in the same place.
         assertTrue(red.sensorHealthRows.filter { it.name != "GNSS IMU" }.all { it.detail == null })
         assertEquals(
-            listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Storage"),
+            listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "EKF", "GNSS IMU", "IMU", "Baro"),
             red.sensorHealthRows.map { it.name },
         )
         // The function itself, by colour, with and without a reason.
@@ -815,23 +814,22 @@ class TelemetryDataTest {
         for (mo in listOf(null, "0")) {
             val t = decodeMount(h, mo)
             assertFalse(t.sensorHealthRows.any { it.name == "Mounting" }, "mo ${mo ?: "absent"}")
-            assertEquals(7, t.sensorHealthRows.size)              // 6 core + Storage
+            assertEquals(8, t.sensorHealthRows.size)              // 6 core + Pyro + Storage
         }
         for ((mo, state, detail) in listOf(
             Triple("1", SH.OK, mountOkDetail),
             Triple("2", SH.DEGRADED, mountDegradedDetail),
         )) {
             val t = decodeMount(h, mo)
-            // After the GNSS board's IMU, before Storage.
             assertEquals(
-                listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "Mounting", "Storage"),
+                listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "EKF", "Mounting", "IMU", "Baro"),
                 t.sensorHealthRows.map { it.name },
             )
             val row = t.sensorHealthRows.single { it.name == "Mounting" }
             assertEquals(state, row.state)
             assertEquals(detail, row.detail)
             assertEquals(
-                listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Mounting", "Storage"),
+                listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "EKF", "Mounting", "GNSS IMU", "IMU", "Baro"),
                 decodeMount(h, mo, gi = "1").sensorHealthRows.map { it.name },
             )
         }
@@ -868,12 +866,14 @@ class TelemetryDataTest {
     @Test
     fun `health rows include only configured pyros`() {
         val none = decodeHealth(pack(baro = SH.OK, imu = SH.OK))
-        assertFalse(none.sensorHealthRows.any { it.name.startsWith("Pyro") })
+        // One grey dot for the four of them, first (user, 2026-12-28).
+        assertEquals("Pyro" to SH.NA, none.sensorHealthRows.first().let { it.name to it.state })
+        assertEquals(1 + 6, none.sensorHealthRows.size)
         val two = decodeHealth(pack(baro = SH.OK, imu = SH.OK, p1 = SH.OK, p3 = SH.BAD))
         assertEquals(6 + 2, two.sensorHealthRows.size)
         assertTrue(two.sensorHealthRows.any { it.name == "Pyro 1" })
         assertTrue(two.sensorHealthRows.any { it.name == "Pyro 3" })
-        assertFalse(two.sensorHealthRows.any { it.name == "Pyro 2" })
+        assertFalse(two.sensorHealthRows.any { it.name == "Pyro 2" || it.name == "Pyro" })
     }
 
     // ── MTU trim flag (#282) ──────────────────────────────────────────────

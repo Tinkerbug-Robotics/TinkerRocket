@@ -321,17 +321,27 @@ public object LoraRegionOverride {
  */
 public object LoraRegionText {
 
-    public const val SECTION_TITLE: String = "LoRa Region"
     public const val PICKER_LABEL: String = "Region"
+    public const val LIMITS_TITLE: String = "Limits"
     public const val AUTOMATIC: String = "Automatic"
 
-    public const val ROW_IN_USE: String = "In use"
-    public const val ROW_AIRTIME: String = "Airtime used"
+    public const val ROW_IN_USE: String = "In Use"
+    public const val ROW_AIRTIME: String = "Airtime Used"
 
     public const val NONE_IN_USE: String = "None"
 
     public fun optionName(code: Int): String =
         if (code == LoraRegion.NONE) AUTOMATIC else (LoraRegion.name(code) ?: "Region $code")
+
+    /**
+     * Beside "Region" on the Settings page: the pick, and with Automatic what
+     * that came to.
+     */
+    public fun rowText(picked: Int?, inUse: Int): String {
+        val pick = optionName(picked ?: LoraRegion.NONE)
+        val name = LoraRegion.name(inUse)
+        return if ((picked ?: LoraRegion.NONE) == LoraRegion.NONE && name != null) "$pick ($name)" else pick
+    }
 
     // The limits of the region in use (user 2026-12-27: listed in place of
     // which fix or phone set the region).
@@ -340,10 +350,10 @@ public object LoraRegionText {
     public const val ROW_CHANNELS: String = "Channels"
     public const val ROW_POWER: String = "Power"
     public const val ROW_AIRTIME_LIMIT: String = "Airtime"
-    public const val ROW_LONGEST_SEND: String = "Longest send"
-    public const val ROW_LISTEN_FIRST: String = "Listen before talk"
-    public const val ONE_CHANNEL: String = "one channel"
-    public const val HOPPING: String = "hopping"
+    public const val ROW_LONGEST_SEND: String = "Longest Send"
+    public const val ROW_LISTEN_FIRST: String = "Listen Before Talk"
+    public const val ONE_CHANNEL: String = "One Channel"
+    public const val HOPPING: String = "Hopping"
     public const val REQUIRED: String = "Required"
 
     /** One line of a region's limits: what is limited, and to what. */
@@ -353,8 +363,8 @@ public object LoraRegionText {
      * What the region limits, in the order the section lists it: the band,
      * the bandwidth and the power always, the rest only where the region has
      * such a limit. Where the figure for hopping differs from the one for a
-     * single channel there is a line for each ("Power, one channel", "Power,
-     * hopping"); a region that never hops ([LoraRegion.hopBandwidthKHz]) has
+     * single channel there is a line for each ("Power, One Channel", "Power,
+     * Hopping"); a region that never hops ([LoraRegion.hopBandwidthKHz]) has
      * the one line. The figures are the table's, the ones the boards run by,
      * except the power: a region may allow more than the radio can send
      * ([LoraRegionTable.MODULE_MAX_DBM]), and the row never shows more than
@@ -402,11 +412,12 @@ public object LoraRegionText {
         if (ms >= 1000 && ms % 1000 == 0) "${ms / 1000} s" else "$ms ms"
 
     /** IREC: the channel this board starts on, the saved one or the region's own. */
-    public const val ROW_STARTS_ON: String = "Starts on"
+    public const val ROW_STARTS_ON: String = "Starts On"
     public fun startsOn(p: LoraRegionProfile, keptMHz: Double?): String = "${mhz(keptMHz ?: p.rendezvousMHz)} MHz"
     public fun startsOnNote(p: LoraRegionProfile, keptMHz: Double?): String =
         if (keptMHz == null) {
-            "Change the channel on the base station. Once it hears the rocket there, both start on that channel."
+            "Connect the base station to change the frequency. Once it hears the rocket there, both start on " +
+                "that channel."
         } else {
             "This board keeps its channel when it is switched off. " +
                 "To go back to ${mhz(p.rendezvousMHz)} MHz, pick Automatic, then ${p.name}."
@@ -414,6 +425,21 @@ public object LoraRegionText {
 
     public const val FOOTER: String =
         "Automatic picks the region by location. The limits are those of the region in use."
+
+    // The rows beside the region's on the Settings page, Radio Link (user
+    // 2026-12-28).
+    public const val ROW_LINK_MODE: String = "Link Mode"
+    public const val MODE_FIXED: String = "Fixed Channel"
+    public const val MODE_HOPPING: String = "Frequency Hopping"
+    public const val ROW_FREQUENCY: String = "Frequency"
+    /** In place of a frequency while the link hops. */
+    public const val FREQUENCY_HOPPING: String = "Hopping"
+    /**
+     * IREC, under "Starts On" with the base station connected: both boards
+     * keep the channel.
+     */
+    public const val STARTS_ON_BOTH: String =
+        "The base station and the rocket start on the last frequency they used together."
 
     /** lrg == 0: the device keeps its transmitter off. */
     public const val TRANSMITTER_OFF: String =
@@ -572,7 +598,7 @@ public object LoraRegionText {
         "No channel in this scan fits the $regionName bands at the current bandwidth. " +
             "Scan ${mhz(loMHz)}–${mhz(hiMHz)} MHz."
 
-    private fun mhz(v: Double): String =
+    internal fun mhz(v: Double): String =
         if (v == Math.rint(v)) String.format(Locale.ROOT, "%.0f", v)
         else v.toBigDecimal().stripTrailingZeros().toPlainString()
 }

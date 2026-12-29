@@ -178,7 +178,7 @@ final class BoardCalibrationTests: XCTestCase {
             #"{"type":"config_identity","uid":"bs","un":"Base","nid":5,"dt":"B"}"#.utf8))
         bs.parseTelemetryData(Data(#"{"rid":1,"run":"Booster","st":"READY"}"#.utf8))
         let subject = RocketRoster.build(devices: [bs], knownDevices: store).first!
-        XCTAssertEqual(RegistryCalibrationLine.text(for: subject, in: store),
+        XCTAssertEqual(RegistryCalibration.text(for: subject, in: store),
                        "Not calibrated: magnetometer (as of its last Bluetooth link)")
     }
 }

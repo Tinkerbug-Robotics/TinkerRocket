@@ -435,6 +435,8 @@ struct KnownDeviceDetailView: View {
     @State private var prompt: Prompt = .rename
     @State private var prompting = false
     @State private var nameText = ""
+    @State private var changingBoardID = false
+    @State private var boardIDDraft = BoardIDDraft(current: 0, free: 1)
 
     /// The rocket this flight computer flies in, and the way to change it
     /// (docs/plans/rockets-and-devices.md).
@@ -711,6 +713,12 @@ struct KnownDeviceDetailView: View {
                 }
             }
         }
+        .sheet(isPresented: $changingBoardID) {
+            BoardIDBox(draft: $boardIDDraft, board: rec.listName.isEmpty ? unitID : rec.listName, connected: connected,
+                       others: store.boardIDs(networkID: rec.effectiveNetworkID, excluding: unitID)) { id in
+                store.setRocketID(id, for: unitID, pusher: live)
+            }
+        }
         .alert(title(rec), isPresented: $prompting) {
             actions(rec)
         } message: {
@@ -732,33 +740,20 @@ struct KnownDeviceDetailView: View {
     private var appNid: UInt8 { UInt8(clamping: networkID) }
 
     private func boardIDSection(_ rec: KnownDevice, connected: Bool) -> some View {
-        Section(header: Text("Board ID"),
-                footer: Text(connected
-                             ? "1–254, unique within your network."
-                             : "1–254, unique within your network. Changes apply at the next connect.")) {
-            Stepper {
-                Text(boardIDLabel(rec))
-            } onIncrement: {
-                bumpBoardID(rec, by: +1)
-            } onDecrement: {
-                bumpBoardID(rec, by: -1)
+        Section(header: Text(BoardIDText.title),
+                footer: Text(connected ? BoardIDText.unique : "\(BoardIDText.unique) \(BoardIDText.later)")) {
+            SideBySide {
+                Text(BoardIDText.label(rec.effectiveRocketID, queued: rec.pendingRocketID != nil))
+            } trailing: {
+                Button(BoardIDText.change) {
+                    boardIDDraft = BoardIDDraft(current: rec.effectiveRocketID,
+                                                free: store.nextFreeRocketID(networkID: rec.effectiveNetworkID,
+                                                                             excluding: unitID))
+                    changingBoardID = true
+                }
+                .buttonStyle(.borderless)
             }
         }
-    }
-
-    private func boardIDLabel(_ rec: KnownDevice) -> String {
-        guard rec.effectiveRocketID > 0 else { return "ID: not set" }
-        return "ID: \(rec.effectiveRocketID)\(rec.pendingRocketID != nil ? "  (queued)" : "")"
-    }
-
-    /// Unset (0) becomes 1 on the first tap in either direction — a
-    /// value-bound Stepper pinned at its minimum could display 1 but never
-    /// actually assign it.  Thereafter steps clamp to the firmware's 1–254.
-    private func bumpBoardID(_ rec: KnownDevice, by delta: Int) {
-        let current = Int(rec.effectiveRocketID)
-        let next = current == 0 ? 1 : min(254, max(1, current + delta))
-        guard next != current else { return }
-        store.setRocketID(UInt8(next), for: unitID, pusher: live)
     }
 
     private func networkSection(_ rec: KnownDevice, mismatch: Bool, connected: Bool) -> some View {
@@ -798,5 +793,57 @@ struct KnownDeviceDetailView: View {
                 : " Syncing applies at its next connect.")
         }
         return NetworkCopy.sameNetworkExplainer
+    }
+}
+
+// MARK: - The Board ID
+
+/// The "Change…" box: a number, and Save. A sheet, not an alert: an alert's
+/// words stay as they were when it opened, and these follow what is typed.
+private struct BoardIDBox: View {
+    @Binding var draft: BoardIDDraft
+    let board: String
+    let connected: Bool
+    let others: [(id: UInt8, name: String)]
+    let save: (UInt8) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var typing: Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    LabeledContent(board) {
+                        TextField(BoardIDText.title, text: $draft.text)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.trailing)
+                            .focused($typing)
+                    }
+                } footer: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        let caption = draft.caption(connected: connected)
+                        Text(caption.text).foregroundColor(caption.refused ? .red : .secondary)
+                        if let taken = draft.taken(by: others) {
+                            Label(taken, systemImage: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                        }
+                    }
+                }
+            }
+            .navigationTitle(BoardIDText.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        guard let id = draft.value else { return }
+                        save(id)
+                        dismiss()
+                    }
+                    .disabled(!draft.canSave)
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+        .onAppear { typing = true }
     }
 }

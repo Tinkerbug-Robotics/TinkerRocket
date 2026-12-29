@@ -200,10 +200,6 @@ final class LoraPadPacingTests: XCTestCase {
         XCTAssertEqual(LoraPadPacing.bannerDetail(ageMs: 42000, gapMs: 40800, regionName: nil),
                        "Last 42 s ago, next one due now. "
                         + "The region's airtime limit spaces packets while the rocket is on the ground.")
-        XCTAssertEqual(LoraPadPacing.cardLine(ageMs: 12000, gapMs: 40800),
-                       "Packets every ~41 s on the ground: last 12 s ago, next in about 29 s")
-        XCTAssertEqual(StaleTelemetryAdvisoryRow(freshness: .paced(age: 12, every: 40.8)).messageForTest,
-                       "Packets every ~41 s on the ground: last 12 s ago, next in about 29 s")
     }
 
     // MARK: - Through a base station

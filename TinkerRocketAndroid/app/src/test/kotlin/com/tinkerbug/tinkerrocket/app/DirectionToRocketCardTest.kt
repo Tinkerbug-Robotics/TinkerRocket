@@ -14,6 +14,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotSame
 import org.junit.Rule
@@ -23,7 +24,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowActivity
 
 /**
- * #1616: the bearing card's permission states, and what its button asks for.
+ * #1616: the permission states of the Signal card's arrow, and what its button
+ * asks for.
  *
  * Android 12+ lets the user answer a location prompt with Approximate, which
  * grants COARSE and not FINE. The arrow still needs FINE, and the card used
@@ -42,7 +44,11 @@ class DirectionToRocketCardTest {
 
     private fun showCard() {
         val manager = PhoneLocationManager(app)
-        compose.setContent { DirectionToRocketCard(manager, fix = null, rocketAltM = null) }
+        compose.setContent {
+            SignalCard(
+                TelemetryData(), radio = null, bleRssi = null, isBaseStation = true, trackingHealthy = true, phoneLocation = manager,
+            )
+        }
     }
 
     // ---- what the card shows for each answer ----

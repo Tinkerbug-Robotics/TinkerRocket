@@ -312,12 +312,6 @@ public data class RocketProfile(
         hasDrogue = rocket.hasDrogue,
     )
 
-    public val controlModeLabel: String
-        get() = when {
-            flightStabilizationEnabled -> "Flight Stabilization"
-            useAngleControl -> "Track Profile"
-            else -> "Null Roll"
-        }
 
     public companion object {
         /** Standard hobby servo: 120° across a 1000 µs span. */

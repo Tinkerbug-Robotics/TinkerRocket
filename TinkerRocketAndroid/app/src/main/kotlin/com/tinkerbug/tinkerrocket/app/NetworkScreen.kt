@@ -40,7 +40,7 @@ import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 
 /**
  * The Network page (user 2026-12-27): the app's network, and how every board
- * in My Devices stands to it.  Opened by "Change network" from My Devices and
+ * in My Devices stands to it.  Opened by "Change Network" from My Devices and
  * from a connected device's Settings ▸ Network, so the place that shows a
  * network problem also leads to where it is fixed.
  *

@@ -129,7 +129,12 @@ class TickCounter: ObservableObject {
 
 struct PyroTestView: View {
     @ObservedObject var device: BLEDevice
-    let channel: Int
+    /// The rocket this test was opened FOR, and its channel. The #390 focus
+    /// self-heal can re-pin a stale focus to a DIFFERENT rocket that is still on
+    /// the air: without its ID, a fire tapped for rocket A could relay to rocket
+    /// B mid-countdown, and the done screen could judge rocket B's telemetry.
+    /// FIRE, the fire itself and the verdict all ask for it.
+    let target: PyroTestTarget
     @Environment(\.dismiss) var dismiss
 
     @StateObject private var ticker = TickCounter()
@@ -163,14 +168,6 @@ struct PyroTestView: View {
     // What the channel read right before this run's fire. Open after it means
     // that the charge fired only if this is .present.
     @State private var continuityAtFire: BLEDevice.PyroContinuity = .noData
-    // BS path: the rocket this test was opened FOR, latched on appear. The
-    // #390 focus self-heal can re-pin a stale focus to a DIFFERENT rocket
-    // that is still on the air — without the latch, a fire tapped for rocket
-    // A could relay to rocket B mid-countdown, and the done-screen verdict
-    // could be computed from rocket B's telemetry. The fire guard and the
-    // verdict both require focus to still equal this.
-    @State private var latchedTargetRID: UInt8?
-
     @State private var camera = SlowMoCameraManager()
 
     // Path-aware (#297 fail-safe included): direct link reads the "ps" cont
@@ -178,11 +175,17 @@ struct PyroTestView: View {
     // the LoRa downlink carries no pyro_status byte. Four-state, so "no
     // reading" can never render as a measured open circuit.
     private var continuity: BLEDevice.PyroContinuity {
-        device.pyroContinuity(channel: channel)
+        device.reaches(target.boardID) ? device.pyroContinuity(channel: channel) : .noData
     }
+
+    private var channel: Int { target.channel }
 
     var body: some View {
         ZStack {
+            // Without a picture the texts, which are white, would stand on a
+            // light page.
+            Color.black.ignoresSafeArea()
+
             // Camera preview (full screen)
             CameraPreviewView(session: camera.session)
                 .ignoresSafeArea()
@@ -268,16 +271,14 @@ struct PyroTestView: View {
                 }
                 // Fire at T-0
                 if secondsRemaining <= 0 {
-                    // #292: re-check the link at the fire instant. sendPyroFire
+                    // #292: re-check everything at the fire instant. sendPyroFire
                     // silently no-ops when disconnected, so without this the UI
                     // would advance to recording and report success for a command
-                    // that was never sent. On a base-station link the same check
-                    // covers the LoRa leg: a stale relay (or no focused rocket)
-                    // means the uplink would be queued blind into silence. On a
-                    // direct link it covers a rocket that takes no command now:
-                    // the fire would wait there and go off later.
-                    guard device.pyroCommandPathReady else {
-                        errorMessage = Self.pathNotReadyText(device)
+                    // that was never sent. What the rocket refuses over the radio
+                    // (in flight, landed) nothing else says; and the focus can
+                    // have moved to another rocket.
+                    if let why = device.pyroNoFireText(for: target.boardID) {
+                        errorMessage = why
                         // Recording and rocket logging started at T-5; this
                         // path used to `return` without stopping either, so an
                         // aborted test left the camera rolling until the
@@ -286,30 +287,6 @@ struct PyroTestView: View {
                         stopRecordingAndLogging()
                         state = .done
                         ticker.stop()
-                        return
-                    }
-                    // BS path: the fire relays to whatever rocket is focused
-                    // NOW — abort if that is no longer the rocket this test
-                    // was opened for (the #390 self-heal can re-pin).
-                    if device.isBaseStation,
-                       device.focusRocketID != latchedTargetRID {
-                        errorMessage = "Focused rocket changed — no fire command sent"
-                        stopRecordingAndLogging()
-                        state = .done
-                        ticker.stop()
-                        return
-                    }
-                    // Rail re-check at the fire instant, DIRECT links only
-                    // (a BS link has no rail signal — see the FIRE button
-                    // gate): with the FC powered off the OC refuses cmd 36
-                    // (a queued fire would deliver at the next power-on), so
-                    // sending could only be refused. Abort through the SAFE
-                    // path — it stops the camera and any logging this test
-                    // started — and land in .idle, where errorMessage is
-                    // displayed.
-                    guard device.isBaseStation || device.telemetry.pwr_pin_on else {
-                        safeRocket()
-                        errorMessage = "Rocket power is off — no fire command sent"
                         return
                     }
                     // From the last frame itself: `pyroCommandPathReady` just
@@ -336,15 +313,14 @@ struct PyroTestView: View {
                     // Stand-back confirmation on the LoRa path: the uplink is
                     // blind (#285) and the downlink has no fired bit, so
                     // re-test continuity — a fired charge burns the match
-                    // open (CONT → NO CONT). CONT still present is the one
+                    // open (CONT → OPEN). CONT still present is the one
                     // answer that must reach the operator before anyone
                     // approaches. The done screen renders the verdict.
-                    // Latch check: if focus re-pinned to a different rocket
-                    // since the fire, skip — the re-test would momentarily
-                    // ARM that other rocket, and the verdict already renders
-                    // could-not-confirm on a focus mismatch.
-                    if device.isBaseStation,
-                       device.focusRocketID == latchedTargetRID {
+                    // If focus re-pinned to a different rocket since the fire,
+                    // skip — the re-test would momentarily ARM that other
+                    // rocket, and the verdict already renders could-not-confirm
+                    // on a focus mismatch.
+                    if device.isBaseStation, device.reaches(target.boardID) {
                         device.sendPyroContTest(channel: UInt8(channel))
                     }
                     // A recorded test reaches .done when its save comes back
@@ -385,11 +361,7 @@ struct PyroTestView: View {
         }
         .onAppear {
             camera.configure()
-            // Latch which rocket this test is FOR (BS path; nil on direct
-            // links) before anything is sent — the fire guard and the done
-            // verdict compare live focus against this.
-            latchedTargetRID = device.focusRocketID
-            device.sendPyroContTest(channel: UInt8(channel))
+            if device.reaches(target.boardID) { device.sendPyroContTest(channel: UInt8(channel)) }
         }
         .onDisappear {
             cancelAll()
@@ -401,36 +373,33 @@ struct PyroTestView: View {
     // MARK: - Top Bar
 
     private var topBar: some View {
-        HStack {
-            // Channel + continuity
-            HStack(spacing: 8) {
-                Text("Pyro CH \(channel)")
-                    .font(.headline.weight(.bold))
-                    .foregroundColor(.white)
-
-                // Fire path indicator: this test goes BS → LoRa → rocket, so
-                // the operator knows BLE range to the rocket is NOT required.
-                if device.isBaseStation {
-                    Text("VIA LoRa")
-                        .font(.caption2.weight(.bold))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(Color.blue.opacity(0.8))
-                        .cornerRadius(4)
-                }
-
-                HStack(spacing: 4) {
-                    if device.contTestPending(channel: UInt8(channel)) {
-                        ProgressView().controlSize(.mini).tint(.white)
-                        Text("TESTING")
-                            .font(.caption.weight(.bold))
-                            .foregroundColor(.white)
-                    } else {
-                        PyroContinuityBadge(state: continuity, dotSize: 10)
+        HStack(alignment: .top) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(target.heading).font(.headline.weight(.bold))
+                Text(target.setting).font(.subheadline)
+                HStack(spacing: 8) {
+                    // Fire path indicator: this test goes BS → LoRa → rocket, so
+                    // the operator knows BLE range to the rocket is NOT required.
+                    if device.isBaseStation {
+                        Text("VIA LoRa")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.blue.opacity(0.8))
+                            .cornerRadius(4)
+                    }
+                    HStack(spacing: 4) {
+                        if device.contTestPending(channel: UInt8(channel)) {
+                            ProgressView().controlSize(.mini).tint(.white)
+                            Text("TESTING").font(.caption.weight(.bold))
+                        } else {
+                            PyroContinuityBadge(state: continuity, dotSize: 10)
+                        }
                     }
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
+            .foregroundColor(.white)
 
             Spacer()
 
@@ -442,6 +411,7 @@ struct PyroTestView: View {
                     .font(.title2)
                     .foregroundColor(.white.opacity(0.8))
             }
+            .accessibilityLabel("Close")
         }
         .padding(.top, 20)
     }
@@ -573,7 +543,7 @@ struct PyroTestView: View {
         let verdict = PyroFireVerdict.of(
             liveAndSameRocket: device.isConnected
                 && device.effectiveDataStatus == .live
-                && device.focusRocketID == latchedTargetRID,
+                && device.reaches(target.boardID),
             before: continuityAtFire,
             after: Self.readingAfterFire(continuity, retestRefused: retestRefused))
         return Text(verdict.text)
@@ -588,46 +558,23 @@ struct PyroTestView: View {
         VStack(spacing: 16) {
             switch state {
             case .idle, .done:
-                // Rail gate, DIRECT links only: the OC refuses cmd 36 while
-                // the FC rail is off (a queued fire would deliver at the next
-                // power-on), so a live FIRE button would only ever be refused.
-                // Mirrors the Settings entry buttons; also covers the rail
-                // dropping while this cover is already up. A base-station
-                // link has no rail signal — the relay TelemetryData never
-                // sets pwr_pin_on (the LoRa packet doesn't carry it), so
-                // gating on it there would disable the stand-back test
-                // permanently; the rocket's own LoRa cmd-36 refusal and the
-                // pyroCommandPathReady freshness check guard that path.
-                let railOff = !device.isBaseStation && !device.telemetry.pwr_pin_on
-                // A rocket that sends a file, or nothing at all, takes no
-                // command now: a fire would wait there and go off later.
-                let pathBlock = device.pyroPathBlock
-                // Two rockets answering to the focused rocket ID would both
-                // take a relayed fire (sendPyroFire refuses it as well).
-                let idShared = device.focusedRocketIDShared
-                let canFire = device.isConnected && pathBlock == nil && !railOff && !idShared
+                // Whatever the rocket would refuse, and on a direct link what
+                // would wait there and go off later: see `PyroTestBlock`. A
+                // base-station link has no rail signal (the LoRa packet does
+                // not carry it).
+                let block = device.pyroTestBlock(of: target.boardID)
                 Button(action: startCountdown) {
                     Text("FIRE")
                         .font(.title2.weight(.heavy))
                         .foregroundColor(.white)
                         .frame(width: 140, height: 140)
-                        .background(Circle().fill(canFire ? Color.red : Color.gray))
+                        .background(Circle().fill(block == nil ? Color.red : Color.gray))
                 }
-                .disabled(!canFire)
-                if let pathBlock {
-                    Label(pathBlock.text, systemImage: pathBlock.symbolName)
+                .disabled(block != nil)
+                if let block {
+                    Text(block.text)
                         .font(.headline)
-                        .foregroundColor(.orange)
-                } else if railOff {
-                    Label("Rocket power is off", systemImage: "bolt.slash")
-                        .font(.headline)
-                        .foregroundColor(.orange)
-                }
-                if idShared {
-                    Label("Two boards may be using this board ID — pyro testing is blocked",
-                          systemImage: "exclamationmark.triangle.fill")
-                        .font(.headline)
-                        .foregroundColor(.red)
+                        .foregroundColor(block == .sharedID ? .red : .orange)
                         .multilineTextAlignment(.center)
                 }
 
@@ -651,18 +598,9 @@ struct PyroTestView: View {
 
     // MARK: - Actions
 
-    /// Why no fire went out at T-0 when `pyroCommandPathReady` said no.
-    /// Android twin: `PyroTestFire.pathNotReadyText`; the same texts.
-    static func pathNotReadyText(_ device: BLEDevice) -> String {
-        if let block = device.pyroPathBlock { return block.noFireText }
-        return device.isBaseStation
-            ? "Rocket LoRa link not ready — no fire command sent"
-            : "Link lost before fire — no fire command sent"
-    }
-
     private func startCountdown() {
         // FIRE can be up to 2 s behind a link that just went quiet.
-        guard device.pyroPathBlock == nil else {
+        guard device.pyroTestBlock(of: target.boardID) == nil else {
             device.refreshPyroPathBlock()   // draws it disabled, with the reason
             return
         }
@@ -797,51 +735,55 @@ extension Optional where Wrapped == VideoOutcome {
 
 // MARK: - Continuity Badge (shared by the test view and the pyro cards)
 
-/// Renders the four continuity states distinguishably. Red is reserved for a
-/// MEASURED open circuit; the absence of a reading is grey and says so.
+/// A channel's continuity. Red is reserved for a MEASURED open circuit; the
+/// absence of a reading is grey and says so.
 struct PyroContinuityBadge: View {
-    let state: BLEDevice.PyroContinuity
-    var dotSize: CGFloat = 8
-    /// Test view draws on a dark camera background; the cards on systemGray5.
-    var onDark: Bool = false
-    /// Default suits the compact tiles. A Settings List row sits next to a
-    /// body-size label, so it overrides this rather than forking the badge.
-    var font: Font = .caption2.weight(.bold)
+    private let text: String
+    private let color: Color
+    /// Only a real measurement gets a filled status dot; an absent reading gets
+    /// a hollow one, so the two never look alike.
+    private let measured: Bool
+    private let dotSize: CGFloat
+    private let font: Font
 
-    private var color: Color {
-        switch state {
-        case .present:  return .green
-        case .open:     return .red
-        case .untested: return onDark ? .white.opacity(0.7) : .secondary
-        case .noData:   return onDark ? .white.opacity(0.5) : Color(.tertiaryLabel)
+    /// On a tile and on a channel's page. The default font suits the compact
+    /// tiles; a row beside a body-size label has its own.
+    init(reading: PyroReading, font: Font = .caption2.weight(.bold)) {
+        text = reading.text
+        switch reading.tone {
+        case .good:    color = .green
+        case .bad:     color = .red
+        case .caution: color = .orange
+        case .quiet:   color = .secondary
         }
+        measured = reading.measured
+        dotSize = 8
+        self.font = font
     }
 
-    private var label: String {
+    /// On the test screen: the measurement itself.
+    init(state: BLEDevice.PyroContinuity, dotSize: CGFloat = 8) {
         switch state {
-        case .present:  return "CONT"
-        case .open:     return "NO CONT"
-        case .untested: return "NOT TESTED"
-        case .noData:   return "NO DATA"
+        case .present:  (text, color) = (PyroReading.closed, .green)
+        case .open:     (text, color) = (PyroReading.open, .red)
+        case .untested: (text, color) = (PyroReading.notRead, .secondary)
+        case .noData:   (text, color) = (PyroReading.notRead, Color(.tertiaryLabel))
         }
+        measured = state == .present || state == .open
+        self.dotSize = dotSize
+        font = .caption2.weight(.bold)
     }
 
     var body: some View {
         HStack(spacing: 4) {
-            // Only a real measurement gets a filled status dot; an absent
-            // reading gets a hollow one, so the two never look alike.
             Group {
-                switch state {
-                case .present, .open:
-                    Circle().fill(color)
-                default:
-                    Circle().strokeBorder(color, lineWidth: 1.5)
-                }
+                if measured { Circle().fill(color) } else { Circle().strokeBorder(color, lineWidth: 1.5) }
             }
             .frame(width: dotSize, height: dotSize)
-            Text(label)
+            Text(text)
                 .font(font)
                 .foregroundColor(color)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

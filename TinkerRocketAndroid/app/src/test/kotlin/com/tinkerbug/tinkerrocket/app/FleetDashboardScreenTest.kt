@@ -6,28 +6,40 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.tinkerbug.tinkerrocket.app.theme.TinkerRocketTheme
+import com.tinkerbug.tinkerrocket.app.theme.TrColorsLight
+import com.tinkerbug.tinkerrocket.protocol.BatteryText
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
-import com.tinkerbug.tinkerrocket.session.BleAdvertisement
+import com.tinkerbug.tinkerrocket.protocol.BleCommandId
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
-import com.tinkerbug.tinkerrocket.session.BleScanner
-import com.tinkerbug.tinkerrocket.session.BleTransport
-import com.tinkerbug.tinkerrocket.session.DeviceSession
-import com.tinkerbug.tinkerrocket.session.FleetManager
-import com.tinkerbug.tinkerrocket.session.FleetSessionFactory
+import com.tinkerbug.tinkerrocket.session.DashboardSection
+import com.tinkerbug.tinkerrocket.session.LoraDot
+import com.tinkerbug.tinkerrocket.session.LoraRegionTable
+import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.RocketKey
-import com.tinkerbug.tinkerrocket.session.TransportFactory
-import kotlinx.coroutines.flow.emptyFlow
+import com.tinkerbug.tinkerrocket.session.RowTap
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -35,184 +47,684 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * The dashboard of a base station: which rocket each board that it hears is in,
- * by this phone's list.  And that of boards that are connected directly, beside
- * it or beside each other: their rockets, and whose settings a line opens.  iOS
- * twin: `BoardScreensTests`.
+ * The connected dashboard: a row for every rocket, which stay at the top, and
+ * the cards of the one that was tapped.  Which rocket a board heard over the
+ * radio is in, is by this phone's list.  iOS twin: `BoardScreensTests`.
  */
 @RunWith(AndroidJUnit4::class)
 class FleetDashboardScreenTest : BoardTestBench() {
 
     private lateinit var station: Board
 
-    /** The base station is the one board connected. */
     @Before fun connect() {
-        // How long ago a rocket was heard, the screen reads off the phone's clock.
-        nowMs = System.currentTimeMillis()
         station = Board("STATION", BleDeviceType.BASE_STATION)
         station.saysItIsABaseStation(NETWORK)
     }
 
-    private fun fleetOfTheStation() = fleetOf(station)
+    /** What the cards under the rows are of. */
+    private var section: DashboardSection? = null
 
-    /** These are the ones connected. */
-    private fun fleetOf(vararg boards: Board): FleetManager<DeviceSession> {
-        val connected = boards.associateBy { it.unitId }
-        val fleet = FleetManager(
-            scope,
-            scanner = object : BleScanner {
-                override fun advertisements() = emptyFlow<BleAdvertisement>()
-            },
-            transportFactory = object : TransportFactory {
-                override fun create(deviceId: String, autoConnect: Boolean) = connected.getValue(deviceId).device.transport
-            },
-            sessionFactory = object : FleetSessionFactory<DeviceSession> {
-                override fun create(
-                    deviceId: String, advertisedName: String, generation: Int, transport: BleTransport,
-                    initialDeviceType: BleDeviceType, seedFocusRocket: Int?,
-                ) = connected.getValue(deviceId).session
-
-                override fun close(session: DeviceSession) = Unit
-            },
-            knownDevices = known,
-        )
-        connected.keys.forEach(fleet::connect)
-        return fleet
-    }
-
-    private fun showFleet() {
-        val fleet = fleetOfTheStation()
-        show { FleetDashboardContent(fleet, store, station.device, phoneLocation = null, deviceContent = { _, _ -> }) }
-    }
-
-    /** The boards whose settings were opened. */
-    private val opened = mutableListOf<String>()
-
-    /** With their cards; the tools and the gear are those of the [active] one. */
-    private fun showDashboardOf(active: Board, vararg beside: Board) {
-        val fleet = fleetOf(active, *beside)
+    /** The rows, without the cards. */
+    private fun showRows() {
+        val fleet = fleetOf(station)
         show {
-            DashboardScreen(
-                fleet, active.device, onDisconnect = {}, syncer = syncer, profileStore = store,
-                onOpenSettings = { opened += it },
+            FleetDashboardContent(
+                fleet, store, station.device, phoneLocation = null, deviceContent = { _, of -> section = of },
             )
         }
     }
 
-    /** What is said of the rockets the boards are in, from the top. */
-    private fun rockets(): List<String> {
+    private val isRow = SemanticsMatcher.keyIsDefined(SemanticsProperties.Selected) and hasClickAction()
+
+    /** The rows from the top: what it is called, up to the phase. The one on screen has a star. */
+    private fun rows(): List<String> {
         compose.waitForIdle()
-        // A header that can be tapped is one node with all its texts, but for this tree.
-        return compose.onAllNodesWithText("Current Rocket", substring = true, useUnmergedTree = true)
-            .fetchSemanticsNodes()
-            .map { it.config[SemanticsProperties.Text].single().text.removePrefix("Current Rocket: ") }
+        return compose.onAllNodes(isRow).fetchSemanticsNodes().map {
+            val spoken = it.config[SemanticsProperties.ContentDescription].single()
+            val name = spoken.substringBefore(", On pad").substringBefore(", Boost").substringBefore(", Landed")
+            if (it.config[SemanticsProperties.Selected]) "$name*" else name
+        }
     }
 
-    /** The strip says it of the board its radio follows, which alone has no header. */
+    private fun row(name: String) = compose.onNode(isRow and hasContentDescription(name, substring = true))
+
+    private fun tap(name: String) {
+        row(name).performClick()
+        compose.waitForIdle()
+    }
+
+    // ── Which rocket is on screen ────────────────────────────────────────
+
+    /** The cards, and with them the rocket that the radio follows. */
     @Test
-    fun aBoardHeardOverTheRadio_isShownWithItsRocket() {
+    fun aTap_switchesTheWholeRocket() {
+        rocket("Atlas", board = "BOARD1")
         knows("BOARD1", "Bench 1", fcBoard = "V10")
         station.hears(boardId = 1, name = "Bench 1")
-        showFleet()
-        assertEquals(listOf("Unassigned"), rockets())
-        rocket("Atlas", board = "BOARD1")
-        assertEquals(listOf("Atlas"), rockets())
-
-        // Of two each has a header. This phone has never had the second one.
         station.hears(boardId = 2, name = "Bench 2")
-        assertEquals(listOf("Atlas", "Atlas"), rockets())
-        knows("BOARD2", "Bench 2", fcBoard = "M2", boardId = 2)
-        assertEquals(listOf("Atlas", "Atlas", "Unassigned"), rockets())
-        rocket("Borealis", board = "BOARD2")
-        assertEquals(listOf("Atlas", "Atlas", "Borealis"), rockets())
+        showRows()
+        assertEquals(listOf("Atlas, Bench 1*", "Bench 2"), rows())
+        assertEquals(1, (section as DashboardSection.FocusedRelay).rocketId)
+
+        tap("Bench 2")
+        assertEquals(listOf("Atlas, Bench 1", "Bench 2*"), rows())
+        assertEquals(2, (section as DashboardSection.FocusedRelay).rocketId)
+        assertEquals(2, station.session.focusRocketId.value)
+        assertEquals(listOf(listOf(BleCommandId.SET_FOCUS_ROCKET_BS.toByte(), 2.toByte())), station.sent(BleCommandId.SET_FOCUS_ROCKET_BS))
+        tap("Bench 2")
+        assertEquals("it is there already", 1, station.sent(BleCommandId.SET_FOCUS_ROCKET_BS).size)
     }
 
-    /** Its card says it, and leads to the picker; its header does once that is closed. */
+    /** Its radio settings are not read yet, so it may not be able to follow both. */
     @Test
-    fun theSectionOfABoardConnectedDirectly_saysItsRocketAlsoWhenItIsCollapsed() {
+    fun aTapAsksFirst_whileTheFollowedOneIsInTheAir() {
+        station.hears(boardId = 1, name = "Bench 1", state = "INFLIGHT")
+        station.hears(boardId = 2, name = "Bench 2")
+        showRows()
+        tap("Bench 2")
+        assertEquals(listOf("Bench 1*", "Bench 2"), rows())
+        compose.onNodeWithText(RowTap.CONFIRM_TITLE).assertIsDisplayed()
+        assertEquals(1, count("Bench 1 is in flight", substring = true))
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(listOf("Bench 1*", "Bench 2"), rows())
+        tap("Bench 2")
+        compose.onNodeWithText("Switch").performClick()
+        assertEquals(listOf("Bench 1", "Bench 2*"), rows())
+        assertEquals(0, count(RowTap.CONFIRM_TITLE))
+    }
+
+    /** By a long press. The one on screen always has a row. */
+    @Test
+    fun aHiddenRow_comesBackFromTheBaseStationsLine() {
+        station.hears(boardId = 1, name = "Bench 1")
+        station.hears(boardId = 2, name = "Bench 2")
+        showRows()
+        row("Bench 1").performTouchInput { longClick() }
+        assertEquals(0, count("Hide"))
+        row("Bench 2").performTouchInput { longClick() }
+        compose.onNodeWithText("Hide").performClick()
+        assertEquals(listOf("Bench 1*"), rows())
+        compose.onNodeWithText("1 Hidden").performClick()
+        assertEquals(listOf("Bench 1*", "Bench 2"), rows())
+        assertEquals(0, count("Hidden", substring = true))
+    }
+
+    @Test
+    fun aBaseStationThatHearsNone_saysSo_andKeepsItsOwnLine() {
+        showDashboard(station)
+        assertEquals(emptyList<String>(), rows())
+        assertEquals(listOf(1, 1), listOf("No rocket heard yet", "Searching for rocket…").map(::count))
+        assertEquals(listOf(1, 1), listOf("Log Off", "+ Add").map(::count))
+    }
+
+    /** On screen by its own link, and the radio is what will be left of it. */
+    @Test
+    fun theBaseStationsLine_saysWhetherItHearsTheRocketOnScreen() {
+        val board = Board("BOARD1").also { it.reports() }
+        board.says("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":$NETWORK,"rid":1}""")
+        showDashboard(board, station)
+        assertEquals(listOf(0, 1, 1), listOf("No base station connected", "Not Connected", "+ Add").map(::count))
+        station.hears(boardId = 1, name = "Bench 1")
+        assertEquals(listOf(1, 0), listOf("Connected", "Not Connected").map(::count))
+    }
+
+    /** So the Signal card has the LoRa bar and the way to it as well (user, 2026-12-28). */
+    @Test
+    fun withABaseStation_theSignalCardHasTheRadioOfTheRocketOnScreen() {
+        val board = Board("BOARD1").also { it.reports() }
+        board.says("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":$NETWORK,"rid":1}""")
+        val radio = listOf("LoRa", "-71")
+        showDashboard(board)
+        assertEquals(listOf(0, 0), radio.map(::count))
+        showDashboard(board, station)
+        assertEquals("not heard yet", listOf(1, 0), radio.map(::count))
+        station.says("""{"rid":1,"run":"Bench 1","st":"READY","rssi":-71}""")
+        compose.waitForIdle()
+        assertEquals(listOf(1, 1), radio.map(::count))
+        station.says("""{"rid":2,"run":"Bench 2","st":"READY","rssi":-88}""")
+        compose.waitForIdle()
+        assertEquals("another rocket's", listOf(1, 1, 0), (radio + "-88").map(::count))
+    }
+
+    /**
+     * While a base station is connected Readiness has a LoRa dot: whether that
+     * hears the rocket on screen (user, 2026-12-28).  It never changes the
+     * verdict, and its page stays right when the base station goes.
+     */
+    @Test
+    fun withABaseStation_readinessHasALoraDot() {
+        val board = Board("BOARD1").also { it.reports() }
+        board.says("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":$NETWORK,"rid":1}""")
+        /** Everything green, over the rocket's own link. */
+        fun green() = board.saysNow("""{"st":"PRELAUNCH","fs":16,"vol":7.9,"nsat":12,"h":${0x101555}}""")
+        fun hears(id: Int) {
+            station.saysNow("""{"rid":$id,"run":"Bench $id","st":"PRELAUNCH","rssi":-71}""")
+            green()
+        }
+        val dot = hasText(LoraDot.NAME) and hasClickAction()
+        fun opens() = compose.onAllNodes(dot).fetchSemanticsNodes().size
+
+        green()
+        showDashboard(board)
+        row("Ready to fly").assertIsDisplayed()
+        assertEquals("no base station", 0, count("LoRa"))
+
+        showDashboard(board, station)
+        green()
+        assertEquals("the dot and the bar", 2, count("LoRa"))
+        assertEquals(1, opens())
+        row("Ready to fly").assertIsDisplayed()
+        hears(2)
+        assertEquals("another rocket's", 1, opens())
+
+        compose.onNode(dot).performScrollTo().performClick()
+        compose.waitForIdle()
+        val never = LoraDot.NeverHeard.detail
+        assertEquals(
+            listOf(1, 1, 1, 1, 1),
+            listOf("Radio Link", never.why, never.fix, "If You Fly Anyway", never.flight).map(::count),
+        )
+        hears(1)
+        assertEquals("the page follows the dot", listOf(1, 0), listOf("It is good now.", "If You Fly Anyway").map(::count))
+        assertEquals("a green dot has nothing to say", 0, opens())
+        // Not "good now" of a link nobody can see.
+        showDashboard(board)
+        green()
+        assertEquals(listOf(0, 0), listOf("LoRa", "It is good now.").map(::count))
+        row("Ready to fly").assertIsDisplayed()
+    }
+
+    /** Through the base station the bar is empty once the rocket is not heard, as the dot says. */
+    @Test
+    fun throughTheBaseStation_theDotAndTheBarSayWhenItIsNotHeard() {
+        station.saysNow("""{"rid":1,"run":"Bench 1","st":"PRELAUNCH","vol":7.9,"nsat":12,"rssi":-71,"h":${0x101555}}""")
+        showDashboard(station)
+        assertEquals(listOf(2, 1), listOf("LoRa", "-71").map(::count))
+        assertEquals(0, compose.onAllNodes(hasText(LoraDot.NAME) and hasClickAction()).fetchSemanticsNodes().size)
+        // The base station goes on sending the last frame, with its age.
+        nowMs = System.currentTimeMillis() - 20_000
+        station.says("""{"rid":1,"run":"Bench 1","st":"PRELAUNCH","vol":7.9,"nsat":12,"rssi":-71,"h":${0x101555}}""")
+        showDashboard(station)
+        assertEquals(listOf(2, 0), listOf("LoRa", "-71").map(::count))
+        assertEquals(1, compose.onAllNodes(hasText(LoraDot.NAME) and hasClickAction()).fetchSemanticsNodes().size)
+    }
+
+    /**
+     * A base station and a rocket on two LoRa regions are matched, and it is said
+     * above the cards.  Another rocket on screen is no reason to send it again.
+     */
+    @Test
+    fun theRegionsOfTheBoards_areMatchedOnce_whicheverRocketIsOnScreen() {
+        fun region(id: String) = LoraRegionTable.profiles.first { it.id == id }.code
+        val board = Board("BOARD1").also { it.reports() }
+        board.says("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":$NETWORK,"rid":1}""")
+        board.says("""{"type":"config_region","lrg":${region("US")},"lro":0}""")
+        board.says("""{"st":"READY","fs":16}""")
+        station.says("""{"type":"config_region","lrg":${region("IC")},"lro":${region("IC")}}""")
+        station.hears(boardId = 2, name = "Bench 2")
+        fun picks() = board.sent(BleCommandId.SET_LORA_REGION).size
+        fun runs() {
+            compose.mainClock.advanceTimeBy(2_100)
+            compose.waitForIdle()
+        }
+        showDashboard(board, station)
+        runs()
+        assertEquals(1, picks())
+        tap("Bench 2")
+        runs()
+        tap("Bench 1")
+        runs()
+        assertEquals("sent before", 1, picks())
+        board.says("""{"type":"config_region","lrg":${region("IC")},"lro":${region("IC")}}""")
+        runs()
+        compose.onNodeWithText("Bench 1 switched to the IREC region", substring = true).assertIsDisplayed()
+    }
+
+    private fun assertShown(texts: List<String>, times: Int = 1) = assertEquals(texts.map { it to times }, texts.map { it to count(it) })
+
+    /**
+     * Charge, voltage and current of the rocket and of the base station that is
+     * connected, whichever link the rocket is on (user, 2026-12-28, whose base
+     * station's current was nowhere beside a rocket on Bluetooth).
+     */
+    @Test
+    fun theBatteryCard_hasTheRocketsCurrent_andTheBaseStations() {
+        val board = Board("BOARD1").also { it.reports() }
+        board.says("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":$NETWORK,"rid":1}""")
+        board.saysNow("""{"st":"READY","fs":16,"soc":88,"vol":8.12,"cur":231}""")
+        val rocket = listOf("Rocket", "Charge", "Voltage", "88.0%", "8.12 V", "231 mA")
+        val base = listOf("Base Stn", "96.4%", "4.11 V", "412 mA")
+        showDashboard(board)
+        assertShown(rocket)
+        assertShown(base, times = 0)
+
+        station.saysNow("""{"bsoc":96.4,"bvol":4.11}""")
+        showDashboard(board, station)
+        assertShown(rocket + base.dropLast(1))
+        assertEquals("a board that does not measure it", 0, count("0 mA"))
+        station.saysNow("""{"bsoc":96.4,"bvol":4.11,"bcur":412}""")
+        assertShown(rocket + base)
+
+        // The Details page agrees.
+        val fleet = fleetOf(board, station)
+        show { RocketDetailsScreen(fleet, board.device, onBack = {}) {} }
+        assertShown(rocket + base)
+        // Without the base station its row goes.
+        showDashboard(board)
+        assertShown(rocket)
+        assertShown(base, times = 0)
+    }
+
+    /** Before it hears a rocket, and once it does. */
+    @Test
+    fun theBaseStationsCurrent_isThereWithoutARocket() {
+        val base = listOf("Base Stn", "96.4%", "4.11 V", "412 mA")
+        station.saysNow("""{"soc":0,"vol":0,"cur":0,"bsoc":96.4,"bvol":4.11,"bcur":412}""")
+        showDashboard(station)
+        assertShown(base)
+        assertShown(listOf("Rocket", "0 mA"), times = 0)
+
+        station.saysNow("""{"rid":1,"run":"Bench 1","st":"READY","soc":77,"vol":7.91,"cur":198,"bsoc":96.4,"bvol":4.11,"bcur":412}""")
+        assertShown(base + listOf("Rocket", "77.0%", "7.91 V", "198 mA"))
+        val fleet = fleetOf(station)
+        show { RocketDetailsScreen(fleet, station.device, onBack = {}) {} }
+        assertShown(base + listOf("77.0%", "7.91 V", "198 mA"))
+    }
+
+    /** Two flight computers side by side: a tap brings the other one's cards, and its tools. */
+    @Test
+    fun ofTwoBoardsConnectedDirectly_aTapShowsTheOther() {
         rocket("Atlas", board = "BOARD1")
         val (first, second) = listOf("BOARD1", "BOARD2").map { id -> Board(id).also { it.reports() } }
-        showDashboardOf(first, second)
-        assertEquals(listOf("Atlas ›", "Unassigned ›"), rockets())
-        compose.onAllNodesWithContentDescription("Collapse").onFirst().performScrollTo().performClick()
-        assertEquals(listOf("Atlas", "Unassigned ›"), rockets())
-        compose.onNodeWithContentDescription("Collapse").performScrollTo().performClick()
-        assertEquals(listOf("Atlas", "Unassigned"), rockets())
-        store.moveBoard("BOARD2", rocket("Borealis"))
-        assertEquals(listOf("Atlas", "Borealis"), rockets())
-        compose.onAllNodesWithContentDescription("Expand").onFirst().performScrollTo().performClick()
-        assertEquals(listOf("Atlas ›", "Borealis"), rockets())
+        val fleet = showDashboard(first, second)
+        assertEquals(listOf(true, false), rows().map { it.endsWith("*") })
+        assertEquals(0, count("Current Rocket: Unassigned ›"))
+        assertEquals(listOf(1, 1), listOf("No base station connected", "+ Add").map(::count))
+        tap(second.session.displayName)
+        assertEquals(listOf(false, true), rows().map { it.endsWith("*") })
+        assertEquals("BOARD2", fleet.activeDeviceId.value)
+        assertEquals(1, count("Current Rocket: Unassigned ›"))
     }
 
-    /** On a narrow phone: a long name wraps beside the speaker, and the line under the header goes on below. */
+    /** What the board of a rocket called Atlas says now, on screen. */
+    private fun Board.saysNow(json: String) {
+        nowMs = System.currentTimeMillis()
+        says(json)
+        compose.waitForIdle()
+    }
+
+    private fun powerOff() {
+        compose.onNodeWithText("Power off").performScrollTo().performClick()
+        compose.waitForIdle()
+    }
+
+    /** The button of the question, which is over the one on the page. */
+    private fun answer(text: String) {
+        compose.onNode(hasText(text) and hasAnyAncestor(isDialog())).performClick()
+        compose.waitForIdle()
+    }
+
+    /**
+     * The "+1" of the verdict (user, 2026-12-28): a tap on it opens every
+     * reason right there, however far down the page is, and the next closes them.
+     */
+    @Test
+    fun aTapOnTheVerdict_opensItsReasons() {
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        // No battery reading, and the EKF not settled yet.
+        board.saysNow("""{"st":"READY","fs":16,"nsat":12,"h":${0x100165}}""")
+        val reasons = PadVerdict.of(board.session.telemetry.value, relayed = false).reasons.map { it.long }
+        assertEquals(reasons.toString(), 2, reasons.size)
+        assertEquals(listOf(0, 0), reasons.map(::count))
+        compose.onNodeWithText("Power off").performScrollTo()
+        compose.onNodeWithText("Readiness").assertIsNotDisplayed()
+        tap("Not ready")
+        assertEquals("at the bar, and not in Readiness as well", listOf(1, 1), reasons.map(::count))
+        row(reasons[0]).assertIsDisplayed()
+        row(reasons[1]).assertIsDisplayed()
+        compose.onNodeWithText("Readiness").assertIsNotDisplayed()
+        tap("Not ready")
+        assertEquals(listOf(0, 0), reasons.map(::count))
+
+        // Another rocket's are its own to open.
+        tap("Not ready")
+        val other = Board("BOARD2").also { it.reports() }
+        showDashboard(board, other)
+        tap(other.session.displayName)
+        tap(board.session.displayName)
+        assertEquals(0, count(reasons[1]))
+    }
+
+    /**
+     * Over the radio, beside a green verdict, Readiness says what nobody can
+     * check there. With a reason there is something else to see to first.
+     */
+    @Test
+    fun overTheRadio_whatIsNotCheckedIsSaid() {
+        fun hears(health: Int, more: String = "") = station.says(
+            """{"rid":1,"run":"Main Mantis","st":"PRELAUNCH","vol":8.1,"nsat":12,"h":$health$more}""",
+        )
+        hears(0x100555)
+        showDashboard(station)
+        row("Ready to fly").assertIsDisplayed()
+        assertEquals(1, count(PadVerdict.NOT_OVER_RADIO))
+        hears(0x100555, more = ""","dup":1""")
+        compose.waitForIdle()
+        row("two boards, one ID").assertIsDisplayed()
+        assertEquals(0, count(PadVerdict.NOT_OVER_RADIO))
+
+        val board = Board("BOARD2").also { it.reports() }
+        showDashboard(board)
+        board.saysNow("""{"st":"PRELAUNCH","fs":16,"vol":8.1,"nsat":12,"h":${0x100555}}""")
+        row("Ready to fly").assertIsDisplayed()
+        assertEquals("Bluetooth carries them", 0, count(PadVerdict.NOT_OVER_RADIO))
+    }
+
+    /** Green says only that a charge is connected, and read as good beside "pyro not sent" (user, 2026-12-28). */
+    @Test
+    fun whileTheBoardLacksItsRocketsPyroSettings_thePyroDotIsRed() {
+        val atlas = rocket("Atlas", board = "BOARD1")
+        knows("BOARD1", "Bench 1", fcBoard = "V10")
+        store.edit(atlas) { it.copy(pyro1Enabled = true) }
+        store.delivered("BOARD1", setOf(ConfigGroup.PYRO))
+        station.says("""{"rid":1,"run":"Bench 1","st":"PRELAUNCH","vol":8.1,"nsat":12,"h":${0x100555 or (1 shl 12)}}""")
+        showDashboard(station)
+        /** Pyro 1 and Battery. */
+        fun dots() = List(2) { compose.onAllNodesWithText("●", useUnmergedTree = true)[it].color() }
+        val (good, bad) = TrColorsLight.statusOk to TrColorsLight.statusBad
+        row("Ready to fly").assertIsDisplayed()
+        assertEquals(listOf(good, good), dots())
+        // Its board still has the channel enabled.
+        store.edit(atlas) { it.copy(pyro1Enabled = false) }
+        compose.waitForIdle()
+        row("pyro not sent").assertIsDisplayed()
+        assertEquals(listOf(bad, good), dots())
+    }
+
+    /** Power off sends nothing until the question is answered, and the question names the rocket and its state. */
+    @Test
+    fun powerOff_asksFirst() {
+        rocket("Atlas", board = "BOARD1")
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        fun asks(first: String) {
+            powerOff()
+            assertEquals(first, listOf(1, 1), listOf(count("Power off Atlas?"), count(first, substring = true)))
+        }
+        board.saysNow("""{"st":"READY","fs":16}""")
+        asks("It is on and waiting for launch.")
+        answer("Cancel")
+        assertEquals(0, count("Power off Atlas?"))
+        // Asked on old data too, also when that says "in flight".
+        board.saysNow("""{"st":"INFLIGHT","fs":17,"ds":1,"age":12000}""")
+        asks("Last heard 12 s ago: in flight.")
+        answer("Cancel")
+        assertEquals(emptyList<List<Byte>>(), board.sent(BleCommandId.POWER_TOGGLE))
+        board.saysNow("""{"st":"LANDED","fs":1617,"h":${0x5000}}""")
+        asks("CH1 and CH2 did not fire.")
+        answer("Power off")
+        assertEquals(listOf(listOf<Byte>(8, 0)), board.sent(BleCommandId.POWER_TOGGLE))
+        assertEquals(1, count("Powering off…"))
+    }
+
+    /** In flight the board keeps its power on: the button says why. */
+    @Test
+    fun powerOff_isGreyedInFlight() {
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        board.saysNow("""{"st":"READY","fs":16}""")
+        powerOff()
+        // Launched while the question stood.
+        board.saysNow("""{"st":"INFLIGHT","fs":17}""")
+        answer("Power off")
+        assertEquals(emptyList<List<Byte>>(), board.sent(BleCommandId.POWER_TOGGLE))
+        compose.onNodeWithText("Power off").performScrollTo().assertIsNotEnabled()
+        assertEquals(1, count("In flight. The board keeps its power on until it has landed."))
+        board.saysNow("""{"st":"INFLIGHT","fs":273}""")
+        compose.onNodeWithText("Power off").performScrollTo().assertIsNotEnabled()
+        assertEquals(1, count("A simulated flight is running. Stop it first."))
+    }
+
+    /** The board stayed on, and the button is there for another try. */
+    @Test
+    fun powerOff_thatDidNotHappen() {
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        board.saysNow("""{"st":"READY","fs":16}""")
+        powerOff()
+        answer("Power off")
+        val asked = nowMs
+        for (second in 1..4) {
+            nowMs = asked + second * 1000
+            board.says("""{"st":"READY","fs":16}""")
+        }
+        assertEquals(1, count("The rocket did not power off. It is still on. Wait a few seconds and try again."))
+        compose.onNodeWithText("Power off").performScrollTo().assertIsEnabled()
+    }
+
+    /** A rocket that flies without charges is ready like any other (user, 2026-12-28). */
+    @Test
+    fun noPyroChannelEnabled_isAGreyDot_andNoWarning() {
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        board.saysNow("""{"st":"PRELAUNCH","fs":16,"vol":8.1,"nsat":12,"h":${0x100555}}""")
+        row("Ready to fly").assertIsDisplayed()
+        assertEquals(1, count("Pyro") - 1)   // the dot, beside the name of the row's slot
+    }
+
+    /** What is said of one rocket never stands beside the other's cards. */
+    @Test
+    fun aLineAboutABoardConnectedDirectly_opensThatBoardsSettings() {
+        val board = Board("BOARD1").also { it.reports(); it.isNotReady() }
+        showDashboard(board, station)
+        for (line in listOf("LoRa off — no telemetry downlink", "Not calibrated: gyro")) {
+            compose.onNodeWithText(line, substring = true).performScrollTo().performClick()
+            assertEquals(line, listOf("BOARD1"), boardSettingsOpened)
+            boardSettingsOpened.clear()
+        }
+    }
+
+    /** A 3S pack fits the plug: said once, at the bar on the pad and as a note with the flight computer off. */
+    @Test
+    fun aPackOfTooManyCells_isSaidWhereverItIsSeen() {
+        rocket("Atlas", board = "BOARD1")
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        for (railOn in listOf(true, false)) {
+            board.says("""{"st":"READY","fs":${if (railOn) 16 else 0},"h":${3 shl 10},"vol":12.3}""")
+            if (railOn) tap("battery too high")
+            assertEquals("on: $railOn", 1, count("Battery voltage too high. Use a 2S pack."))
+            board.says("""{"st":"READY","fs":${if (railOn) 16 else 0},"h":${3 shl 10},"vol":6.4}""")
+            assertEquals("flat, on: $railOn", 0, count("Use a 2S pack", substring = true))
+        }
+    }
+
+    /** The banner over the cards says why there is no GNSS where the rocket does, in the air as well. */
+    @Test
+    fun theNoGnssBanner_saysWhy() {
+        rocket("Atlas", board = "BOARD1")
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        for ((why, text) in listOf(null to "No position, landing prediction") +
+            TelemetryData.NoGnssReason.entries.map { it to "${it.text}. No position, landing prediction" }) {
+            for ((state, fs) in listOf("PRELAUNCH" to 16, "INFLIGHT" to 17)) {
+                board.says("""{"st":"$state","fs":${fs or ((why?.raw ?: 0) shl 11)},"nsat":0,"h":${(3 shl 8) or (3 shl 22)}}""")
+                assertEquals("$state $why", 1, count("NO GNSS — DEGRADED FLIGHT"))
+                assertEquals("$state $why", 1, count(text, substring = true))
+            }
+        }
+    }
+
+    /** What the battery's color does not say of a pack by its type (BatteryText.advisory): once, wherever it is seen. */
+    @Test
+    fun aPackOfTheWrongType_isSaidWhereverItIsSeen() {
+        rocket("Atlas", board = "BOARD1")
+        val board = Board("BOARD1").also { it.reports(); it.saysItIs("Beetle 1", fcBoard = "M3") }
+        showDashboard(board)
+        val unfit = "This Beetle needs about 7.0 V to start"
+        board.says("""{"st":"READY","fs":0,"h":0,"vol":6.6,"btp":2}""")
+        assertEquals(1, count(unfit, substring = true))
+        board.says("""{"st":"READY","fs":16,"h":${3 shl 10},"vol":6.6,"btp":2}""")
+        assertEquals("closed", 0, count(unfit, substring = true))
+        tap("wrong battery type")
+        assertEquals("at the bar", 1, count(unfit, substring = true))
+
+        // With the flight computer off nothing judges the pack: the app does.
+        board.says("""{"st":"READY","fs":0,"h":0,"vol":6.97,"soc":10}""")
+        assertEquals(1, count("Battery 6.9 V is low. Charge it or unplug it."))
+        // Why the board was gone, also once it is on with a full pack.
+        for (fs in listOf(0, 16)) {
+            board.says("""{"st":"READY","fs":$fs,"h":${1 shl 10},"vol":8.3,"soc":98,"slp":1}""")
+            assertEquals("fs $fs", 1, count(BatteryText.SLEPT))
+        }
+    }
+
+    /**
+     * After landing the radio is the only link: the card says what to do with
+     * the charges, and sends nobody back to Bluetooth for a trigger.
+     */
+    @Test
+    fun aLandedRocketOverTheRadio_asksForNoBluetooth() {
+        val twoCharges = 5 shl 12   // the health word: channels 1 and 2 enabled
+        val noCharge = 1
+        for ((frame, said, asks) in listOf(
+            Triple(""""st":"PRELAUNCH","h":$twoCharges""", 0, 1),
+            Triple(""""st":"INFLIGHT","fs":1601,"h":$twoCharges""", 1, 0),
+            Triple(""""st":"LANDED","fs":1601,"h":$twoCharges""", 1, 0),
+            Triple(""""st":"LANDED","fs":1601,"h":$noCharge""", 0, 0),
+        )) {
+            station.says("""{"rid":1,"run":"Bench 1",$frame}""")
+            showDashboard(station)
+            assertEquals(frame, said, count("Cannot tell which charges fired. Treat all as live."))
+            assertEquals(frame, asks, count("Bluetooth", substring = true))
+        }
+    }
+
+    /** The base station hears nothing while it scans. */
+    @Test
+    fun theFrequencyScan_isNotOfferedWhileTheRocketIsInTheAir() {
+        for ((state, enabled) in listOf("PRELAUNCH" to true, "INFLIGHT" to false, "LANDED" to true)) {
+            station.hears(boardId = 1, name = "Bench 1", state = state)
+            showDashboard(station)
+            compose.onNodeWithText("Freq scan").apply { if (enabled) assertIsEnabled() else assertIsNotEnabled() }
+        }
+    }
+
+    // ── What fits ────────────────────────────────────────────────────────
+
+    /**
+     * On a small phone with two rockets, the whole Signal card is on the first
+     * screen (owner, 2026-12-27).  Of its height the phone's bars and the
+     * app's take 72 dp at the top, and the phone's buttons 48 at the bottom.
+     */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)   // text as wide as it is
-    @Config(qualifiers = "w320dp-h640dp", fontScale = 2f)
-    fun theLargestText_cutsNothingOffACollapsedSection() {
-        val (first, second) = listOf("BOARD1" to "Backup Beetle 2", "BOARD2" to "Main Mantis").map { (id, name) ->
-            Board(id).also { it.reports() }.also { it.saysItIs(name, fcBoard = "V10") }
+    @Config(qualifiers = "w360dp-h740dp")
+    fun theSignalCard_isOnTheFirstScreen() {
+        // Every dot, two of them red, and four reasons not to fly.
+        val health = 1 or (2 shl 2) or (2 shl 4) or (1 shl 6) or (2 shl 8) or (1 shl 10) or (3 shl 12) or (3 shl 14) or (1 shl 20)
+        station.hears(boardId = 2, name = "Backup Beetle")
+        for (state in listOf("PRELAUNCH", "INFLIGHT", "LANDED")) {
+            station.says("""{"rid":1,"run":"Main Mantis","st":"$state","fs":16,"nsat":3,"palt":420,"arate":120,"h":$health}""")
+            showDashboard(station)
+            tap("Main Mantis")
+            val bottom = compose.onNodeWithText("BLE").getUnclippedBoundsInRoot().bottom + 12.dp   // the card's edge
+            val room = compose.onRoot().getUnclippedBoundsInRoot().bottom - (72 + 48).dp
+            assertTrue("$state: the card ends at $bottom of $room", bottom <= room)
         }
-        showDashboardOf(first, second)
-        repeat(2) { compose.onAllNodesWithContentDescription("Collapse").onFirst().performScrollTo().performClick() }
-        val speakers = compose.onAllNodesWithContentDescription("Voice callouts follow this rocket", useUnmergedTree = true)
-        assertEquals(listOf(14, 14), speakers.fetchSemanticsNodes().map { it.size.width })
-        assertEquals(emptyList<String>(), compose.cut())
     }
 
-    /** On a narrow phone, over the radio and beside it; and of a rocket that has landed, with all that a board can say. */
+    /** On a narrow phone, over the radio and beside it, in each part of a flight. */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)   // text as wide as it is
     @Config(qualifiers = "w320dp-h640dp", fontScale = 2f)
     fun theLargestText_cutsNothingOffTheDashboard() {
-        station.hears(boardId = 1, name = "Main Mantis")
-        showDashboardOf(station, Board("BOARD2").also { it.reports() })
-        assertEquals(emptyList<String>(), compose.cut())
-
-        val landed = TelemetryData.decode(
-            """{"st":"LANDED","fs":255,"nsat":18,"lat":33.712345,"lon":-118.412345,"h":89478485,"gi":2,"mo":2,"slrm":95}""",
-        )!!
-        for (relayed in listOf(false, true)) {
-            show {
-                TinkerRocketTheme {
-                    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
-                        RocketTelemetryCards(
-                            landed, relayed, TelemetryData.DataStatus.LIVE, bleRssi = null,
-                            directOrientationName = "+X, clocked 90°", directGnssReceiver = "mosaic-G5",
-                        )
-                        RocketStatusCards(landed, relayed, TelemetryData.DataStatus.LIVE, dataAgeMs = 0)
-                    }
-                }
+        val board = Board("BOARD2").also { it.reports(); it.saysItIs("Backup Beetle 2", fcBoard = "V10") }
+        for (state in listOf("PRELAUNCH", "INFLIGHT", "LANDED")) {
+            station.hears(boardId = 1, name = "Main Mantis", state = state)
+            for (active in listOf(station to board, board to station)) {
+                showDashboard(active.first, active.second)
+                assertEquals("$state, ${active.first.unitId}", emptyList<String>(), compose.cut())
             }
-            assertEquals("relayed: $relayed", emptyList<String>(), compose.cut())
         }
     }
 
-    /** The dashboard's gear is the active device's, which is the base station. */
+    /** The most dots there can be, on the narrowest phone, at any text size. */
     @Test
-    fun aLineAboutABoardConnectedDirectly_opensThatBoardsSettings() {
-        val board = Board("BOARD1").also { it.reports(); it.isNotReady() }
-        showDashboardOf(station, board)
-        for (line in listOf("LoRa off — no telemetry downlink", "Not calibrated: gyro")) {
-            compose.onNodeWithText(line, substring = true).performScrollTo().performClick()
-            assertEquals(line, listOf("BOARD1"), opened)
-            opened.clear()
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w320dp-h640dp")
+    fun fourteenDots_fitTheNarrowestPhone() = fourteenDotsFit()
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w320dp-h640dp", fontScale = 2f)
+    fun fourteenDots_fitTheNarrowestPhone_inTheLargestText() = fourteenDotsFit()
+
+    private fun fourteenDotsFit() {
+        val health = 0x100555 or (0xAA shl 12)   // four channels, none measured
+        val t = requireNotNull(TelemetryData.decode("""{"st":"PRELAUNCH","fs":16,"h":$health,"gi":2,"mo":2}"""))
+        show {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                ReadinessCard(t, PadVerdict.of(t, relayed = false), lora = LoraDot.NeverHeard)
+            }
+        }
+        val names = LoraDot.NeverHeard.among(t.sensorHealthRows).map { it.name }
+        assertEquals(14, names.size)
+        assertEquals(names.map { 1 }, names.map(::count))
+        assertEquals(emptyList<String>(), compose.cut())
+        assertEquals(emptyList<String>(), compose.broken())
+        val card = compose.onRoot().getUnclippedBoundsInRoot().right - 16.dp
+        for (name in names) assertTrue(name, compose.onNodeWithText(name).getUnclippedBoundsInRoot().right <= card)
+    }
+
+    /** And the Details page, of a rocket that has landed with all that a board can say. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w320dp-h640dp", fontScale = 2f)
+    fun theLargestText_cutsNothingOffTheDetails() {
+        val board = Board("BOARD2").also { it.reports() }
+        board.says("""{"st":"LANDED","fs":255,"nsat":18,"lat":33.712345,"lon":-118.412345,"h":89478485,"gi":2,"mo":2,"slrm":95}""")
+        station.hears(boardId = 1, name = "Main Mantis", state = "LANDED")
+        val fleet = fleetOf(station, board)
+        for (on in listOf(station, board)) {
+            show { RocketDetailsScreen(fleet, on.device, onBack = {}) {} }
+            assertEquals(on.unitId, emptyList<String>(), compose.cut())
         }
     }
 
-    /** The strip and the units bar name the first one, and with two of them each has a header. */
+    // ── What the boards are called ───────────────────────────────────────
+
+    /** This phone has never had the second one. */
+    @Test
+    fun aBoardHeardOverTheRadio_isCalledByItsRocket() {
+        knows("BOARD1", "Bench 1", fcBoard = "V10")
+        station.hears(boardId = 1, name = "Bench 1")
+        showRows()
+        assertEquals(listOf("Bench 1*"), rows())
+        rocket("Atlas", board = "BOARD1")
+        assertEquals(listOf("Atlas, Bench 1*"), rows())
+
+        station.hears(boardId = 2, name = "Bench 2")
+        assertEquals(listOf("Atlas, Bench 1*", "Bench 2"), rows())
+        knows("BOARD2", "Bench 2", fcBoard = "M2", boardId = 2)
+        rocket("Borealis", board = "BOARD2")
+        assertEquals(listOf("Atlas, Bench 1*", "Borealis, Bench 2"), rows())
+    }
+
     @Test
     fun aBoardThatHasSentNoName_isCalledAsInMyDevices() {
         station.hears(boardId = 1, name = "")
-        showFleet()
-        assertEquals(2, count("Board ID 1"))
+        showRows()
+        assertEquals(listOf("Board ID 1*"), rows())
         knows("BOARD1", "Bench 1", fcBoard = "V10")
-        assertEquals(listOf(2, 0), listOf("Bench 1", "Board ID 1").map(::count))
+        assertEquals(listOf("Bench 1*"), rows())
 
         station.hears(boardId = 2, name = "")
-        assertEquals(listOf(3, 2), listOf("Bench 1", "Board ID 2").map(::count))
+        assertEquals(listOf("Bench 1*", "Board ID 2"), rows())
         station.hears(boardId = 1, name = "Booster")
         station.hears(boardId = 2, name = "Sustainer")
-        assertEquals(listOf(3, 2, 0, 0), listOf("Booster", "Sustainer", "Bench 1", "Board ID 2").map(::count))
+        assertEquals(listOf("Booster*", "Sustainer"), rows())
     }
 
     /** With the clock held still there is only that frame: no other name stands there first. */
@@ -221,15 +733,15 @@ class FleetDashboardScreenTest : BoardTestBench() {
         knows("BOARD1", "Bench 1", fcBoard = "V10")
         for (boardId in listOf(1, 2)) station.hears(boardId, name = "")
         compose.mainClock.autoAdvance = false
-        showFleet()
-        assertEquals(listOf(3, 0, 2), listOf("Bench 1", "Board ID 1", "Board ID 2").map(::count))
+        showRows()
+        assertEquals(listOf("Bench 1*", "Board ID 2"), rows())
     }
 
     /** As the dashboard names it, from the first frame on. */
     @Test
     fun onTheMap_aBoardThatHasSentNoName_isCalledAsInMyDevices() {
         knows("BOARD1", "Bench 1", fcBoard = "V10")
-        val fleet = fleetOfTheStation()
+        val fleet = fleetOf(station)
         for (boardId in listOf(1, 2)) {
             station.hears(boardId, name = "")
             fleet.recordRocketFix(
@@ -252,40 +764,41 @@ class FleetDashboardScreenTest : BoardTestBench() {
         rocket("Atlas", board = "BOARD1")
         rocket("Borealis", board = "BOARD2")
         station.hears(boardId = 1, name = "Bench 2")
-        showFleet()
-        assertEquals(listOf("Borealis"), rockets())
+        showRows()
+        assertEquals(listOf("Borealis, Bench 2*"), rows())
         station.hears(boardId = 1, name = "Bench 3")
-        assertEquals(emptyList<String>(), rockets())
+        assertEquals(listOf("Bench 3*"), rows())
     }
 
     /**
      * Two of the user's boards on one ID, both switched on, take turns naming
-     * it: neither's rocket is said, on the strip or in the header that is there
-     * for the warning.  With one of them on it the other board is somebody
-     * else's, and the line stays.
+     * it: neither's rocket is said, and the warning stands over the cards.
+     * With one of them on it the other board is somebody else's, and the name
+     * stays.
      */
     @Test
     fun whileTwoOfTheUsersBoardsShareAnId_noRocketIsSaid() {
         knows("BOARD1", "Bench 1", fcBoard = "V10")
         rocket("Atlas", board = "BOARD1")
         station.hears(boardId = 1, name = "Bench 1", shared = true)
-        showFleet()
-        assertEquals(listOf("Atlas", "Atlas"), rockets())
+        showRows()
+        assertEquals(listOf("Atlas, Bench 1*"), rows())
 
         knows("BOARD2", "Bench 2", fcBoard = "V10")
         rocket("Borealis", board = "BOARD2")
         for (name in listOf("Bench 1", "Bench 2")) {
             station.hears(boardId = 1, name = name, shared = true)
-            assertEquals(name, emptyList<String>(), rockets())
+            assertEquals(listOf("$name*"), rows())
             assertEquals(1, count("Two boards may be using board ID 1", substring = true))
         }
         station.hears(boardId = 1, name = "Bench 2")
-        assertEquals("it is one board again, and the header is gone", listOf("Borealis"), rockets())
+        assertEquals("it is one board again", listOf("Borealis, Bench 2*"), rows())
+        assertEquals(0, count("Two boards may be using board ID 1", substring = true))
     }
 
-    /** A header goes by its own board's flag, not by that of the board the base station follows. */
+    /** A row goes by its own board's flag, not by that of the board the base station follows. */
     @Test
-    fun aHeader_goesByItsOwnBoardId() {
+    fun aRow_goesByItsOwnBoardId() {
         // Two of the user's boards are on either ID.
         knows("BOARD1", "Bench 1", fcBoard = "V10")
         knows("BOARD2", "Bench 2", fcBoard = "V10")
@@ -295,12 +808,12 @@ class FleetDashboardScreenTest : BoardTestBench() {
         rocket("Comet", board = "BOARD3")
         station.hears(boardId = 1, name = "Bench 1", shared = true)
         station.hears(boardId = 3, name = "Bench 3")
-        showFleet()
-        assertEquals("the followed ID is shared", listOf("Comet"), rockets())
+        showRows()
+        assertEquals("the followed ID is shared", listOf("Bench 1*", "Comet, Bench 3"), rows())
 
         station.hears(boardId = 1, name = "Bench 1")
         station.hears(boardId = 3, name = "Bench 3", shared = true)
-        assertEquals("the other one is", listOf("Atlas", "Atlas"), rockets())
+        assertEquals("the other one is", listOf("Atlas, Bench 1*", "Bench 3"), rows())
     }
 
     /** An older base station does not say that an ID is shared: the names it relays do. */
@@ -310,13 +823,13 @@ class FleetDashboardScreenTest : BoardTestBench() {
         knows("BOARD2", "Bench 2", fcBoard = "V10")
         rocket("Atlas", board = "BOARD1")
         rocket("Borealis", board = "BOARD2")
-        showFleet()
+        showRows()
         // The dashboard asks by the phone's clock how long ago that was.
         nowMs = System.currentTimeMillis()
         station.hears(boardId = 1, name = "Bench 1")
-        assertEquals(listOf("Atlas"), rockets())
+        assertEquals(listOf("Atlas, Bench 1*"), rows())
         station.hears(boardId = 1, name = "Bench 2")
         station.hears(boardId = 1, name = "Bench 1")
-        assertEquals(emptyList<String>(), rockets())
+        assertEquals(listOf("Bench 1*"), rows())
     }
 }

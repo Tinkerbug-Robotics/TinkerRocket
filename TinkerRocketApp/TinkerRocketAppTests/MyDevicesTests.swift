@@ -245,6 +245,58 @@ final class MyDevicesTests: XCTestCase {
         XCTAssertTrue(shown.isDisjoint(with: ["Board ID", "Current Rocket", "Type"]), "\(shown)")
     }
 
+    /// The base station and the transmit slots go by it, so it changes only on
+    /// Save, and then once, not on every step to the number.
+    func testABoardIDChangesOnlyOnSave() async throws {
+        board("5e6f7a8b", "Backup", "V10", boardID: 14)
+        let root = await host(page("a1b2c3d4"))
+        XCTAssertTrue(root.labels.contains("ID: 2"), "\(root.labels)")
+        try await root.tap(BoardIDText.change)
+        var box = try await boardIDBox(over: root)
+        XCTAssertEqual(box.fields, ["2"])
+        try await box.tap("Save", disabled: true)
+        try await box.type("14", over: "2", leave: false)
+        XCTAssertTrue(box.labels.contains(BoardIDText.taken(14, by: ["Backup"])), "\(box.labels)")
+        XCTAssertEqual(known.device(for: "a1b2c3d4")?.effectiveRocketID, 2)
+        try await box.tap("Cancel")
+        await root.waitForNoSheet()
+        XCTAssertEqual(known.device(for: "a1b2c3d4")?.effectiveRocketID, 2)
+
+        // The box has the board's own number again.
+        try await root.tap(BoardIDText.change)
+        box = try await boardIDBox(over: root)
+        XCTAssertEqual(box.fields, ["2"])
+        try await box.type("255", over: "2", leave: false)
+        XCTAssertTrue(box.labels.contains(BoardIDText.range), "\(box.labels)")
+        try await box.tap("Save", disabled: true)
+        try await box.type("7", over: "255", leave: false)
+        XCTAssertFalse(box.labels.contains { $0.contains("already has") }, "\(box.labels)")
+        try await box.tap("Save")
+        await root.waitForNoSheet()
+        XCTAssertEqual(known.device(for: "a1b2c3d4")?.pendingRocketID, 7)
+        XCTAssertTrue(root.labels.contains("ID: 7  (queued)"), "\(root.labels)")
+    }
+
+    func testABoardWithoutAnIDIsOfferedAFreeOne() async throws {
+        board("5e6f7a8b", "Backup", "V10", boardID: 0)
+        let root = await host(page("5e6f7a8b"))
+        XCTAssertTrue(root.labels.contains("ID: not set"), "\(root.labels)")
+        try await root.tap(BoardIDText.change)
+        let box = try await boardIDBox(over: root)
+        XCTAssertEqual(box.fields, ["1"])
+        try await box.tap("Save")
+        await root.waitForNoSheet()
+        XCTAssertEqual(known.device(for: "5e6f7a8b")?.effectiveRocketID, 1)
+    }
+
+    private func boardIDBox(over root: UIViewController) async throws -> UIViewController {
+        for _ in 0..<60 {
+            if let box = root.topSheet, !box.isBeingPresented, !box.fields.isEmpty { return box }
+            await settle(0.1)
+        }
+        return try XCTUnwrap(nil, "no box: \(root.topSheet?.labels ?? [])")
+    }
+
     /// Its flight computer has no settings that it could keep, or that a new
     /// rocket could have.
     func testThePageOfABoardThatWasErasedSaysOnlyThat() async throws {

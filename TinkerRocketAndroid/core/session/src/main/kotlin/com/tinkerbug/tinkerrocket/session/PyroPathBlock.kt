@@ -1,9 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.TELEMETRY_STALE_THRESHOLD_MS
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 
 /**
  * Why no pyro command may go out on a DIRECT rocket link now, although the link
@@ -27,10 +24,6 @@ public enum class PyroPathBlock(
 
     /** No frame for [TELEMETRY_STALE_THRESHOLD_MS]: the out computer is busy. */
     NO_TELEMETRY("No telemetry from the board"),
-    ;
-
-    /** What the test-fire screen says when this stops the fire at T-0. */
-    public val noFireText: String get() = "$text — no fire command sent"
 }
 
 /**
@@ -51,13 +44,3 @@ public fun pyroPathBlockOf(
     telemetryAgeMs == null || telemetryAgeMs > TELEMETRY_STALE_THRESHOLD_MS -> PyroPathBlock.NO_TELEMETRY
     else -> null
 }
-
-/**
- * [DeviceSession.pyroPathBlock] for a screen, emitted only when it changes.
- * The age moves on the session's 2 s tick when no frames arrive, so this can be
- * that much behind: a check before sending asks the session.
- */
-public fun DeviceSession.pyroPathBlockFlow(): Flow<PyroPathBlock?> =
-    combine(isConnected, downloadState, sendsFile, telemetryAgeMs) { connected, download, sendsFile, age ->
-        pyroPathBlockOf(connected, isBaseStation, download.active || sendsFile, age)
-    }.distinctUntilChanged()

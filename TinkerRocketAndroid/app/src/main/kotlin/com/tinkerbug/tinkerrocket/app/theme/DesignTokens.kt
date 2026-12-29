@@ -59,6 +59,12 @@ class TrColors(
     val driftCastBoost: Color,
     val driftCastDescent: Color,
     val nextStep: Color,
+    val verdictOk: Color,
+    val verdictCaution: Color,
+    val verdictStop: Color,
+    val rowOk: Color,
+    val rowCaution: Color,
+    val rowStop: Color,
     val background: Color,
     val card: Color,
     val cardSecondary: Color,
@@ -109,6 +115,12 @@ val TrColorsLight = TrColors(
     driftCastBoost = Color(0xFF0088FF),  // blue
     driftCastDescent = Color(0xFFCB30E0),  // purple
     nextStep = Color(0xFF0D47A1),  // navy
+    verdictOk = Color(0xFF1D7A35),  // deepGreen
+    verdictCaution = Color(0xFFB45309),  // deepAmber
+    verdictStop = Color(0xFFC4161C),  // deepRed
+    rowOk = Color(0xFF1D7A35),  // textGreen
+    rowCaution = Color(0xFFB45309),  // textAmber
+    rowStop = Color(0xFFC4161C),  // textRed
     background = Color(0xFFFFFFFF),
     card = Color(0xFFF2F2F7),
     cardSecondary = Color(0xFFE5E5EA),
@@ -159,6 +171,12 @@ val TrColorsDark = TrColors(
     driftCastBoost = Color(0xFF0091FF),  // blue
     driftCastDescent = Color(0xFFDB34F2),  // purple
     nextStep = Color(0xFF1565C0),  // navy
+    verdictOk = Color(0xFF1D7A35),  // deepGreen
+    verdictCaution = Color(0xFFB45309),  // deepAmber
+    verdictStop = Color(0xFFC4161C),  // deepRed
+    rowOk = Color(0xFF30D158),  // textGreen
+    rowCaution = Color(0xFFFFB340),  // textAmber
+    rowStop = Color(0xFFFF6961),  // textRed
     background = Color(0xFF000000),
     card = Color(0xFF1C1C1E),
     cardSecondary = Color(0xFF2C2C2E),

@@ -39,47 +39,6 @@ public object PyroCardPolicy {
         !isBaseStation && telemetryFired
 
     /**
-     * Whether a tile's continuity badge is visible.
-     *
-     * On a direct link it reveals while armed, or for 5 s after that tile's
-     * manual test. On a relay it is ALWAYS revealed: `armed` is unavailable
-     * there, so gating on it would hide the readout permanently — and the
-     * readout is the entire point of the card at the pad. Matches iOS
-     * `relayMode || armed || contTestChannel == channel`.
-     */
-    public fun revealed(
-        isBaseStation: Boolean,
-        armed: Boolean,
-        testedChannel: Int,
-        channel: Int,
-    ): Boolean = isBaseStation || armed || testedChannel == channel
-
-    /**
-     * The manual continuity-test button.
-     *
-     * Offered only while [pathReady], on both links.  On a relay it is the
-     * stand-back LoRa test (#1650: cmd 50 → uplink cmd 35 to the focused
-     * rocket, iOS `canTest` in relay mode), and ready means a focused rocket
-     * heard live within 3 s whose ID no second rocket shares. The relay
-     * carries no rail, armed or fired bit, so those gates cannot apply there;
-     * the rocket's own rail-off refusal is the backstop.
-     *
-     * On a direct link ready means a rocket heard within 3 s that sends no
-     * file: it handles no command meanwhile, so the ARM pulse would come at
-     * the end of the file. The rail gate matches the iOS tile: the OC refuses
-     * cmd 35 with the rail off, because a queued ARM pulse would deliver at
-     * the next power-on.
-     */
-    public fun showTestButton(
-        isBaseStation: Boolean,
-        armed: Boolean,
-        fired: Boolean,
-        inflight: Boolean,
-        powerPinOn: Boolean,
-        pathReady: Boolean,
-    ): Boolean = pathReady && (isBaseStation || (!armed && !fired && !inflight && powerPinOn))
-
-    /**
      * Where the per-channel trigger config comes from.
      *
      * A relay never receives the cmd-20 readback — config does not travel over
@@ -96,42 +55,6 @@ public object PyroCardPolicy {
 
     public fun configSource(isBaseStation: Boolean): ConfigSource =
         if (isBaseStation) ConfigSource.BOUND_PROFILE else ConfigSource.ROCKET_READBACK
-
-    /**
-     * #1676: the line under a relay's tiles when the followed board is not
-     * known to hold its rocket's settings (never on a direct link, in no
-     * rocket, or still to be sent them). A board that has none stored gives
-     * its rocket none, however often it is connected: they must be set there.
-     * iOS `PyroChannelsView.unboundRelayPyroNote`. The stand-back
-     * continuity test and test fire still work: they need no settings.
-     */
-    public const val UNBOUND_RELAY_NOTE: String =
-        "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them, " +
-            "or set them in its settings."
-
-    /**
-     * The relay note, or null: only on a relay, only while the settings are
-     * not known. [notSent]: why the app does not send them to the board, when
-     * the rocket would refuse them. Connecting to it does not help then.
-     */
-    public fun unboundNote(isBaseStation: Boolean, settingsKnown: Boolean, notSent: String? = null): String? =
-        if (isBaseStation && !settingsKnown) notSent ?: UNBOUND_RELAY_NOTE else null
-
-    /**
-     * A tile's trigger line: "Trigger unknown" on a relay while the settings
-     * are not known (not "Disabled", which would claim a reading), else the
-     * channel's trigger or "Disabled". iOS `pyroTileForChannel`.
-     */
-    public fun tileText(
-        isBaseStation: Boolean,
-        settingsKnown: Boolean,
-        enabled: Boolean,
-        trigger: () -> String,
-    ): String = when {
-        isBaseStation && !settingsKnown -> "Trigger unknown"
-        enabled -> trigger()
-        else -> "Disabled"
-    }
 
     /** Card title; the relay form says where the numbers came from. */
     public fun title(isBaseStation: Boolean, armed: Boolean): String = when {

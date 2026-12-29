@@ -677,6 +677,10 @@ public class DeviceSession(
     public val poweringOn: StateFlow<Boolean> = _poweringOn.asStateFlow()
     private var poweringOnJob: Job? = null
 
+    /** Whether the board did what the last Power off asked ([beginPowerOff]). */
+    private val _powerOff = MutableStateFlow(PowerOffWatch())
+    public val powerOff: StateFlow<PowerOffWatch> = _powerOff.asStateFlow()
+
     // ── Relayed rockets + focus (#390) ───────────────────────────────────
 
     private val _focusRocketId = MutableStateFlow<Int?>(null)
@@ -873,6 +877,31 @@ public class DeviceSession(
     }
 
     /**
+     * When this link dropped by itself ([LostLink]), null for any other.  The
+     * dashboard goes on showing what it said last.
+     */
+    public var droppedAtMs: Long? = null
+        private set
+
+    /** The pyro triggers for those cards: the drop clears [rocketConfig]. */
+    public var configBeforeDrop: RocketConfig? = null
+        private set
+
+    /**
+     * [close], for a link that dropped by itself.  Voice keeps the state of the
+     * flight, which a disconnect of the user's clears: the base station may be
+     * back in seconds, and a launch position taken again in the air would make
+     * every spoken distance wrong.  A new flight clears it anyway.
+     */
+    public fun drop(nowMs: Long) {
+        droppedAtMs = nowMs
+        configBeforeDrop = _rocketConfig.value
+        telemetryAnnouncer = null
+        close()
+        recomputeEffective()
+    }
+
+    /**
      * Wipe exactly what iOS `onDisconnect()` wipes.  NOT wiped (also exactly
      * like iOS): telemetry mirror, identity, remote-rocket roster, scan
      * results, storage stats, otaStatus, IMU orientation name and mode (its
@@ -900,7 +929,10 @@ public class DeviceSession(
         _groundTestActive.value = false
         _startRefusal.value = null
         clearPoweringOnNow()
+        _powerOff.value = PowerOffWatch()
         _rocketConfig.value = null
+        endFrequencyMove()
+        transmitSlotsTurnedOn = false
         _settingsLink.value = SettingsLink()
         // iOS equivalent is implicit: BLEDevice is recreated per connection,
         // taking its contTestPendingUntil map with it.
@@ -983,6 +1015,11 @@ public class DeviceSession(
             is TelemetryCharMessage.Config -> {
                 _rocketConfig.value = msg.msg.applyTo(_rocketConfig.value)
                 updateSettingsLink { it.withMainReport(msg.msg.applyTo(it.report)) }
+                // The base station is on the new channel: the move is over.
+                _frequencyMove.value?.let {
+                    if (ScanChannelPick.sameChannel(it.targetMHz, _rocketConfig.value?.loraFreqMHz)) endFrequencyMove()
+                }
+                turnTransmitSlotsOnIfOff()
                 // iOS calls triggerAutoChannelSelectIfNeeded() here — a
                 // deliberate no-op since #136; not ported.
             }
@@ -1145,9 +1182,10 @@ public class DeviceSession(
             _voiceRocketId.value = voice
             val announcer = telemetryAnnouncer
             if (announcer != null && rid == voice) {
-                val following = voiceStreamRocketId
+                val following = voiceStreamRocketId ?: announcer.streamRocketId
                 if (following != null && following != rid) announcer.followStream(priorFrame)
                 voiceStreamRocketId = rid
+                announcer.streamRocketId = rid
                 announcer.processTelemetry(data)
             }
             // #1061: the sim latch has to see RELAYED frames too. It sat
@@ -1165,6 +1203,7 @@ public class DeviceSession(
         // #159: the rocket finished flushing and powered on — drop the busy
         // state (guarded inside clearPoweringOn via StateFlow dedup).
         if (data.pwrPinOn && _poweringOn.value) clearPoweringOnNow()
+        _powerOff.value = _powerOff.value.frame(data, isBusyWithFile, clock())
         // #1629: the flight computer answers the calibration reads; with its
         // rail off at connect they may never have reached it.  Ask again when
         // it comes up, if anything is still unanswered.
@@ -1211,6 +1250,7 @@ public class DeviceSession(
         }
         _identity.value = next
         recomputeEffective()
+        turnTransmitSlotsOnIfOff()   // its config came first, maybe before its type was known
         // #1629: a rocket's calibration is read once its role is known — a
         // base station has no sensors to calibrate and no handler for these.
         if (!calibrationRequested && next.deviceType == BleDeviceType.ROCKET) {
@@ -1643,8 +1683,8 @@ public class DeviceSession(
         val t = _telemetry.value
         val age = _focusedRelayAgeMs.value
         _effectiveDataStatus.value =
-            if (isBaseStation && t.dataStatus != TelemetryData.DataStatus.SYNCING &&
-                age != null && age > RELAY_STALE_THRESHOLD_MS
+            if (t.dataStatus != TelemetryData.DataStatus.SYNCING &&
+                (droppedAtMs != null || isBaseStation && age != null && age > RELAY_STALE_THRESHOLD_MS)
             ) {
                 TelemetryData.DataStatus.STALE
             } else {
@@ -1652,7 +1692,7 @@ public class DeviceSession(
             }
         _effectiveDataAgeMs.value =
             if (isBaseStation && age != null && age > t.dataAgeMs) age else t.dataAgeMs
-        _focusedPadPacing.value = focusedPadPacingNow(t, age)
+        _focusedPadPacing.value = if (droppedAtMs != null) null else focusedPadPacingNow(t, age)
     }
 
     private fun focusedPadPacingNow(t: TelemetryData, age: Long?): PadPacing? {
@@ -1698,7 +1738,9 @@ public class DeviceSession(
      * refresh the staleness overlay, and push the pin (cmd 45) to the BS.
      */
     public fun setFocusRocket(rocketId: Int) {
-        sessionScope.launch { applyFocus(rocketId) }
+        // Once the link has dropped nothing is sent any more: the choice is
+        // remembered, and goes to the base station when it is back.
+        if (droppedAtMs != null) applyFocus(rocketId) else sessionScope.launch { applyFocus(rocketId) }
     }
 
     /**
@@ -1898,25 +1940,24 @@ public class DeviceSession(
         return true
     }
 
+    /** Once per connection. */
+    private var transmitSlotsTurnedOn = false
+
     /**
-     * #1676 item 7: transmit slots on or off (cmd 82, iOS `sendLoRaTxSlots`).
+     * #1676 item 7: transmit slots (cmd 82): up to three rockets share one base
+     * station by each transmitting in its own third of the 500 ms period, on a
+     * fixed channel and while hopping. The base station runs them.
      *
-     * Base-station only, and only to a base station whose readback reports
-     * `lts` ([LoraTxSlots.supported]): firmware that predates the setting is
-     * never sent the command. Returns false without sending otherwise, so a
-     * caller that skips the UI gate still cannot send it. The base station
-     * saves the setting and answers with a config readback; the local echo
-     * (an EXISTING readback only, like [sendLoraHopDisabled]) keeps the switch
-     * honest until then.
+     * The app only turns them on (user 2026-12-28: no switch, always on): a
+     * base station that reports them off, from a switch the app once had, is
+     * told once per connection. The command stays for the bench. Firmware that
+     * reports no `lts` predates them and is never sent it. iOS
+     * `turnTransmitSlotsOnIfOff`.
      */
-    public fun sendLoraTxSlots(on: Boolean): Boolean {
-        if (!isBaseStation || !isConnected.value || !LoraTxSlots.supported(_rocketConfig.value)) return false
-        sendCommandFrame(Commands.loraTxSlots(on))
-        sessionScope.launch {
-            val cfg = _rocketConfig.value ?: return@launch
-            _rocketConfig.value = cfg.copy(loraTxSlots = on)
-        }
-        return true
+    private fun turnTransmitSlotsOnIfOff() {
+        if (!isBaseStation || _rocketConfig.value?.loraTxSlots != false || transmitSlotsTurnedOn) return
+        transmitSlotsTurnedOn = true
+        sendCommandFrame(Commands.loraTxSlots(true))
     }
 
     // ── LoRa region (cmds 85 and 86) ────────────────────────────────────
@@ -2044,8 +2085,9 @@ public class DeviceSession(
     /**
      * Move the link to [freqMHz] (cmd 10), keeping bandwidth, SF, CR and TX
      * power exactly as the base station reports them. iOS twin:
-     * `BLEDevice.autoApplyFrequency`. The Frequency Scan screen is the only
-     * caller; the user picks the channel there.
+     * `BLEDevice.autoApplyFrequency`. The user picks the channel on the
+     * Frequency Scan screen or types it in the base station's settings.
+     * [frequencyMove] follows what becomes of it.
      *
      * One cmd 10 to the base station is the whole job: the firmware relays it
      * to every tracked rocket on the OLD channel, switches, listens 5 s for
@@ -2068,7 +2110,35 @@ public class DeviceSession(
         // With a region in force, its own bands (LoRa band by region); else 902–928 MHz.
         if (!ScanChannelPick.fitsBand(freqMHz, bw, cfg.loraRegion ?: 0)) return false
         sendCommandFrame(Commands.loraConfig(freqMHz, bw, sf, cr, pwr))
+        _frequencyMove.value = FrequencyMove(freqMHz)
+        frequencyMoveJob?.cancel()
+        frequencyMoveJob = sessionScope.launch {
+            delay(FREQUENCY_MOVE_TIMEOUT_MS)
+            _frequencyMove.value = _frequencyMove.value?.copy(failed = true)
+        }
         return true
+    }
+
+    /**
+     * A frequency change that was sent, until the base station reports the new
+     * frequency, or [failed] once the time its transaction takes is over: the
+     * relay (3 s at most), then 5 s to hear every rocket on the new channel. It
+     * reports its channel after either end, but also at other times, so an old
+     * frequency in a report is no answer yet. iOS twin: `BLEDevice.FrequencyMove`.
+     */
+    public data class FrequencyMove(val targetMHz: Float, val failed: Boolean = false) {
+        /** [currentMHz]: the frequency that the base station reports. */
+        public fun text(currentMHz: Float?): String =
+            if (failed) ScanChannelPick.notSwitched(currentMHz) else ScanChannelPick.applyingText(targetMHz)
+    }
+
+    private val _frequencyMove = MutableStateFlow<FrequencyMove?>(null)
+    public val frequencyMove: StateFlow<FrequencyMove?> = _frequencyMove.asStateFlow()
+    private var frequencyMoveJob: Job? = null
+
+    private fun endFrequencyMove() {
+        frequencyMoveJob?.cancel()
+        _frequencyMove.value = null
     }
 
     /**
@@ -2104,6 +2174,43 @@ public class DeviceSession(
             writeCommand(Commands.powerState(railOn = true))
         }
     }
+
+    /**
+     * Power off from the dashboard, once the user has said yes
+     * ([PowerOffPrompt]).  Nothing is sent when the link is gone by then or the
+     * rocket was launched while the question stood.  The board says nothing
+     * when it refuses, so [powerOff] watches what its frames say next.  Commands
+     * of the app's own, as in a firmware update, go through [sendPowerState]
+     * alone.
+     */
+    public fun beginPowerOff() {
+        sessionScope.launch {
+            val heard = lastTelemetryAtMs
+            val age = if (heard == null || clock() - heard > RocketFreshness.STALE_AFTER_MS) 0.0 else null
+            if (!_isConnected.value || PowerOffPrompt.greyed(_telemetry.value, age) != null) return@launch
+            comesBackFromPowerOff = false
+            _powerOff.value = _powerOff.value.asked(clock())
+            val sent = writeCommand(Commands.powerState(railOn = false))
+            _powerOff.value = _powerOff.value.answered(failed = !sent, clock())
+        }
+    }
+
+    /** Power off was confirmed, and what came of it has not been seen. */
+    public val isPoweringOff: Boolean
+        get() = _powerOff.value.state(clock(), isBusyWithFile) == PowerOffWatch.State.WAITING
+
+    /**
+     * The board is back after a confirmed Power off took its link: its frames
+     * say whether it did it.  Once: [comesBackFromPowerOff] keeps a second drop
+     * from starting the wait again.
+     */
+    public fun awaitPowerOff() {
+        comesBackFromPowerOff = true
+        _powerOff.value = _powerOff.value.asked(clock()).answered(failed = false, clock())
+    }
+
+    public var comesBackFromPowerOff: Boolean = false
+        private set
 
     // Single-writer contract: the public mutators launch onto the session
     // dispatcher like every other public API; the *Now variants are the
@@ -2235,6 +2342,36 @@ public class DeviceSession(
         busyWithFile = isBusyWithFile,
         telemetryAgeMs = lastTelemetryAtMs?.let { nowMs - it },
     )
+
+    /**
+     * Whether a command for the rocket on this link goes to the one a page was
+     * opened for.
+     */
+    public fun reaches(boardId: Int?): Boolean = !isBaseStation || _focusRocketId.value == boardId
+
+    /**
+     * Why the rocket on this link cannot be tested now, null when it can.
+     * [boardId]: on a base station, the rocket the test is for.
+     *
+     * A rocket that spaces its frames out on the pad counts as heard between
+     * them, as it does on the dashboard.  Whether the fire goes out is up to
+     * [pyroCommandPathReady], which takes a frame of the last 3 s.
+     */
+    public fun pyroTestBlock(boardId: Int?, nowMs: Long = clock()): PyroTestBlock? {
+        val remote = _remoteRockets.value.firstOrNull { it.rocketId == boardId }
+        val last = _telemetry.value
+        return PyroTestBlock.of(
+            connected = _isConnected.value, relayed = isBaseStation, path = pyroPathBlock(nowMs), railOn = last.pwrPinOn,
+            follows = reaches(boardId), idShared = focusedRocketIdShared(nowMs),
+            heard = remote != null &&
+                nowMs - remote.lastSeenMs <= LoraPadPacing.staleAfterMs(remote.padGapMs(_rocketConfig.value)),
+            firing = last.pyroArmed, state = last.state, simulated = last.simActive,
+        )
+    }
+
+    /** Why no fire goes out at zero, null when it does. */
+    public fun pyroNoFireText(boardId: Int?): String? =
+        pyroTestBlock(boardId)?.noFireText ?: PyroTestText.TOO_LONG_AGO.takeUnless { pyroCommandPathReady() }
 
     /**
      * True when a pyro command sent right now will actually go out (iOS
@@ -2876,6 +3013,9 @@ public class DeviceSession(
 
         /** iOS 180 s #159 power-on watchdog. */
         public const val POWER_ON_WATCHDOG_MS: Long = 180_000
+
+        /** The longest a frequency change takes ([FrequencyMove]), and a margin. iOS: 10 s. */
+        public const val FREQUENCY_MOVE_TIMEOUT_MS: Long = 10_000
 
         /** iOS 75 s #385 scan-result wedge timeout. */
         public const val SCAN_RESULT_TIMEOUT_MS: Long = 75_000

@@ -181,20 +181,14 @@ enum LoraPadPacing {
         return "last \(RocketFreshness.ageText(Double(ageMs) / 1000)) ago, \(next)"
     }
 
-    /// The dashboard banner's title: "Packets every ~41 s".
+    /// The dashboard's line on it starts "Packets every ~41 s".
     static func bannerTitle(gapMs: Int) -> String { "Packets every \(gapText(ms: gapMs))" }
 
-    /// The dashboard banner's line under the title.
+    /// The rest of that line.
     static func bannerDetail(ageMs: Int, gapMs: Int, regionName: String?) -> String {
         let limit = regionName.map { "The \($0) airtime limit" } ?? "The region's airtime limit"
         let lastNext = lastNextText(ageMs: ageMs, gapMs: gapMs)
         return lastNext.prefix(1).uppercased() + lastNext.dropFirst()
             + ". \(limit) spaces packets while the rocket is on the ground."
-    }
-
-    /// The one line on a fleet card: "Packets every ~41 s on the ground: last
-    /// 12 s ago, next in about 29 s".
-    static func cardLine(ageMs: Int, gapMs: Int) -> String {
-        "Packets every \(gapText(ms: gapMs)) on the ground: \(lastNextText(ageMs: ageMs, gapMs: gapMs))"
     }
 }

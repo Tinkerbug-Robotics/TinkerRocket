@@ -53,6 +53,12 @@ enum TRColor {
     static let driftCastBoost = dynamic(0x0088FF, 0x0091FF)  // blue
     static let driftCastDescent = dynamic(0xCB30E0, 0xDB34F2)  // purple
     static let nextStep = dynamic(0x0D47A1, 0x1565C0)  // navy
+    static let verdictOk = dynamic(0x1D7A35, 0x1D7A35)  // deepGreen
+    static let verdictCaution = dynamic(0xB45309, 0xB45309)  // deepAmber
+    static let verdictStop = dynamic(0xC4161C, 0xC4161C)  // deepRed
+    static let rowOk = dynamic(0x1D7A35, 0x30D158)  // textGreen
+    static let rowCaution = dynamic(0xB45309, 0xFFB340)  // textAmber
+    static let rowStop = dynamic(0xC4161C, 0xFF6961)  // textRed
 
     static let background = dynamic(0xFFFFFF, 0x000000)
     static let card = dynamic(0xF2F2F7, 0x1C1C1E)

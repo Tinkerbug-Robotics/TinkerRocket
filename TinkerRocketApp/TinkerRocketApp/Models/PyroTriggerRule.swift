@@ -55,6 +55,8 @@ nonisolated enum PyroTriggerRule {
     /// The FIRST burnout the flight computer latches; a sustainer's own
     /// burnout does not restart it.
     static let modeTimeAfterBurnout: UInt8 = 3
+    /// What the menu calls them; index = mode.
+    static let modeNames = ["Time after apogee", "Altitude on descent", "Time after launch", "Time after burnout"]
 
     /// Longest delay an ascent channel accepts (firmware
     /// `PYRO_ASCENT_MAX_DELAY_S`).

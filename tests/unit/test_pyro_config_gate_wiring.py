@@ -9,9 +9,10 @@ and the apps' copies of the rule live in Swift and Kotlin, so these tests read t
   pyroChannelHealth (BAD for an enabled channel that fails, whatever its continuity);
 - the OC's command 34 checks the frame before its cache, its NVS and the FC see it, and a refusal re-sends the
   readback; its boot load checks the stored record;
-- the apps' bounds equal the firmware's, the iOS dashboard sheet no longer sends an unparseable field as 0, no
-  screen of either app sends a pyro config (they edit the rocket's settings, and the settings sync sends them), and
-  the sync holds back one the rocket would refuse and says so.
+- the apps' bounds equal the firmware's, a pyro channel's page saves neither an unparseable field nor a trigger the
+  rocket would refuse (owner, 2026-12-28: nothing before Save), no screen of either app sends a pyro config (they edit
+  the rocket's settings, and the settings sync sends them), and the sync holds back one the rocket would refuse and
+  says so.
 """
 import os
 import re
@@ -25,8 +26,8 @@ OC_MAIN = os.path.join(IDF, "projects", "out_computer", "main", "main.cpp")
 IOS = os.path.join(ROOT, "TinkerRocketApp", "TinkerRocketApp")
 IOS_RULE = os.path.join(IOS, "Models", "PyroTriggerRule.swift")
 IOS_BLE = os.path.join(IOS, "Models", "BLEDevice.swift")
-IOS_DASH = os.path.join(IOS, "Views", "DashboardView.swift")
-IOS_SETTINGS = os.path.join(IOS, "Views", "SettingsView.swift")
+IOS_DRAFT = os.path.join(IOS, "Models", "PyroChannelDraft.swift")
+IOS_PAGE = os.path.join(IOS, "Views", "PyroChannelView.swift")
 IOS_SYNCER = os.path.join(IOS, "Models", "ActiveRocketSyncer.swift")
 IOS_LIMITS = os.path.join(IOS, "Models", "SettingsLimits.swift")
 KT = os.path.join(ROOT, "TinkerRocketAndroid")
@@ -37,8 +38,9 @@ KT_SYNCER = os.path.join(KT, "core", "session", "src", "main", "kotlin", "com", 
 KT_GROUPS = os.path.join(os.path.dirname(KT_SYNCER), "ConfigGroups.kt")
 KT_LIMITS = os.path.join(os.path.dirname(KT_SYNCER), "SettingsLimits.kt")
 KT_MAIN = [os.path.join(KT, "app", "src", "main"), os.path.join(KT, "core")]
-KT_SETTINGS = os.path.join(KT, "app", "src", "main", "kotlin", "com", "tinkerbug", "tinkerrocket", "app",
-                           "SettingsScreen.kt")
+KT_DRAFT = os.path.join(os.path.dirname(KT_SYNCER), "PyroChannelDraft.kt")
+KT_PAGE = os.path.join(KT, "app", "src", "main", "kotlin", "com", "tinkerbug", "tinkerrocket", "app",
+                       "PyroChannelScreen.kt")
 
 
 def read(path):
@@ -393,19 +395,22 @@ def test_the_apps_ascent_bounds_are_the_firmwares():
 
 
 def test_ios_never_sends_an_unparseable_field_as_zero_nor_a_refused_config():
-    dash = code(read(IOS_DASH))
-    sheet = braced(dash, dash.index("struct PyroConfigSheet: View"))
-    assert "?? 0" not in sheet and "parseTriggerValue" not in sheet
-    assert 'Button("Save") { save(); dismiss() } .disabled(!canSave)' in sheet
-    save = braced(sheet, sheet.index("func save()"))
-    assert save.index("guard canSave, let rocketId, var channels = savedChannels else { return }") < \
-        save.index("value: pendingValue ?? saved.value") < save.index("store.edit(rocketId, own: [.pyro])")
-    settings = code(read(IOS_SETTINGS))
-    typed = braced(settings, settings.index("private func typedPyroChannels()"))
-    # Not a finite number: the stored value stays. A finite one the rocket refuses is stored, and held back below.
-    assert "PyroTriggerRule.valueToSend(" in typed and "?? now.value" in typed and "accepts" not in typed
-    apply = braced(settings, settings.index("private func applyPyroConfig()"))
-    assert apply.index("typedPyroChannels()") < apply.index("$0.setPyroChannels(channels)") < apply.index("fill(.pyro)")
+    # The page: what it would store is nothing while a field is no number, or while the rocket would refuse it.
+    draft = code(read(IOS_DRAFT))
+    channel = braced(draft, draft.index("var channel: PyroChannelConfig?"))
+    assert "??" not in channel
+    assert channel.index("guard enabled else { return c }") < \
+        channel.index("guard let value = valueToSend else { return nil }") < channel.index("c.value = value")
+    assert channel.endswith("return PyroTriggerRule.accepts(c) ? c : nil }")
+    assert "{ channel != nil && (hasChanges || !isSet) }" == braced(draft, draft.index("var canSave: Bool"))
+    # Only Save stores it.
+    page = code(read(IOS_PAGE))
+    save = braced(page, page.index("private func save()"))
+    assert save.index("let draft, draft.canSave, let edited = draft.channel, var channels else { return }") < \
+        save.index("channels[channel - 1] = edited") < \
+        save.index("store.edit(rocketId, own: [.pyro]) { $0.setPyroChannels(channels) }")
+    assert calls([os.path.join(IOS, "Views")], ".swift", ".setPyroChannels(") == ["PyroChannelView.swift"]
+    assert page.count(".setPyroChannels(") == 1
     rule = code(read(IOS_RULE))
     assert '.replacingOccurrences(of: ",", with: ".")' in braced(rule, rule.index("static func valueToSend("))
     ble = code(read(IOS_BLE))
@@ -463,12 +468,20 @@ def test_android_never_stores_a_nan_entry_nor_sends_a_refused_config():
     assert ("(setOf(ConfigGroup.PYRO) + ConfigGroup.entries).filter { it in groups } "
             ".mapNotNull { g -> notSentText(g, settings)?.let { NotSent(g, it) } }") in \
         limits[limits.index("fun notSent("):]
-    settings = code(read(KT_SETTINGS))
-    # The label is the rule's: "Min time" while delay until is on (owner 2026-12-06).
-    field = settings[settings.index('NumField(PyroTriggerRule.valueLabel(mode, untilTiltOn)'):]
-    field = field[:field.index("Text(")]
-    # Not a finite number: nothing stored. A finite one the rocket refuses is stored, and held back by the sync.
-    assert "toFloatOrNull" not in field and "PyroTriggerRule.entry(s)?.let" in field and "accepts" not in field
+    # The page: what it would store is nothing while a field is no number, or while the rocket would refuse it.
+    draft = code(read(KT_DRAFT))
+    channel = braced(draft, draft.index("public val channel: PyroChannelConfig?"))
+    assert "value = valueToSend ?: return null)" in channel
+    assert channel.count("?:") == channel.count("?: return null") and "toFloatOrNull" not in draft
+    assert channel.endswith("return c.takeIf(PyroTriggerRule::accepts) }")
+    assert "public val canSave: Boolean get() = channel != null && (hasChanges || !isSet)" in draft
+    # Only Save stores it.
+    page = code(read(KT_PAGE))
+    save = braced(page, page.index("fun save()"))
+    assert save.index("it.canSave }?.channel ?: return") < \
+        save.index("store.edit(rocket, own = setOf(ConfigGroup.PYRO))") < save.index("s.withPyroChannels(")
+    assert calls([KT_MAIN[0]], ".kt", ".withPyroChannels(") == ["PyroChannelScreen.kt"]
+    assert page.count(".withPyroChannels(") == 1
     assert ".replace(',', '.')" in read(KT_RULE)
 
 

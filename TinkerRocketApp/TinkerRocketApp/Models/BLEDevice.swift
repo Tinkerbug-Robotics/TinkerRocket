@@ -121,6 +121,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     // seconds-to-tens-of-seconds flushing the flight log before it acts on
     // cmd 8, during which the press otherwise looks lost.
     @Published var poweringOn = false
+    /// Whether the board did what the last Power Off asked (`beginPowerOff`).
+    @Published private(set) var powerOff = PowerOffWatch()
     @Published var connectedRSSI: Int?
     /// The board's settings as the screens show them: its readback, and what
     /// the app sent since.
@@ -250,6 +252,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// sides).  User-initiated scans leave this false so results just sit in
     /// the chart for review.
     private var pendingAutoApply: Bool = false
+
+    /// Once per connection (see `turnTransmitSlotsOnIfOff`).
+    private var transmitSlotsTurnedOn = false
 
     // MARK: - Device identity (populated from config_identity readback)
 
@@ -457,6 +462,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// the frame-carried status, worsened by the app-computed focused-rocket
     /// age when that is staler (never improved — a BS-reported STALE stays).
     var effectiveDataStatus: TelemetryData.DataStatus {
+        if droppedAt != nil, telemetry.data_status != .syncing { return .stale }
         guard isBaseStation, telemetry.data_status != .syncing,
               let age = focusedRelayAgeMs, age > Self.relayStaleThresholdMs
         else { return telemetry.data_status }
@@ -490,12 +496,6 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         let region = LoraPadPacing.relayRegion(rocketReported: remote.telemetry.lora_region,
                                                baseStation: rocketConfig)
         return PadPacing(ageMs: Int(age), gapMs: gap, regionName: region.flatMap(LoraRegion.name))
-    }
-
-    var effectiveDataAgeMs: UInt32 {
-        guard isBaseStation, let age = focusedRelayAgeMs,
-              age > telemetry.data_age_ms else { return telemetry.data_age_ms }
-        return age
     }
 
     func refreshFocusedRelayFreshness(now: Date = Date()) {
@@ -626,6 +626,23 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         startRSSITimer()
     }
 
+    /// When this link dropped by itself (`BLEFleet.lostLinks`), nil for any
+    /// other. The dashboard goes on showing what it said last.
+    private(set) var droppedAt: Date?
+    /// The pyro triggers for those cards: the drop clears `rocketConfig`.
+    private(set) var configBeforeDrop: RocketConfig?
+
+    /// `onDisconnect`, for a link that dropped by itself. Voice keeps the state
+    /// of the flight, which a disconnect of the user's clears: the base station
+    /// may be back in seconds, and a launch position taken again in the air
+    /// would make every spoken distance wrong. A new flight clears it anyway.
+    func onDrop(at now: Date) {
+        droppedAt = now
+        configBeforeDrop = rocketConfig
+        flightAnnouncer = nil
+        onDisconnect()
+    }
+
     func onDisconnect() {
         isConnected = false
         stopRSSITimer()
@@ -649,6 +666,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         hasMoreFiles = false
         clearSimBanner()
         clearPoweringOn()
+        powerOff = PowerOffWatch()
         rocketConfig = nil
         // A board that never said which one it is leaves nothing: what was
         // open before stays so.
@@ -660,6 +678,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // finish anyway.
         hasAutoSelectedChannel = false
         pendingAutoApply = false
+        frequencyMove = nil
+        transmitSlotsTurnedOn = false
         // Drop any cached mag-cal status so a stale REVIEW from a previous
         // session doesn't show up on reconnect (issue #96).  The FC
         // republishes IDLE on reconnect anyway.
@@ -829,6 +849,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         let command = settingsLink.noteAnswer(failed: failed, at: nowProvider())
         // The request for a file did not get there: none will come.
         if failed && command == 4 && isDownloading { failDownload() }
+        if command == 8 && powerOff.isOpen { powerOff.answered(failed: failed, at: nowProvider()) }
         commandWriteAnswers.send()
     }
 
@@ -872,6 +893,35 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             DispatchQueue.main.async { self?.clearPoweringOn() }
         }
         sendPowerState(railOn: true)
+    }
+
+    /// Power Off from the dashboard, once the user has said yes
+    /// (`PowerOffPrompt`). Nothing is sent when the link is gone by then or the
+    /// rocket was launched while the question stood. The board says nothing
+    /// when it refuses, so `powerOff` watches what its frames say next. Commands
+    /// of the app's own, as in a firmware update, go through `sendPowerState`
+    /// alone.
+    func beginPowerOff() {
+        guard isConnected, PowerOffPrompt.greyed(telemetry, staleAgeSec: isSilent ? 0 : nil) == nil else { return }
+        comesBackFromPowerOff = false
+        powerOff.ask(at: nowProvider())
+        sendPowerState(railOn: false)
+    }
+
+    private(set) var comesBackFromPowerOff = false
+
+    /// Power Off was confirmed, and what came of it has not been seen.
+    var isPoweringOff: Bool {
+        powerOff.state(at: nowProvider(), transferring: isBusyWithFile) == .waiting
+    }
+
+    /// The board is back after a confirmed Power Off took its link: its frames
+    /// say whether it did it. Once: `comesBackFromPowerOff` keeps a second drop
+    /// from starting the wait again.
+    func awaitPowerOff() {
+        comesBackFromPowerOff = true
+        powerOff.ask(at: nowProvider())
+        powerOff.answered(failed: false, at: nowProvider())
     }
 
     func clearPoweringOn() {
@@ -1149,8 +1199,34 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // channel, and either commits or rolls back atomically.  The app
         // no longer has to coordinate the 2-step dance.
         sendLoRaConfig(freqMHz: freqMHz, bwKHz: bw, sf: sf, cr: cr, txPower: pwr)
+        frequencyMove = FrequencyMove(targetMHz: freqMHz)
+        frequencyMoveGeneration += 1
+        let mine = frequencyMoveGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + frequencyMoveTimeoutS) { [weak self] in
+            guard let self, self.frequencyMoveGeneration == mine, self.frequencyMove != nil else { return }
+            self.frequencyMove?.failed = true
+        }
         return true
     }
+
+    /// A frequency change that was sent, until the base station reports the new
+    /// frequency, or `failed` once the time its transaction takes is over: the
+    /// relay (3 s at most), then 5 s to hear every rocket on the new channel.
+    /// It reports its channel after either end, but also at other times, so an
+    /// old frequency in a report is no answer yet. Android twin:
+    /// `DeviceSession.frequencyMove`.
+    struct FrequencyMove: Equatable {
+        let targetMHz: Float
+        var failed = false
+
+        /// `currentMHz`: the frequency that the base station reports.
+        func text(currentMHz: Float?) -> String {
+            failed ? ScanChannelPick.notSwitched(currentMHz: currentMHz) : ScanChannelPick.applyingText(targetMHz)
+        }
+    }
+    @Published private(set) var frequencyMove: FrequencyMove?
+    private var frequencyMoveGeneration = 0
+    var frequencyMoveTimeoutS: TimeInterval = 10
 
     /// Relay a new LoRa TX-power value to every tracked rocket and apply
     /// the same power to this base station.  Keeps freq/SF/BW/CR from the
@@ -1211,8 +1287,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         payload.append(cr)
         payload.append(UInt8(bitPattern: txPower))
         sendRawCommand(10, payload: payload)
+        // Not the frequency: the base station may go back to the old one, and
+        // until it has said which, the app would name a channel nobody is on.
         if var cfg = rocketConfig {
-            cfg.loraFreqMHz = freqMHz
             cfg.loraSF = sf
             cfg.loraBwKHz = bwKHz
             cfg.loraCR = cr
@@ -1252,12 +1329,20 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// Transmit slots (up to three rockets on one base station), BS BLE cmd 82
     /// (BLE_BS_CMD_SET_TX_SLOTS). The BASE STATION runs them: it times each
     /// rocket's frames and tells each one where to put its transmit grid
-    /// (uplink 82), slot (rid - 1) % 3 unless that slot is taken. 1 = run
-    /// slots (the default); 0 = stop, and release every rocket to free-running.
-    /// Desired-state, never a toggle (same reason as cmd 68). Rockets refuse a
-    /// slot while hopping, so slots only apply in fixed-frequency mode (at
-    /// SF8); the readback "lts" confirms. Not 70: that is OTA_BEGIN on BLE.
-    /// Settings sends it only to a base station that reports "lts".
+    /// (uplink 82), slot (rid - 1) % 3 unless that slot is taken, on a fixed
+    /// channel and while hopping. 1 = run slots (the default); 0 = stop, and
+    /// release every rocket to free-running. Not 70: that is OTA_BEGIN on BLE.
+    ///
+    /// The app only turns them on (user 2026-12-28: no switch, always on): a
+    /// base station that reports them off, from a switch the app once had, is
+    /// told once per connection. The command stays for the bench. Firmware that
+    /// reports no "lts" predates them and is never sent it.
+    private func turnTransmitSlotsOnIfOff() {
+        guard isBaseStation, rocketConfig?.loraTxSlots == false, !transmitSlotsTurnedOn else { return }
+        transmitSlotsTurnedOn = true
+        sendRawCommand(82, payload: Data([0x01]))
+    }
+
     static let loraRegionKeys = ["lrg", "lrs", "lro", "lrf", "lrl", "lra", "lrd", "lru", "lrr", "lrp",
                                  "lhp", "lhpa", "lrh", "lrk"]
 
@@ -1363,13 +1448,6 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         sendRawCommand(86, payload: LoraRegion.commandPayload(code))
     }
 
-    func sendLoRaTxSlots(_ on: Bool) {
-        sendRawCommand(82, payload: Data([on ? 0x01 : 0x00]))
-        if var cfg = rocketConfig {
-            cfg.loraTxSlots = on
-            rocketConfig = cfg
-        }
-    }
 
     /// #1176 step 6 — end a flight the rocket RESTORED after an in-flight
     /// reboot, without waiting for it to time itself out.
@@ -1802,7 +1880,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     // seconds). Until the fresh reading returns, the previously-cached
     // CONT/NO-CONT value would misleadingly display as if it were the
     // answer — the FC even re-reads the same pin, so an open channel can
-    // briefly show a stale "CONT" and a good one a stale "NO CONT". Track a
+    // briefly show a stale "CONT" and a good one a stale "OPEN". Track a
     // per-channel deadline so the UI can show "TESTING" during the window
     // instead of a value it can't yet trust.
     @Published private(set) var contTestPendingUntil: [UInt8: Date] = [:]
@@ -1883,10 +1961,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     }
 
     /// What the link can actually say about a pyro channel's continuity.
-    /// Distinguishing these four is the whole point: a red "NO CONT" must mean
+    /// Distinguishing these four is the whole point: a red "OPEN" must mean
     /// "we measured an open circuit", never "we have no measurement". Folding
     /// them into a Bool is what made a never-tested channel display a
-    /// confident red NO CONT on the LoRa path (bench 2026-08-17).
+    /// confident red "NO CONT" on the LoRa path (bench 2026-08-17).
     enum PyroContinuity: Equatable {
         case present      // measured: continuity OK
         case open         // measured: no continuity (fired, or nothing connected)
@@ -3272,6 +3350,11 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 existing = cfg
             }
             settingsLink.noteMainReport()
+            // The base station is on the new channel: the move is over.
+            if let move = frequencyMove, ScanChannelPick.sameChannel(move.targetMHz, frame.loraFreqMHz) {
+                frequencyMove = nil
+            }
+            turnTransmitSlotsOnIfOff()
             triggerAutoChannelSelectIfNeeded()
             return
         }
@@ -3477,6 +3560,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             if let rid = dict["rid"] as? Int { rocketID = UInt8(rid) }
             if let dt = dict["dt"] as? String {
                 deviceType = BLEDeviceType(rawValue: dt) ?? deviceType
+                turnTransmitSlotsOnIfOff()   // its config came first, maybe before its type was known
             }
             if let fw = dict["fw"] as? String { firmwareVersion = fw }
             print("[CFG] Identity: uid=\(unitID) name=\(unitName) nid=\(networkID) rid=\(rocketID) type=\(deviceType.rawValue) fw=\(firmwareVersion)")
@@ -3707,11 +3791,12 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 // rocket is the one on screen, which is usually but not always
                 // the focused one (VoiceRocketPolicy).
                 if let announcer = self.flightAnnouncer, rocketID == self.voiceRocketID {
-                    if let following = self.voiceStreamRocketID, following != rocketID {
+                    if let following = self.voiceStreamRocketID ?? announcer.streamRocketID, following != rocketID {
                         print("[VOICE] callouts move from rocket \(following) to rocket \(rocketID)")
                         announcer.followStream(baseline: priorFrame)
                     }
                     self.voiceStreamRocketID = rocketID
+                    announcer.streamRocketID = rocketID
                     announcer.processTelemetry(newTelemetry)
                 }
                 return
@@ -3727,6 +3812,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             // every frame while already powered on.
             if newTelemetry.pwr_pin_on && self.poweringOn {
                 self.clearPoweringOn()
+            }
+            if self.powerOff.isOpen {
+                self.powerOff.frame(newTelemetry, transferring: self.isBusyWithFile, at: self.nowProvider())
             }
             // #1629: the flight computer answers the calibration reads; with
             // its rail off at connect they may never have reached it. Ask

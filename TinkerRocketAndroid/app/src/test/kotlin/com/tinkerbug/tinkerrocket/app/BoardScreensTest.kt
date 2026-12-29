@@ -2,12 +2,15 @@ package com.tinkerbug.tinkerrocket.app
 
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -38,6 +41,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -77,14 +81,14 @@ class BoardScreensTest : BoardTestBench() {
         opened = null
         show {
             opened?.let { PreflightChecklistScreen(it, links, preflight, store, syncer, scope, onBack = {}) }
-                ?: PreflightAdvisoryLine(board.session, links, preflight, store, syncer, scope, onOpen = { opened = it })
+                ?: ChecklistOfBoard(board.session, links, preflight, store, syncer, scope, onOpen = { opened = it })
         }
-        compose.onNodeWithText("Preflight", substring = true).performClick()
+        compose.onNodeWithText("Checklist", substring = true).performClick()
         compose.waitForIdle()
     }
 
     private fun showLine(board: Board) = show {
-        PreflightAdvisoryLine(board.session, links, preflight, store, syncer, scope, onOpen = {})
+        ChecklistOfBoard(board.session, links, preflight, store, syncer, scope, onOpen = {})
     }
 
     /**
@@ -101,13 +105,13 @@ class BoardScreensTest : BoardTestBench() {
     }
 
     /** With everything the dashboard's gear gives it; [beside]: what else is connected directly. */
-    private fun showAllSettings(board: Board, vararg beside: Board) {
+    private fun showAllSettings(board: Board?, vararg beside: Board, station: Board? = null) {
         val network = AppNetworkStore(ApplicationProvider.getApplicationContext())
         show {
             SettingsScreen(
-                store, syncer, scope, board.session, network, known,
+                store, syncer, scope, board?.session, station?.session, network, known,
                 onOpenFirmware = {}, onOpenAccelCal = {}, onOpenMagCal = {}, onOpenGyroCal = {},
-                links = listOf(board, *beside).associate { it.unitId to it.session },
+                links = listOfNotNull(board, *beside).associate { it.unitId to it.session },
             )
         }
     }
@@ -142,9 +146,9 @@ class BoardScreensTest : BoardTestBench() {
         assertEquals(0, count(READING))
 
         showLine(synced)
-        assertEquals(1, count("Preflight complete", substring = true))
+        assertEquals(1, count("Checklist complete", substring = true))
         showLine(other)
-        assertEquals(1, count("Preflight 0/1", substring = true))
+        assertEquals(1, count("Checklist 0/1", substring = true))
     }
 
     /**
@@ -353,10 +357,7 @@ class BoardScreensTest : BoardTestBench() {
         showQuestions(board, inUse = setOf(7))
         assertEquals(1, count("New Beetle"))
         assertEquals("Bench 2", field("Name"))
-        assertEquals(
-            1,
-            count("1–254, unique within your network. With transmit slots on, each board gets its own slot."),
-        )
+        assertEquals(1, count("1–254, unique within your network."))
         fill("Board ID", "7")
         assertEquals(1, count("Another board on this network uses ID 7"))
 
@@ -405,7 +406,7 @@ class BoardScreensTest : BoardTestBench() {
         board.saysItIs("Bench 2", fcBoard = "M2")
         val toItsSettings = {
             showAllSettings(board)
-            compose.onNodeWithText("Choose rocket…").performClick()
+            compose.onNodeWithText("Choose rocket…").performScrollTo().performClick()
         }
         for ((question, ask) in listOf(
             "New Beetle" to { showQuestions(board) }, "Fly here" to { showQuestions(board) }, "Cancel" to toItsSettings,
@@ -501,34 +502,37 @@ class BoardScreensTest : BoardTestBench() {
 
     // ── The rocket it flies in ───────────────────────────────────────────
 
-    /** Its own, not the active one.  Before it has said which board it is, there is nothing to say of it. */
+    /**
+     * In none, that comes first; in one, its row has the name, and the card
+     * leads the page again once the flight computer is off.  Never the active
+     * rocket's.
+     */
     @Test
-    fun theDashboard_leadsWithTheBoardsRocket() {
+    fun theDashboardOfABoardInNoRocket_leadsWithThat() {
         store.setActive(rocket("Borealis"))
         val board = Board("BOARD1")
         syncer.attach(board.session, store)
         showDashboard(board)
-        assertEquals(listOf(1, 0), listOf(count("Identifying board…"), count("Current Rocket", substring = true)))
+        assertEquals(listOf(1, 0), listOf(count("Waiting for telemetry…"), count("Current Rocket", substring = true)))
 
         board.reports()
         board.saysItIs("Bench 2", fcBoard = "M2")
         assertEquals(
-            listOf(0, 1, 1, 1),
+            listOf(1, 1, 1),
             listOf(
-                count("Identifying board…"), count("Current Rocket: Unassigned ›"),
-                count("Choose the rocket this board flies in."), count("Bench 2 · Beetle"),
+                count("Current Rocket: Unassigned ›"), count("Choose the rocket this board flies in."),
+                count("Bench 2 · Beetle"),
             ),
         )
         assertEquals("what is not set is not 0", 1, count("Network — · Board ID — · fw —"))
         assertEquals("said once", 0, count(SyncState.NeedsRocket(null).text!!))
 
         store.moveBoard("BOARD1", rocket("Atlas"))
-        assertEquals(
-            listOf(1, 0, 1),
-            listOf(
-                count("Current Rocket: Atlas ›"), count("Choose the rocket this board flies in."), count("Bench 2 · Beetle"),
-            ),
-        )
+        fun said() = listOf(count("Current Rocket", substring = true), count("Atlas  Bench 2"))
+        assertEquals(listOf(0, 1), said())
+        board.telemetry(railOn = false)
+        assertEquals(listOf(1, 1), said())
+        assertEquals(1, count("Current Rocket: Atlas ›"))
         assertEquals(0, count("Borealis", substring = true))
     }
 
@@ -575,17 +579,18 @@ class BoardScreensTest : BoardTestBench() {
         for (on in listOf(false, true)) {
             board.telemetry(railOn = on)
             assertEquals(listOf(1, 1), listOf(count(WHICH_ROCKET), count(NO_ROCKET)))
-            assertEquals(listOf("Calibration", "Radio", "Network", "Firmware"), SECTIONS.filter { count(it) > 0 })
+            assertEquals(listOf("Network", "Radio Link", "Calibration", "Firmware"), SECTIONS.filter { count(it) > 0 })
+            open(RocketSettingsGroup.CALIBRATION)
             assertEquals(if (on) 0 else 1, count("Power on the board to run calibrations."))
+            toFirstPage()
         }
 
-        compose.onNodeWithText("Choose rocket…").performClick()
+        compose.onNodeWithText("Choose rocket…").performScrollTo().performClick()
         compose.onNodeWithText("Atlas").performClick()
         compose.onNodeWithText("Fly here").performClick()
         assertEquals("Atlas", store.rocketOfBoard("BOARD1")?.name)
         assertEquals(0, count(NO_ROCKET))
-        // The update is on the dashboard, except where the settings can't be shown.
-        assertEquals(SECTIONS - "Firmware", SECTIONS.filter { count(it) > 0 })
+        assertEquals(SECTIONS, SECTIONS.filter { count(it) > 0 })
     }
 
     /** Also once the question about it was closed.  In a rocket since, it is a board like any other. */
@@ -614,7 +619,7 @@ class BoardScreensTest : BoardTestBench() {
         val board = connect("BOARD1")
         compose.mainClock.autoAdvance = false
         showSettings(board)
-        assertEquals(listOf(1, 1), listOf(count("Atlas"), count("Board: Board ARD1")))
+        assertEquals(listOf(1, 1), listOf(count("Atlas"), count("Board ARD1")))
     }
 
     /** It names what its choice does to the board it was opened for. */
@@ -624,7 +629,7 @@ class BoardScreensTest : BoardTestBench() {
         val board = connect("BOARD1")
         val other = Board("BOARD2").also { it.reports() }
         showAllSettings(board)
-        compose.onNodeWithText("Change rocket…").performClick()
+        compose.onNodeWithText("Change rocket…").performScrollTo().performClick()
         assertEquals(1, count("Board ARD1 flies in this rocket now."))
         showAllSettings(other)
         assertEquals(listOf(1, 0), listOf(count("Choose rocket…"), count("Cancel")))
@@ -636,9 +641,15 @@ class BoardScreensTest : BoardTestBench() {
         val atlas = rocket("Atlas", board = "BOARD1")
         store.moveBoard("BOARD2", atlas)
         showAllSettings(connect("BOARD1"))
+        open(RocketSettingsGroup.SENSORS)
         val note = "Saved to Atlas. Also sent to Bench 2 when it next connects."
         // Which a Beetle has none of.
-        if (currentEdition == AppEdition.DEV) compose.onNodeWithText("GoPro").performScrollTo().performClick()
+        if (currentEdition == AppEdition.DEV) {
+            open(RocketSettingsGroup.CAMERA)
+            compose.onNodeWithText("GoPro").performScrollTo().performClick()
+            assertEquals(0, count(note))
+            open(RocketSettingsGroup.SENSORS)
+        }
         assertEquals(0, count(note))
         compose.onNodeWithText("Manual").performScrollTo().performClick()
         assertEquals(1, count(note))
@@ -655,6 +666,7 @@ class BoardScreensTest : BoardTestBench() {
         val atlas = rocket("Atlas", board = "BOARD1")
         for (board in listOf("BOARD2", "BOARD3")) store.moveBoard(board, atlas)
         showAllSettings(connect("BOARD1"), beside = arrayOf(Board("BOARD2")))
+        open(RocketSettingsGroup.SENSORS)
         compose.onNodeWithText("Manual").performScrollTo().performClick()
         assertEquals(
             1,
@@ -673,6 +685,7 @@ class BoardScreensTest : BoardTestBench() {
         val atlas = rocket("Atlas", board = "BOARD1")
         store.moveBoard("BOARD2", atlas)
         showAllSettings(connect("BOARD1"))
+        open(RocketSettingsGroup.CONTROL)
         type("Frequency Hz", "30")
         assertEquals(0, count("Saved to ", substring = true))
         type("Frequency Hz", "50")
@@ -690,6 +703,7 @@ class BoardScreensTest : BoardTestBench() {
         val atlas = rocket("Atlas", board = "BOARD1")
         store.moveBoard("BOARD2", atlas)
         showAllSettings(connect("BOARD1"))
+        open(RocketSettingsGroup.SENSORS)
         fillThePhone(atlas)
         compose.onNodeWithText("Manual").performScrollTo().performClick()
         assertEquals(0, count("Saved to ", substring = true))
@@ -698,49 +712,63 @@ class BoardScreensTest : BoardTestBench() {
         assertEquals(1, count("Saved to Atlas. Also sent to Bench 2 when it next connects."))
     }
 
-    /** Its radio is its own.  Of the active rocket there are the numbers that the landing prediction uses, with its name. */
+    /**
+     * What the base station shares with its rockets, and in place of the rocket's
+     * settings why they are not there.  No rocket is named, not that of the board
+     * its radio follows either: that is on the dashboard.
+     */
     @Test
-    fun theSettingsOfABaseStation_doNotNeedARocket() {
-        val station = Board("STATION", BleDeviceType.BASE_STATION)
-        station.saysItIsABaseStation()
-        showAllSettings(station)
-        assertEquals(
-            1, count("Settings are saved per rocket. To change them, disconnect and open the rocket under Rockets."),
-        )
-        assertEquals(listOf("Current Rocket", "Network"), SECTIONS.filter { count(it) > 0 })
-
-        store.setActive(rocket("Atlas"))
-        assertEquals(listOf(1, 1, 0), listOf(count("Recovery · Atlas"), count("Notes · Atlas"), count("Atlas")))
-        assertEquals(listOf("Current Rocket", "Network"), SECTIONS.filter { count(it) > 0 })
-    }
-
-    /** As the dashboard's strip says of it: nothing until it is one board's for sure.  Another rocket is active. */
-    @Test
-    fun theSettingsOfABaseStation_areAboutTheBoardItFollows() {
-        store.setActive(rocket("Atlas"))
-        val borealis = rocket("Borealis")
+    fun theSettings_withTheBaseStationOnly() {
         knows("BOARD2", "Main", fcBoard = "V10", boardId = 2)
         val station = Board("STATION", BleDeviceType.BASE_STATION)
         station.saysItIsABaseStation(NETWORK)
-        showAllSettings(station)
-        fun names() = listOf("Unassigned", "Atlas", "Borealis").filter { count(it) > 0 }
-        assertEquals("it hears none yet", emptyList<String>(), names())
-        station.hears(boardId = 2, name = "Main")
-        assertEquals(listOf("Unassigned"), names())
+        val borealis = rocket("Borealis")
+        store.edit(borealis, own = ConfigGroup.entries.toSet()) { it }
         store.moveBoard("BOARD2", borealis)
-        assertEquals(listOf("Borealis"), names())
+        store.setActive(rocket("Atlas"))
+        showAllSettings(null, station = station)
+        assertEquals(1, count("No rocket is connected. Its settings change only over Bluetooth."))
+        station.hears(boardId = 2, name = "Main")
+        assertEquals(1, count("Heard over the radio. Its settings change only over Bluetooth."))
+        assertEquals(listOf("Network", "Radio Link", "Firmware"), SECTIONS.filter { count(it) > 0 })
+        assertEquals(emptyList<String>(), listOf("Atlas", "Borealis", "Main", "LoRa Telemetry").filter { count(it) > 0 })
+    }
 
-        knows("BOARD3", "Spare", fcBoard = "M2", boardId = 2)
-        assertEquals("the one with the name", listOf("Borealis"), names())
-        station.hears(boardId = 2, name = "Main", shared = true)
-        assertEquals("the name is now one board's, now the other's", emptyList<String>(), names())
-        assertEquals(1, count("Current Rocket"))
+    /**
+     * Both boards are on one page (user, 2026-12-28), and one that connects while
+     * it is open comes onto it.  Only the base station changes the link: without
+     * it the rocket's is shown, and why it stays.
+     */
+    @Test
+    fun bothBoards_areOnOnePage() {
+        rocket("Atlas", board = "BOARD1")
+        val board = connect("BOARD1")
+        board.says("""{"type":"config","lf":918.2,"lsf":8,"lbw":250.0,"lcr":5,"lpw":12,"lhd":true}""")
+        var opened: DeviceSession? = null
+        var station by mutableStateOf<Board?>(null)
+        show {
+            SettingsScreen(
+                store, syncer, scope, board.session, station?.session,
+                AppNetworkStore(ApplicationProvider.getApplicationContext()), known, onOpenFirmware = { opened = it },
+            )
+        }
+        fun says(vararg texts: String) = texts.map { count(it) }
+        // The network's row, the group and the firmware's.
+        assertEquals(listOf(1, 3, 0), says(SettingsCopy.CONNECT_BASE_STATION, "Rocket", "Base Station"))
+        assertEquals(listOf(1, 1, 1), says("918.20 MHz", "Fixed Channel", "LoRa Telemetry"))
+        assertEquals(0, count("Frequency Hopping"))
+        assertTrue(opens(RocketSettingsGroup.PYRO))
 
-        val other = Board("STATION2", BleDeviceType.BASE_STATION)
-        other.saysItIsABaseStation(NETWORK)
-        other.hears(boardId = 7, name = "Drawer")
-        showAllSettings(other)
-        assertEquals("not a board of this phone", emptyList<String>(), names())
+        val base = Board("STATION", BleDeviceType.BASE_STATION).also { it.saysItIsABaseStation(NETWORK) }
+        base.says("""{"type":"config","lf":918.2,"lsf":8,"lbw":250.0,"lcr":5,"lpw":12,"lhd":true}""")
+        station = base
+        assertEquals(listOf(0, 3, 2), says(SettingsCopy.CONNECT_BASE_STATION, "Rocket", "Base Station"))
+        assertEquals(listOf(1, 1, 1), says("918.20 MHz", "Frequency Hopping", "LoRa Telemetry"))
+        assertTrue(opens(RocketSettingsGroup.PYRO))
+        compose.onAllNodesWithText("Base Station").onLast().performScrollTo().performClick()
+        assertSame(base.session, opened)
+        compose.onAllNodesWithText("Rocket").onLast().performScrollTo().performClick()
+        assertSame(board.session, opened)
     }
 
     /** On a narrow phone: a flight computer's, and those of a base station that follows it. */
@@ -754,56 +782,25 @@ class BoardScreensTest : BoardTestBench() {
         val board = connect("BOARD1").also { it.saysItIs("Main Mantis", fcBoard = "V10") }
         val station = Board("STATION", BleDeviceType.BASE_STATION).also { it.saysItIsABaseStation(NETWORK) }
         station.hears(boardId = 1, name = "Main Mantis")
-        for (shown in listOf(board, station)) {
-            show { TinkerRocketTheme { SettingsScreen(store, syncer, scope, shown.session, knownDevices = known) } }
-            assertEquals(shown.unitId, emptyList<String>(), compose.cut() + compose.broken())
+        val network = AppNetworkStore(ApplicationProvider.getApplicationContext())
+        for ((rocket, base) in listOf(board to station, board to null, null to station)) {
+            show {
+                TinkerRocketTheme {
+                    SettingsScreen(
+                        store, syncer, scope, rocket?.session, base?.session, network, known,
+                        onOpenFirmware = {}, onOpenFrequencyScan = {},
+                    )
+                }
+            }
+            val which = listOfNotNull(rocket, base).joinToString { it.unitId }
+            assertEquals(which, emptyList<String>(), compose.cut() + compose.broken())
+            if (base == null) {
+                for (group in RocketSettingsGroup.entries.filter(::opens)) {
+                    open(group)
+                    assertEquals(group.title, emptyList<String>(), compose.cut() + compose.broken())
+                }
+            }
         }
-    }
-
-    /** What nobody has set in the rocket is a default of the app's, and what the board does not have is nothing to it. */
-    @Test
-    fun theSummaryOverABaseStation_isOfWhatTheRocketHasSet_andTheBoardHas() {
-        val atlas = rocket("Atlas")
-        store.edit(atlas, own = ConfigGroup.entries.toSet()) { it.copy(cameraType = 2) }
-        store.setActive(atlas)
-        knows("BOARD1", "Bench 2", fcBoard = "M2", boardId = 1)
-        knows("BOARD2", "Main", fcBoard = "V10", boardId = 2)
-        val station = Board("STATION", BleDeviceType.BASE_STATION)
-        station.saysItIsABaseStation(NETWORK)
-        station.hears(boardId = 2, name = "Main")
-        showAllSettings(station)
-        val all = listOf("Control mode", "Camera", "IMU mounting", "Gain scheduling")
-        fun rows() = all.filter { count(it) > 0 }.also { assertEquals("$it", if (it.isEmpty()) 0 else 1, count("Summary")) }
-        for ((set, rows) in listOf(
-            emptySet<ConfigGroup>() to emptyList(),
-            setOf(ConfigGroup.FLIGHT_STABILIZATION) to emptyList(),
-            setOf(ConfigGroup.ROLL_CONTROL) to emptyList(),
-            setOf(ConfigGroup.FLIGHT_STABILIZATION, ConfigGroup.ROLL_CONTROL) to listOf("Control mode"),
-            setOf(ConfigGroup.CAMERA) to listOf("Camera"),
-            setOf(ConfigGroup.IMU_ORIENT) to listOf("IMU mounting"),
-            setOf(ConfigGroup.GAIN_SCHEDULE) to listOf("Gain scheduling"),
-            ConfigGroup.entries.toSet() to all,
-        )) {
-            val rocket = rocket("Borealis")
-            store.edit(rocket, own = set) { it }
-            store.moveBoard("BOARD2", rocket)
-            // The store edition is for the Beetle only.
-            assertEquals("$set", rows.filter { currentEdition == AppEdition.DEV || it == "IMU mounting" }, rows())
-        }
-
-        val borealis = store.rocketOfBoard("BOARD2")!!.id
-        store.edit(borealis) { it.copy(cameraType = 1, imuOrientSetting = 4) }
-        assertEquals(
-            if (currentEdition == AppEdition.DEV) listOf("GoPro", "Nose -X") else listOf("Nose -X"),
-            listOf("GoPro", "Nose -X", "RunCam").filter { count(it) > 0 },
-        )
-
-        val beetles = Board("STATION2", BleDeviceType.BASE_STATION)
-        beetles.saysItIsABaseStation(NETWORK)
-        beetles.hears(boardId = 1, name = "Bench 2")
-        store.moveBoard("BOARD1", borealis)
-        showAllSettings(beetles)
-        assertEquals(listOf("IMU mounting"), rows())
     }
 
     /**
@@ -822,7 +819,7 @@ class BoardScreensTest : BoardTestBench() {
         fun said() = listOf("Trigger unknown", "1.0s after apogee", TRIGGERS_UNKNOWN, PYRO_1_NOT_SENT).map { count(it) }
         assertEquals(listOf(4, 0, 1, 0), said())
         store.edit(atlas) { it.copy(pyro1TriggerValue = 200f) }
-        assertEquals(listOf(4, 0, 0, 1), said())
+        assertEquals("under them, and with how the settings stand", listOf(4, 0, 0, 2), said())
         store.edit(atlas) { it.copy(pyro1TriggerValue = 1f) }
         assertEquals(listOf(4, 0, 1, 0), said())
         store.delivered("BOARD1", setOf(ConfigGroup.PYRO))
@@ -892,10 +889,16 @@ class BoardScreensTest : BoardTestBench() {
         board.saysItIs("Bench 2", fcBoard = "V10")
         showSettings(board)
         assertEquals(1, count(READING))
-        assertEquals(listOf(0, 0), listOf(count("IMU Mounting"), count("Pyro Channel 1")))
+        assertEquals(
+            "the recovery stays in the app", listOf(RocketSettingsGroup.RECOVERY, RocketSettingsGroup.CALIBRATION),
+            RocketSettingsGroup.entries.filter(::opens),
+        )
         board.reports()
-        assertEquals(listOf(1, 1), listOf(count("IMU Mounting"), count("Pyro Channel 1")))
         assertEquals(0, count(READING))
+        open(RocketSettingsGroup.SENSORS)
+        assertEquals(1, count("IMU Mounting"))
+        open(RocketSettingsGroup.PYRO)
+        assertEquals(1, count("CH1"))
     }
 
     /** Its sliders run over the rocket's fin travel, which the board may not have yet.  The fins then go where they are. */
@@ -981,18 +984,31 @@ class BoardScreensTest : BoardTestBench() {
     private fun delayAndTilts() =
         listOf(field("Delay"), field("Max tilt since launch (°)"), field("Max tilt when it fires (°)"))
 
+    /** Channel 1's page, opened from the tile of [board] before it has reported the limits. */
+    private fun showChannel1(board: Board) = show {
+        PyroChannelPageHost(
+            remember { PyroChannelPage().also { it.open(1, board.unitId) } }, fleet, store, syncer, known, scope,
+            mapOf(board.unitId to board.session),
+        )
+    }
+
     @Test
     fun thePyroFields_waitForTheLimits() {
         val board = stagingBoard()
         showSettings(board)
-        assertEquals("the other settings are there", 1, count("IMU Mounting"))
+        assertTrue("the other settings are there", opens(RocketSettingsGroup.SENSORS))
+        open(RocketSettingsGroup.PYRO)
+        assertEquals(listOf(1, 0), listOf(count(READING), count("CH1")))
+        showChannel1(board)
         assertEquals(1, count(READING))
-        assertEquals(0, count("Pyro Channel 1"))
         assertEquals(listOf(null, null, null), delayAndTilts())
 
         board.reportsLimits(tilt = 50)
         assertEquals(listOf("1.50", "50", "25"), delayAndTilts())
         assertEquals(0, count(READING))
+        showSettings(board)
+        open(RocketSettingsGroup.PYRO)
+        assertEquals(listOf(0, 1), listOf(count(READING), count("CH1")))
     }
 
     /**
@@ -1010,6 +1026,7 @@ class BoardScreensTest : BoardTestBench() {
         showSettings(board)
         repeat(3) {
             assertEquals(1, count(READING))
+            assertFalse(opens(RocketSettingsGroup.PYRO))
             nowMs += 1_250
             board.telemetry()
         }
@@ -1020,6 +1037,7 @@ class BoardScreensTest : BoardTestBench() {
         assertEquals(listOf(0, 0, 0), (offer + READING).map { count(it) })
 
         board.hasNoPyroSettings()
+        open(RocketSettingsGroup.PYRO)
         assertEquals(listOf(1, 1), offer.map { count(it) })
         assertTrue(ConfigGroup.PYRO !in store.ownedBy(atlas))
         compose.onNodeWithText("Use These Pyro Settings").performScrollTo().performClick()
@@ -1031,7 +1049,7 @@ class BoardScreensTest : BoardTestBench() {
     @Test
     fun thePyroFields_openOnceTheWaitForTheLimitsIsOver() {
         val board = stagingBoard()
-        showSettings(board)
+        showChannel1(board)
         repeat(3) {
             assertEquals(1, count(READING))
             assertEquals(listOf(null, null, null), delayAndTilts())
@@ -1060,7 +1078,8 @@ class BoardScreensTest : BoardTestBench() {
         compose.onNodeWithText("Center All").assertIsEnabled()
 
         showSettings(board)
-        if (currentEdition == AppEdition.STORE) return assertEquals(0, count("+10°"))
+        if (currentEdition == AppEdition.STORE) return assertFalse(opens(RocketSettingsGroup.CONTROL))
+        open(RocketSettingsGroup.CONTROL)
         compose.onNodeWithText("+10°").performScrollTo().assertIsEnabled()
         board.sendsPiece(0)
         assertEquals(1, count(DeviceSession.SENDS_FILE_TEXT))
@@ -1164,7 +1183,8 @@ class BoardScreensTest : BoardTestBench() {
         syncer.attach(board.session, store)
         board.reports()
         showSettings(board)
-        if (currentEdition == AppEdition.STORE) return assertNull(field("Bias 1"))
+        if (currentEdition == AppEdition.STORE) return assertFalse(opens(RocketSettingsGroup.CONTROL))
+        open(RocketSettingsGroup.CONTROL)
         for (n in 1..4) type("Bias $n", if (n % 2 == 0) "-40000" else "40000")
         val settings = store.settingsOf(atlas)!!
         assertEquals(
@@ -1183,7 +1203,7 @@ class BoardScreensTest : BoardTestBench() {
     fun theFieldsThatAReasonNames_areOnTheScreen() {
         val atlas = rocket("Atlas", board = "BOARD1")
         showSettings(connect("BOARD1"))
-        if (currentEdition == AppEdition.STORE) return assertNull(field("Kp"))
+        if (currentEdition == AppEdition.STORE) return assertFalse(opens(RocketSettingsGroup.CONTROL))
         fun waypoint(time: Float = 0f, angle: Float = 0f) = listOf(ProfileRollWaypoint(timeSeconds = time, angleDeg = angle))
         val refused = listOf<(RocketProfile) -> RocketProfile>(
             { it.copy(servoHz = 30) }, { it.copy(servoMaxUs = 1000) }, { it.copy(finTravelDeg = 0f) },
@@ -1207,6 +1227,9 @@ class BoardScreensTest : BoardTestBench() {
                 store.edit(atlas) { change(mode(before)) }
                 val settings = store.settingsOf(atlas)!!
                 val group = ConfigGroup.entries.single { SettingsLimits.refuses(it, settings) }
+                val page =
+                    if (group == ConfigGroup.ANTENNA_OFFSET) RocketSettingsGroup.SENSORS else RocketSettingsGroup.CONTROL
+                if (count(page.title) != 1 || count("← Back") == 0) open(page)
                 assertEquals(1, count(SettingsLimits.refusedText(group, settings)!!))
                 val labels = compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes()
                     .flatMap { it.config[SemanticsProperties.Text] }.map { it.text }
@@ -1239,7 +1262,8 @@ class BoardScreensTest : BoardTestBench() {
     fun withServoControlOff_onlyWhatTheRocketWouldRefuseCanBeChanged() {
         val atlas = rocket("Atlas", board = "BOARD1")
         showSettings(connect("BOARD1"))
-        if (currentEdition == AppEdition.STORE) return assertNull(field("Kp"))
+        if (currentEdition == AppEdition.STORE) return assertFalse(opens(RocketSettingsGroup.CONTROL))
+        open(RocketSettingsGroup.CONTROL)
         fun waypoint(angle: Float) = listOf(ProfileRollWaypoint(timeSeconds = 0f, angleDeg = angle))
         // One of each section that a rocket would refuse values of.
         val refused = mapOf<String, (RocketProfile) -> RocketProfile>(
@@ -1337,8 +1361,8 @@ class BoardScreensTest : BoardTestBench() {
         const val ERASED = "This board's flight computer has no stored settings: it was erased or replaced."
         const val BACK_IN_ATLAS = "Put it back in Atlas to send it Atlas's settings."
         val SECTIONS = listOf(
-            "Current Rocket", "Recovery", "Calibration", "Radio", "Network", "Firmware", "IMU Mounting", "IMU Logging Rate",
-            "Pyro Channel 1",
+            "Network", "Radio Link", "Current Rocket", "Pyro Channels", "Recovery", "Calibration", "Battery",
+            "Sensors and Logging", "Firmware",
         )
 
         /** What [pyroRocket] does to a board that takes settings now. */

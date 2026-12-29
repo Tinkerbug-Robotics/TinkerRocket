@@ -134,6 +134,57 @@ final class AccelPoseScreenTests: XCTestCase {
         w.isHidden = true
     }
 
+    /// Once the board has the six faces' offset, the poses open with a picture
+    /// of each, the page goes to them, and a tap on one says how to place the
+    /// board (user, 2026-12-28).
+    @MainActor
+    func testThePosesOpenWithTheirPictures() async throws {
+        let was = try XCTUnwrap(AccessibilityAutomation.get(), "no accessibility automation setting")
+        AccessibilityAutomation.set(1)
+        defer { AccessibilityAutomation.set(was) }
+        var flow = AccelCalFlow()
+        var sent: [Float]?
+        for m in faces {
+            _ = flow.measure()
+            _ = flow.take(.face(.measuring, mean: [0, 0, 0], n: 0))
+            if case .apply(let offset)? = flow.take(.face(.done, mean: m)) { sent = offset }
+        }
+        let stored = AccelCalStatus.stored(try XCTUnwrap(sent)).wireFrame
+        let device = BLEDevice(peripheral: nil, name: "TR-R-Test")
+        device.isConnected = true
+        func says(_ json: String) { device.parseTelemetryData(json.data(using: .utf8)) }
+        says(#"{"type":"fc_identity","fc_fw":"abc","fc_board":"M3","oc_board":"M3"}"#)
+        says(#"{"st":"READY","fs":16}"#)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "PosePictures"))
+        defaults.removePersistentDomain(forName: "PosePictures")
+        let store = RocketProfileStore(directory: FileManager.default.temporaryDirectory
+                                        .appendingPathComponent("posepictures-\(UUID())"), defaults: defaults)
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let w = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
+        w.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        let root = UIHostingController(rootView: NavigationView { AccelCalibrationView(device: device, initialFlow: flow) }
+            .navigationViewStyle(.stack)
+            .environmentObject(store))
+        w.rootViewController = root
+        w.makeKeyAndVisible()
+        defer { w.isHidden = true }
+        await settle(0.5)
+        let pictures = Pose.allCases.map { "\($0.name). \($0.pictureText)" }
+        XCTAssertTrue(root.buttons.isDisjoint(with: pictures), "\(root.buttons)")
+
+        // Read back, and once more: the poses open.
+        device.handleFileOpsFrame(stored)
+        await settle()
+        device.handleFileOpsFrame(stored)
+        for _ in 0..<100 where !root.buttons.isSuperset(of: pictures) { await settle(0.05) }
+        XCTAssertTrue(root.buttons.isSuperset(of: pictures), "\(root.buttons)")
+        await settle(0.5)
+        XCTAssertTrue(w.bounds.contains(try root.element(pictures[0]).accessibilityFrame), "the page goes to them")
+        try await root.tap(pictures[1])
+        for _ in 0..<100 where !root.labels.contains(Pose.xz.placementText) { await settle(0.05) }
+        XCTAssertTrue(root.labels.contains(Pose.xz.placementText), "\(root.labels)")
+    }
+
     /// Manual mounting, identity (mode 2, code 0): the rocket frame is the board's.
     private let manual = 2 << 5
 

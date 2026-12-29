@@ -133,10 +133,12 @@ public object BatteryText {
             BatteryCode.LIFEPO4_UNFIT -> unfit(family)
             BatteryCode.LIFEPO4 ->
                 if (charge(code, volts, health) != CHECK_TYPE) null
-                else "This is not a LiFePO4 pack: its voltage is too high for one. " +
-                    "Check the battery type in the rocket's settings."
+                else "$NOT_LIFEPO4 $CHECK_THE_TYPE"
         }
     }
+
+    public const val NOT_LIFEPO4: String = "This is not a LiFePO4 pack: its voltage is too high for one."
+    public const val CHECK_THE_TYPE: String = "Check the battery type in the rocket's settings."
 
     /**
      * "slp": the board was gone because it went to sleep on a nearly empty LiPo

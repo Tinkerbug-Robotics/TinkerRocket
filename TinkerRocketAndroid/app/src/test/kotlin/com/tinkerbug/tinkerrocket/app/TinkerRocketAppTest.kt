@@ -1,20 +1,32 @@
 package com.tinkerbug.tinkerrocket.app
 
 import android.Manifest
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.os.Looper
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isNotSelected
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -24,6 +36,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.protocol.Commands
+import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BleTransport
@@ -31,6 +44,7 @@ import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.FakeFirmware
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.PreflightItemKind
+import com.tinkerbug.tinkerrocket.session.PyroChannelText
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.TransportEvent
 import com.tinkerbug.tinkerrocket.session.TransportFactory
@@ -43,6 +57,7 @@ import java.net.SocketAddress
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
@@ -83,11 +98,11 @@ class TinkerRocketAppTest {
     @get:Rule val compose = createEmptyComposeRule()
 
     /** A board's link.  What it was sent waits until the session listens. */
-    private class Link : BleTransport {
+    private class Link(private val isNear: () -> Boolean) : BleTransport {
         private val fromBoard = MutableSharedFlow<TransportEvent>(replay = 64)
         val written = CopyOnWriteArrayList<List<Byte>>()
         override val events: Flow<TransportEvent> = fromBoard
-        override suspend fun connect() = Unit
+        override suspend fun connect() { while (!isNear()) delay(20) }
         override suspend fun requestMtu(target: Int): Int = 185
         override suspend fun enableNotifications(char: TrCharacteristic) = Unit
         override suspend fun write(char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean) {
@@ -95,7 +110,7 @@ class TinkerRocketAppTest {
         }
         override suspend fun read(char: TrCharacteristic): ByteArray = ByteArray(0)
         override suspend fun readRssi(): Int = -60
-        override fun disconnect() = Unit
+        override fun disconnect() = drop()
 
         fun report(json: String) {
             fromBoard.tryEmit(TransportEvent.Notification(TrCharacteristic.TELEMETRY, json.encodeToByteArray()))
@@ -116,12 +131,17 @@ class TinkerRocketAppTest {
     private val container = app.container
     private val links = mutableMapOf<String, Link>()
 
+    /** A connect waits until they are. */
+    @Volatile private var boardsAreNear = true
+
     @Before fun setUp() {
         container.testTransports = object : TransportFactory {
-            override fun create(deviceId: String, autoConnect: Boolean) = Link().also { links[deviceId] = it }
+            override fun create(deviceId: String, autoConnect: Boolean) =
+                Link { boardsAreNear }.also { links[deviceId] = it }
         }
         container.networkStore.setNetwork("Backyard")
         shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        shadowOf(app.getSystemService(BluetoothManager::class.java).adapter).setEnabled(true)
     }
 
     /** On the thread that the fleet and the store are changed on, and after what is waiting there. */
@@ -173,6 +193,14 @@ class TinkerRocketAppTest {
         onFleet()
     }
 
+    /** The dashboard's row of the rocket that is not on screen. */
+    private fun tapOtherRow() {
+        compose.waitForIdle()
+        compose.onNode(isNotSelected() and hasClickAction()).performClick()
+        compose.waitForIdle()
+        onFleet()
+    }
+
     private fun count(text: String): Int {
         compose.waitForIdle()
         return compose.onAllNodesWithText(text).fetchSemanticsNodes().size
@@ -207,7 +235,78 @@ class TinkerRocketAppTest {
         assertEquals(960, container.profileStore.settingsOf(comet)?.imuRateHz)
     }
 
-    /** The gear's settings are the active device's: the base station's until then. */
+    /**
+     * The settings are one page for the rocket on screen and the base station
+     * (user, 2026-12-28), from the bar and from the base station's line, and
+     * leave the rocket on screen.  What only the radio has of it is not there.
+     */
+    @Test
+    fun besideABaseStation_theSettingsAreOnePageForBoth() {
+        rocket("Atlas", "BOARD1")
+        container.knownDevices.markProvisioned("STATION")
+        val heard = SettingsCopy.notConnected(heard = true)
+        fun shown() = listOf("Settings", "Radio Link", "Current Rocket", heard).map(::count)
+        open {
+            val station = connect("bs:01", "STATION", type = "B")
+            val board = connect("aa:01", "BOARD1").also { it.reportSettings() }
+            assertEquals("bs:01", container.fleet.activeDeviceId.value)
+            icon("Settings")
+            assertEquals(listOf(1, 1, 1, 0), shown())
+            icon("Back to dashboard")
+
+            for ((item, page) in listOf("Settings" to listOf(1, 1, 1, 0), "LoRa Logs" to listOf(0, 0, 0, 0))) {
+                compose.onNodeWithText(container.fleet.devices.value.getValue("bs:01").session.displayName).performClick()
+                compose.waitForIdle()
+                compose.onNodeWithText(item).performClick()
+                assertEquals(item, listOf(1, page), listOf(count(item), shown()))
+                assertEquals("the rocket stays on screen", "aa:01", container.fleet.activeDeviceId.value)
+                icon("Back to dashboard")
+            }
+
+            // Its link drops while its settings are open, and only the radio is left.
+            icon("Settings")
+            tap("Sensors and Logging")
+            station.report("""{"rid":1,"run":"Board ARD1","st":"READY","fs":64,"h":1}""")
+            board.drop()
+            waitFor("it is gone") { "aa:01" !in container.fleet.devices.value }
+            onFleet()
+            assertEquals("the base station's are still there", listOf(1, 1, 0, 1), shown())
+            // Its files are not to be had.
+            icon("Files")
+            assertEquals(listOf(1, 1), listOf(count("Connect to Board ARD1?"), count("Base Station Logs")))
+            compose.onNodeWithText("Base Station Logs").performClick()
+            assertEquals(1, count("LoRa Logs"))
+        }
+    }
+
+    /** The page is the rocket's, and so is its button: the base station's log is under its name (user, 2026-12-28). */
+    @Test
+    fun besideABaseStation_itsLogIsInTheMenuOfItsLine() {
+        rocket("Atlas", "BOARD1")
+        container.knownDevices.markProvisioned("STATION")
+        open {
+            val station = connect("bs:01", "STATION", type = "B")
+            val board = connect("aa:01", "BOARD1").also { it.reportSettings() }
+            onFleet()
+            assertEquals(listOf(1, 0), listOf("Start rocket log", "Start base stn log").map(::count))
+            val name = session("bs:01").displayName
+
+            press(name)
+            press("Start base stn log")
+            waitFor("it is told") { Commands.bsLogging(true).toList() in station.written }
+            station.report("""{"soc":-1,"fs":128}""")
+            waitFor("it logs") { count("Log On") == 1 }
+
+            press(name)
+            press("Stop base stn log")
+            waitFor("it is told again") { Commands.bsLogging(false).toList() in station.written }
+            tap("Start rocket log")
+            waitFor("the rocket is told") { Commands.toggleLoggingWithState(true).toList() in board.written }
+            assertEquals("and only the rocket", false, Commands.toggleLoggingWithState(true).toList() in station.written)
+        }
+    }
+
+    /** It makes that board the active device. */
     @Test
     fun theLineThatABoardsRadioIsOff_opensThatBoardsSettings() {
         rocket("Atlas", "BOARD1")
@@ -217,17 +316,18 @@ class TinkerRocketAppTest {
             val board = connect("aa:01", "BOARD1")
             board.report(FakeFirmware.DEFAULT_CONFIG_JSON.replace(""""ltxd":false""", """"ltxd":true"""))
             onFleet()
-            tap("  LoRa off — no telemetry downlink")
-            assertEquals(listOf(1, 1), listOf(count("Rocket Settings"), count("Board: Board ARD1")))
+            tap("LoRa off — no telemetry downlink")
+            assertEquals(listOf(1, 1), listOf(count("Settings"), count("Board ARD1")))
         }
         assertEquals("aa:01", container.fleet.activeDeviceId.value)
     }
 
     /**
-     * Two boards in one rocket have a checklist each, and the dashboard both
-     * their lines.  A tap opens that board's, and has it synced from then on:
+     * Two boards in one rocket have a checklist each.  A tap on a board's row
+     * brings the line of its own, and has the board synced from then on:
      * "Board settings confirmed" is about it.  The list is not a link's: it
-     * stays when its board's link drops, and when no board is left, until Back.
+     * stays when its board's link drops, and when no board is left, until Back,
+     * to the dashboard with what the boards said last.
      */
     @Test
     fun theDashboardsChecklist_syncsTheBoardItIsOpenedFrom_andOutlivesItsLink() {
@@ -244,11 +344,10 @@ class TinkerRocketAppTest {
             val second = connect("aa:02", "BOARD2")
             waitFor("the first is synced") { container.syncer.attachedTo.value === session("aa:01") }
 
-            compose.waitForIdle()
-            assertEquals("each board has its line", listOf(1, 1), listOf(count("Atlas · Board ARD1"), count("Atlas · Board ARD2")))
-            tap("Atlas · Board ARD2")
+            tapOtherRow()
             waitFor("the second is synced") { container.syncer.attachedTo.value === session("aa:02") }
             assertEquals("aa:02", container.fleet.activeDeviceId.value)
+            tap("Checklist 0/2 ›")
             second.reportSettings()
             // The rocket's settings came from the first; now the second gets them.
             waitFor("the list reads the second") {
@@ -269,7 +368,114 @@ class TinkerRocketAppTest {
             tap("Remove the pin")
             assertEquals(1, container.preflightStore.configs.value[backup]?.checked?.size)
             tap("← Back")
-            assertEquals("the front page", listOf(0, 1), listOf(count("Remove the pin"), count("My Devices")))
+            assertEquals("the dashboard", listOf(0, 0, 2), listOf(count("Remove the pin"), count("My Devices"), count("Reconnect")))
+            icon("Close")
+            assertEquals("the front page", listOf(1, 0), listOf(count("My Devices"), count("Reconnect")))
+        }
+    }
+
+    private fun icon(name: String) {
+        compose.onNodeWithContentDescription(name).performClick()
+        compose.waitForIdle()
+        onFleet()
+    }
+
+    /** A button of the lines that do not scroll. */
+    private fun press(text: String) {
+        compose.onNodeWithText(text).performClick()
+        compose.waitForIdle()
+        onFleet()
+        compose.waitForIdle()
+    }
+
+    /**
+     * The dashboard stays when the link drops, with what the board said last,
+     * and nothing on it can be sent (owner, 2026-12-28).  A tool closes: it has
+     * nothing left to talk to.
+     */
+    @Test
+    fun aRocketThatDrops_keepsItsPage_untilItIsBackOrThePageIsClosed() {
+        rocket("Atlas", "BOARD1")
+        open {
+            val board = connect("aa:01", "BOARD1").also { it.reportSettings() }
+            compose.onNodeWithText("Mag cal").performSemanticsAction(SemanticsActions.OnClick)
+            assertEquals(0, count("Start rocket log"))
+            boardsAreNear = false
+            board.drop()
+            waitFor("it is gone") { container.fleet.lostLinks.value.size == 1 }
+            compose.waitForIdle()
+
+            assertEquals(listOf(1, 1, 1, 0), listOf("Bluetooth", "Reconnect", "Start rocket log", "My Devices").map(::count))
+            for (button in listOf("Start rocket log", "Mag cal", "Power off")) {
+                compose.onNodeWithText(button).assertIsNotEnabled()
+            }
+            for (icon in listOf("Files", "Settings")) compose.onNodeWithContentDescription(icon).assertIsNotEnabled()
+            assertEquals("a rocket stays down", false, container.fleet.linkActive.value)
+
+            press("Reconnect")
+            assertEquals(listOf(1, 1, 0), listOf("Looking…", "Stop", "Reconnect").map(::count))
+            assertEquals(true, container.fleet.linkActive.value)
+            press("Stop")
+            assertEquals(listOf(0, 0, 1), listOf("Looking…", "Stop", "Reconnect").map(::count))
+
+            boardsAreNear = true
+            press("Reconnect")
+            waitFor("it is back") { "aa:01" in container.fleet.devices.value }
+            links.getValue("aa:01").report("""{"st":"READY","fs":16}""")
+            waitFor("it can be sent to") { count("Reconnect") == 0 && count("Start rocket log") == 1 }
+            compose.onNodeWithText("Start rocket log").assertIsEnabled()
+
+            boardsAreNear = false
+            links.getValue("aa:01").drop()
+            waitFor("it is gone again") { container.fleet.lostLinks.value.size == 1 }
+            icon("Close")
+            assertEquals(listOf(1, 0), listOf("My Devices", "Reconnect").map(::count))
+        }
+    }
+
+    /** The app looks for it by itself; the flight stays on screen. */
+    @Test
+    fun theBaseStationThatDrops_isLookedFor_andItsRocketStaysOnScreen() {
+        container.knownDevices.markProvisioned("STATION")
+        open {
+            val station = connect("bs:01", "STATION", type = "B")
+            station.report(
+                """{"rid":1,"run":"Board ARD1","st":"INFLIGHT","fs":64,"h":1,"palt":412,"nsat":12,"lat":34.5,"lon":-116.9}""",
+            )
+            onFleet()
+            boardsAreNear = false
+            station.drop()
+            waitFor("it is gone") { container.fleet.lostLinks.value.size == 1 }
+            assertEquals(listOf(1, 1, 1), listOf("Looking…", "Stop", "Last Values").map(::count))
+            // To walk to, with no link at all.
+            for (button in listOf("Copy", "Share")) compose.onNodeWithText(button).assertIsEnabled()
+            assertEquals("the service stays for it", true, container.fleet.linkActive.value)
+            press("Stop")
+            assertEquals(listOf(1, 1), listOf("Reconnect", "Last Values").map(::count))
+        }
+    }
+
+    /** The board restarts to power off: OFF is only said once it says so itself. */
+    @Test
+    fun afterPowerOff_thePyroIsNotKnownUntilTheBoardIsBack() {
+        rocket("Atlas", "BOARD1")
+        open {
+            val board = connect("aa:01", "BOARD1").also { it.reportSettings() }
+            tap("Power off")
+            compose.onNode(hasText("Power off") and hasAnyAncestor(isDialog())).performClick()
+            compose.waitForIdle()
+            boardsAreNear = false
+            board.drop()
+            waitFor("it is gone") { container.fleet.lostLinks.value.size == 1 }
+            assertEquals(
+                listOf(1, 1, 1, 0),
+                listOf("Pyro NOT KNOWN", "Treat as armed.", "Looking…", "Pyro SAFE").map(::count),
+            )
+            boardsAreNear = true
+            waitFor("it is back") { "aa:01" in container.fleet.devices.value }
+            links.getValue("aa:01").report("""{"st":"INIT","fs":0}""")
+            waitFor("it says that it is off") { count("Pyro SAFE") == 1 }
+            assertEquals(listOf(0, 0), listOf("Pyro NOT KNOWN", "Looking…").map(::count))
         }
     }
 
@@ -283,7 +489,8 @@ class TinkerRocketAppTest {
             onFleet { container.fleet.setActiveDevice("aa:01") }
             board.reportSettings()
             compose.onNodeWithContentDescription("Settings").performClick()
-            waitFor("the board's settings") { count("Manual") == 1 }
+            waitFor("the board's settings") { count("Sensors and Logging") == 1 }
+            tap("Sensors and Logging")
             tap("Manual")
             val note = "Saved to Atlas. Also sent to Board ARD2 once you tap its rocket on the dashboard."
             for (bar in listOf(0, 48, 24)) {
@@ -303,6 +510,9 @@ class TinkerRocketAppTest {
         onFleet {
             val list = ChecklistId(atlas, "BOARD1")
             container.preflightStore.addStep(PreflightItem.auto(PreflightItemKind.GNSS_FIX), list)
+            container.profileStore.edit(atlas) {
+                it.copy(pyro1Enabled = true, pyro1TriggerMode = PyroTriggerRule.MODE_TIME_AFTER_BURNOUT, pyro1UntilTiltOn = true)
+            }
             repeat(12) { container.preflightStore.addStep(PreflightItem(title = "Step $it"), list) }
             container.knownDevices.deviceDidReportIdentity(
                 "BOARD1", "Main", BleDeviceType.ROCKET, 5, rocketID = 1, pusher = null,
@@ -312,7 +522,11 @@ class TinkerRocketAppTest {
             if (connected) connect("aa:01", "BOARD1")
             activity.onActivity { showBars(it, navigation = 48) }
             steps.forEach(::tap)
-            val page = compose.onAllNodes(hasScrollAction()).onFirst()
+            // Not the dashboard's rows, which all fit, nor a text field.
+            val scrolls = SemanticsMatcher("it is longer than the screen") {
+                (it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)?.maxValue?.invoke() ?: 0f) > 0f
+            }
+            val page = compose.onNode(scrolls)
             page.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 10_000f) }
             val last = compose.onNodeWithText(text, substring = true).fetchSemanticsNode()
             val bottom = last.layoutInfo.coordinates.positionInWindow().y + last.size.height
@@ -320,9 +534,45 @@ class TinkerRocketAppTest {
         }
         endsWith("Removes it from this app only.", "My Devices", "Main")
         endsWith("A board's rocket is picked on its page", "Rockets", "Atlas")
-        endsWith("One shared arm switch closes briefly", "Rockets", "Atlas", "Rocket Settings")
+        endsWith(PyroTriggerRule.ASCENT_EXPLANATION, "Rockets", "Atlas", "Rocket Settings", "Pyro Channels", "CH1")
         endsWith("Steps marked ⚡ are verified by the app", "Rockets", "Atlas", "13 steps")
-        endsWith("Link diagnostics", connected = true)
+        endsWith("data rates and firmware", connected = true)
+    }
+
+    /** Turning the phone builds every screen anew, and the dashboard's tools and Settings close with their link. */
+    @Test
+    fun aPyroChannelBeingEdited_outlivesATurnedPhoneAndItsLink() {
+        val atlas = rocket("Atlas", "BOARD1")
+        fun typed() = compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes()
+            .map { it.config[SemanticsProperties.EditableText].text }
+        open { activity ->
+            connect("aa:01", "BOARD1").reportSettings()
+            compose.onNodeWithContentDescription("Settings").performClick()
+            waitFor("the board's settings") { count("Pyro Channels") == 1 }
+            tap("Pyro Channels")
+            tap("CH1")
+            waitFor("the page is filled") { count("Enabled") == 1 }
+            assertEquals("Settings are not read out under it", 0, count("Pyro Channels"))
+            compose.onNode(isToggleable()).performClick()
+            compose.onNode(hasSetTextAction()).performTextReplacement("2.5")
+            compose.waitForIdle()
+
+            activity.recreate()
+            compose.waitForIdle()
+            assertEquals(listOf("2.5"), typed())
+            links.getValue("aa:01").drop()
+            waitFor("the page says so") { count(PyroChannelText.notConnected("Board ARD1")) == 1 }
+            assertEquals(listOf("2.5"), typed())
+
+            activity.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            compose.waitForIdle()
+            assertEquals(1, count("Save changes to CH1?"))
+            press("Keep Editing")
+            press("Save")
+            assertEquals(0, count("Enabled"))
+        }
+        val channel = container.profileStore.settingsOf(atlas)!!.pyroChannels[0]
+        assertEquals(true to 2.5f, channel.enabled to channel.value)
     }
 
     /** As the phone says how high its bars are, in pixels, which are dp here. */
@@ -404,6 +654,34 @@ class TinkerRocketAppTest {
             driftPredictionRocket(session("bs:01"), container.profileStore, container.knownDevices, isVirtual = true))
     }
 
+    /** The ✕ is where the back arrow is on the other tabs: a tap on it drops nothing yet. */
+    @Test
+    fun theCross_asksWhichBoardToDisconnect() {
+        rocket("Atlas", "BOARD1")
+        container.knownDevices.markProvisioned("STATION")
+        fun connected() = container.fleet.devices.value.keys
+        fun cross() = compose.onNodeWithContentDescription("Disconnect").performClick()
+        open {
+            for ((id, board, type) in listOf(Triple("aa:01", "BOARD1", "R"), Triple("bs:01", "STATION", "B"))) {
+                connect(id, board, type).report("""{"type":"config_identity","uid":"$board","un":"The $board"}""")
+                waitFor("$id has its name") { session(id).displayName == "The $board" }
+            }
+            val names = listOf("aa:01", "bs:01").map { "Disconnect ${session(it).displayName}" }
+            cross()
+            assertEquals(listOf(1, 1, 1, 1), (names + "Disconnect all" + "Cancel").map(::count))
+            compose.onNodeWithText("Cancel").performClick()
+            assertEquals(setOf("aa:01", "bs:01"), connected())
+            cross()
+            compose.onNodeWithText(names[0]).performClick()
+            waitFor("the board is gone, and only it") { connected() == setOf("bs:01") }
+            // One board: it is in the title.
+            cross()
+            assertEquals(listOf(1, 0), listOf("${names[1]}?", "Disconnect all").map(::count))
+            compose.onNodeWithText("Disconnect").performClick()
+            waitFor("none is left") { connected().isEmpty() }
+        }
+    }
+
     /**
      * Seven buttons on the connected bar. On a 320 dp screen (this one) each
      * gives a little, so that the last, Settings, is not squeezed out.
@@ -441,7 +719,7 @@ class TinkerRocketAppTest {
         val borealis = rocket("Borealis")
         onFleet { container.profileStore.setActive(atlas) }
         open {
-            for (step in listOf("Rockets", "Borealis", "Rocket Settings", "Manual")) tap(step)
+            for (step in listOf("Rockets", "Borealis", "Rocket Settings", "Sensors and Logging", "Manual")) tap(step)
         }
         assertEquals(
             listOf(emptySet(), setOf(ConfigGroup.IMU_ORIENT)),
