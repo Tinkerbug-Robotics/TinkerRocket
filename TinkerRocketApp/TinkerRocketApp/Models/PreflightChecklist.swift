@@ -45,7 +45,7 @@ enum PreflightItemKind: String, Codable, CaseIterable {
     case gnssFix                      // usable GNSS solution
     case loraRegion                   // a LoRa region in force, so the radio transmits (#2019)
     case cameraRecording              // camera reports recording
-    case loggingActive                // flight logging running
+    case loggingActive                // the flight log runs, or will from launch
     case pyroContinuity               // continuity on every enabled channel
 
     // Not a step: a line that groups the steps under it.  Never ticked,
@@ -72,7 +72,7 @@ enum PreflightItemKind: String, Codable, CaseIterable {
         case .gnssFix:         return "GNSS fix acquired"
         case .loraRegion:      return "LoRa region set"
         case .cameraRecording: return "Camera recording"
-        case .loggingActive:   return "Flight logging active"
+        case .loggingActive:   return "Flight log ready"
         case .pyroContinuity:  return "Pyro continuity good"
         }
     }
@@ -85,7 +85,7 @@ enum PreflightItemKind: String, Codable, CaseIterable {
         case .gnssFix:         return "Position fix with enough satellites for a 3D solution."
         case .loraRegion:      return "The rocket has a LoRa region, so its radio transmits."
         case .cameraRecording: return "The flight computer reports the camera is recording."
-        case .loggingActive:   return "The flight computer is writing the flight log."
+        case .loggingActive:   return "The flight log starts by itself at launch, and the board has room for it."
         case .pyroContinuity:  return "Every enabled channel shows continuity. Checked only on the flight battery: on USB power alone, every channel falsely shows continuity."
         }
     }
@@ -104,7 +104,9 @@ enum PreflightItemKind: String, Codable, CaseIterable {
         case .pyroContinuity:
             return ([], ["Every channel enabled in this rocket's profile shows continuity. Requires the flight battery — USB power alone fakes continuity on all channels.",
                          "Every enabled channel shows continuity. Needs the flight battery: on USB power alone, every channel falsely shows continuity."])
-        case .manual, .heading, .gnssFix, .loraRegion, .cameraRecording, .loggingActive:
+        case .loggingActive:
+            return (["Flight logging active"], ["The flight computer is writing the flight log."])
+        case .manual, .heading, .gnssFix, .loraRegion, .cameraRecording:
             return ([], [])
         }
     }
@@ -730,10 +732,20 @@ enum PreflightChecklist {
             return flagsUnheard(ctx.telemetry) ? unheard : .pending("Not recording")
 
         case .loggingActive:
+            // The log starts by itself at launch, so before one it is the room
+            // for it that counts, as in the pinned row (`PinnedRow.logSlot`).
             if let noFrame { return .waiting(noFrame) }
-            if ctx.telemetry.logging_active { return .satisfied }
-            if relayHalfHeard(ctx) || flagsUnheard(ctx.telemetry) { return unheard }
-            return .pending("Not logging")
+            let t = ctx.telemetry
+            if t.storageHealth == .bad { return .pending("Log storage full or not working") }
+            if t.logging_active { return .satisfied }
+            if relayHalfHeard(ctx) || flagsUnheard(t) { return unheard }
+            if showsFlight(ctx) { return .pending("Not logging") }
+            switch t.storageHealth {
+            case .ok:       return .satisfied
+            case .degraded: return .pending("Log storage low")
+            // Not in a frame cut short, or older firmware, which never says.
+            case .na, .bad: return t.tier1_trimmed && !t.hasSensorHealth ? unheard : .pending("Not logging")
+            }
 
         case .pyroContinuity:
             guard let p = pyroSettings(ctx) else { return .waiting(pyroWait(ctx)) }
