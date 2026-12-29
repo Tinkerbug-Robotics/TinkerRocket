@@ -75,6 +75,7 @@ import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DiscoveredDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
+import com.tinkerbug.tinkerrocket.session.OwnerCodeRequest
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.UnassignReason
 import com.tinkerbug.tinkerrocket.session.UnitSystem
@@ -296,8 +297,9 @@ fun ScannerScreen(
             }
 
             val rowOf = rememberScanRows(fleet.knownDevices, rockets)
+            val connect = rememberConnect(fleet, rowOf)
             discovered.forEach { dev ->
-                DeviceRow(dev, rowOf(dev.name)) { fleet.connect(dev.deviceId) }
+                DeviceRow(dev, rowOf(dev.name)) { connect(dev) }
             }
 
             // Virtual Rocket: the no-hardware world, last row of the device
@@ -360,6 +362,30 @@ internal fun rememberScanRows(known: KnownDeviceStore, rockets: RocketProfileSto
     }
 }
 
+/** What a tap on a device of the list does: connects, or asks for the code of its owner first. */
+@Composable
+private fun rememberConnect(
+    fleet: FleetManager<DeviceSession>, rowOf: (String) -> BoardText.ScanRow,
+): (DiscoveredDevice) -> Unit {
+    val owner = LocalFleetOwner.current
+    return { dev ->
+        val seen = dev.owner
+        if (owner != null && seen != null && owner.owners.needsCode(seen)) {
+            fleet.stopScanning()
+            val type = rowOf(dev.name).type
+            owner.ask(
+                OwnerCodeRequest(
+                    dev.deviceId, dev.name, isBaseStation = (type == BleDeviceType.BASE_STATION)
+                        .takeIf { type != BleDeviceType.UNKNOWN },
+                    label = seen.label,
+                ),
+            )
+        } else {
+            fleet.connect(dev.deviceId)
+        }
+    }
+}
+
 /** iOS DevicePickerView row: type icon, name, kind and a board's rocket,
  *  signal bars; the row itself is the connect control. */
 // `internal`, not `private`, so the module's Compose tests can drive this
@@ -408,7 +434,10 @@ internal fun DeviceRow(
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            for (line in listOfNotNull(row.label, row.rocketLine)) {
+            // Whose it is, asked again when the codes on the phone change.
+            val owners = LocalFleetOwner.current?.owners
+            owners?.codes?.collectAsState()?.value
+            for (line in listOfNotNull(row.label, row.rocketLine, owners?.scanText(dev.owner))) {
                 Text(
                     line,
                     style = MaterialTheme.typography.bodySmall,
@@ -447,14 +476,16 @@ internal fun AddDevice(
     val discovered by fleet.discoveredDevices.collectAsState()
     val devices by fleet.devices.collectAsState()
     val scanning by fleet.isScanning.collectAsState()
+    val rowOf = rememberScanRows(fleet.knownDevices, rockets)
+    val connect = rememberConnect(fleet, rowOf)
     AddDeviceDialog(
         discovered = discovered,
-        rowOf = rememberScanRows(fleet.knownDevices, rockets),
+        rowOf = rowOf,
         connectedIds = devices.keys,
         scanning = scanning,
         bluetooth = bluetooth,
         onScan = { fleet.scan(userInitiated = true) },
-        onConnect = { id -> fleet.connect(id); onPicked() },
+        onConnect = { dev -> connect(dev); onPicked() },
         onDone = { fleet.stopScanning(); onClose() },
     )
 }
@@ -477,7 +508,7 @@ internal fun AddDeviceDialog(
     scanning: Boolean,
     bluetooth: BluetoothAvailability,
     onScan: () -> Unit,
-    onConnect: (String) -> Unit,
+    onConnect: (DiscoveredDevice) -> Unit,
     onDone: () -> Unit,
 ) {
     AlertDialog(
@@ -516,7 +547,7 @@ internal fun AddDeviceDialog(
                 }
                 discovered.forEach { dev ->
                     DeviceRow(dev, rowOf(dev.name), connected = dev.deviceId in connectedIds) {
-                        onConnect(dev.deviceId)
+                        onConnect(dev)
                     }
                 }
             }

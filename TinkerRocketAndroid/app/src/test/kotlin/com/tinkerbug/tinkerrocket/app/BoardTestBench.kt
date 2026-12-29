@@ -229,6 +229,9 @@ abstract class BoardTestBench {
             byteArrayOf(0xCC.toByte()) + ByteArray(RocketStorageStats.SIZE).also { it[14] = (flags or 0x01).toByte() },
         )
 
+        /** Its firmware knows owner codes, and it has none. */
+        fun hasNoOwner() = link.send(TrCharacteristic.FILE_OPS, byteArrayOf(0xD7.toByte(), 1) + ByteArray(18))
+
         /** The test that [command] starts was not started: it came too late. */
         fun didNotStart(command: Int) =
             link.send(TrCharacteristic.FILE_OPS, byteArrayOf(0xD6.toByte(), command.toByte(), 4))

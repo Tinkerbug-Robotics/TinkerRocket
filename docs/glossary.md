@@ -81,6 +81,21 @@ exactly one of the five lines in the first table shows.
 | Preflight | One spelling. | Pre-flight | Checklist |
 | GNSS | Satellite positioning, in the apps and the guides. See the exception below. | GPS | Labels, guides |
 
+## 6. Who can connect
+
+Never "lock" or "unlock" here: LOCKED is a pyro state.
+
+| Word | Exact meaning | Replaces | Where |
+|---|---|---|---|
+| owner code | Eight letters and digits, like K7QF-2MRX. Each of an owner's boards, a Tinker Base too, answers only a phone that has it. One code for all of them. | (new) password, PIN, key | Share Access, guides |
+| owner | Whoever's owner code a board has. A board without a code has no owner, and any phone can connect. | (new) | Share Access, sentences |
+| Share Access | The page with the owner code to show, send and print, the boards that have it, and the codes this phone was given. | (new) | Settings, My Devices, guides |
+| Needs a Code / Yours / Shared by Dana | In the scan list: this phone has no code for that board / it has the user's own / it has one that Dana shared. | (new) | Scan list |
+| Just Today / Always / These Are My Boards | How a code that is entered is kept: until midnight / until it is removed / as the user's own, from another phone or the printed page. | (new) | Entering a code |
+| New Code… | Makes another owner code. A board takes it at its next connection, and phones with the old one can then no longer connect to it. | (new) reset, revoke | Share Access |
+| Remove Owner… | Takes the owner code off all the user's boards, each at its next connection. | (new) | Share Access |
+| I Lost My Code… / Make It Mine | The way back without the code: for two minutes after its battery was reconnected, a board takes a new owner. | (new) factory reset | Entering a code, guides |
+
 ## One exception
 
 The website's front page says "GPS" on purpose. GNSS is the correct term and
