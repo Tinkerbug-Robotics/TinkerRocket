@@ -4,6 +4,8 @@ import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -176,6 +178,7 @@ internal fun OfflineMapsDialog(container: AppContainer, around: Pair<Double, Dou
 
 // ── Offline Maps manager ────────────────────────────────────────────────
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OfflineMapsScreen(container: AppContainer, onBack: () -> Unit, onAdd: () -> Unit, back: String = "← Map") {
     val regions by container.regionStore.regions.collectAsState()
@@ -191,10 +194,11 @@ fun OfflineMapsScreen(container: AppContainer, onBack: () -> Unit, onAdd: () -> 
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
+        // Two rows where large text leaves no room for the button.
+        FlowRow(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onBack) { Text(back) }
