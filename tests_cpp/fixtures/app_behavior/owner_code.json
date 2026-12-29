@@ -1,7 +1,7 @@
 {
   "_comment": [
     "The owner code in both apps (docs/plans/2157-owner-code.md): OwnerCode.swift and OwnerCode.kt. The bytes on the wire are in ../ble_wire_format/owner_code_v1.json.",
-    "find: what the app reads in a text that is typed, pasted or scanned; null = no code. typed: what the field shows while it is typed in.",
+    "find: what the app reads in a text that is typed, pasted or scanned; null = no code. A field of one line has spaces for the line breaks of a pasted message. typed: what the field shows while it is typed in.",
     "scan: the line of a board in the scan list. codes: the ones on the phone, newest first, by label.",
     "next: what the app does about the owner of a connected board that lets it in. Left out = false or null. marks are hex; own is the mark of the board's own code.",
     "wanted: the mark for a rocket whose network has these base stations; null = leave it.",
@@ -20,6 +20,9 @@
     {"text": "hi! the code: k7qf2mrx, see you there", "code": "K7QF2MRX"},
     {"text": "It is K7QF-2MRX.", "code": "K7QF2MRX"},
     {"text": "From: Night Owl Rocketry \nK7QF-2MRX", "code": "K7QF2MRX", "from": "Night Owl Rocketry"},
+    {"text": "Tinker Rocket owner code: K7QF-2MRX From: Bob's Rockets In the app, tap Scan, then tap the board that says Needs a Code.", "code": "K7QF2MRX", "from": "Bob's Rockets"},
+    {"text": "Tinker Rocket owner code: K7QF-2MRX From: Bob's Rockets", "code": "K7QF2MRX", "from": "Bob's Rockets"},
+    {"text": "Tinker Rocket owner code: K7QF-2MRX In the app, tap Scan, then tap the board that says Needs a Code.", "code": "K7QF2MRX"},
     {"text": "a well-made rocket", "code": null},
     {"text": "https://example.com/AB12-CD34EF", "code": null}
   ],
