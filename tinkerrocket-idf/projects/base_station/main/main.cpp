@@ -78,6 +78,7 @@
 #include <TR_BQ27Z746.h>
 #include <TR_INA230.h>            // Tinker-Base V2 cell-current monitor (U24, board_v5.h)
 #include <RocketComputerTypes.h>
+#include <LoraPyroReport.h>   // #2157: which charges a rocket says it fired, and how long that holds
 #include <LoraKeptChannel.h>  // IREC: the assigned channel, saved through power-off
 #include <LoraRegionGrid.h>   // shared with the rocket; the base station takes its region from the rocket
 #include "bs_region_follow.h"      // #2004: rockets that disagree never flip the region
@@ -1386,6 +1387,7 @@ struct TrackedRocket {
     uint8_t                       hop_mismatch = 0;   // #150 direction A, this rocket's run
     uint32_t                      chset_sent_gen = 0; // the channel list sent to it on the ground
     uint8_t                       region = LORA_REGION_NONE;  // its v7 SLOW frames' region (#2004)
+    lora_pyro::Kept               pyro    = {};       // #2157: its v8 SLOW frames' pyro byte ("pr")
 };
 static TrackedRocket tracked_rockets[MAX_TRACKED_ROCKETS];
 
@@ -7935,10 +7937,9 @@ static void loop_bs()
                 }
             }
         }
-        // --- Telemetry packet: FAST or SLOW, v6 or v5 ---
+        // --- Telemetry packet: FAST or SLOW, v8 down to v5 ---
         // (#570: no literal here — a stale "(73)" outlived two frame diets.)
-        else if (rx_len == SIZE_OF_LORA_FAST || rx_len == SIZE_OF_LORA_SLOW
-                 || rx_len == SIZE_OF_LORA_SLOW_V6 || rx_len == SIZE_OF_LORA_SLOW_V5)
+        else if (loraIsTelemetryLen(rx_len))
         {
             // #850: both frames open with the same 7-byte LoRaFrameHeader, so
             // the routing fields and ver_type can be read before we know which
@@ -7955,8 +7956,8 @@ static void loop_bs()
             // layout change at the same length would have been invisible.
             // Type and length must agree. A frame claiming SLOW at 55 bytes is
             // corrupt in a way the CRC did not catch, and decoding it would
-            // read 32 bytes past the struct. v6: a v5 rocket's SLOW frame is
-            // a byte shorter (no status) and still read.
+            // read 30 bytes past the struct. Each older rocket's SLOW frame is
+            // a byte shorter and still read.
             const bool len_ok = loraTelemetryLenOk(frame_ver, frame_type, rx_len);
 
             // Header only for now — enough for the network filter and the slot
@@ -7968,8 +7969,7 @@ static void loop_bs()
             // Drop ladder, most-fundamental first: a frame we cannot parse,
             // then one we can parse but is malformed, then one that parses
             // fine but belongs to somebody else's network.
-            if (frame_ver != LORA_PROTO_VERSION && frame_ver != LORA_PROTO_VERSION_V6 &&
-                frame_ver != LORA_PROTO_VERSION_V5)
+            if (loraSlowLenForVersion(frame_ver) == 0)   // no version this build reads
             {
                 lora_size_mismatch_drops++;
                 lora_size_last_drop_ms = millis();
@@ -8073,7 +8073,10 @@ static void loop_bs()
                 }
                 else if (frame_type == LORA_FRAME_SLOW)
                 {
-                    sensor_converter.unpackLoRaSlowBytes(rx_buf, decoded);
+                    if (rx_len == SIZE_OF_LORA_SLOW_V7)
+                        sensor_converter.unpackLoRaSlowV7Bytes(rx_buf, decoded);   // a v7 rocket: no pyro
+                    else
+                        sensor_converter.unpackLoRaSlowBytes(rx_buf, decoded);
                     bsRegionHeard(slot, decoded.region);   // v7: the rocket leads, we follow
                 }
                 else
@@ -8118,6 +8121,28 @@ static void loop_bs()
                     }
                     if (hop_active_) hop_session_observed_loss += gap.lost;
                     if (hop_active_) hop_session_total_pkts++;
+
+                    // #2157: which charges fired, as this rocket last reported
+                    // it, for the phone's "pr". Its version is told by the SLOW
+                    // frame alone: a v8 rocket's FAST frame is a v7 one.
+                    lora_pyro::Kept& pyro = tracked_rockets[slot].pyro;
+                    const lora_pyro::Kept before = pyro;
+                    pyro.onFrame(decoded.rocket_state, gap.restart);
+                    if (frame_type == LORA_FRAME_SLOW)
+                    {
+                        if (rx_len == SIZE_OF_LORA_SLOW) pyro.onReport(decoded.pyro, decoded.rocket_state);
+                        else                             pyro.onNoReport();
+                    }
+                    if (pyro.reported() != before.reported()
+                        || (pyro.reported() && pyro.appValue() != before.appValue()))
+                    {
+                        if (pyro.reported())
+                            ESP_LOGI(TAG, "[RX] rid=%u pyro report 0x%03x (bits 0-3 fired, 4 flight computer's "
+                                          "word current, 5 fault trip, 8 from a LANDED frame)",
+                                     (unsigned)decoded.rocket_id, (unsigned)pyro.appValue());
+                        else
+                            ESP_LOGI(TAG, "[RX] rid=%u pyro: not reported", (unsigned)decoded.rocket_id);
+                    }
                 }
 
                 // Convert ECEF to lat/lon — but only when the rocket reports
@@ -8417,6 +8442,8 @@ static void loop_bs()
                 if (slot >= 0) {
                     ble_telem.source_dup_rid = tracked_rockets[slot].dup.flagged;
                     ble_telem.source_unit_id = bs_board_id::relayed(tracked_rockets[slot].board);
+                    ble_telem.pyro_reported  = tracked_rockets[slot].pyro.reported();
+                    ble_telem.pyro_report    = tracked_rockets[slot].pyro.appValue();
                 }
                 ble_app.sendTelemetry(ble_telem);
                 rx_sent_telem_this_iter = true;   // #289
@@ -8577,6 +8604,8 @@ static void loop_bs()
                 }
                 ble_telem.source_dup_rid = tr.dup.flagged;
                 ble_telem.source_unit_id = bs_board_id::relayed(tr.board);
+                ble_telem.pyro_reported  = tr.pyro.reported();
+                ble_telem.pyro_report    = tr.pyro.appValue();
                 const uint32_t age_ms = millis() - tr.last_seen_ms;
                 if (age_ms > config::BLE_TELEMETRY_STALE_MS)
                 {

@@ -98,6 +98,8 @@ static inline std::string itos(int v)
 #include "pack_sleep_policy.h"        // #2157: when this computer switches itself off to save a LiPo
 #include "battery_return_policy.h"    // #2157: the battery taken off and put back, which opens the way to a new owner
 #include "LoraUplinkMark.h"           // #2157: commands by radio carry the owner's mark
+#include "LoraPyroReport.h"           // #2157: which charges fired, in the SLOW frame
+#include "fired_first_policy.h"       // #2157: and that frame goes at once after a firing
 #include "arm_consent_policy.h"       // #1168: when the OC gives its half of the Beetle's pyro arm
 #include "pyro_fault_trip_policy.h"   // #1553: drop that consent on a shorted e-match mid-pulse
 #include "snapshot_answer_policy.h"   // when the OC may answer the FC's snapshot ask with "no flight"
@@ -2651,6 +2653,7 @@ static void loraSlotUnlock(const char* why)
 // proto v4 — see loraHopDwellForConfig() for why u8 was insufficient.
 // Wraps mod 65536; resets to 0 on reboot.
 static uint16_t lora_tx_seq = 0;
+static FiredFirst::Order lora_tx_order;   // #2157: the frame types' order, with a firing out of turn
 // Listening turns (LoraHopSchedule.h). base_listens: the base station that put
 // this rocket on its radio setting knows them (cmd 10); without that it takes
 // none. next: the next turn is one, the last frame named the channel after it
@@ -6203,6 +6206,32 @@ static void fillPyroFaultTelem(TR_BLE_To_APP::TelemetryData& t)
     }
 }
 
+// Whether the flight computer's last NonSensorData speaks for now: it is fresh,
+// and not the previous session's while the FC restarts on the ground. The same
+// test as "ds" LIVE on a direct link.
+static bool fcWordCurrent()
+{
+    const uint32_t rx_ms = latest_non_sensor_rx_ms;   // read before millis(): never a negative age
+    return latest_non_sensor_valid
+        && !FcRebootDisplay::groundReboot(latest_rocket_state,
+                                          fc_boot_status_valid && !fc_ns_since_boot)
+        && (uint32_t)(millis() - rx_ms) <= config::FC_FRAME_STALE_MS;
+}
+
+// #2157: the SLOW frame's pyro byte, LORA_PYRO_*: which charges fired, and
+// whether this computer cut a pulse short. ns: the caller's sample.
+static uint8_t loraPyroNow(const NonSensorData& ns)
+{
+    bool fault_trip = false;
+    if constexpr (config::ARM_CONSENT_PIN >= 0)
+    {
+        portENTER_CRITICAL(&pyro_fault_mux);
+        fault_trip = pyro_fault.trips != 0;
+        portEXIT_CRITICAL(&pyro_fault_mux);
+    }
+    return lora_pyro::pack(ns.pyro_status, fcWordCurrent(), fault_trip);
+}
+
 static void serviceArmConsent()
 {
     if constexpr (config::ARM_CONSENT_PIN >= 0)
@@ -8676,6 +8705,8 @@ static bool buildLoRaPayload(uint8_t out_payload[SIZE_OF_LORA_BUDGET], uint16_t 
     // v7: the region this rocket transmits under, for the base station to
     // follow and the apps to show.
     lora.region = g_lora_active_region;
+    // v8: which charges fired, and a pyro fault trip.
+    lora.pyro = loraPyroNow(ns);
 
     if (frame_type == LORA_FRAME_SLOW)
     {
@@ -8807,12 +8838,13 @@ static void serviceLoRa()
     }
 
     // #850: five FAST frames then one SLOW, so the slow set rides every 6th
-    // transmission (3.0 s at LORA_TX_RATE_HZ = 2). Keyed off the SAME seq that
-    // goes on the wire, so the base station can predict the type from the seq
-    // alone if it ever needs to.
+    // transmission (3.0 s at LORA_TX_RATE_HZ = 2). #2157: except after a
+    // firing, when the next two frames are SLOW, so that it is known on the
+    // ground in about 1 s. The base station reads the type from the header.
     uint8_t payload[SIZE_OF_LORA_BUDGET] = {0};
     size_t  payload_len = 0;
-    const uint8_t frame_type = loraFrameTypeForSlot(lora_tx_seq);
+    lora_tx_order.onReport(loraPyroNow(snapshotNonSensor()));
+    const uint8_t frame_type = lora_tx_order.typeFor(loraFrameTypeForSlot(lora_tx_seq));
     const uint32_t frame_toa_ms = loraTimeOnAirMs(
         frame_type == LORA_FRAME_SLOW ? SIZE_OF_LORA_SLOW : SIZE_OF_LORA_FAST,
         lora_sf, lora_bw_khz, lora_cr, config::LORA_PREAMBLE_LEN);
@@ -8833,8 +8865,8 @@ static void serviceLoRa()
 
     // LoRa region: no region, no transmission; a region with an hourly airtime
     // limit spaces the pad's frames and keeps a flight's worth in reserve.  A
-    // held frame keeps its seq, so the frame types stay on their 5:1 pattern
-    // and the base station sees no gap that was not on the air.
+    // held frame keeps its seq and its type, so the frame types stay on their
+    // pattern and the base station sees no gap that was not on the air.
     if (!loraRegionTxGate(now_ms, frame_toa_ms))
     {
         loraRegionLogHeld(now_ms);
@@ -8887,6 +8919,7 @@ static void serviceLoRa()
     if (lora_comms.send(payload, payload_len))
     {
         lora_tx_ok++;
+        lora_tx_order.onSent(frame_type);
         loraRegionTxRecord(send_ms, frame_toa_ms);
 
         // Transmit slots: remember when this seq went, so an uplink 82 that
@@ -8897,10 +8930,10 @@ static void serviceLoRa()
                                       frame_type == LORA_FRAME_SLOW);
 
         // Persist the exact bytes that just went on the air as a LORA_MSG
-        // (0xF1) record.  #850: that is now 55 B (FAST) or 22 B (SLOW), so
+        // (0xF1) record.  #850: that is now 55 B (FAST) or 25 B (SLOW), so
         // this logs payload_len, NOT sizeof(payload) — the buffer is sized for
         // the larger frame and a slow frame would otherwise be recorded with
-        // 33 bytes of trailing zeros that every parser would read as data.  The type has always been in the wire format and
+        // 30 bytes of trailing zeros that every parser would read as data.  The type has always been in the wire format and
         // every decoder already knows it, but nothing had emitted it — so
         // the rocket log carried no evidence the radio had even keyed up,
         // and a lost base-station log meant the whole downlink measurement
@@ -8922,7 +8955,7 @@ static void serviceLoRa()
         // log record carries.
         //
         // enqueueFrame() drops the frame when no session is open, so this
-        // costs nothing off-session; on-session it averages (5x55 + 22)/6 = 50 B
+        // costs nothing off-session; on-session it averages (5x55 + 25)/6 = 50 B
         // plus 8 B of framing at LORA_TX_RATE_HZ (~116 B/s at 2 Hz, down from
         // 146).  Name beacons are still NOT logged — they are a third,
         // variable-length payload and carry no LoRaFrameHeader to dispatch on.
@@ -11708,7 +11741,7 @@ static void printLoRaPayloadDebug()
                   (double)decoded.altitude_rate,
                   (double)decoded.max_alt,
                   (double)decoded.max_speed);
-    ESP_LOGI("LORA", "LoRa tx state/flags=%u/%u%u%u%u | acc=%.1f,%.1f,%.1f | gyro=%.1f,%.1f,%.1f | v/i/soc=%.2f/%.0f/%.0f",
+    ESP_LOGI("LORA", "LoRa tx state/flags=%u/%u%u%u%u | acc=%.1f,%.1f,%.1f | gyro=%.1f,%.1f,%.1f | v/i/soc=%.2f/%.0f/%.0f | pyro=0x%02x",
                   (unsigned)decoded.rocket_state,
                   decoded.launch_flag ? 1U : 0U,
                   decoded.vel_u_apogee_flag ? 1U : 0U,
@@ -11722,7 +11755,8 @@ static void printLoRaPayloadDebug()
                   (double)decoded.gyro_z,
                   (double)decoded.voltage,
                   (double)decoded.current,
-                  (double)decoded.soc);
+                  (double)decoded.soc,
+                  (unsigned)decoded.pyro);
 }
 
 // #398: per-task CPU utilization sampler.
