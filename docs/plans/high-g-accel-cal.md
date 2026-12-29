@@ -124,9 +124,9 @@ older FC would never find.
 **The app's saved copy:** the app keeps the board's sensor cal in the board's own
 record, whatever rocket it flies in, and pushes its gyro and `b` on connect
 (cmd 62). After a confirmed high-g save, the app writes the new `b` into that
-record, so the push does not restore the older pad-cal bias under the new `M`. A
-second phone with an older copy can still push an older `b`. The next pad
-calibration replaces it, as it does today.
+record, so the push does not restore the older pad-cal bias under the new `M`.
+Since #2157 the flight computer takes a pushed `b` only when it has none stored,
+so a second phone with an older copy cannot put an older `b` back either.
 
 ## How to calibrate
 
