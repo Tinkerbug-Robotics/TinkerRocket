@@ -441,6 +441,8 @@ struct RocketMapView: UIViewRepresentable {
                     view?.glyphImage = UIImage(systemName: "flag.fill")
                     view?.markerTintColor = .systemGreen
                     view?.canShowCallout = true
+                    // Or MapKit leaves it out next to a rocket's pin.
+                    view?.displayPriority = .required
                 } else {
                     view?.annotation = annotation
                 }
