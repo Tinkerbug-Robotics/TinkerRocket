@@ -28,6 +28,9 @@ final class PyroChannelViewTests: XCTestCase {
     private var now = Date()
     /// The channels on the flight computer.
     private var held: [String: Any?] = [:]
+    /// The rockets on the air, each by its last frame.
+    private var onAir: [Int: String] = [:]
+    private var radio: Timer?
 
     override func setUp() async throws {
         automationWas = try XCTUnwrap(AccessibilityAutomation.get(), "no accessibility automation setting")
@@ -56,6 +59,9 @@ final class PyroChannelViewTests: XCTestCase {
     }
 
     override func tearDown() async throws {
+        radio?.invalidate()
+        radio = nil
+        onAir = [:]
         syncer.detach()
         fleet.disconnectAll()
         window?.rootViewController?.dismiss(animated: false)
@@ -369,7 +375,7 @@ final class PyroChannelViewTests: XCTestCase {
         try await list.tap("Cancel")
         await root.waitForNoSheet()
 
-        station.receive(#"{"rid":1,"st":"READY","run":"Beetle","dup":1}"#)
+        hears(station, 1, "Beetle", more: #","dup":1"#)
         await settle(0.5)
         XCTAssertTrue(root.labels.contains("Two boards may be using this board ID — pyro testing is blocked"), "\(root.labels)")
         try await root.tap(PyroTestText.button, disabled: true)
@@ -462,8 +468,16 @@ final class PyroChannelViewTests: XCTestCase {
         return station
     }
 
-    private func hears(_ station: BLEDevice, _ boardID: Int, _ name: String) {
-        station.receive(#"{"rid":\#(boardID),"st":"READY","run":"\#(name)"}"#)
+    /// From now on, twice a second as from a rocket: 3 s after its last frame it
+    /// is not heard any more, and a slow Mac takes longer to open a page.
+    private func hears(_ station: BLEDevice, _ boardID: Int, _ name: String, more: String = "") {
+        let frame = #"{"rid":\#(boardID),"st":"READY","run":"\#(name)"\#(more)}"#
+        onAir[boardID] = frame
+        station.receive(frame)
+        guard radio == nil else { return }
+        radio = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.onAir.values.forEach { station.receive($0) } }
+        }
     }
 
     /// What `button` opens over `screen`, once it is up and says `label`.
