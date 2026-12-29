@@ -3,6 +3,8 @@ package com.tinkerbug.tinkerrocket.app
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
@@ -16,12 +18,14 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
 
 /**
  * What the Files page says of itself (#2157, T08-S1 to T08-S5). The words are
  * tested in :core:session (FilesTextTest). iOS twin: FileManagerViewTests.
  */
 @RunWith(AndroidJUnit4::class)
+@Config(qualifiers = "w411dp-h891dp")   // a phone's: the list needs the room
 class FilesScreenTest : BoardTestBench() {
 
     private val context = ApplicationProvider.getApplicationContext<android.content.Context>()
@@ -128,6 +132,37 @@ class FilesScreenTest : BoardTestBench() {
         compose.onNodeWithText("Select all").performClick()
         compose.onNodeWithText("Delete (2)").performClick()
         assertEquals(1, count(FilesText.delete("", listOf(true, false), baseStation = false)))
+    }
+
+    /**
+     * T08-S7: a downloaded flight opens from the board's list, and the phone's
+     * own flights are a tap away without disconnecting.
+     */
+    @Test
+    fun aDownloadedFlight_opensFromItsRow() {
+        val board = Board("BOARD1")
+        board.reports()
+        board.storage(HEARS_LAUNCH)
+        FlightCache.binFileFor(context, "flight_1.bin").writeBytes(ByteArray(2000))
+        FlightCache.csvFileFor(context, "flight_1.bin").writeText("t\n0\n")
+        FlightCache.summaryFileFor(context, "flight_1.bin").writeText(
+            """{"summary_version":2,"max_altitude_m":356.3,"max_speed_mps":97.9,"flight_time_s":74.95,
+                "landing":{"lat":40.16485,"lon":-74.08116,"landed":true}}""",
+        )
+        board.lists("""[{"name":"flight_1.bin","size":2000}]""")
+        show { FilesScreen(board.device, scope) }
+        val headline = "Max Altitude 1169 ft · Max Speed 321 ft/s"
+        compose.onNodeWithText(headline).performClick()
+        for (text in listOf("Flight Summary", "1 min 15 s", "Landing", "40.164850, -74.081160")) assertEquals(text, 1, count(text))
+
+        // Deleting it here leaves the board's copy, so the row offers it again.
+        compose.onNodeWithText("Delete").performClick()
+        compose.onAllNodesWithText("Delete").onLast().performClick()
+        assertEquals(0, count(headline))
+        assertEquals(1, compose.onAllNodesWithContentDescription("Download").fetchSemanticsNodes().size)
+
+        compose.onNodeWithText(FilesText.SAVED_ON_PHONE).performClick()
+        assertEquals(1, count("Saved Flights"))
     }
 
     /** T08-S5: that it happened stands in orange until the board is switched off. */

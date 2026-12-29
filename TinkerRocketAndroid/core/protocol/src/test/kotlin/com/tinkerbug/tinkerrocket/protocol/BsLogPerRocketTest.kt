@@ -24,9 +24,11 @@ class BsLogPerRocketTest {
      * each frame's rocket-ID byte. Record layout: preamble(4) type(1) len(1)
      * payload(len) trailer(2); the LoRa frame starts 12 bytes into the payload
      * and its rocket ID is frame byte 1. The parser does not read the trailer,
-     * so leaving it stale changes nothing it decodes.
+     * so leaving it stale changes nothing it decodes.  [flying]: each rocket's
+     * first frame is on the pad, and the rest have the launch flag, bit 0 of
+     * frame byte 6.
      */
-    private fun threeRocketLog(): ByteArray {
+    private fun threeRocketLog(flying: Boolean = false): ByteArray {
         val b = singleRocketLog()
         var i = 0
         var lora = 0
@@ -41,6 +43,7 @@ class BsLogPerRocketTest {
             val len = b[i + 5].toInt() and 0xFF
             if (type == 0xFC && len > 13) {
                 b[i + 6 + 12 + 1] = (lora % 3 + 1).toByte()
+                if (flying && lora >= 3) b[i + 6 + 12 + 6] = (b[i + 6 + 12 + 6].toInt() or 1).toByte()
                 lora++
             }
             i += 6 + len + 2
@@ -54,6 +57,18 @@ class BsLogPerRocketTest {
     private val rocketIdColumn = BsLogCsvGenerator.COLUMNS.indexOf("rocket_id")
 
     // ── Generator ────────────────────────────────────────────────────────
+
+    /**
+     * The flights heard are in the summary, each under its rocket (T08-S12).
+     * How they are found is RadioFlightsTest's.
+     */
+    @Test
+    fun theSummaryHasEveryRocketsFlights() {
+        assertEquals(emptyList(), FlightFigures.radioFromJson(gen.summaryJson(threeRocketLog())))
+        val summary = gen.writeCsvs(threeRocketLog(flying = true)).summaryJson
+        assertEquals(listOf<Int?>(1, 2, 3), FlightFigures.radioFromJson(summary)!!.map { it.rocketId })
+        assertEquals(summary, gen.summaryJson(threeRocketLog(flying = true)))
+    }
 
     @Test
     fun rocketIds_ofTheThreeRocketFixture() {

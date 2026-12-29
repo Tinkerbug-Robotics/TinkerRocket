@@ -152,6 +152,21 @@ public class BsLogCsvGenerator {
             val negZero = (value < 0.0 || (value == 0.0 && 1.0 / value < 0)) && !s.startsWith("-")
             return if (negZero) "-$s" else s
         }
+
+        internal fun ecefToGeodetic(x: Double, y: Double, z: Double): Triple<Double, Double, Double> {
+            val lon = atan2(y, x)
+            val p = sqrt(x * x + y * y)
+            var lat = atan2(z, p * (1 - WGS84_E2))
+            var alt = 0.0
+            while (true) {
+                val prev = lat
+                val n = WGS84_A / sqrt(1 - WGS84_E2 * sin(lat) * sin(lat))
+                alt = p / cos(lat) - n
+                lat = atan2(z + n * WGS84_E2 * sin(lat), p)
+                if (abs(lat - prev) <= 1e-10) break
+            }
+            return Triple(Math.toDegrees(lat), Math.toDegrees(lon), alt)
+        }
     }
 
     // ---- decoded record ---------------------------------------------------
@@ -332,21 +347,6 @@ public class BsLogCsvGenerator {
 
     // ---- geodesy / attitude ----------------------------------------------
 
-    internal fun ecefToGeodetic(x: Double, y: Double, z: Double): Triple<Double, Double, Double> {
-        val lon = atan2(y, x)
-        val p = sqrt(x * x + y * y)
-        var lat = atan2(z, p * (1 - WGS84_E2))
-        var alt = 0.0
-        while (true) {
-            val prev = lat
-            val n = WGS84_A / sqrt(1 - WGS84_E2 * sin(lat) * sin(lat))
-            alt = p / cos(lat) - n
-            lat = atan2(z + n * WGS84_E2 * sin(lat), p)
-            if (abs(lat - prev) <= 1e-10) break
-        }
-        return Triple(Math.toDegrees(lat), Math.toDegrees(lon), alt)
-    }
-
     internal fun eulerFromQuat(qw: Double, qx: Double, qy: Double, qz: Double):
         Triple<Double, Double, Double> {
         // Roll — azimuth of body Z in the NED horizontal plane (gimbal-lock-free)
@@ -452,8 +452,11 @@ public class BsLogCsvGenerator {
     /** One rocket's CSV of a base-station log: its rows, plus every event. */
     public data class RocketCsv(val rocketId: Int, val csv: String)
 
-    /** A log rendered once: the combined CSV and one CSV per rocket ID. */
-    public data class Rendered(val combined: String, val byRocket: List<RocketCsv>)
+    /**
+     * A log rendered once: the combined CSV, one CSV per rocket ID, and the
+     * summary of the flights it heard ([RadioFlights], T08-S12).
+     */
+    public data class Rendered(val combined: String, val byRocket: List<RocketCsv>, val summaryJson: String)
 
     /**
      * Binary base-station log -> CSV text.
@@ -475,6 +478,9 @@ public class BsLogCsvGenerator {
     public fun rocketIds(bytes: ByteArray): List<Int> =
         parse(bytes).first.map { it.rocketId }.distinct().sorted()
 
+    /** The summary alone, for a log whose CSVs are already saved. */
+    public fun summaryJson(bytes: ByteArray): String = RadioFlights.toJson(RadioFlights.find(parse(bytes).first))
+
     /** The combined CSV and one per rocket ID, from a single parse. */
     public fun writeCsvs(bytes: ByteArray): Rendered {
         val (rows, events) = parse(bytes)
@@ -482,6 +488,7 @@ public class BsLogCsvGenerator {
         return Rendered(
             combined = render(rows, events),
             byRocket = ids.map { id -> RocketCsv(id, render(rows.filter { it.rocketId == id }, events)) },
+            summaryJson = RadioFlights.toJson(RadioFlights.find(rows)),
         )
     }
 

@@ -39,6 +39,12 @@ public data class SavedLanding(
     val prediction: Prediction?,
     /** When the rocket first reported LANDED; null if it never did (the link dropped first). */
     val landedAtMs: Long?,
+    /**
+     * The highest altitude and speed the rocket reported during it, as heard
+     * (T08-S11); null in an entry saved before the app kept them.
+     */
+    val maxAltitudeM: Double? = null,
+    val maxSpeedMps: Double? = null,
 ) {
     /** The last usable fix heard ([LastValidRocketFix]'s rule). */
     public data class Position(
@@ -190,7 +196,11 @@ public class LandingLog(
         val i = index ?: open(key, now).also { urgent = true }
 
         val before = records[i]
-        var r = before.copy(lastHeardAtMs = now)
+        var r = before.copy(
+            lastHeardAtMs = now,
+            maxAltitudeM = highest(before.maxAltitudeM, t.maxAltM),
+            maxSpeedMps = highest(before.maxSpeedMps, t.maxSpeedMps),
+        )
         if (r.networkId == 0 && key.networkId != 0) r = r.copy(networkId = key.networkId)
         if (landedNow && r.landedAtMs == null) {
             r = r.copy(landedAtMs = now)
@@ -212,6 +222,13 @@ public class LandingLog(
             markDirty(urgent)
         }
     }
+
+    /**
+     * The rocket sends its own maxima, and nothing or zero once it is off or
+     * armed again: only a higher one counts.
+     */
+    private fun highest(kept: Double?, heard: Float?): Double? =
+        if (heard == null || !heard.isFinite() || heard <= 0) kept else maxOf(kept ?: 0.0, heard.toDouble())
 
     /**
      * The landing predictor's latest, with the frame it was made from.  Kept
@@ -351,6 +368,8 @@ public class LandingLog(
                         "launchedAtMs" to JsonPrimitive(r.launchedAtMs),
                         "lastHeardAtMs" to JsonPrimitive(r.lastHeardAtMs),
                         "landedAtMs" to num(r.landedAtMs),
+                        "maxAltitudeM" to num(r.maxAltitudeM),
+                        "maxSpeedMps" to num(r.maxSpeedMps),
                         "lastPosition" to (
                             r.lastPosition?.let { p ->
                                 JsonObject(
@@ -401,6 +420,8 @@ public class LandingLog(
                     launchedAtMs = o.l("launchedAtMs")!!,
                     lastHeardAtMs = o.l("lastHeardAtMs")!!,
                     landedAtMs = o.l("landedAtMs"),
+                    maxAltitudeM = o.d("maxAltitudeM"),
+                    maxSpeedMps = o.d("maxSpeedMps"),
                     lastPosition = o.obj("lastPosition")?.let { p ->
                         SavedLanding.Position(
                             latitude = p.d("latitude")!!, longitude = p.d("longitude")!!,

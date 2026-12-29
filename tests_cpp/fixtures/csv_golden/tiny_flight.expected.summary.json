@@ -1,8 +1,27 @@
 {
   "apogee_time_s" : 6,
   "burnout_time_s" : 2,
+  "descent_rate_main_mps" : 76.8732761279347,
+  "flight_time_s" : 11,
+  "landing" : {
+    "landed" : true,
+    "lat" : 37.775088,
+    "lon" : -122.41958799999999
+  },
   "max_altitude_m" : 459.60304264125193,
   "max_speed_mps" : 160.01562423713506,
+  "pyro_events" : [
+    {
+      "ch" : 1,
+      "fired_alt_agl_m" : 485.7450459040261,
+      "fired_time_s" : 5.8
+    },
+    {
+      "ch" : 2,
+      "fired_alt_agl_m" : 485.7450459040261,
+      "fired_time_s" : 5.8
+    }
+  ],
   "settings" : {
     "board" : "V9",
     "camera" : {
@@ -101,5 +120,6 @@
     "rocket_id" : 2,
     "unit_id" : "9e8a1b2c",
     "unit_name" : "Twenty-char unitname"
-  }
+  },
+  "summary_version" : 2
 }

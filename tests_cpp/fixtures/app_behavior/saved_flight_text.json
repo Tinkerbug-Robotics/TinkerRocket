@@ -1,0 +1,135 @@
+{
+  "_comment": [
+    "What the apps say about a saved flight, consumed by BOTH app test suites (#2157, T08-S6, S8,",
+    "S9, S11, S12):",
+    "  iOS     TinkerRocketAppTests/SavedFlightTextTests.swift  (FlightFigures, SavedFlightText)",
+    "  Android core/session  SavedFlightTextTest.kt             (FlightFigures, SavedFlightText)",
+    "",
+    "summary: the .json file beside the flight, or the part of it that matters. rows: the flight",
+    "page's Flight Summary. What the file does not say has no row; nothing is ever shown as 0 for it.",
+    "headline: the line under a flight in a list. landing: what the position in the summary is called.",
+    "pyro: [the channel's setting, what it did, whether that is a warning]. A channel that was off is",
+    "never one, and neither is a flight with none enabled.",
+    "radio: a base station's log. titles name the rocket only where the log has more than one, and",
+    "number the flights only where one rocket has more than one."
+  ],
+  "flights": [
+    { "name": "two parachutes, supersonic",
+      "summary": {
+        "summary_version": 2, "max_altitude_m": 1126.0, "max_speed_mps": 451.1, "burnout_time_s": 1.8,
+        "apogee_time_s": 14.2, "max_thrust_accel_mps2": 313.8, "flight_time_s": 112.4,
+        "descent_rate_drogue_mps": 24.1, "descent_rate_main_mps": 5.6,
+        "landing": { "lat": 40.1648506, "lon": -74.081161, "landed": true },
+        "pyro_events": [
+          { "ch": 1, "fired_time_s": 14.3, "fired_alt_agl_m": 1121.7 },
+          { "ch": 2, "fired_time_s": 71.04, "fired_alt_agl_m": 217.0 }
+        ],
+        "settings": { "pyro": {
+          "ch1": { "enabled": true, "trigger_mode": "time_after_apogee", "trigger_value": 0 },
+          "ch2": { "enabled": true, "trigger_mode": "altitude_on_descent", "trigger_value": 213.36 },
+          "ch3": { "enabled": false, "trigger_mode": "time_after_apogee", "trigger_value": 0 },
+          "ch4": { "enabled": true, "trigger_mode": "time_after_apogee", "trigger_value": 2.5 } } }
+      },
+      "landing": "Landing",
+      "imperial": {
+        "rows": [["Max Altitude", "3694 ft"], ["Max Speed", "1480 ft/s (Mach 1.3)"], ["Max Acceleration", "32.0 g"],
+                 ["Burnout", "T+1.8 s"], ["Apogee", "T+14.2 s"], ["Descent under Drogue", "79 ft/s"],
+                 ["Descent under Main", "18 ft/s"], ["Flight Time", "1 min 52 s"]],
+        "headline": "Max Altitude 3694 ft · Max Speed 1480 ft/s (Mach 1.3)",
+        "pyro": [["CH1 · 0.0s after apogee", "Fired T+14.3 s at 3680 ft", false],
+                 ["CH2 · 700ft on descent", "Fired T+71.0 s at 712 ft", false],
+                 ["CH3 · Not Enabled", null, false],
+                 ["CH4 · 2.5s after apogee", "No fire recorded in this log", true]]
+      },
+      "metric": {
+        "rows": [["Max Altitude", "1.13 km"], ["Max Speed", "451 m/s (Mach 1.3)"], ["Max Acceleration", "32.0 g"],
+                 ["Burnout", "T+1.8 s"], ["Apogee", "T+14.2 s"], ["Descent under Drogue", "24.1 m/s"],
+                 ["Descent under Main", "5.6 m/s"], ["Flight Time", "1 min 52 s"]],
+        "headline": "Max Altitude 1.13 km · Max Speed 451 m/s (Mach 1.3)",
+        "pyro": [["CH1 · 0.0s after apogee", "Fired T+14.3 s at 1.12 km", false],
+                 ["CH2 · 213m on descent", "Fired T+71.0 s at 217 m", false],
+                 ["CH3 · Not Enabled", null, false],
+                 ["CH4 · 2.5s after apogee", "No fire recorded in this log", true]]
+      }
+    },
+    { "name": "one parachute, no channel enabled, the log ends in the air",
+      "summary": {
+        "summary_version": 2, "max_altitude_m": 107.4, "max_speed_mps": 50.5, "apogee_time_s": 5.1,
+        "descent_rate_main_mps": 6.1, "landing": { "lat": 40.1, "lon": -74.0, "landed": false },
+        "pyro_events": [],
+        "settings": { "pyro": {
+          "ch1": { "enabled": false, "trigger_mode": "time_after_apogee", "trigger_value": 0 },
+          "ch2": { "enabled": false, "trigger_mode": "time_after_apogee", "trigger_value": 0 },
+          "ch3": { "enabled": false, "trigger_mode": "time_after_apogee", "trigger_value": 0 },
+          "ch4": { "enabled": false, "trigger_mode": "time_after_apogee", "trigger_value": 0 } } }
+      },
+      "landing": "Last Logged Position",
+      "imperial": {
+        "rows": [["Max Altitude", "352 ft"], ["Max Speed", "166 ft/s"], ["Apogee", "T+5.1 s"], ["Descent Rate", "20 ft/s"]],
+        "headline": "Max Altitude 352 ft · Max Speed 166 ft/s",
+        "pyro": [["None Enabled", null, false]]
+      },
+      "metric": {
+        "rows": [["Max Altitude", "107 m"], ["Max Speed", "50 m/s"], ["Apogee", "T+5.1 s"], ["Descent Rate", "6.1 m/s"]],
+        "headline": "Max Altitude 107 m · Max Speed 50 m/s",
+        "pyro": [["None Enabled", null, false]]
+      }
+    },
+    { "name": "saved by an older app: the settings, and no word on what fired",
+      "summary": {
+        "max_altitude_m": 300, "settings": { "pyro": {
+          "ch1": { "enabled": true, "trigger_mode": "time_after_burnout", "trigger_value": 1.25 },
+          "ch2": { "enabled": false, "trigger_mode": "time_after_apogee", "trigger_value": 0 },
+          "ch3": { "enabled": false, "trigger_mode": "time_after_apogee", "trigger_value": 0 },
+          "ch4": { "enabled": false, "trigger_mode": "time_after_apogee", "trigger_value": 0 } } }
+      },
+      "landing": null,
+      "imperial": {
+        "rows": [["Max Altitude", "984 ft"]], "headline": "Max Altitude 984 ft",
+        "pyro": [["CH1 · 1.25s after burnout", null, false], ["CH2 · Not Enabled", null, false],
+                 ["CH3 · Not Enabled", null, false], ["CH4 · Not Enabled", null, false]]
+      },
+      "metric": {
+        "rows": [["Max Altitude", "300 m"]], "headline": "Max Altitude 300 m",
+        "pyro": [["CH1 · 1.25s after burnout", null, false], ["CH2 · Not Enabled", null, false],
+                 ["CH3 · Not Enabled", null, false], ["CH4 · Not Enabled", null, false]]
+      }
+    },
+    { "name": "values of the wrong kind lose only themselves; a fire without a height; no settings",
+      "summary": {
+        "max_altitude_m": "high", "max_speed_mps": 100.0, "landing": { "lat": 40.1 },
+        "pyro_events": [ { "ch": 2, "fired_time_s": 9.0 }, "x" ], "settings": 7
+      },
+      "landing": null,
+      "imperial": {
+        "rows": [["Max Speed", "328 ft/s"]], "headline": "Max Speed 328 ft/s",
+        "pyro": [["CH2", "Fired T+9.0 s", false]]
+      },
+      "metric": {
+        "rows": [["Max Speed", "100 m/s"]], "headline": "Max Speed 100 m/s",
+        "pyro": [["CH2", "Fired T+9.0 s", false]]
+      }
+    },
+    { "name": "a bench recording",
+      "summary": { "summary_version": 2 },
+      "landing": null,
+      "imperial": { "rows": [], "headline": null, "pyro": [] },
+      "metric": { "rows": [], "headline": null, "pyro": [] }
+    }
+  ],
+  "heardLive": [
+    { "altitude": 1126.0, "speed": 451.1, "imperial": "Apogee 3694 ft · Max Speed 1480 ft/s (Mach 1.3), heard live",
+      "metric": "Apogee 1.13 km · Max Speed 451 m/s (Mach 1.3), heard live" },
+    { "altitude": 300.0, "speed": null, "imperial": "Apogee 984 ft, heard live", "metric": "Apogee 300 m, heard live" },
+    { "altitude": null, "speed": null, "imperial": null, "metric": null }
+  ],
+  "durations": [[21.61, "21.6 s"], [59.94, "59.9 s"], [59.96, "1 min 0 s"], [74.954, "1 min 15 s"], [125.4, "2 min 5 s"]],
+  "radio": [
+    { "rockets": [2], "titles": ["Flight Summary"] },
+    { "rockets": [2, 2], "titles": ["Flight 1", "Flight 2"] },
+    { "rockets": [2, 3], "titles": ["Rocket 2", "Rocket 3"] },
+    { "rockets": [2, 3, 2], "titles": ["Rocket 2 · Flight 1", "Rocket 3", "Rocket 2 · Flight 2"] }
+  ],
+  "radioNote": "From radio telemetry, about two readings a second. The rocket's own log is more exact.",
+  "radioLanding": { "landed": "Landing", "heard": "Last Position Heard" }
+}

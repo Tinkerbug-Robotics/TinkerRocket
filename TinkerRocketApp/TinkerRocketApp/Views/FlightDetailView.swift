@@ -5,11 +5,15 @@
 //  Flight summary detail page showing all computed flight statistics
 //
 
+import CoreLocation
 import SwiftUI
 
 struct FlightDetailView: View {
-    let flight: CachedFlight
+    private let given: CachedFlight
     var onDelete: (() -> Void)?
+    /// The same flight with the numbers an older download was saved without.
+    @State private var refreshed: CachedFlight?
+    @State private var isReadingLog = false
     @Environment(\.dismiss) private var dismiss
     @State private var showDeleteConfirm = false
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
@@ -17,8 +21,40 @@ struct FlightDetailView: View {
     /// `settings.board`. nil until read, or when the log predates it too.
     @State private var logBoard: String?
 
+    init(flight: CachedFlight, onDelete: (() -> Void)? = nil) {
+        given = flight
+        self.onDelete = onDelete
+    }
+
+    private var flight: CachedFlight { refreshed ?? given }
+
     var body: some View {
         List {
+            // The numbers first: they are what a flight is opened for.
+            if flight.type == .rocket {
+                numbers
+            } else {
+                heardByRadio
+            }
+
+            // Visualizations
+            Section {
+                NavigationLink(destination: FlightChartView(flight: flight)) {
+                    HStack {
+                        Image(systemName: "chart.xyaxis.line")
+                            .foregroundColor(.blue)
+                        Text("View Plot")
+                    }
+                }
+                NavigationLink(destination: FlightTrajectoryView(flight: flight)) {
+                    HStack {
+                        Image(systemName: "map")
+                            .foregroundColor(.green)
+                        Text("View Trajectory")
+                    }
+                }
+            }
+
             // Flight info
             Section("Flight Info") {
                 HStack {
@@ -83,49 +119,10 @@ struct FlightDetailView: View {
                 }
             }
 
-            // Flight summary stats
-            if flight.type == .rocket {
-                Section("Flight Summary") {
-                    SummaryRow(icon: "arrow.up", label: "Max Altitude",
-                               value: flight.maxAltitudeM.map { formatAltitude($0) })
-                    SummaryRow(icon: "speedometer", label: "Max Speed",
-                               value: flight.maxSpeedMps.map { formatSpeed($0) })
-                    SummaryRow(icon: "flame", label: "Burnout",
-                               value: flight.burnoutTimeS.map { formatTime($0) })
-                    SummaryRow(icon: "arrow.up.to.line", label: "Apogee",
-                               value: flight.apogeeTimeS.map { formatTime($0) })
-                }
-            }
-
-            // Visualizations
-            Section {
-                NavigationLink(destination: FlightChartView(flight: flight)) {
-                    HStack {
-                        Image(systemName: "chart.xyaxis.line")
-                            .foregroundColor(.blue)
-                        Text("View Plot")
-                    }
-                }
-                NavigationLink(destination: FlightTrajectoryView(flight: flight)) {
-                    HStack {
-                        Image(systemName: "map")
-                            .foregroundColor(.green)
-                        Text("View Trajectory")
-                    }
-                }
-            }
-
             // Actions
             Section {
                 Button {
-                    var items: [URL] = [flight.csvURL]
-                    if let binURL = flight.binaryURL {
-                        items.append(binURL)
-                    }
-                    if let summaryURL = flight.summaryURL {
-                        items.append(summaryURL)
-                    }
-                    ShareHelper.share(items: items)
+                    ShareHelper.share(items: flight.files)
                 } label: {
                     HStack {
                         Image(systemName: "square.and.arrow.up")
@@ -139,7 +136,7 @@ struct FlightDetailView: View {
                     } label: {
                         HStack {
                             Image(systemName: "trash")
-                            Text("Delete Flight")
+                            Text("Delete from This Phone")
                         }
                     }
                 }
@@ -148,6 +145,14 @@ struct FlightDetailView: View {
         .listStyle(InsetGroupedListStyle())
         .navigationTitle(flight.displayTitle)
         .task {
+            if given.needsNewSummary, refreshed == nil {
+                isReadingLog = true
+                let old = given
+                refreshed = await Task.detached(priority: .userInitiated) {
+                    FileCache.shared.refreshSummary(of: old) ? FileCache.shared.savedFlight(named: old.name) : nil
+                }.value
+                isReadingLog = false
+            }
             // A summary written before #1658 has no board; the log has it.
             guard flight.type == .rocket, flight.fcBoard == nil,
                   let bin = flight.binaryURL else { return }
@@ -172,31 +177,73 @@ struct FlightDetailView: View {
         flight.source?.oc_board ?? flight.source?.fc_board ?? flight.fcBoard ?? logBoard
     }
 
-    // MARK: - Formatting Helpers
+    // MARK: - The flight's numbers (#2157, T08-S9)
 
-    private func formatAltitude(_ meters: Double) -> String {
-        UnitFormatter.altitude(meters, system: unitSystem)
-    }
-
-    /// ISA speed of sound at a given altitude (meters).
-    /// T = 288.15 - 0.0065*h (valid up to 11 km), a = sqrt(1.4 * 287.058 * T).
-    private func speedOfSound(atAltitudeM h: Double) -> Double {
-        let T = max(288.15 - 0.0065 * h, 216.65)  // clamp at tropopause temp
-        return sqrt(1.4 * 287.058 * T)
-    }
-
-    private func formatSpeed(_ mps: Double) -> String {
-        let altM = flight.maxAltitudeM ?? 0
-        let a = altM > 0 ? speedOfSound(atAltitudeM: altM) : 343.0
-        if mps >= a {
-            return String(format: "Mach %.1f", mps / a)
+    @ViewBuilder
+    private var numbers: some View {
+        Section("Flight Summary") {
+            let rows = SavedFlightText.rows(flight.figures, system: unitSystem)
+            ForEach(rows, id: \.label) { SummaryRow(label: $0.label, value: $0.value) }
+            if let landing = flight.figures.landing {
+                LandingRow(label: SavedFlightText.landing(landing, byRadio: false), landing: landing)
+            }
+            if isReadingLog {
+                readingLog
+            } else if rows.isEmpty, flight.figures.landing == nil {
+                Text("No launch in this log.")
+                    .foregroundColor(.secondary)
+            }
         }
-        return UnitFormatter.speed(mps, decimals: 0, system: unitSystem)
+
+        let channels = SavedFlightText.pyro(flight.figures, system: unitSystem)
+        if !channels.isEmpty {
+            Section(SavedFlightText.pyroTitle) {
+                ForEach(channels, id: \.setting) { line in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(line.setting)
+                        if let outcome = line.outcome {
+                            Text(outcome)
+                                .font(.subheadline)
+                                .foregroundColor(line.isWarning ? .orange : .secondary)
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    private func formatTime(_ seconds: Double) -> String {
-        return String(format: "T+%.1f s", seconds)
+    /// A base station's log: each flight heard in it (T08-S12).
+    @ViewBuilder
+    private var heardByRadio: some View {
+        let flights = flight.radioFlights ?? []
+        if isReadingLog {
+            Section("Flight Summary") { readingLog }
+        }
+        ForEach(flights.indices, id: \.self) { i in
+            Section {
+                ForEach(SavedFlightText.rows(flights[i], system: unitSystem), id: \.label) {
+                    SummaryRow(label: $0.label, value: $0.value)
+                }
+                if let landing = flights[i].landing {
+                    LandingRow(label: SavedFlightText.landing(landing, byRadio: true), landing: landing)
+                }
+            } header: {
+                Text(SavedFlightText.radioTitle(i, of: flights))
+            } footer: {
+                if i == flights.count - 1 { Text(SavedFlightText.radioNote) }
+            }
+        }
     }
+
+    private var readingLog: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+            Text("Reading the log…")
+                .foregroundColor(.secondary)
+        }
+    }
+
+    // MARK: - Formatting Helpers
 
     private func formatFileSize(_ bytes: UInt64) -> String {
         let kb = Double(bytes) / 1024.0
@@ -254,20 +301,30 @@ private struct SourceRow: View {
 // MARK: - Summary Row
 
 struct SummaryRow: View {
-    let icon: String
     let label: String
-    let value: String?
+    let value: String
 
     var body: some View {
-        HStack {
-            Image(systemName: icon)
-                .frame(width: 24)
-                .foregroundColor(.blue)
+        HStack(alignment: .firstTextBaseline) {
             Text(label)
             Spacer()
-            Text(value ?? "--")
-                .font(.system(.body, design: .monospaced))
+            Text(value)
                 .foregroundColor(.secondary)
+                .multilineTextAlignment(.trailing)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Where a log says the rocket came down, to copy and share.
+struct LandingRow: View {
+    let label: String
+    let landing: FlightLanding
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label)
+            CoordinateLine(coordinate: CLLocationCoordinate2D(latitude: landing.lat, longitude: landing.lon)) {}
         }
     }
 }

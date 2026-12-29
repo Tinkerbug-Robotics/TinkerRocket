@@ -96,4 +96,22 @@ class UnitFormatterTest {
             UnitFormatter.speedValue(7.3, i), i)
         assertEquals(7.3, storedMps, 0.0001)
     }
+
+    /** iOS UnitFormatterTests, "Chart column conversion". */
+    @Test
+    fun `a chart's column follows the units, with its name`() {
+        fun check(column: String, value: Double, label: String, converted: Double) {
+            val (name, values) = UnitFormatter.convertSeries(column, listOf(value), UnitSystem.IMPERIAL)
+            assertEquals(label, name)
+            assertEquals(converted, values.single(), 1e-3)
+            assertEquals(column to listOf(value), UnitFormatter.convertSeries(column, listOf(value), UnitSystem.METRIC))
+        }
+        check("Pressure Altitude (m)", 100.0, "Pressure Altitude (ft)", 328.084)
+        check("Velocity Up (m/s)", 10.0, "Velocity Up (ft/s)", 32.8084)
+        check("Low-G Acceleration X (m/s2)", 9.80665, "Low-G Acceleration X (g)", 1.0)
+        check("Barometer Temperature (C)", 100.0, "Barometer Temperature (°F)", 212.0)
+        for (same in listOf("Roll (deg)", "Gyro X (deg/s)", "State of Charge (%)", "Voltage (V)", "Pressure (Pa)", "pressure_alt")) {
+            check(same, 42.0, same, 42.0)
+        }
+    }
 }
