@@ -928,6 +928,7 @@ final class PreflightStoreTests: XCTestCase {
     func testTheStepsOfAnOlderAppGetTodaysWords() throws {
         let older: [(PreflightItemKind, String, String)] = [
             (.connected, "Rocket powered on & connected", "Verified from the live telemetry link."),
+            (.loggingActive, "Flight logging active", "The flight computer is writing the flight log."),
             (.settingsSynced, "Rocket settings confirmed", "The rocket reported its settings and they match the app."),
             (.settingsSynced, "Settings applied to rocket", "The active rocket profile has been pushed and confirmed."),
             (.settingsSynced, "Rocket settings confirmed",
@@ -957,9 +958,9 @@ final class PreflightStoreTests: XCTestCase {
             XCTAssertEqual(item.title, kind.defaultTitle)
             XCTAssertEqual(item.detail, kind.defaultDetail)
         }
-        XCTAssertEqual(store.master.items[6].title, "Rocket on", "typed")
-        XCTAssertEqual(store.master.items[6].detail, PreflightItemKind.connected.defaultDetail)
-        XCTAssertEqual(store.master.items[7], byHand)
+        XCTAssertEqual(store.master.items[older.count].title, "Rocket on", "typed")
+        XCTAssertEqual(store.master.items[older.count].detail, PreflightItemKind.connected.defaultDetail)
+        XCTAssertEqual(store.master.items[older.count + 1], byHand)
         XCTAssertEqual(store.config(for: rid)?.verified, config.verified)
     }
 

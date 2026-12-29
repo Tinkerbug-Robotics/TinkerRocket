@@ -1500,17 +1500,22 @@ struct SearchingBanner: View {
 
 struct SimModeBannerView: View {
     var onStop: () -> Void
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
-        HStack {
+        // The largest words need the whole width: Stop goes under them.
+        let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout())
+        layout {
             VStack(spacing: 4) {
                 Text("SIM MODE")
-                    .font(.system(size: 36, weight: .bold, design: .monospaced))
+                    .font(.system(.largeTitle, design: .monospaced, weight: .bold))
                     .foregroundColor(.orange)
                 Text("Simulated flight. The rocket is not moving.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity)
 
             Button(action: onStop) {
@@ -1521,7 +1526,8 @@ struct SimModeBannerView: View {
                         .font(.caption.bold())
                 }
                 .foregroundColor(.white)
-                .frame(width: 70, height: 70)
+                .padding(8)
+                .frame(minWidth: 70, minHeight: 70)
                 .background(Color.red)
                 .cornerRadius(10)
             }
@@ -1539,14 +1545,19 @@ struct SimModeBannerView: View {
 struct GnssAbsentBannerView: View {
     /// Why, where the rocket says: in the air the verdict gives no reasons.
     var reason: TelemetryData.NoGnssReason?
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
+        // The largest words need the whole width: the icon goes over them.
+        let title = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
         VStack(spacing: 6) {
-            HStack(spacing: 8) {
+            title {
                 Image(systemName: "location.slash.fill")
                     .font(.title2)
                 Text("NO GNSS — DEGRADED FLIGHT")
-                    .font(.system(size: 20, weight: .bold, design: .monospaced))
+                    .font(.system(.title3, design: .monospaced, weight: .bold))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .foregroundColor(.orange)
             Text((reason.map { $0.text + ". " } ?? "")
@@ -1592,17 +1603,22 @@ struct UnsupportedBoardBannerView: View {
 
 struct GroundTestBannerView: View {
     var onStop: () -> Void
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
-        HStack {
+        // The largest words need the whole width: Stop goes under them.
+        let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout())
+        layout {
             VStack(spacing: 4) {
                 Text("GROUND TEST")
-                    .font(.system(size: 36, weight: .bold, design: .monospaced))
+                    .font(.system(.largeTitle, design: .monospaced, weight: .bold))
                     .foregroundColor(.blue)
                 Text("Fins move with live sensors. Keep clear.")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity)
 
             Button(action: onStop) {
@@ -1613,7 +1629,8 @@ struct GroundTestBannerView: View {
                         .font(.caption.bold())
                 }
                 .foregroundColor(.white)
-                .frame(width: 70, height: 70)
+                .padding(8)
+                .frame(minWidth: 70, minHeight: 70)
                 .background(Color.red)
                 .cornerRadius(10)
             }
