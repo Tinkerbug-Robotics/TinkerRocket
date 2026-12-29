@@ -343,13 +343,15 @@ namespace {
 
 // RelayWithFixKeepsMoreOfTier3's frame as TR_BLE_To_APP builds it now. rui:
 // the ID, "" (not known now), or nullptr (an older rocket: no key). flight:
-// the wider numbers a flight prints.
-void packRelay(TelemetryJsonPacker& pk, const char* rui, bool flight)
+// the wider numbers a flight prints. pr: the fired report, or -1 (not
+// reported: no key).
+void packRelay(TelemetryJsonPacker& pk, const char* rui, bool flight, int pr)
 {
     pk.addInt("rid", 7);
     if (rui != nullptr) pk.addString("rui", rui);
     pk.addString("st", flight ? "INFLIGHT" : "READY");
     pk.addInt("fs", 16);
+    if (pr >= 0) pk.addUint("pr", (uint32_t)pr);
     pk.addInt("h", 1091445);
     pk.addDouble("lat", 34.12345, 5);
     pk.addDouble("lon", -117.12345, 5);
@@ -401,11 +403,12 @@ void packRelay(TelemetryJsonPacker& pk, const char* rui, bool flight)
     pk.finish();
 }
 
-std::string relayFrame(size_t window, const char* rui, bool flight, bool* tier1_cut = nullptr)
+std::string relayFrame(size_t window, const char* rui, bool flight, bool* tier1_cut = nullptr,
+                       int pr = -1)
 {
     char buf[640];
     TelemetryJsonPacker pk(buf, sizeof(buf), window);
-    packRelay(pk, rui, flight);
+    packRelay(pk, rui, flight, pr);
     if (tier1_cut != nullptr) *tier1_cut = pk.tier1Dropped();
     return std::string(buf);
 }
@@ -490,6 +493,35 @@ TEST(TelemetryJsonPacker, RelayedBoardIdHasNoRoomAtTheDefaultMtu)
     EXPECT_TRUE(cut);
     EXPECT_EQ(s, "{\"rid\":7,\"tr\":1}");
     EXPECT_EQ(s, relayFrame(20, nullptr, false));
+}
+
+// ── Which charges a relayed rocket fired ("pr", #2157) ──
+// Tier 1 right after "fs", where a direct frame has "ps": at most 9 B, out of
+// the bottom of Tier 3. The widest value is every bit of the rocket's byte in a
+// LANDED frame (0x1FF).
+TEST(TelemetryJsonPacker, RelayedFiredReportRidesTier1)
+{
+    for (bool flight : {false, true})
+    {
+        bool tier1_cut = true;
+        const std::string s = relayFrame(509, "a1b2c3d4", flight, &tier1_cut, 0x1FF);
+        EXPECT_LE(s.size(), 509u);
+        EXPECT_FALSE(tier1_cut);
+        EXPECT_TRUE(has(s, "\"fs\":16,\"pr\":511,\"h\":"));
+        EXPECT_TRUE(has(s, ",\"vol\":7.90,"));
+        EXPECT_TRUE(has(s, ",\"rssi\":-62,"));
+        EXPECT_TRUE(has(s, ",\"bsoc\":88.1,"));
+    }
+    // An older iPhone (MTU 185): the report is on the frame there too.
+    EXPECT_TRUE(has(relayFrame(182, "a1b2c3d4", true, nullptr, 0x113), "\"pr\":275,"));
+}
+
+// 0 is a report ("nothing known to have fired, the flight computer is silent"),
+// and no key is none: the two must not look alike.
+TEST(TelemetryJsonPacker, AFiredReportOfZeroIsSentAndNoneIsNot)
+{
+    EXPECT_TRUE(has(relayFrame(509, "a1b2c3d4", false, nullptr, 0), "\"pr\":0,"));
+    EXPECT_FALSE(has(relayFrame(509, "a1b2c3d4", false), "\"pr\""));
 }
 
 // The GNSS IMU dot's reason ("gw", FC_STATUS v4) on the pad: a V10's READY frame
