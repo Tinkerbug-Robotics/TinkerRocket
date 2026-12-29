@@ -36,6 +36,8 @@ public data class OfflineRegion(
     val tileCount: Int,
     val bytes: Long,
     val savedAtMs: Long,
+    /** Tiles that did not come and still can, 0 also for an area saved before this was counted. */
+    val failed: Int = 0,
 ) {
     public val spec: RegionSpec
         get() = RegionSpec(
@@ -44,6 +46,15 @@ public data class OfflineRegion(
         )
 
     public val tileSource: TileSource? get() = TileSource.fromKey(source)
+}
+
+/** The words for a saved area with holes in it, as on iOS. */
+public object OfflineAreaText {
+    public const val GET_MISSING: String = "Get Missing Tiles"
+    public const val FAILED: String = "Download failed. Check your connection and try again."
+
+    public fun missing(failed: Int, tiles: Int): String? =
+        if (failed <= 0) null else "Incomplete: $failed of $tiles tiles ${if (failed == 1) "is" else "are"} missing."
 }
 
 /**
@@ -68,6 +79,19 @@ public class OfflineRegionStore(
 
     public fun add(region: OfflineRegion) {
         _regions.value = listOf(region) + _regions.value.filterNot { it.id == region.id }
+        save()
+    }
+
+    /**
+     * A saved area whose missing tiles were asked for again.  It keeps its
+     * place in the list and its date.  One deleted meanwhile stays deleted,
+     * and the tiles that came since go too.
+     */
+    public fun completed(region: OfflineRegion, tileCount: Int, bytes: Long, failed: Int) {
+        if (_regions.value.none { it.id == region.id }) return delete(region)
+        _regions.value = _regions.value.map {
+            if (it.id == region.id) it.copy(tileCount = tileCount, bytes = bytes, failed = failed) else it
+        }
         save()
     }
 
@@ -133,6 +157,7 @@ public class OfflineRegionStore(
         put("tileCount", r.tileCount)
         put("bytes", r.bytes)
         put("savedAt", r.savedAtMs / 1000.0 - APPLE_EPOCH_OFFSET_S)
+        if (r.failed > 0) put("failed", r.failed)
     }
 
     private fun decodeRegion(o: JsonObject): OfflineRegion = OfflineRegion(
@@ -147,6 +172,7 @@ public class OfflineRegionStore(
         tileCount = o.getValue("tileCount").jsonPrimitive.int,
         bytes = o.getValue("bytes").jsonPrimitive.long,
         savedAtMs = ((o.getValue("savedAt").jsonPrimitive.double + APPLE_EPOCH_OFFSET_S) * 1000.0).toLong(),
+        failed = o["failed"]?.jsonPrimitive?.int ?: 0,
     )
 
     private companion object {

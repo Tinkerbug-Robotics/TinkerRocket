@@ -156,10 +156,8 @@ struct SaveAreaView: View {
                             VStack(alignment: .leading, spacing: 8) {
                                 ProgressView(value: downloader.total > 0
                                              ? Double(downloader.done) / Double(downloader.total) : 0)
-                                // The failed count is visible AS IT HAPPENS:
-                                // the sheet closes on success, so this is the
-                                // only place a partly-covered area can admit
-                                // it.
+                                // The failed count is visible AS IT HAPPENS;
+                                // afterwards the saved area says it in the list.
                                 Text("\(downloader.done) / \(downloader.total) tiles · "
                                      + String(format: "%.0f MB", Double(downloader.bytes) / 1_048_576)
                                      + (downloader.failed > 0 ? " · \(downloader.failed) failed" : ""))
@@ -174,7 +172,7 @@ struct SaveAreaView: View {
                             // on a saved 0 MB area — the failure only showed
                             // up at the field.
                             if downloader.phase == .failed {
-                                Text("Download failed. Check your connection and try again.")
+                                Text(OfflineAreaText.failed)
                                     .font(.caption)
                                     .foregroundColor(.red)
                             }
@@ -196,13 +194,14 @@ struct SaveAreaView: View {
                                 let regionName = name.isEmpty ? defaultName : name
                                 let downloadedSpec = spec
                                 let downloadedSource = source
-                                downloader.start(region: downloadedSpec, source: downloadedSource) { tiles, byteCount in
+                                downloader.start(region: downloadedSpec, source: downloadedSource) { tiles, byteCount, failed in
                                     store.add(OfflineRegion(
                                         name: regionName,
                                         spec: downloadedSpec,
                                         source: downloadedSource,
                                         tileCount: tiles,
                                         bytes: byteCount,
+                                        failed: failed,
                                         savedAt: Date()))
                                 }
                             } label: {

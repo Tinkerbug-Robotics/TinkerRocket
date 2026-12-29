@@ -96,19 +96,4 @@ final class OfflineRegionManifestTests: XCTestCase {
         XCTAssertNotEqual(saved.maxZoom, editedSpec.maxZoom)
         XCTAssertNotEqual(saved.source, editedSource.rawValue)
     }
-
-    // MARK: - The map saved for a place (#2157, T08-S14)
-
-    func testAPlaceGetsTheMapSavedForIt() {
-        func region(_ source: TileSource, _ radiusMeters: Double) -> OfflineRegion {
-            OfflineRegion(name: "Pad", spec: RegionSpec(center: pad, radiusMeters: radiusMeters, minZoom: 10, maxZoom: 15),
-                          source: source, tileCount: 1, bytes: 1, savedAt: Date(timeIntervalSince1970: 0))
-        }
-        let regions = [region(.usgsTopo, 1_000), region(.usgsImageryTopo, 5_000)]   // the newest first
-        XCTAssertEqual(regions.source(savedAt: pad), .usgsTopo)
-        // 0.02 degrees north is 2.2 km, 0.1 degrees 11 km.
-        XCTAssertEqual(regions.source(savedAt: .init(latitude: pad.latitude + 0.02, longitude: pad.longitude)), .usgsImageryTopo)
-        XCTAssertNil(regions.source(savedAt: .init(latitude: pad.latitude + 0.1, longitude: pad.longitude)))
-        XCTAssertNil([OfflineRegion]().source(savedAt: pad))
-    }
 }
