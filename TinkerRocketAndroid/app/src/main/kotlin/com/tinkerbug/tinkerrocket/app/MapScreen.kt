@@ -34,6 +34,8 @@ import com.tinkerbug.tinkerrocket.app.theme.TrMapPlate
 import com.tinkerbug.tinkerrocket.app.theme.TrSpacing
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.maps.TileProxyServer
+import com.tinkerbug.tinkerrocket.maps.MapLayer
+import com.tinkerbug.tinkerrocket.maps.OfflineRegion
 import com.tinkerbug.tinkerrocket.maps.TileSource
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.LandingPredictor
@@ -44,8 +46,10 @@ import com.tinkerbug.tinkerrocket.session.RocketMapPin
 import com.tinkerbug.tinkerrocket.session.SavedLanding
 import kotlinx.coroutines.delay
 import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraUpdate
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
@@ -94,6 +98,8 @@ import java.util.Locale
 fun MapScreen(
     proxy: TileProxyServer,
     session: DeviceSession?,
+    /** What it shows, kept by the caller while another page covers the map ([rememberMapLayer]). */
+    layer: MapLayer,
     predictor: LandingPredictor? = null,
     phoneLocation: PhoneLocationManager? = null,
     /** True when the build carries a Map Tiles API key (AppContainer). */
@@ -156,7 +162,7 @@ fun MapScreen(
     // online-only options.  One state, not a source + an openFreeMap flag:
     // the picker is a list of five, and a flag beside an enum can express
     // combinations that aren't on it.
-    var basemap by remember { mutableStateOf(Basemap.USGS_IMAGERY_TOPO) }
+    val basemap = layer.basemap(googleAvailable)
     var googleAttribution by remember { mutableStateOf<String?>(null) }
     var follow by remember { mutableStateOf(true) }
 
@@ -376,7 +382,7 @@ fun MapScreen(
             BasemapMenuButton(
                 selected = basemap,
                 options = Basemap.options(googleAvailable),
-                onSelect = { basemap = it },
+                onSelect = { layer.pick(it.key) },
                 onManageOffline = onManageOffline,
             )
             // Only while follow is broken — recentering while already
@@ -454,6 +460,18 @@ fun MapScreen(
         map.moveCamera(CameraUpdateFactory.newLatLngZoom(target, 15.0))
         initialCentered = true
     }
+    // Offline with no fix at all: the saved area, until there is one.
+    val savedArea by layer.area.collectAsState()
+    LaunchedEffect(mapRef, savedArea) {
+        val map = mapRef ?: return@LaunchedEffect
+        val area = savedArea ?: return@LaunchedEffect
+        if (!initialCentered && follow) map.moveCamera(area.camera())
+    }
+}
+
+/** The whole of a saved area, for a map that opens on it. */
+internal fun OfflineRegion.camera(): CameraUpdate = spec.bbox.let { b ->
+    CameraUpdateFactory.newLatLngBounds(LatLngBounds.from(b.latMax, b.lonMax, b.latMin, b.lonMin), 0)
 }
 
 /** Live Google copyright via the proxy's memoized /meta route. */

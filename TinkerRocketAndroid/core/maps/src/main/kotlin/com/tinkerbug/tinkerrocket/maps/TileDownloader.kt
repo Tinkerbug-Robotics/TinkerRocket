@@ -14,6 +14,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Rough bytes per imagery tile — only used for the pre-download estimate. */
 public const val ESTIMATED_TILE_BYTES: Long = 25_000
@@ -68,6 +69,13 @@ public class TileDownloader(
     private val _failed = MutableStateFlow(0)
     public val failed: StateFlow<Int> = _failed.asStateFlow()
 
+    /**
+     * Of [failed], the tiles the server does not have (404).  USGS has gaps,
+     * mostly over water: asking again never fills them, so they do not make a
+     * saved area incomplete.
+     */
+    private val absent = AtomicInteger()
+
     @Volatile private var cancelFlag = false
     private var job: Job? = null
 
@@ -93,11 +101,16 @@ public class TileDownloader(
      * A cancel deletes exactly what this run created, which is a precise
      * undo: tiles that were already on disk are never re-fetched, so an
      * overlapping saved region keeps every tile it had.
+     *
+     * @param completing the missing tiles of a saved area are asked for again:
+     *   then only gaps of the server left over is a success.
+     * @param onFinished `failed` counts the tiles that can still come.
      */
     public fun start(
         region: RegionSpec,
         sourceKey: String,
-        onFinished: ((tileCount: Int, bytes: Long) -> Unit)? = null,
+        completing: Boolean = false,
+        onFinished: ((tileCount: Int, bytes: Long, failed: Int) -> Unit)? = null,
     ) {
         val template = upstreamTemplates[sourceKey] ?: return
         if (isRunning) return
@@ -110,6 +123,7 @@ public class TileDownloader(
         _done.value = 0
         _bytes.value = 0
         _failed.value = 0
+        absent.set(0)
 
         job = scope.launch {
             val sem = Semaphore(MAX_CONCURRENT)
@@ -146,7 +160,8 @@ public class TileDownloader(
                 // the tiles this run pulled off the network, which is the
                 // question being asked.  Empty with no failures is the honest
                 // opposite — every tile was already cached — and still saves.
-                val nothingArrived = mine.isEmpty() && _failed.value > 0
+                val lost = _failed.value - absent.get()
+                val nothingArrived = mine.isEmpty() && (if (completing) lost else _failed.value) > 0
                 when {
                     cancelFlag -> {
                         cache.removeTiles(sourceKey, mine)
@@ -157,7 +172,7 @@ public class TileDownloader(
                         _phase.value = Phase.FAILED
                     }
                     else -> {
-                        onFinished?.invoke(_total.value, _bytes.value)
+                        onFinished?.invoke(_total.value, _bytes.value, lost)
                         _phase.value = Phase.FINISHED
                     }
                 }
@@ -203,6 +218,7 @@ public class TileDownloader(
             conn.connectTimeout = 10_000
             conn.readTimeout = 15_000
             try {
+                if (conn.responseCode == 404) absent.incrementAndGet()
                 if (conn.responseCode != 200) return@runCatching null
                 val data = conn.inputStream.readBytes()
                 cache.store(data, key, t.z, t.x, t.y)

@@ -43,6 +43,7 @@ import com.tinkerbug.tinkerrocket.maps.TileDownloader
 import com.tinkerbug.tinkerrocket.maps.TileMath
 import com.tinkerbug.tinkerrocket.app.theme.TrMapPlate
 import com.tinkerbug.tinkerrocket.app.theme.TrSpacing
+import com.tinkerbug.tinkerrocket.maps.OfflineAreaText
 import com.tinkerbug.tinkerrocket.maps.TileSource
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import kotlinx.coroutines.launch
@@ -65,6 +66,10 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
 import java.util.Locale
+import androidx.compose.material3.Surface
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.flow.MutableStateFlow
 
 /**
  * Map tab router: rocket map → Offline Maps manager → Save Area sheet
@@ -92,6 +97,10 @@ fun MapTab(
     var showSaved by rememberShowSavedLandings()
     var center by remember { mutableStateOf<MapCenterRequest?>(null) }
     var nonce by remember { mutableStateOf(0) }
+    val fix by remember(session) { session?.lastValidRocketFix ?: MutableStateFlow(null) }.collectAsState()
+    val layer = rememberMapLayer(
+        container, fix?.let { it.latitude to it.longitude } ?: phone?.let { it.lat to it.lon },
+    )
 
     when (route) {
         "map" -> Column(Modifier.fillMaxSize()) {
@@ -99,6 +108,7 @@ fun MapTab(
                 MapScreen(
                     proxy = container.tileProxy,
                     session = session,
+                    layer = layer,
                     predictor = predictor,
                     phoneLocation = container.phoneLocation,
                     googleAvailable = container.googleMapsAvailable,
@@ -107,21 +117,6 @@ fun MapTab(
                     centerRequest = center,
                     rocketPins = fleet?.let { rememberRocketMapPins(it, session) },
                 )
-                // Drift Cast keeps its map-screen entry.  "Offline maps" moved
-                // into the basemap menu — iOS's placement, and the one where the
-                // "(online)" row markers make it read as the answer to them.
-                // Plated for the reason everything on this screen now is: bare
-                // text over tile imagery is a contrast coin flip.
-                TrMapPlate(
-                    Modifier.align(Alignment.BottomEnd).padding(TrSpacing.rowSpacing),
-                    onClick = { route = "driftcast" },
-                ) {
-                    Text(
-                        "Drift Cast",
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    )
-                }
             }
             SavedLandingsPanel(
                 landings = landings,
@@ -137,7 +132,6 @@ fun MapTab(
             onBack = { route = "map" },
             onAdd = { route = "save" },
         )
-        "driftcast" -> DriftCastScreen(container = container, onBack = { route = "map" })
         else -> SaveAreaScreen(
             container = container,
             // Rocket, else the PHONE, else the continental-US centroid.
@@ -155,11 +149,43 @@ fun MapTab(
     }
 }
 
+/**
+ * The same two pages over a screen that must keep what was typed into it, as
+ * the iOS sheet does.
+ */
+@Composable
+internal fun OfflineMapsDialog(container: AppContainer, around: Pair<Double, Double>?, onClose: () -> Unit) {
+    var adding by remember { mutableStateOf(false) }
+    Dialog(
+        onDismissRequest = { if (adding) adding = false else onClose() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            if (adding) {
+                SaveAreaScreen(
+                    container,
+                    initialCenter = around?.let { LatLng(it.first, it.second) } ?: LatLng(39.8283, -98.5795),
+                    onDone = { adding = false },
+                )
+            } else {
+                OfflineMapsScreen(container, onBack = onClose, onAdd = { adding = true }, back = "Done")
+            }
+        }
+    }
+}
+
 // ── Offline Maps manager ────────────────────────────────────────────────
 
 @Composable
-fun OfflineMapsScreen(container: AppContainer, onBack: () -> Unit, onAdd: () -> Unit) {
+fun OfflineMapsScreen(container: AppContainer, onBack: () -> Unit, onAdd: () -> Unit, back: String = "← Map") {
     val regions by container.regionStore.regions.collectAsState()
+    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    // Gets the missing tiles of one area at a time.
+    val downloader = remember { TileDownloader(container.tileCache) }
+    var completing by remember { mutableStateOf<java.util.UUID?>(null) }
+    val phase by downloader.phase.collectAsState()
+    val done by downloader.done.collectAsState()
+    val total by downloader.total.collectAsState()
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -171,7 +197,7 @@ fun OfflineMapsScreen(container: AppContainer, onBack: () -> Unit, onAdd: () -> 
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack) { Text("← Map") }
+                TextButton(onClick = onBack) { Text(back) }
                 Text("Offline Maps", style = MaterialTheme.typography.titleLarge)
             }
             OutlinedButton(onClick = onAdd) { Text("＋ Save area") }
@@ -204,6 +230,33 @@ fun OfflineMapsScreen(container: AppContainer, onBack: () -> Unit, onAdd: () -> 
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        OfflineAreaText.missing(r.failed, r.tileCount)?.let { missing ->
+                            Text(missing, style = MaterialTheme.typography.bodySmall, color = tr.statusWarn)
+                            if (completing == r.id && phase == TileDownloader.Phase.DOWNLOADING) {
+                                LinearProgressIndicator(
+                                    progress = { if (total > 0) done.toFloat() / total else 0f },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                if (completing == r.id && phase == TileDownloader.Phase.FAILED) {
+                                    Text(
+                                        OfflineAreaText.FAILED,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                // The same area again: tiles that are there are not fetched twice.
+                                TextButton(
+                                    enabled = phase != TileDownloader.Phase.DOWNLOADING,
+                                    onClick = {
+                                        completing = r.id
+                                        downloader.start(r.spec, r.source, completing = true) { tiles, bytes, failed ->
+                                            container.regionStore.completed(r, tiles, bytes, failed)
+                                        }
+                                    },
+                                ) { Text(OfflineAreaText.GET_MISSING) }
+                            }
+                        }
                     }
                     TextButton(onClick = {
                         container.fleetScope.launch { container.regionStore.delete(r) }
@@ -398,7 +451,7 @@ fun SaveAreaScreen(container: AppContainer, initialCenter: LatLng, onDone: () ->
             // 0 MB area — the failure only showed up at the field.
             if (phase == TileDownloader.Phase.FAILED) {
                 Text(
-                    "Download failed. Check your connection and try again.",
+                    OfflineAreaText.FAILED,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
                 )
@@ -411,9 +464,8 @@ fun SaveAreaScreen(container: AppContainer, initialCenter: LatLng, onDone: () ->
                 )
                 Text(
                     String.format(Locale.ROOT, "$done / $total tiles · %.0f MB", bytes / 1_048_576.0) +
-                        // Visible AS IT HAPPENS: the screen closes on success,
-                        // so this is the only place a partly-covered area can
-                        // admit it.
+                        // Visible AS IT HAPPENS; afterwards the saved area
+                        // says it in the list.
                         if (failed > 0) " · $failed failed" else "",
                     style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
@@ -443,7 +495,7 @@ fun SaveAreaScreen(container: AppContainer, initialCenter: LatLng, onDone: () ->
                         val downloadedLon = centerLon
                         val downloadedRadiusM = radiusKm * 1000
                         val downloadedMaxZoom = effectiveMaxZoom
-                        downloader.start(downloadedSpec, downloadedSource) { tileCount, byteCount ->
+                        downloader.start(downloadedSpec, downloadedSource) { tileCount, byteCount, failedCount ->
                             container.regionStore.add(
                                 OfflineRegion(
                                     name = regionName,
@@ -453,6 +505,7 @@ fun SaveAreaScreen(container: AppContainer, initialCenter: LatLng, onDone: () ->
                                     source = downloadedSource,
                                     tileCount = tileCount, bytes = byteCount,
                                     savedAtMs = System.currentTimeMillis(),
+                                    failed = failedCount,
                                 ),
                             )
                         }

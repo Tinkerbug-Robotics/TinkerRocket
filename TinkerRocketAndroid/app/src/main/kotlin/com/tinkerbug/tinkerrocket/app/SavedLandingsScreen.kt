@@ -172,6 +172,7 @@ fun SavedLandingsScreen(container: AppContainer, onBack: () -> Unit) {
     var shown by remember { mutableStateOf(true) }
     var nonce by remember { mutableStateOf(0) }
     var center by remember { mutableStateOf(landings.firstOrNull()?.let { centerOn(it, 0) }) }
+    val layer = rememberMapLayer(container, center?.let { it.lat to it.lon } ?: phone?.let { it.lat to it.lon })
 
     when (route) {
         "map" -> Column(Modifier.fillMaxSize()) {
@@ -183,6 +184,7 @@ fun SavedLandingsScreen(container: AppContainer, onBack: () -> Unit) {
                 MapScreen(
                     proxy = container.tileProxy,
                     session = null,
+                    layer = layer,
                     predictor = null,
                     phoneLocation = container.phoneLocation,
                     googleAvailable = container.googleMapsAvailable,

@@ -515,7 +515,7 @@ struct MapView: View {
     @AppStorage("showSavedLandings") private var showSavedLandings = false
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
-    @State private var tileSource: TileSource = .appleHybrid
+    @StateObject private var layer = MapLayer()
     // Only a placeholder until onAppear picks the rocket or the phone; it is
     // never what the flyer sees unless both are unavailable.
     @State private var region = MKCoordinateRegion(
@@ -563,7 +563,7 @@ struct MapView: View {
             // would freeze at whatever it was on the most recent re-render.
             TimelineView(.periodic(from: .now, by: 1.0)) { context in
                 RocketMapView(
-                    tileSource: $tileSource,
+                    tileSource: layer.selection,
                     rocketCoordinate: rocketCoordinate,
                     rocketSubtitle: markerSubtitle(now: context.date),
                     rocketPins: rocketPins(now: context.date),
@@ -602,7 +602,7 @@ struct MapView: View {
             // The name carries the "(online)" marker too: this plate is the
             // one place the active basemap is always visible, so it is where
             // "this will go blank out of signal" belongs.
-            MapSourcePlate(tileSource: tileSource)
+            MapSourcePlate(tileSource: layer.source)
             .padding(.leading, 12)
             .padding(.bottom, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
@@ -611,7 +611,7 @@ struct MapView: View {
             VStack(spacing: 12) {
                 // Map source picker + offline downloads (shared with Drift
                 // Cast and the Saved Landings screen).
-                MapSourceMenu(tileSource: $tileSource, showOfflineMaps: $showOfflineMaps)
+                MapSourceMenu(tileSource: layer.selection, showOfflineMaps: $showOfflineMaps)
 
                 // Re-center on rocket — and resume following it (#1068).
                 Button(action: {
@@ -631,6 +631,7 @@ struct MapView: View {
             .padding(.top, 12)
         }
         .onChange(of: device.lastValidRocketFix) { _ in
+            layer.isAbout(rocketCoordinate)
             if !hasInitializedRegion {
                 centerOnRocket()
                 hasInitializedRegion = true
@@ -646,10 +647,17 @@ struct MapView: View {
             // A cold GPS lands well after the map does; take the first fix,
             // but never over a rocket we are already showing.
             if rocketCoordinate == nil { centerOnPhone() }
+            layer.isAbout(rocketCoordinate ?? locationManager.userLocation)
+        }
+        // Offline with no fix at all: the saved area, until there is one.
+        .onReceive(layer.$area) { area in
+            guard let area, rocketCoordinate == nil, !hasCenteredOnPhone else { return }
+            region = area.mapRegion
         }
         .onAppear {
             centerOnRocket()
             if rocketCoordinate == nil { centerOnPhone() }
+            layer.isAbout(rocketCoordinate ?? locationManager.userLocation)
         }
         .sheet(isPresented: $showOfflineMaps) {
             OfflineMapsView(suggestedCenter: region.center)

@@ -43,7 +43,7 @@ struct DriftPredictionView: View {
     @State private var scratch = Rocket(name: "")
     @State private var launchTime: Date = DriftPredictionView.nextWholeHour()
 
-    @State private var tileSource: TileSource = .appleHybrid
+    @StateObject private var layer = MapLayer()
     @State private var showOfflineMaps = false
     @State private var didAutoSeed = false
     @State private var mapRegion = MKCoordinateRegion(
@@ -130,6 +130,11 @@ struct DriftPredictionView: View {
                 }
                 locationManager.startUpdates()
                 if let c = launchCoord { centerMap(on: c) }
+                layer.isAbout(launchCoord)
+            }
+            // Offline with no pad yet: the saved area.
+            .onReceive(layer.$area) { area in
+                if let area, launchCoord == nil { mapRegion = area.mapRegion }
             }
             .onDisappear { locationManager.stopUpdates() }
             // The pad defaults to where the phone is, once per open, unless
@@ -142,8 +147,8 @@ struct DriftPredictionView: View {
             // A result is for the inputs it was made from.
             .onChange(of: rocket) { _ in result = nil }
             .onChange(of: launchTime) { _ in result = nil }
-            .onChange(of: launchLat) { _ in result = nil }
-            .onChange(of: launchLon) { _ in result = nil }
+            .onChange(of: launchLat) { _ in padMoved() }
+            .onChange(of: launchLon) { _ in padMoved() }
             .sheet(isPresented: $showOfflineMaps) {
                 OfflineMapsView(suggestedCenter: mapRegion.center)
             }
@@ -156,7 +161,7 @@ struct DriftPredictionView: View {
         Section {
             ZStack(alignment: .top) {
                 DriftCastMapView(
-                    tileSource: $tileSource,
+                    tileSource: layer.selection,
                     launchCoord: launchCoord,
                     landingCoord: result.map {
                         CLLocationCoordinate2D(latitude: $0.landingLat, longitude: $0.landingLon)
@@ -186,7 +191,7 @@ struct DriftPredictionView: View {
 
     private var mapSourceMenu: some View {
         Menu {
-            Picker("Map source", selection: $tileSource) {
+            Picker("Map source", selection: layer.selection) {
                 ForEach(TileSource.allCases) { src in
                     Label(src.pickerLabel, systemImage: src.symbol).tag(src)
                 }
@@ -320,6 +325,11 @@ struct DriftPredictionView: View {
     }
 
     // MARK: - Actions
+
+    private func padMoved() {
+        result = nil
+        layer.isAbout(launchCoord)
+    }
 
     private func setLaunch(_ coord: CLLocationCoordinate2D, recenter: Bool = true) {
         launchLat = String(format: "%.6f", coord.latitude)

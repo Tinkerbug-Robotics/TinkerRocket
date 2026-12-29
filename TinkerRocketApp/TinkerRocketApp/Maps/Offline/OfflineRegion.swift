@@ -25,6 +25,9 @@ struct OfflineRegion: Identifiable, Codable, Equatable {
     var tileCount: Int
     var bytes: Int64
     var savedAt: Date
+    /// Tiles that did not come and still can; nil when there are none, and for
+    /// an area saved before this was counted.
+    var failed: Int?
 
     var center: CLLocationCoordinate2D { .init(latitude: lat, longitude: lon) }
 
@@ -65,7 +68,7 @@ extension OfflineRegion {
     /// takes radius, zoom and source separately and so can express a
     /// manifest that does not match what was fetched.
     init(name: String, spec: RegionSpec, source: TileSource,
-         tileCount: Int, bytes: Int64, savedAt: Date) {
+         tileCount: Int, bytes: Int64, failed: Int = 0, savedAt: Date) {
         self.init(name: name,
                   lat: spec.center.latitude,
                   lon: spec.center.longitude,
@@ -75,10 +78,20 @@ extension OfflineRegion {
                   source: source.rawValue,
                   tileCount: tileCount,
                   bytes: bytes,
-                  savedAt: savedAt)
+                  savedAt: savedAt,
+                  failed: failed > 0 ? failed : nil)
     }
 }
 
+/// The words for a saved area with holes in it, as on Android.
+enum OfflineAreaText {
+    static let getMissing = "Get Missing Tiles"
+    static let failed = "Download failed. Check your connection and try again."
+
+    static func missing(failed: Int, tiles: Int) -> String? {
+        failed <= 0 ? nil : "Incomplete: \(failed) of \(tiles) tiles \(failed == 1 ? "is" : "are") missing."
+    }
+}
 
 final class OfflineRegionStore: ObservableObject {
     static let shared = OfflineRegionStore()
@@ -128,6 +141,17 @@ final class OfflineRegionStore: ObservableObject {
     func add(_ region: OfflineRegion) {
         regions.removeAll { $0.id == region.id }
         regions.insert(region, at: 0)
+        save()
+    }
+
+    /// A saved area whose missing tiles were asked for again. It keeps its
+    /// place in the list and its date. One deleted meanwhile stays deleted,
+    /// and the tiles that came since go too.
+    func completed(_ region: OfflineRegion, tileCount: Int, bytes: Int64, failed: Int) {
+        guard let at = regions.firstIndex(where: { $0.id == region.id }) else { return delete(region) }
+        regions[at].tileCount = tileCount
+        regions[at].bytes = bytes
+        regions[at].failed = failed > 0 ? failed : nil
         save()
     }
 
