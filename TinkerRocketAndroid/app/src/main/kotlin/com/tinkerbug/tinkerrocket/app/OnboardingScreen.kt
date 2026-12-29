@@ -114,11 +114,11 @@ fun OnboardingScreen(onContinue: (String) -> Unit) {
  * Save pushes name, network ID and (flight computers only) board ID; Skip
  * pushes nothing.  A board that is on another network than the app's has its
  * base station, and its owner's other boards, there: Save moves it only when
- * the user has said so, and waits for that. Either way the device is marked provisioned so it stops
- * prompting — Device Manager stays the place to change any of it later, and
- * forgetting a device there makes it "treated as new the next time it
- * connects", which that screen has always promised and could not deliver until
- * now.
+ * the user has said so, and waits for that.
+ *
+ * Either way the device is marked provisioned so it stops prompting — Device
+ * Manager stays the place to change any of it later, and forgetting a device
+ * there makes it "treated as new the next time it connects".
  *
  * docs/plans/rockets-and-devices.md: a flight computer is also put in a
  * rocket here — an existing one, or a new one (the default when there are

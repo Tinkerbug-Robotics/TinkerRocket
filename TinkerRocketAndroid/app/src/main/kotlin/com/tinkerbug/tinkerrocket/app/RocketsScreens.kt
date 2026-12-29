@@ -750,7 +750,10 @@ internal fun RocketChoice(
     }
 }
 
-/** One of [RocketChoice], and of the setup dialog's networks.  [now]: that it is how the board flies at the moment, which the check says. */
+/**
+ * One of [RocketChoice], and of the setup dialog's networks.  [now]: that it is
+ * how the board flies at the moment, which the check says.
+ */
 @Composable
 internal fun ChoiceRow(text: String, selected: Boolean, now: String? = null, onSelect: () -> Unit) {
     val intoView = remember { BringIntoViewRequester() }
