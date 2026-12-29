@@ -1,0 +1,23 @@
+{
+  "_comment": [
+    "What the map says about the rocket it follows (#2157 T06-S7), and when a rocket was heard. Both apps read this",
+    "(iOS RocketPlateTests, Android RocketPlateTextTest). heard: a packet as the phone gets it, and how many seconds",
+    "ago its fix was heard; the base station repeats a silent rocket's last packet with ds 1 and its age in ms."
+  ],
+  "heard": [
+    {"name": "a packet that just came in", "packet": {"st": "INFLIGHT", "lat": 39.0, "lon": -76.1, "nsat": 8}, "agoS": 0},
+    {"name": "the base station repeats an old one", "agoS": 42,
+     "packet": {"st": "INFLIGHT", "lat": 39.0, "lon": -76.1, "nsat": 8, "ds": 1, "age": 42000}},
+    {"name": "an age means nothing beside a new packet", "agoS": 0,
+     "packet": {"st": "INFLIGHT", "lat": 39.0, "lon": -76.1, "nsat": 8, "ds": 0, "age": 42000}}
+  ],
+  "plate": [
+    {"name": "just heard", "ageS": 1, "sats": 9, "distanceM": 560, "bearingDeg": 47, "system": "imperial",
+     "fix": "Last fix 1 s ago, 9 sats", "away": "1837 ft NE, 47°"},
+    {"name": "silent for minutes", "ageS": 245, "sats": 7, "distanceM": 2400, "bearingDeg": 181.4, "system": "metric",
+     "fix": "Last fix 4 min ago, 7 sats", "away": "2.4 km S, 181°"},
+    {"name": "just west of north is 0°, not 360°", "ageS": 59, "sats": 4, "distanceM": 90, "bearingDeg": 359.7,
+     "system": "metric", "fix": "Last fix 59 s ago, 4 sats", "away": "90 m N, 0°"}
+  ],
+  "position": {"lat": 34.49612, "lon": -116.95904, "text": "34.496120, -116.959040"}
+}

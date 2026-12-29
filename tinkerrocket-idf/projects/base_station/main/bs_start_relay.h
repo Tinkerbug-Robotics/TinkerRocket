@@ -101,6 +101,21 @@ inline constexpr bool dropInFlight(uint8_t cmd)
            cmd == 23 || cmd == 28;
 }
 
+// The first of them that waits for this rocket, or size() when there is none.
+// Wherever it waits, not only at the head: a heartbeat is held in front of the
+// others for the whole flight (bench 2026-12-29: Camera pressed in flight went
+// out two seconds after touchdown).
+inline size_t firstToDropInFlight(const Queue& q, uint8_t rid)
+{
+    size_t i = 0;
+    while (i < q.size() && !(dropInFlight(q.at(i).cmd()) &&
+                             (q.at(i).buf[2] == rid || q.at(i).buf[2] == kEveryone)))
+    {
+        i++;
+    }
+    return i;
+}
+
 // The rockets whose last simulation config was refused, or left the queue before
 // it was out in full. Their start would fly the config of the simulation before,
 // so none goes out until a newer config is queued.

@@ -41,7 +41,6 @@ import com.tinkerbug.tinkerrocket.maps.TileSource
 import com.tinkerbug.tinkerrocket.session.FlightStabilizationResult
 import com.tinkerbug.tinkerrocket.session.computeFlightStabilizationPoint
 import com.tinkerbug.tinkerrocket.session.WindFetchResult
-import com.tinkerbug.tinkerrocket.session.fetchOpenMeteoWindsResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -373,7 +372,7 @@ fun DriftCastScreen(
                         scope.launch {
                             val outcome = withContext(Dispatchers.IO) {
                                 when (
-                                    val w = fetchOpenMeteoWindsResult(
+                                    val w = container.windForecasts.winds(
                                         landingLat.toDouble(), landingLon.toDouble(),
                                         System.currentTimeMillis(),
                                     )

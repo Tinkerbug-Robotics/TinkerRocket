@@ -73,6 +73,11 @@ class PhoneLocationManager(private val app: Application) {
     private var lastFixSentAtMs: Long? = null
     private var lastFixSentFrom: PhoneFix? = null
 
+    /** Google's location service gives them; a test has none, and calls this. */
+    internal fun onFix(fix: PhoneFix) {
+        _location.value = fix
+    }
+
     fun hasPermission(): Boolean =
         ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
@@ -97,10 +102,12 @@ class PhoneLocationManager(private val app: Application) {
                 loc.hasAltitude() -> loc.altitude // ellipsoid (geoid caveat)
                 else -> null
             }
-            _location.value = PhoneFix(
-                loc.latitude, loc.longitude, msl,
-                hAccM = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null,
-                timeMs = loc.time.takeIf { it > 0 },
+            onFix(
+                PhoneFix(
+                    loc.latitude, loc.longitude, msl,
+                    hAccM = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null,
+                    timeMs = loc.time.takeIf { it > 0 },
+                ),
             )
             declinationDeg = GeomagneticField(
                 loc.latitude.toFloat(), loc.longitude.toFloat(),

@@ -76,7 +76,7 @@ final class LandingPredictorSessionTests: XCTestCase {
         WindProfile(
             layers: [WindLayer(altFt: 0, speedKts: 10, directionDeg: 250),
                      WindLayer(altFt: 2000, speedKts: 15, directionDeg: 250)],
-            groundElevFt: 0, fetchTime: "", location: (39.0, -76.1))
+            groundElevFt: 0, location: (39.0, -76.1))
     }
 
     /// A fleet whose predictor has the dashboard's hand-off (the store) and a
@@ -145,6 +145,59 @@ final class LandingPredictorSessionTests: XCTestCase {
         XCTAssertEqual(rig.fetches.n, 1, "the pad frame fetched the winds with no map open")
         XCTAssertNotNil(rig.fleet.landingPredictor.windProfile)
         XCTAssertNotNil(rig.fleet.landingPredictor.prediction, "and it predicts (the pin at the pad)")
+    }
+
+    /// #2157 `T06-S3`, C6: offline it predicts with the winds saved at home and
+    /// goes on asking for new ones; with none at all the map says so.
+    func testSavedWindsAreUsedAndNoneAtAllIsSaid() async throws {
+        let rig = makeRig()
+        let predictor = rig.fleet.landingPredictor
+        predictor.windFetcher = { _, _, _ in throw URLError(.notConnectedToInternet) }
+        rig.rocket.parseTelemetryData(padFrame())
+        await waitUntil { predictor.windFetchError != nil && predictor.prediction != nil }
+        XCTAssertEqual(try XCTUnwrap(predictor.prediction).hasWinds, false)
+
+        let other = makeRig()
+        let second = other.fleet.landingPredictor
+        var evening = wind()
+        evening.fetchedAt = Date(timeIntervalSinceNow: -30 * 3600)
+        second.windFetcher = { _, _, _ in evening }
+        other.rocket.parseTelemetryData(padFrame())
+        await waitUntil { second.windProfile != nil }
+        XCTAssertNotNil(second.windRetryNotBefore, "an old forecast does not hold off a new one for an hour")
+        other.rocket.parseTelemetryData(descentFrame(lat: 39.0))
+        await waitUntil { (second.prediction?.snapshotAltAglFt ?? 0) > 100 }
+        XCTAssertEqual(try XCTUnwrap(second.prediction).hasWinds, true)
+    }
+
+    /// The base station repeats a silent rocket's last packet every second: the
+    /// prediction ages with it, and is not made again from each repeat.
+    func testARepeatedPacketIsNoNewSample() async throws {
+        let rig = makeRig()
+        let predictor = rig.fleet.landingPredictor
+        rig.rocket.parseTelemetryData(padFrame())
+        await waitUntil { predictor.windProfile != nil }
+        func falling(_ more: String = "", lat: Double = 39.0) -> Data {
+            #"{"st":"INFLIGHT","lat":\#(lat),"lon":-76.1,"nsat":8,"palt":300.0,"arate":-20.0\#(more)}"#.data(using: .utf8)!
+        }
+        rig.rocket.parseTelemetryData(falling())
+        await waitUntil { (predictor.prediction?.snapshotAltAglFt ?? 0) > 100 }
+        let made = try XCTUnwrap(predictor.prediction)
+        for age in [4000, 5000, 6000] {
+            rig.rocket.parseTelemetryData(falling(#","ds":1,"age":\#(age)"#))
+            await settle(0.1)
+        }
+        XCTAssertEqual(predictor.prediction, made)
+        rig.rocket.parseTelemetryData(falling(lat: 39.01))
+        await waitUntil { predictor.prediction != made }
+        XCTAssertGreaterThan(try XCTUnwrap(predictor.prediction).sampleAt, made.sampleAt)
+
+        // Opened while the rocket was silent already.
+        let late = makeRig()
+        late.rocket.parseTelemetryData(falling(#","ds":1,"age":30000"#))
+        await waitUntil { late.fleet.landingPredictor.prediction != nil }
+        let old = try XCTUnwrap(late.fleet.landingPredictor.prediction)
+        XCTAssertEqual(-old.sampleAt.timeIntervalSinceNow, 30, accuracy: 3, "as old as it says")
     }
 
     /// THE regression: open the map, get a prediction, go back to the

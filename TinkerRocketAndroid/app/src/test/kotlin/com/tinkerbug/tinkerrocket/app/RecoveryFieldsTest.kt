@@ -109,8 +109,8 @@ class RecoveryFieldsTest {
 
     @Test
     fun theLandingCardLabels() {
-        assertEquals("2026-11-28 15:00 UTC", forecastHourLabel("2026-11-28T15:00Z"))
-        assertEquals("", forecastHourLabel(""))
+        assertEquals("a passed time is no plan", null, keptLaunchMs(1_000, 3_601_000))
+        assertEquals(1_000L, keptLaunchMs(1_000, 3_600_999))
         assertEquals("2:35 (155 s)", descentTimeLabel(155.4))
         assertEquals("0:00 (0 s)", descentTimeLabel(-3.0))
         // The next whole hour, in the phone's zone.

@@ -38,7 +38,8 @@ using Order = std::vector<std::string>;
 
 // The queue as main.cpp runs it: command() is buildUplinkPacket(), and run()
 // serviceUplink() with room for one transmission every `gap` ms. `closed` is a
-// scan, used-up airtime or a radio that cannot send.
+// scan, used-up airtime or a radio that cannot send. `deaf_in_flight`: rocket 1
+// flies at a setting where it hears no command before it has landed.
 struct Board
 {
     explicit Board(uint32_t gap_ms = 200) : gap(gap_ms) {}
@@ -73,6 +74,16 @@ struct Board
             if (q.empty()) continue;
             if (q.head()->retries_left == 0) { pop(); continue; }
             if (closed) continue;
+            if (deaf_in_flight)
+            {
+                for (size_t i; (i = bs_start_relay::firstToDropInFlight(q, 1)) < q.size();)
+                {
+                    dropped.push_back(key(q.at(i)));
+                    if (i == 0) pop();
+                    else        { gate.leaves(q.at(i)); q.removeAt(i); }
+                }
+                continue;
+            }
             moved = now;
             if (now % gap != 0) continue;
             q.head()->retries_left--;
@@ -101,7 +112,7 @@ struct Board
     SimGate gate;
     uint32_t gap;
     uint32_t now = 100'000, moved = 0;
-    bool closed = false;
+    bool closed = false, deaf_in_flight = false;
     Order air, dropped;
     std::vector<uint32_t> air_ms;
     int new_heads = 0;
@@ -541,6 +552,75 @@ TEST(BsStartRelayInFlight, WhatTheRocketRefusesIsDropped)
     EXPECT_FALSE(bs_start_relay::dropInFlight(BLE_BS_CMD_SIM_STOP));
     EXPECT_FALSE(bs_start_relay::dropInFlight(BLE_BS_CMD_SERVO_TEST_STOP));
     EXPECT_TRUE(bs_start_relay::isStart(BLE_BS_CMD_SERVO_TEST_ANGLES));
+}
+
+// As on the bench on 2026-12-29: a heartbeat waits for the landing, and what is
+// pressed in the flight waits behind it. Nothing of that goes out at touchdown.
+TEST(BsStartRelayInFlight, NothingPressedInFlightGoesOutAtTouchdown)
+{
+    for (uint8_t cmd : {uint8_t{1}, kConfig, kStart, kLog, uint8_t{28}})
+        for (uint8_t rid : {uint8_t{1}, kEveryone})
+            for (int in_front = 0; in_front < 3; in_front++)
+            {
+                SCOPED_TRACE("cmd " + std::to_string(cmd) + " to " + std::to_string(rid) + " behind " +
+                             std::to_string(in_front));
+                Board b;
+                b.deaf_in_flight = true;
+                if (in_front > 0) b.command(LORA_CMD_HEARTBEAT);
+                if (in_front > 1) b.command(LORA_CMD_CHANNEL_SET);
+                b.run(12'000);
+                ASSERT_TRUE(b.command(cmd, rid));
+                b.run(1);
+                EXPECT_EQ(b.q.size(), (size_t)in_front);
+                b.run(46'000);
+                EXPECT_TRUE(b.air.empty());
+
+                b.deaf_in_flight = false;   // landed
+                b.run(60'000);
+                EXPECT_EQ(b.sent(std::to_string(cmd) + ":" + std::to_string(rid) + "/0"), 0);
+                EXPECT_EQ(b.sent("254:1/0"), in_front > 0 ? kRetries : 0);
+                EXPECT_EQ(b.dropped.size(), 1u);
+                // Pressed again now, it goes.
+                if (cmd == kStart) b.command(kConfig, rid);
+                b.command(cmd, rid);
+                b.run(60'000);
+                EXPECT_EQ(b.sent(std::to_string(cmd) + ":" + std::to_string(rid) + "/0"), kRetries);
+            }
+}
+
+// Only those, and only this rocket's: the others wait in their order.
+TEST(BsStartRelayInFlight, TheOthersKeepWaiting)
+{
+    Board b;
+    b.deaf_in_flight = true;
+    b.command(LORA_CMD_HEARTBEAT);
+    b.command(1);
+    b.command(1, 2);          // to another rocket
+    b.command(kLog);
+    b.command(kSimStop);
+    b.command(kLog, kEveryone);
+    b.command(LORA_CMD_CHANNEL_SET);
+    b.run(1);
+    EXPECT_EQ(b.dropped, (Order{"1:1/0", "23:1/0", "23:255/0"}));
+    EXPECT_EQ(b.waiting().size(), 4u);
+    b.run(30'000);
+    EXPECT_EQ(b.waiting(), (Order{"254:1/0", "1:2/0", "7:1/0", std::to_string(LORA_CMD_CHANNEL_SET) + ":1/0"}));
+}
+
+// A simulation whose config was dropped in flight does not start either, not
+// even when the start comes after the landing: it would fly the config before.
+TEST(BsStartRelayInFlight, AStartWithoutItsConfigStaysOut)
+{
+    Board b;
+    b.deaf_in_flight = true;
+    b.command(LORA_CMD_HEARTBEAT);
+    b.command(kConfig);
+    b.run(1'000);
+    b.deaf_in_flight = false;
+    b.command(kStart);
+    b.run(60'000);
+    EXPECT_EQ(b.sent("5:1/0"), 0);
+    EXPECT_EQ(b.sent("6:1/0"), 0);
 }
 
 }  // namespace

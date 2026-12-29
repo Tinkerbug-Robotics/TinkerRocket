@@ -1,7 +1,5 @@
 package com.tinkerbug.tinkerrocket.app
 
-import android.content.ClipData
-import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -40,15 +38,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -81,11 +75,11 @@ import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
+import com.tinkerbug.tinkerrocket.session.RocketPlateText
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.RocketRoster
 import com.tinkerbug.tinkerrocket.session.StatusLevel
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
-import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -389,23 +383,16 @@ internal fun topSpeedText(mps: Double?, units: com.tinkerbug.tinkerrocket.sessio
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun CoordinateLine(latitude: Double, longitude: Double, more: @Composable () -> Unit = {}) {
-    val text = String.format(Locale.ROOT, "%.6f, %.6f", latitude, longitude)
-    val clipboard = LocalClipboard.current
-    val scope = rememberCoroutineScope()
-    val context = LocalContext.current
+    val text = RocketPlateText.position(latitude, longitude)
+    val actions = positionActions()
     SelectionContainer {
         Text(text, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
     }
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        TrCompactButton("Copy", TrTheme.colors.accent, {
-            scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("Position", text))) }
-        }, needsLink = false)
-        TrCompactButton("Share", TrTheme.colors.accent, {
-            val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text)
-            context.startActivity(Intent.createChooser(send, null))
-        }, needsLink = false)
+        TrCompactButton("Copy", TrTheme.colors.accent, { actions.copy(text) }, needsLink = false)
+        TrCompactButton("Share", TrTheme.colors.accent, { actions.share(text) }, needsLink = false)
         more()
     }
 }

@@ -25,12 +25,12 @@ class DriftPredictionTest {
             WindLayer(4000.0, 22.0, 280.0),
             WindLayer(9000.0, 35.0, 300.0),
         ),
-        groundElevFt = 1200.0, fetchTime = "2026-11-28T15:00Z", lat = 40.0, lon = -105.0,
+        groundElevFt = 1200.0, lat = 40.0, lon = -105.0,
     )
 
     private fun uniformWind(kts: Double, fromDeg: Double) = WindProfile(
         layers = listOf(WindLayer(0.0, kts, fromDeg), WindLayer(30000.0, kts, fromDeg)),
-        groundElevFt = 0.0, fetchTime = "", lat = 40.0, lon = -105.0,
+        groundElevFt = 0.0, lat = 40.0, lon = -105.0,
     )
 
     private fun forward(

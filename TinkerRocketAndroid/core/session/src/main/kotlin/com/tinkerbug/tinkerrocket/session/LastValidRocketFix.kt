@@ -28,7 +28,7 @@ public data class LastValidRocketFix(
     val latitude: Double,
     val longitude: Double,
     val numSats: Int,
-    /** When the fix was latched (injected clock — epoch millis). */
+    /** When the rocket was heard with it ([heardAtMs]; injected clock, epoch millis). */
     val fixEpochMillis: Long,
 ) {
     public companion object {
@@ -61,8 +61,16 @@ public data class LastValidRocketFix(
                 latitude = lat,
                 longitude = lon,
                 numSats = telemetry.numSats,
-                fixEpochMillis = nowMillis,
+                fixEpochMillis = telemetry.heardAtMs(nowMillis),
             )
         }
     }
 }
+
+/**
+ * When the rocket was heard with this. The base station repeats a silent
+ * rocket's last packet every second and says how old it is: without that, its
+ * last fix would be "1 s ago" for as long as nobody hears it.
+ */
+public fun TelemetryData.heardAtMs(nowMs: Long): Long =
+    if (dataStatus == TelemetryData.DataStatus.STALE) nowMs - dataAgeMs else nowMs

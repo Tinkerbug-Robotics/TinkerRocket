@@ -3,14 +3,18 @@ package com.tinkerbug.tinkerrocket.app
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -23,8 +27,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -38,12 +45,17 @@ import com.tinkerbug.tinkerrocket.maps.MapLayer
 import com.tinkerbug.tinkerrocket.maps.OfflineRegion
 import com.tinkerbug.tinkerrocket.maps.TileSource
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.DriftPredictionText
 import com.tinkerbug.tinkerrocket.session.LandingPredictor
 import com.tinkerbug.tinkerrocket.session.LandingPrediction
 import com.tinkerbug.tinkerrocket.session.LandingSnapshotSource
+import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
+import com.tinkerbug.tinkerrocket.session.PinnedRow
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RocketMapPin
+import com.tinkerbug.tinkerrocket.session.RocketPlateText
 import com.tinkerbug.tinkerrocket.session.SavedLanding
+import com.tinkerbug.tinkerrocket.session.UnitSystem
 import kotlinx.coroutines.delay
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraUpdate
@@ -100,6 +112,7 @@ fun MapScreen(
     session: DeviceSession?,
     /** What it shows, kept by the caller while another page covers the map ([rememberMapLayer]). */
     layer: MapLayer,
+    units: UnitSystem,
     predictor: LandingPredictor? = null,
     phoneLocation: PhoneLocationManager? = null,
     /** True when the build carries a Map Tiles API key (AppContainer). */
@@ -299,70 +312,44 @@ fun MapScreen(
         // text layer would need a glyph server, which offline fields lack.
         mapRef?.let { map -> RocketPinLabels(map, pins, cameraTick) }
 
-        // Prediction staleness badge (top-left): color-graded so a frozen
-        // prediction can't read as live; ticks once a second.
-        prediction?.let { p ->
-            var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-            LaunchedEffect(p) {
-                while (true) {
-                    nowMs = System.currentTimeMillis()
-                    delay(1000)
+        // Under each other, clear of the controls at the top right.
+        MapPlates(Modifier.align(Alignment.TopStart).padding(TrSpacing.rowSpacing).padding(end = 52.dp)) {
+            // Prediction staleness badge (top-left): color-graded so a frozen
+            // prediction can't read as live; ticks once a second.
+            prediction?.let { p ->
+                var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+                LaunchedEffect(p) {
+                    while (true) {
+                        nowMs = System.currentTimeMillis()
+                        delay(1000)
+                    }
+                }
+                val ageS = max(0L, (nowMs - p.sampleAtMs) / 1000)
+                val color = when {
+                    p.snapshotSource == LandingSnapshotSource.LATCHED -> tr.statusWarn
+                    ageS < 5 -> tr.statusOk
+                    ageS < 30 -> tr.statusMarginal
+                    else -> tr.statusBad
+                }
+                TrMapPlate {
+                    Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+                        Text(
+                            "⚑ " + DriftPredictionText.title(p.uncertaintyMeters, units),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = color,
+                        )
+                        DriftPredictionText.lines(
+                            ageS, landed = p.snapshotSource == LandingSnapshotSource.LATCHED, winds = p.hasWinds,
+                        ).forEach { Text(it, style = MaterialTheme.typography.labelSmall) }
+                    }
                 }
             }
-            val ageS = max(0L, (nowMs - p.sampleAtMs) / 1000)
-            val color = when {
-                p.snapshotSource == LandingSnapshotSource.LATCHED -> tr.statusWarn
-                ageS < 5 -> tr.statusOk
-                ageS < 30 -> tr.statusMarginal
-                else -> tr.statusBad
-            }
-            TrMapPlate(Modifier.align(Alignment.TopStart).padding(TrSpacing.rowSpacing)) {
-                Text(
-                    String.format(Locale.ROOT, "⚑ landing ±%.0f m · T+%ds ago", p.uncertaintyMeters, ageS),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = color,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                )
-            }
-        }
 
-        // #1068: the marker's own facts. iOS's pin opens a callout reading
-        // "N sats • Ns ago"; Android's marker is a bare 9 px circle with no
-        // callout, click listener or text layer, so a marker frozen on a fix
-        // from four minutes ago looked exactly like a live one — on the screen
-        // used to walk to a rocket. Rendered as a plate under the prediction
-        // badge rather than a MapLibre SymbolLayer (which needs a sprite and a
-        // font stack for one line of text); deliberate divergence, recorded in
-        // the ledger: the same facts, always visible instead of on a tap.
-        fix?.let { f ->
-            var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-            LaunchedEffect(f) {
-                while (true) {
-                    nowMs = System.currentTimeMillis()
-                    delay(1000)
-                }
-            }
-            val ageS = max(0L, (nowMs - f.fixEpochMillis) / 1000)
-            TrMapPlate(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .padding(
-                        start = TrSpacing.rowSpacing,
-                        top = if (prediction != null) TrSpacing.rowSpacing * 3 else TrSpacing.rowSpacing,
-                    ),
-            ) {
-                Text(
-                    "⌖ ${f.numSats} sats · ${formatFixAge(ageS)} ago",
-                    style = MaterialTheme.typography.labelMedium,
-                    // Same staleness grading the prediction badge uses, so a
-                    // stale marker cannot read as live.
-                    color = when {
-                        ageS < 5 -> tr.statusOk
-                        ageS < 30 -> tr.statusMarginal
-                        else -> tr.statusBad
-                    },
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                )
+            // #1068: the marker's own facts, always visible: a marker frozen on a
+            // fix from four minutes ago must not look like a live one on the
+            // screen used to walk to a rocket.
+            fix?.let { f ->
+                RocketPlate(pins.firstOrNull { it.focused }?.title, f, phoneFix?.let { it.lat to it.lon }, units)
             }
         }
 
@@ -683,6 +670,66 @@ private fun installPhoneDot(style: Style, fix: PhoneLocationManager.PhoneFix?, c
             circleStrokeColor("#FFFFFF"),
         ),
     )
+}
+
+/**
+ * The plates at the top left, under each other. Their text stops growing at 1.35
+ * times the normal size: larger, the two cover the rocket in the middle of the map.
+ */
+@Composable
+internal fun MapPlates(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val density = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(density.density, minOf(density.fontScale, 1.35f))) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
+    }
+}
+
+/**
+ * The followed rocket's last fix in words, to walk to and to read out over the
+ * radio (#2157 `T06-S7`). A tap copies or shares the position.
+ */
+@Composable
+internal fun RocketPlate(name: String?, fix: LastValidRocketFix, phone: Pair<Double, Double>?, units: UnitSystem) {
+    val tr = TrTheme.colors
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(fix) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    var open by remember { mutableStateOf(false) }
+    val position = RocketPlateText.position(fix)
+    val actions = positionActions()
+    val ageMs = max(0L, nowMs - fix.fixEpochMillis)
+    TrMapPlate(onClick = { open = true }) {
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+            if (!name.isNullOrEmpty()) {
+                Text(name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            }
+            Text(
+                "⌖ " + RocketPlateText.lastFix(ageMs, fix.numSats),
+                style = MaterialTheme.typography.labelMedium,
+                // The prediction badge's grading: a stale marker cannot read as live.
+                color = when {
+                    ageMs < 5_000 -> tr.statusOk
+                    ageMs < 30_000 -> tr.statusMarginal
+                    else -> tr.statusBad
+                },
+            )
+            if (phone != null) {
+                Text(
+                    RocketPlateText.away(PinnedRow.Away.between(phone, fix), units),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+            Text(position, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("Copy position") }, onClick = { open = false; actions.copy(position) })
+            DropdownMenuItem(text = { Text("Share position") }, onClick = { open = false; actions.share(position) })
+        }
+    }
 }
 
 /**
