@@ -239,6 +239,9 @@ abstract class BoardTestBench {
             byteArrayOf(offset.toByte(), 0, 0, 0, 4, 0, if (last) 1 else 0, 1, 2, 3, 4),
         )
 
+        /** It can't send the rest of the file. */
+        fun givesUp() = link.send(TrCharacteristic.FILE_TRANSFER, byteArrayOf(4, 0, 0, 0, 0, 0, 3))
+
         /** Where it is with its magnetometer's calibration, and the offset of the one it has. */
         fun magCalIs(subType: MagCalSubType, offsetX: Int = 0) = link.send(
             TrCharacteristic.FILE_OPS,

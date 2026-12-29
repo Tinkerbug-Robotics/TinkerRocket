@@ -146,6 +146,11 @@ with `SensorConverter`, and writes out as CSV through `CSVGenerator`. `FileCache
 the results in Documents so a flight can be reopened, charted, and shared without
 re-downloading it.
 
+A board lists and sends its flights only while its flight computer is on. What the Files
+page says of that, of a download on its way or failed, and before a delete is in `FilesText`,
+with cases shared with Android (`files_text.json`). Why a download failed is kept by the
+flight's name in `DownloadFailures`, apart from `BLEDevice`, which goes when the link drops.
+
 On the way, a file sits in the temporary folder, where every download, conversion and
 share has a folder of its own (`TemporaryFlightFiles`). Saving moves it from there, and the
 copies a share sheet hands out go when the sheet closes (those of an AirDrop stay: it may
