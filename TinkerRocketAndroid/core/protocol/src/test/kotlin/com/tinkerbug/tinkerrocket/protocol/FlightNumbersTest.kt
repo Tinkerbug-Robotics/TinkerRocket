@@ -13,6 +13,7 @@ import kotlin.math.max
 import kotlin.math.pow
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
@@ -30,6 +31,7 @@ class FlightNumbersTest {
         val root = fixtures.parentFile.parentFile.parentFile
         val file = Json.parseToJsonElement(fixtures.resolve("flight_numbers.json").readText()).jsonObject
         val within = file.getValue("within").jsonPrimitive.double
+        val altitudeWithin = file.getValue("altitude_within_m").jsonPrimitive.double
         fun JsonObject.number(k: String) = getValue(k).jsonPrimitive.doubleOrNull
         for (f in file.getValue("logs").jsonArray.map { it.jsonObject }) {
             val log = f.getValue("log").jsonPrimitive.content
@@ -39,6 +41,7 @@ class FlightNumbersTest {
                 if (report == null) assertNull(value, "$log: $key")
                 else assertEquals(report, assertNotNull(value, "$log: $key"), report * within, "$log: $key")
             }
+            assertEquals(f.number("max_altitude_m")!!, s.maxAltitudeM!!, altitudeWithin, log)
             check(s.descentRateDrogueMps, "descent_drogue_mps")
             check(s.descentRateMainMps, "descent_main_mps")
             assertEquals(f.number("max_accel_g")!!, s.maxThrustAccelMps2!! / 9.80665, 0.002, log)
@@ -48,7 +51,7 @@ class FlightNumbersTest {
             assertEquals(lon, s.landing!!.lon, 1e-5, log)
             assertEquals(true, s.landing!!.landed, log)
             assertEquals(emptyList(), s.pyroEvents, "$log: none fired, which is not the same as not known")
-            assertEquals(2, s.summaryVersion)
+            assertEquals(3, s.summaryVersion)
         }
     }
 
@@ -81,6 +84,28 @@ class FlightNumbersTest {
         val r = FlightNumbers.descentRates(baro(12_100_000), pad, launchUs, 92_000_000, listOf(12_100_000))
         assertEquals(20.0, r.drogue!!, 0.5)   // the pulse outlasts the first second
         assertEquals(5.0, r.main!!, 0.1)
+    }
+
+    /** The barometer's highest point can be the edge of a charge's cut. */
+    @Test
+    fun theGnss_timesTheApogee_ifItAgreesWithTheBarometer() {
+        // 10 Hz, over the top `topAt` seconds in; a glitch before the climb.
+        fun gnss(topAt: Double) = (0 until 300).map { i ->
+            val t = i * 0.1
+            GnssDataSi(
+                timeUs = i * 100_000L, year = 2026, month = 1, day = 1, hour = 0, minute = 0, second = 0,
+                milliSecond = 0, fixMode = 3, numSats = 12, pdop = 1.0, lat = 40.0, lon = -74.0, alt = 0.0,
+                velE = 0.0, velN = 0.0, velU = if (i < 30) (if (i == 10) -5.0 else 0.0) else 10 * (topAt - t) + 0.5,
+                hAcc = 1.0, vAcc = 1.0,
+            )
+        }
+        // The barometer's top is at 12 s.
+        fun rate(gnss: List<GnssDataSi>) =
+            FlightNumbers.descentRates(baro(), pad, launchUs, 92_000_000, emptyList(), gnss).drogue!!
+        val alone = rate(emptyList())
+        assertNotEquals(alone, rate(gnss(topAt = 13.0)), "1 s off: the GNSS's")
+        assertEquals(alone, rate(gnss(topAt = 14.0)), "2 s off: the barometer's")
+        assertEquals(alone, rate(gnss(topAt = 13.0).take(5)), "too few to tell")
     }
 
     @Test
