@@ -645,7 +645,11 @@ struct RocketSettingsPage: View {
                 }))
             if hasDrogue {
                 stringRow("Drogue Rate", text: $sDrogueRate, field: .drogueRate, unit: "fps", decimal: true)
-                stringRow("Main Deploy", text: $sMainDeployAlt, field: .mainDeployAlt, unit: "ft", decimal: true)
+                if let main = profile.pyroMain {
+                    PyroMainRow(main: main)
+                } else {
+                    stringRow("Main Deploy", text: $sMainDeployAlt, field: .mainDeployAlt, unit: "ft", decimal: true)
+                }
             }
             stringRow(RecoveryFields.mainRateLabel(hasDrogue: hasDrogue), text: $sMainRate,
                       field: .mainRate, unit: "fps", decimal: true)

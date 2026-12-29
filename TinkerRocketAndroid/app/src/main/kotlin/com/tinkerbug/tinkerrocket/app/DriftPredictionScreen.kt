@@ -71,6 +71,7 @@ import com.tinkerbug.tinkerrocket.session.WindFetchResult
 import com.tinkerbug.tinkerrocket.session.WindForecasts
 import com.tinkerbug.tinkerrocket.session.predictLanding
 import com.tinkerbug.tinkerrocket.session.rocketNamed
+import com.tinkerbug.tinkerrocket.session.pyroMain
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -413,7 +414,7 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit, openOn: U
                     }
                     // Keyed on the rocket so its fields re-seed on a switch.
                     androidx.compose.runtime.key(savedRocket?.id) {
-                        RocketRecoveryFields(rocket, editRocket)
+                        RocketRecoveryFields(rocket, savedRocket?.let { store.settingsOf(it.id) }?.pyroMain, editRocket)
                     }
                 }
             }

@@ -145,9 +145,9 @@ public class RocketProfileStore(
 
     /** Its settings hold a copy of its name, notes and recovery numbers, kept in step here. */
     public fun updateRocket(id: UUID, mutate: (Rocket) -> Rocket) {
-        val rocket = mutate(rocket(id) ?: return).copy(id = id, updatedAtMs = nowMs())
-        keep(rocket)
         val settings = settingsOf(id)
+        val rocket = mutate(rocket(id) ?: return).following(settings?.pyroMain).copy(id = id, updatedAtMs = nowMs())
+        keep(rocket)
         val inStep = settings?.inStepWith(rocket)
         if (inStep != null && inStep != settings) keep(inStep)
         save()
@@ -274,7 +274,15 @@ public class RocketProfileStore(
                 if (b.rocketId == rocketId && unitId != except) b.copy(owed = b.owed + owe) else b
             },
         )
-        keep(after)
+        // One main deploy height: where the pyro channel fires ([PyroMain]).
+        val rocket = rocket(rocketId)
+        val following = rocket?.following(after.pyroMain)
+        if (following != null && following != rocket) {
+            keep(following.copy(updatedAtMs = nowMs()))
+            keep(after.inStepWith(following))
+        } else {
+            keep(after)
+        }
         save()
     }
 
@@ -456,6 +464,15 @@ public class RocketProfileStore(
             fileOf(settingsDirectory, r.id).decoded { RocketProfileCodec.decode(it, now) }?.inStepWith(r)
         }
         convertOlderStore(now)
+        // Kept before the two main deploy heights were one, or by an older build since.
+        for (settings in _profiles.value) {
+            val rocket = rocket(settings.id) ?: continue
+            val following = rocket.following(settings.pyroMain)
+            if (following != rocket) {
+                keep(following)
+                keep(settings.inStepWith(following))
+            }
+        }
         // What an app killed between two writes can leave: a board in a rocket
         // that is gone, or owed a group whose edit never reached the settings.
         // And one that was forgotten: until 2026-12-22 Forget in My Devices left

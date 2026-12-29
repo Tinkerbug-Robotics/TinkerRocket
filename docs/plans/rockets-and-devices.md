@@ -1621,7 +1621,15 @@ follows; the fall-backs; every icon of the bar is out at 375 to 440 pt and up to
 ### Rocket page and settings
 
 Recovery, in this order: Apogee, the Drogue switch, Drogue Rate, Main Deploy, Main Rate. With the switch off:
-Apogee, the switch, Descent Rate. Footer: "For landing predictions; kept in the app."
+Apogee, the switch, Descent Rate. Footer: "For landing predictions and voice callouts. Never sent to the rocket."
+
+**One main deploy height** (decided 2026-12-28, #2157 `T09-S5`). When a pyro channel of the rocket fires on altitude,
+Main Deploy is that channel's height, and it cannot be typed: under it stands "From CH2, which fires at this height.
+Change it there." With more than one, the highest is the main and the others are its backup. Without one it is free to
+set, for a chute release, and starts from the height it had. The store keeps the number in step
+(`RocketProfileStore`, `PyroMain`), so the landing predictions and the voice callouts read one number. A rocket saved
+before this takes the channel's height when the app opens. The same row is in Settings, on the rocket page, in Drift
+Prediction and in Reverse Drift Cast.
 
 ### Tests (both platforms)
 
