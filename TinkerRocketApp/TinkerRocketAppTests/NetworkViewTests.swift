@@ -187,6 +187,52 @@ final class NetworkViewTests: XCTestCase {
         XCTAssertEqual(defaults.integer(forKey: "networkID"), 5, "nothing is saved before Save")
     }
 
+    // MARK: - Another owner's board, and a new one
+
+    /// It is where its owner has it: neither screen marks it or moves it.
+    func testAnotherOwnersBoardIsNotMoved() async throws {
+        device("5e6f7a8b", "Backup", .rocket, on: 9)
+        device("0ddba110", "Dana's", .rocket, on: 9)
+        fleet.owners.note(BoardOwner(state: .code, label: "abcd"), for: "0ddba110")
+        var root = await host(NetworkView(fleet: fleet))
+        XCTAssertTrue(row("Dana's", in: root.labels).contains("On ID 9, its owner's network"), "\(root.labels)")
+        try await root.tap("Move all devices to ID 5")
+        XCTAssertEqual(["5e6f7a8b", "0ddba110"].map { known.device(for: $0)?.pendingNetworkID }, [5, nil])
+
+        known.setNetworkID(9, for: "5e6f7a8b", pusher: nil)
+        root = await host(DeviceManagerView(fleet: fleet))
+        XCTAssertTrue(root.labels.contains(NetworkCopy.mismatchCount(1)), "\(root.labels)")
+        try await root.tap("Move all devices to ID 5")
+        XCTAssertEqual(["5e6f7a8b", "0ddba110"].map { known.device(for: $0)?.pendingNetworkID }, [5, nil])
+    }
+
+    /// Its base station and its owner's other boards are there: it is moved only
+    /// when the user has said so, and Save waits for that. Its ID goes with the
+    /// network, unless the user has typed one.
+    func testANewBoardOnAnotherNetworkIsMovedOnlyWhenPicked() async throws {
+        for moves in [false, true] {
+            let unitID = moves ? "BOARD2" : "BOARD1"
+            let board = BLEDevice(peripheral: nil, name: "TR-R-\(unitID)")
+            // "Bench 2" has this ID on the app's network.
+            board.receive(report: "config_identity", ["uid": unitID, "un": unitID, "nid": 7, "rid": 2, "dt": "R"])
+            known.deviceDidReportIdentity(unitID: unitID, name: unitID, deviceType: .rocket, networkID: 7,
+                                          rocketID: 2, pusher: nil)
+            let root = await host(DeviceProvisioningSheet(device: board, store: known))
+            XCTAssertTrue(root.labels.contains(NetworkCopy.moveFooter(isBaseStation: false, from: 7)), "\(root.labels)")
+            try await root.pick("New rocket")
+            try await root.tap("Save & Connect", disabled: true)
+            // Changing one's mind about it leaves nothing behind.
+            for pick in [!moves, moves] {
+                try await root.pick(pick ? "Move to Test Field · 5" : "Stay on ID 7", menu: 1)
+            }
+            try await root.tap("Save & Connect")
+            let rec = try XCTUnwrap(known.device(for: unitID))
+            XCTAssertEqual(rec.effectiveNetworkID, moves ? 5 : 7)
+            XCTAssertEqual(rec.effectiveRocketID, moves ? 1 : 2)
+            XCTAssertTrue(rec.provisioned)
+        }
+    }
+
     // MARK: - The rows that open it
 
     func testMyDevicesShowsTheNetworkAndOpensThePage() async throws {

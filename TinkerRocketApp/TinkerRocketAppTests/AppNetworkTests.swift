@@ -79,6 +79,16 @@ final class AppNetworkTests: XCTestCase {
         XCTAssertEqual(AppNetwork.state(of: board(on: 42, queued: 9), appID: 42), .leaving(to: 9))
     }
 
+    /// It is where its owner has it: not to be moved with the user's own.
+    func testAnotherOwnersBoardStaysOnItsNetwork() {
+        func state(_ board: KnownDevice) -> AppNetwork.BoardState { AppNetwork.state(of: board, appID: 42, isAnothers: true) }
+        XCTAssertEqual(state(board(on: 7)), .anothers(7))
+        XCTAssertFalse(state(board(on: 7)).needsMove)
+        XCTAssertEqual(state(board(on: 42)), .on)
+        // One that the user has set to move.
+        XCTAssertEqual(state(board(on: 7, queued: 42)), .queued(from: 7))
+    }
+
     /// "Move all devices" acts on the boards My Devices marks as on another
     /// network: one rule, said twice.
     func testWhatNeedsAMoveIsWhatMyDevicesMarks() {

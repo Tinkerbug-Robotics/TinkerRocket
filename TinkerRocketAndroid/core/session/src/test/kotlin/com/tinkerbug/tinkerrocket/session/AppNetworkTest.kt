@@ -3,6 +3,7 @@ package com.tinkerbug.tinkerrocket.session
 import kotlin.random.Random
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -70,6 +71,17 @@ class AppNetworkTest {
         // A move queued to an ID the app has since left.
         assertEquals(AppNetwork.BoardState.Other(7), AppNetwork.stateOf(board(on = 7, queued = 9), 42))
         assertEquals(AppNetwork.BoardState.Leaving(9), AppNetwork.stateOf(board(on = 42, queued = 9), 42))
+    }
+
+    /** It is where its owner has it: not to be moved with the user's own. */
+    @Test
+    fun anotherOwnersBoard_staysOnItsNetwork() {
+        fun state(on: Int, queued: Int? = null) = AppNetwork.stateOf(board(on, queued), 42, isAnothers = true)
+        assertEquals(AppNetwork.BoardState.Anothers(7), state(on = 7))
+        assertFalse(state(on = 7).needsMove)
+        assertEquals(AppNetwork.BoardState.On, state(on = 42))
+        // One that the user has set to move.
+        assertEquals(AppNetwork.BoardState.Queued(7), state(on = 7, queued = 42))
     }
 
     /** "Move all devices" acts on the boards My Devices marks as on another network: one rule, said twice. */
