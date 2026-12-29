@@ -3,11 +3,13 @@ package com.tinkerbug.tinkerrocket.app
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -261,11 +263,22 @@ private fun OwnerCodeActions(code: String, networkName: String, isShort: Boolean
 
 // ── The pieces of these pages ────────────────────────────────────────────
 
-/** A page over the one it was opened from. */
+/**
+ * A page over the one it was opened from.  Only its own button and Back close
+ * it: the swipe that leaves the app starts at the bottom edge, and whoever gets
+ * an owner code from a message comes back to the page.
+ */
 @Composable
 internal fun FullPage(onClose: () -> Unit, content: @Composable () -> Unit) {
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, content = content)
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(
+            dismissOnClickOutside = false, usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+        ),
+    ) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Box(Modifier.safeDrawingPadding()) { content() }
+        }
     }
 }
 

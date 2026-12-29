@@ -4,6 +4,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.view.MotionEvent
+import androidx.activity.ComponentDialog
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsEnabled
@@ -45,6 +47,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 
 /**
  * The owner code's pages as they are drawn (docs/plans/2157-owner-code.md): the
@@ -338,5 +341,23 @@ class OwnerCodeScreensTest : BoardTestBench() {
         whole("Enter")
         tap(OwnerCopy.LOST_CODE)
         whole("Lost Code")
+    }
+
+    /** The swipe that leaves the app starts below the page: whoever gets the code from a message comes back to it. */
+    @Test
+    fun aTouchBesideThePage_doesNotCloseIt() {
+        var closed = 0
+        show { EnterOwnerCodeDialog(owner, request) { closed++ } }
+        val dialog = ShadowDialog.getLatestDialog() as ComponentDialog
+        compose.runOnUiThread {
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                dialog.dispatchTouchEvent(MotionEvent.obtain(0, 0, action, 20f, 100_000f, 0))
+            }
+        }
+        compose.waitForIdle()
+        assertEquals(0, closed)
+        compose.runOnUiThread { dialog.onBackPressedDispatcher.onBackPressed() }
+        compose.waitForIdle()
+        assertEquals(1, closed)
     }
 }
