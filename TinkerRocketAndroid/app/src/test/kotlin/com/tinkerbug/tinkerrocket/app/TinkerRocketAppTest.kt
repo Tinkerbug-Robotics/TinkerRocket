@@ -20,6 +20,7 @@ import androidx.compose.ui.test.isNotSelected
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -319,6 +320,24 @@ class TinkerRocketAppTest {
             assertEquals(listOf(1, 1), listOf(count("Connect to Board ARD1?"), count("Base Station Logs")))
             compose.onNodeWithText("Base Station Logs").performClick()
             assertEquals(1, count("LoRa Logs"))
+        }
+    }
+
+    /** As the bar's arrow does; it used to leave the app. */
+    @Test
+    fun theSystemsBack_goesFromAPageToTheDashboard() {
+        rocket("Atlas", "BOARD1")
+        open { activity ->
+            connect("aa:01", "BOARD1").settingsAreRead()
+            fun arrow() = compose.onAllNodesWithContentDescription("Back to dashboard").fetchSemanticsNodes().size
+            for (page in listOf("Settings", "Files", "Map")) {
+                icon(page)
+                assertEquals(page, 1, arrow())
+                activity.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+                settle()
+                assertEquals(page, 0, arrow())
+                activity.onActivity { assertEquals(page, false, it.isFinishing) }
+            }
         }
     }
 

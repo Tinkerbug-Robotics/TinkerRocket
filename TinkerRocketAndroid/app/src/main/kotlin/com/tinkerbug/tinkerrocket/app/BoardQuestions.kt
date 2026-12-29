@@ -83,18 +83,17 @@ internal fun BoardQuestions(
             !knownDevices.isProvisioned(identity.unitId)
     }
     toSetUp?.let { (device, identity) ->
-        // #1676: the network the board will be on once saved (the app's, which
-        // Save pushes, else its own), and the IDs other boards hold there: the
+        // #1676: the IDs other boards hold on the network it will be on: the
         // registry's and every rocket the fleet hears.  Keep the board's own
         // ID only while nobody else holds it; two boards under one ID
         // interleave on the base station and block each other's pyro commands.
-        val targetNetworkId = if (appNetworkId > 0) appNetworkId else identity.networkId
-        val takenRocketIds = rocketIdsInUse(targetNetworkId, identity.unitId)
         DeviceProvisioningDialog(
             unitId = identity.unitId,
             initialName = identity.unitName.ifEmpty { device.advertisedName },
-            initialRocketId = KnownDeviceStore.provisioningRocketID(identity.rocketId, takenRocketIds),
-            takenRocketIds = takenRocketIds,
+            reportedRocketId = identity.rocketId,
+            takenRocketIds = { rocketIdsInUse(it, identity.unitId) },
+            boardNetworkId = identity.networkId,
+            appNetworkName = networkName,
             isBaseStation = device.session.isBaseStation,
             appNetworkId = appNetworkId,
             store = knownDevices,

@@ -51,6 +51,7 @@ import com.tinkerbug.tinkerrocket.app.theme.TrShape
 import com.tinkerbug.tinkerrocket.protocol.OwnerCode
 import com.tinkerbug.tinkerrocket.session.FleetOwner
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
+import com.tinkerbug.tinkerrocket.session.OwnerCodeStore
 import com.tinkerbug.tinkerrocket.session.OwnerCopy
 import com.tinkerbug.tinkerrocket.session.OwnerMode
 import com.tinkerbug.tinkerrocket.session.OwnerNotice
@@ -86,6 +87,7 @@ internal fun ShareAccessPage(
     var entering by rememberSaveable { mutableStateOf(false) }
     var askingForNew by rememberSaveable { mutableStateOf(false) }
     var askingToRemove by rememberSaveable { mutableStateOf(false) }
+    var askingToForget by rememberSaveable { mutableStateOf(false) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
@@ -114,6 +116,7 @@ internal fun ShareAccessPage(
                 for (rec in linked) {
                     TwoLines(deviceName(rec), OwnerCopy.boardState(states[rec.unitID], mode, own.label, old))
                 }
+                Note(OwnerCopy.BOARDS_FOOTER)
             }
         }
         PageCard(OwnerCopy.GIVEN_HEADER) {
@@ -132,6 +135,7 @@ internal fun ShareAccessPage(
         if (inUse != null) {
             PageCard {
                 TextButton(onClick = { askingForNew = true }) { Text(OwnerCopy.NEW_CODE) }
+                TextButton(onClick = { askingToForget = true }) { Text(OwnerCopy.FORGET_CODE) }
                 TextButton(onClick = { askingToRemove = true }) {
                     Text(OwnerCopy.REMOVE_OWNER, color = MaterialTheme.colorScheme.error)
                 }
@@ -152,6 +156,21 @@ internal fun ShareAccessPage(
             onYes = { owner.removeOwner() }, onClose = { askingToRemove = false },
         )
     }
+    if (askingToForget) {
+        Question(
+            OwnerCopy.FORGET_QUESTION, OwnerCopy.FORGET_WARNING, OwnerCopy.FORGET_CONFIRM,
+            onYes = { owner.forgetCode() }, onClose = { askingToForget = false },
+        )
+    }
+}
+
+/** Whether a board of My Devices, by its unit ID, has another owner ([OwnerCodeStore.isAnothers]). */
+@Composable
+internal fun rememberIsAnothers(): (String) -> Boolean {
+    val owners = LocalFleetOwner.current?.owners ?: return { false }
+    val boards by owners.boards.collectAsState()
+    val codes by owners.codes.collectAsState()
+    return remember(boards, codes) { { unitId -> owners.isAnothers(unitId) } }
 }
 
 /** The page over Settings, which keeps its place underneath ([NetworkPageDialog]). */

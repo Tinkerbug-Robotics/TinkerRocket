@@ -116,6 +116,7 @@ class OwnerCodeScreensTest : BoardTestBench() {
         assertEquals(0, count("Not Set Up"))
         owners.note(BoardOwner(BoardOwner.State.CODE, own.label), "a1")
         assertEquals(1, count("Has the Code"))
+        assertEquals(1, count(OwnerCopy.BOARDS_FOOTER))
     }
 
     @Test
@@ -140,6 +141,23 @@ class OwnerCodeScreensTest : BoardTestBench() {
         assertEquals(OwnerMode.OFF, owners.mode.value)
         assertEquals(1, count(OwnerCopy.PROTECT_YOUR_BOARDS))
         assertEquals("until it has dropped it", 1, count("Loses the Code When It Next Connects"))
+    }
+
+    /** For a code entered by mistake: the boards keep it. */
+    @Test
+    fun forgettingTheCode_isAskedAboutFirst() {
+        owners.add("K7QF2MRX", OwnerCodeUse.MINE, null)
+        showShareAccess()
+        assertEquals("no board to say it of", 0, count(OwnerCopy.BOARDS_FOOTER))
+        tap(OwnerCopy.FORGET_CODE)
+        assertEquals(1, count(OwnerCopy.FORGET_WARNING))
+        tapInDialog("Cancel")
+        assertEquals(1, owners.codes.value.size)
+        tap(OwnerCopy.FORGET_CODE)
+        tapInDialog(OwnerCopy.FORGET_CONFIRM)
+        assertEquals(emptyList<Any>(), owners.codes.value)
+        assertEquals(OwnerMode.UNDECIDED, owners.mode.value)
+        assertEquals(listOf(1, 0), listOf(OwnerCopy.PROTECT_YOUR_BOARDS, OwnerCopy.FORGET_CODE).map(::count))
     }
 
     @Test

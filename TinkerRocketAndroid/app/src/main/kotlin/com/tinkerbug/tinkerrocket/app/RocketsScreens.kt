@@ -750,9 +750,9 @@ internal fun RocketChoice(
     }
 }
 
-/** One of [RocketChoice].  [now]: that it is how the board flies at the moment, which the check says. */
+/** One of [RocketChoice], and of the setup dialog's networks.  [now]: that it is how the board flies at the moment, which the check says. */
 @Composable
-private fun ChoiceRow(text: String, selected: Boolean, now: String? = null, onSelect: () -> Unit) {
+internal fun ChoiceRow(text: String, selected: Boolean, now: String? = null, onSelect: () -> Unit) {
     val intoView = remember { BringIntoViewRequester() }
     var tapped by remember { mutableStateOf(false) }
     // The list opens at the board's own rocket, and keeps what is picked in
