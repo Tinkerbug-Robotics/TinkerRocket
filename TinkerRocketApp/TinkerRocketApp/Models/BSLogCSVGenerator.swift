@@ -186,6 +186,9 @@ nonisolated final class BSLogCSVGenerator {
         /// rocket). A hint and not proof: check it against which board sent it and
         /// what the logs say. No CSV column.
         var flightId = 0
+        /// #2210: this frame's mark (`RadioFrames.mark`), the same as the mark
+        /// of the frame in the rocket's own log. No CSV column.
+        var mark: UInt32 = 0
 
         var gap = -1
     }
@@ -230,6 +233,30 @@ nonisolated final class BSLogCSVGenerator {
         r.landed = (flags & 0x08) != 0 ? 1 : 0
         r.state = stateNames[(flags >> 4) & 0x07]
         return verType
+    }
+
+    /// What one telemetry frame says for putting a rocket's log and a base
+    /// station's together (#2210).
+    struct FrameFacts: Equatable {
+        let networkID: Int
+        let rocketID: Int
+        /// Sent in the air: the launch flag set and the landed flag not.
+        let inTheAir: Bool
+        /// A v8 SLOW frame's flight ID; 0: none, or another frame.
+        let flightID: Int
+    }
+
+    /// nil: not a telemetry frame this build reads (the firmware's
+    /// `loraTelemetryLenOk`).
+    static func facts(ofFrame f: [UInt8]) -> FrameFacts? {
+        guard f.count >= loRaHdrLen else { return nil }
+        var row = Row()
+        let verType = unpackHeader(f, &row)
+        let slow = (verType & 0x0F) == loRaFrameSlow
+        guard loraTelemetryLenOk(version: verType >> 4, frameType: verType & 0x0F, len: f.count) else { return nil }
+        return FrameFacts(networkID: row.networkId, rocketID: row.rocketId,
+                          inTheAir: row.launch == 1 && row.landed == 0,
+                          flightID: slow && f.count == sizeOfLoRaSlow ? u16(f, loRaHdrLen + 18) : 0)
     }
 
     /// Writes ONLY what the fast frame carries — never clears the rest.
@@ -395,6 +422,7 @@ nonisolated final class BSLogCSVGenerator {
             row.snr = snrX10 == rssiUnknown ? Double.nan : Double(snrX10) / 10.0
             row.rxFreqMhz = Double(freqHz) / 1e6
             row.frame = ftype == loRaFrameSlow ? "slow" : "fast"
+            row.mark = RadioFrames.mark(frame)
 
             if let prev = lastSeq[row.rocketId] {
                 row.gap = (row.seq - prev - 1) & 0xFFFF

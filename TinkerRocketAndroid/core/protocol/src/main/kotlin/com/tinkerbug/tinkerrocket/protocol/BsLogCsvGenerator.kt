@@ -242,6 +242,11 @@ public class BsLogCsvGenerator {
          * logs say.  No CSV column.
          */
         var flightId = 0
+        /**
+         * #2210: this frame's mark ([RadioFrames.mark]), the same as the mark of the
+         * frame in the rocket's own log.  No CSV column.
+         */
+        var mark = 0L
 
         var gap = -1
 
@@ -300,6 +305,37 @@ public class BsLogCsvGenerator {
         r.landed = if (flags and 0x08 != 0) 1 else 0
         r.state = STATE_NAMES[(flags shr 4) and 0x07]
         return verType
+    }
+
+    /**
+     * What one telemetry frame says for putting a rocket's log and a base
+     * station's together (#2210).
+     */
+    internal data class FrameFacts(
+        val networkId: Int,
+        val rocketId: Int,
+        /** Sent in the air: the launch flag set and the landed flag not. */
+        val inTheAir: Boolean,
+        /** A v8 SLOW frame's flight ID; 0: none, or another frame. */
+        val flightId: Int,
+    )
+
+    /**
+     * null: not a telemetry frame this build reads (the firmware's
+     * `loraTelemetryLenOk`).
+     */
+    internal fun facts(f: ByteArray): FrameFacts? {
+        if (f.size < LORA_HDR_LEN) return null
+        val row = Row()
+        val verType = unpackHeader(f, row)
+        val slow = (verType and 0x0F) == LORA_FRAME_SLOW
+        if (!loraTelemetryLenOk(verType shr 4, verType and 0x0F, f.size)) return null
+        return FrameFacts(
+            networkId = row.networkId,
+            rocketId = row.rocketId,
+            inTheAir = row.launch == 1 && row.landed == 0,
+            flightId = if (slow && f.size == SIZE_OF_LORA_SLOW) u16(f, LORA_HDR_LEN + 18) else 0,
+        )
     }
 
     /** Writes ONLY what the fast frame carries — never clears the rest. */
@@ -448,6 +484,7 @@ public class BsLogCsvGenerator {
             row.snr = if (snrX10 == RSSI_UNKNOWN) Double.NaN else snrX10 / 10.0
             row.rxFreqMhz = freqHz / 1e6
             row.frame = if (ftype == LORA_FRAME_SLOW) "slow" else "fast"
+            row.mark = RadioFrames.mark(frame)
 
             val prev = lastSeq[row.rocketId]
             row.gap = if (prev == null) -1 else ((row.seq - prev - 1) and 0xFFFF)

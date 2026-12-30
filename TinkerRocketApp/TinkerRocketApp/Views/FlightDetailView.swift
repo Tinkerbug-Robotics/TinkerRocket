@@ -20,6 +20,8 @@ struct FlightDetailView: View {
     /// #1658: the FC board read from the log, for a summary that predates
     /// `settings.board`. nil until read, or when the log predates it too.
     @State private var logBoard: String?
+    /// #2210: the base station logs on this phone that are not on this flight.
+    @State private var otherLogs: [CachedFlight] = []
 
     init(flight: CachedFlight, onDelete: (() -> Void)? = nil) {
         given = flight
@@ -33,6 +35,7 @@ struct FlightDetailView: View {
             // The numbers first: they are what a flight is opened for.
             if flight.type == .rocket {
                 numbers
+                baseStationLogs
             } else {
                 heardByRadio
             }
@@ -153,6 +156,7 @@ struct FlightDetailView: View {
                 }.value
                 isReadingLog = false
             }
+            loadOtherLogs()
             // A summary written before #1658 has no board; the log has it.
             guard flight.type == .rocket, flight.fcBoard == nil,
                   let bin = flight.binaryURL else { return }
@@ -167,7 +171,77 @@ struct FlightDetailView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Removes \"\(flight.displayTitle)\" from this phone only. This cannot be undone.")
+            Text(["Removes \"\(flight.displayTitle)\" from this phone only.",
+                  FlightPairing.deleteNote(logsGoing: FileCache.logsGoing(with: [flight])),
+                  "This cannot be undone."].compactMap { $0 }.joined(separator: " "))
+        }
+    }
+
+    // MARK: - The base station's log of this flight (#2210)
+
+    /// The logs that heard this flight, each with how the app came to put it
+    /// here; a log with this flight's ID that it did not put here, and why;
+    /// and a way to add one by hand or take one off.
+    @ViewBuilder
+    private var baseStationLogs: some View {
+        if !flight.baseLogs.isEmpty || !flight.refusedBaseLogs.isEmpty || !otherLogs.isEmpty {
+            Section {
+                ForEach(flight.baseLogs) { on in
+                    NavigationLink(destination: FlightDetailView(flight: on.shown)) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(on.shown.displayTitle)
+                            if let heard = on.heard, let line = SavedFlightText.headline(heard, system: unitSystem) {
+                                Text("By radio: \(line)")
+                                    .font(.subheadline)
+                                    .foregroundColor(.secondary)
+                            }
+                            Text(FlightPairing.text(on.basis))
+                                .font(.subheadline)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    Button(FlightPairing.removeTitle) { setLog(on.log, on: false) }
+                }
+                ForEach(flight.refusedBaseLogs) { refused in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(refused.log.displayTitle)
+                        if let why = FlightPairing.text(refused.why) {
+                            Text(why)
+                                .font(.subheadline)
+                                .foregroundColor(.orange)
+                        }
+                    }
+                    Button(FlightPairing.addAnywayTitle) { setLog(refused.log, on: true) }
+                }
+                let toAdd = otherLogs.filter { log in !flight.refusedBaseLogs.contains { $0.log.name == log.name } }
+                if !toAdd.isEmpty {
+                    Menu {
+                        ForEach(toAdd) { log in
+                            Button(log.displayTitle) { setLog(log, on: true) }
+                        }
+                    } label: {
+                        Label(FlightPairing.addTitle, systemImage: "plus")
+                    }
+                }
+            } header: {
+                Text(FlightPairing.sectionTitle)
+            } footer: {
+                if !flight.baseLogs.isEmpty { Text(FlightPairing.removeNote) }
+            }
+        }
+    }
+
+    private func setLog(_ log: CachedFlight, on: Bool) {
+        guard FileCache.shared.setBaseLog(log.logName, on: on, for: flight) else { return }
+        refreshed = FileCache.shared.savedFlight(named: given.name) ?? refreshed
+        loadOtherLogs()
+    }
+
+    private func loadOtherLogs() {
+        guard flight.type == .rocket else { return }
+        let mine = Set(flight.baseLogs.map(\.log.name))
+        otherLogs = FileCache.shared.listCachedFlights().filter {
+            $0.type == .loraLog && $0.bsLogRocketID == nil && !mine.contains($0.name)
         }
     }
 

@@ -1,0 +1,101 @@
+{
+  "_comment": [
+    "A board's file list, a page at a time (#1144, #2210). Read by FileListPagingTests.swift",
+    "and FileListPagingTest.kt.",
+    "",
+    "The app asks for as many entries as one notification carries, and the board sends that",
+    "many, or the 5 a board older than #1144 sends whatever it is asked. A rocket's entry can",
+    "end with a flight ID (,\"fid\":65535), so it is 68 bytes at most and a base station's 56:",
+    "the app asks a rocket for the page 68-byte entries fit, which is what the rocket sizes its",
+    "own page with, so a full page has as many entries as were asked for.",
+    "",
+    "perPage: the entries to ask for. budget is what one notification carries (the link's data",
+    "size less 3); 20 or less means the size is not agreed yet, and the app asks for 5.",
+    "",
+    "paging: the pages as they arrive. served is the count of entries in each page; full is the",
+    "size of a full page after it and more is whether another page follows. With flights (the",
+    "count the rocket's storage reports) pages is how many pages the list has.",
+    "",
+    "entries: one page as the board sends it and the flight ID read from each entry (null: none).",
+    "An ID the app cannot use loses only itself, never the list."
+  ],
+  "perPage": [
+    { "name": "an iPhone's usual link, rocket", "budget": 182, "baseStation": false, "expect": 2 },
+    { "name": "an iPhone's usual link, base station", "budget": 182, "baseStation": true, "expect": 3 },
+    { "name": "a 247-byte link, rocket", "budget": 244, "baseStation": false, "expect": 3 },
+    { "name": "a 247-byte link, base station", "budget": 244, "baseStation": true, "expect": 4 },
+    { "name": "the largest link, rocket", "budget": 514, "baseStation": false, "expect": 7 },
+    { "name": "the largest link, base station", "budget": 514, "baseStation": true, "expect": 9 },
+    { "name": "size not agreed yet", "budget": 20, "baseStation": false, "expect": 5 },
+    { "name": "nothing known", "budget": 0, "baseStation": true, "expect": 5 },
+    { "name": "room for one rocket entry only", "budget": 70, "baseStation": false, "expect": 1 },
+    { "name": "too small for one", "budget": 40, "baseStation": false, "expect": 1 },
+    { "name": "never more than 16", "budget": 4000, "baseStation": true, "expect": 16 }
+  ],
+  "paging": [
+    {
+      "name": "two a page: every flight can be reached",
+      "asked": 2, "served": [2, 2, 2, 2, 2], "full": [2, 2, 2, 2, 2],
+      "more": [true, true, true, true, true], "flights": 10, "pages": 5
+    },
+    {
+      "name": "three a page, the last page short",
+      "asked": 3, "served": [3, 3, 1], "full": [3, 3, 3], "more": [true, true, false],
+      "flights": 7, "pages": 3
+    },
+    {
+      "name": "an older board sends 5 when asked for 3",
+      "asked": 3, "served": [5, 5, 2], "full": [5, 5, 5], "more": [true, true, false],
+      "flights": 12, "pages": 3
+    },
+    {
+      "name": "an older board sends 5 when asked for 9",
+      "asked": 9, "served": [5, 5, 1], "full": [5, 5, 5], "more": [true, true, false],
+      "flights": 11, "pages": 3
+    },
+    {
+      "name": "nine a page",
+      "asked": 9, "served": [9, 4], "full": [9, 9], "more": [true, false], "flights": 13, "pages": 2
+    },
+    {
+      "name": "one short page is the whole list",
+      "asked": 7, "served": [2], "full": [5], "more": [false], "flights": 2, "pages": 1
+    },
+    {
+      "name": "a short last page does not shrink a full page",
+      "asked": 7, "served": [7, 3, 7], "full": [7, 7, 7], "more": [true, false, true],
+      "flights": 10, "pages": 2
+    },
+    {
+      "name": "an empty page is never followed by another",
+      "asked": 2, "served": [2, 0], "full": [2, 2], "more": [true, false], "flights": 2, "pages": 1
+    }
+  ],
+  "entries": [
+    {
+      "name": "a rocket's page, the newer flight with an ID",
+      "page": "[{\"name\":\"flight_20261230_101500.bin\",\"size\":4096,\"fid\":529},{\"name\":\"flight_7.bin\",\"size\":2048}]",
+      "names": ["flight_20261230_101500.bin", "flight_7.bin"], "flightIds": [529, null]
+    },
+    {
+      "name": "the largest ID",
+      "page": "[{\"name\":\"flight_1.bin\",\"size\":1,\"fid\":65535}]",
+      "names": ["flight_1.bin"], "flightIds": [65535]
+    },
+    {
+      "name": "0 is no ID",
+      "page": "[{\"name\":\"flight_1.bin\",\"size\":1,\"fid\":0}]",
+      "names": ["flight_1.bin"], "flightIds": [null]
+    },
+    {
+      "name": "an ID too large, negative, not whole or not a number loses only itself",
+      "page": "[{\"name\":\"a.bin\",\"size\":1,\"fid\":65536},{\"name\":\"b.bin\",\"size\":2,\"fid\":-1},{\"name\":\"c.bin\",\"size\":3,\"fid\":1.5},{\"name\":\"d.bin\",\"size\":4,\"fid\":\"7\"},{\"name\":\"e.bin\",\"size\":5,\"fid\":null}]",
+      "names": ["a.bin", "b.bin", "c.bin", "d.bin", "e.bin"], "flightIds": [null, null, null, null, null]
+    },
+    {
+      "name": "a base station's page has none",
+      "page": "[{\"name\":\"lora_20261230_101000.bin\",\"size\":70000}]",
+      "names": ["lora_20261230_101000.bin"], "flightIds": [null]
+    }
+  ]
+}

@@ -98,6 +98,18 @@ public data class FlightSummary(
     val landing: FlightLanding? = null,
     /** The pyro channels that fired after launch; empty when none did. */
     val pyroEvents: List<FlightPyroEvent>? = null,
+    /**
+     * #2210: what the frames the rocket recorded as sent say of the flight;
+     * its frame list is empty for a log without any. [FlightPairing] puts the
+     * flight together with the base station log that heard those frames.
+     */
+    val radio: FlightRadio? = null,
+    /**
+     * #2210: the base station logs put on this flight by hand, and taken off
+     * it. The ones the app puts on by itself are not written down: they are
+     * worked out from the two summaries each time.
+     */
+    val baseLogs: FlightBaseLogs? = null,
 ) {
     public fun toJsonObject(): JsonObject = jsonObj(
         "summary_version" to summaryVersion?.let(::JsonPrimitive),
@@ -113,6 +125,8 @@ public data class FlightSummary(
         "apogee_time_s" to apogeeTimeS?.let(::JsonPrimitive),
         "settings" to settings?.toJsonObject(),
         "source" to source?.toJsonObject(),
+        "radio" to radio?.toJsonObject(),
+        "base_logs" to baseLogs?.toJsonObject(),
     )
 
     /** Pretty-printed sidecar JSON — same keys/values as iOS `writeSummary`. */
@@ -123,10 +137,12 @@ public data class FlightSummary(
         /**
          * Which numbers this file holds: from 2 on those from
          * maxThrustAccelMps2 on, from 3 on a max altitude without the pressure
-         * pulse of a motor's own ejection charge. The app works an older one
-         * out again from the kept log (FlightCache.refreshSummary).
+         * pulse of a motor's own ejection charge, from 4 on what the radio
+         * frames say ([radio]; a base station log's summary has the same on
+         * each flight it heard, #2210). The app works an older one out again
+         * from the kept log (FlightCache.refreshSummary).
          */
-        public const val CURRENT_VERSION: Int = 3
+        public const val CURRENT_VERSION: Int = 4
 
         /**
          * #1658: the sidecar's `source` block, read on its own like the
@@ -169,6 +185,12 @@ public data class FlightSource(
     /** The name of the rocket that board was in at download, else of its last. */
     val rocketProfile: String? = null,
     val rocketId: Int? = null,
+    /**
+     * #2210: the radio network the rocket was on, and the flight ID its rocket
+     * listed this flight with ("fid"; null: none, or an older rocket).
+     */
+    val networkId: Int? = null,
+    val flightId: Int? = null,
     /** Provisioned board revisions (#773), e.g. "V9" or "M1 (asserted)". */
     val fcBoard: String? = null,
     val ocBoard: String? = null,
@@ -199,6 +221,8 @@ public data class FlightSource(
         "unit_name" to unitName?.let(::JsonPrimitive),
         "rocket_profile" to rocketProfile?.let(::JsonPrimitive),
         "rocket_id" to rocketId?.let(::JsonPrimitive),
+        "network_id" to networkId?.let(::JsonPrimitive),
+        "flight_id" to flightId?.let(::JsonPrimitive),
         "fc_board" to fcBoard?.let(::JsonPrimitive),
         "oc_board" to ocBoard?.let(::JsonPrimitive),
         "fc_fw" to fcFw?.let(::JsonPrimitive),
@@ -214,6 +238,8 @@ public data class FlightSource(
             unitId = id.unitId.ifEmpty { null },
             unitName = id.unitName.ifEmpty { null },
             rocketId = id.rocketId,
+            // #2210: 0 is no network set, and no word on which it was.
+            networkId = id.networkId.takeIf { it != 0 },
             ocBoard = if (id.boardRevCode == 0) null else id.boardRevName,
             ocFw = id.fwVersion.ifEmpty { null },
         )
@@ -234,6 +260,8 @@ public data class FlightSource(
                 unitName = log.unitName ?: live.unitName,
                 rocketProfile = live.rocketProfile ?: log.rocketProfile,
                 rocketId = log.rocketId ?: live.rocketId,
+                networkId = log.networkId ?: live.networkId,
+                flightId = live.flightId ?: log.flightId,
                 fcBoard = live.fcBoard ?: log.fcBoard,
                 ocBoard = log.ocBoard ?: live.ocBoard,
                 fcFw = live.fcFw ?: log.fcFw,
@@ -252,6 +280,8 @@ public data class FlightSource(
                 unitName = s("unit_name"),
                 rocketProfile = s("rocket_profile"),
                 rocketId = (obj["rocket_id"] as? JsonPrimitive)?.content?.toIntOrNull(),
+                networkId = (obj["network_id"] as? JsonPrimitive)?.content?.toIntOrNull(),
+                flightId = (obj["flight_id"] as? JsonPrimitive)?.content?.toIntOrNull(),
                 fcBoard = s("fc_board"),
                 ocBoard = s("oc_board"),
                 fcFw = s("fc_fw"),

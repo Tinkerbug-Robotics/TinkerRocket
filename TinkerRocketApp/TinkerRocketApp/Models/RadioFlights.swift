@@ -10,6 +10,20 @@ nonisolated enum RadioFlights {
         var max_speed_mps: Double?
         var flight_time_s: Double?
         var landing: FlightLanding?
+        // #2210: what puts this flight together with the rocket's own log
+        // (FlightPairing). The same keys as a rocket summary's `radio` block.
+        var network_id: Int?
+        /// The flight IDs heard during it (a v8 SLOW frame has one), in the
+        /// order first heard. Empty: none.
+        var flight_ids: [Int] = []
+        /// A mark for each frame heard in the air (`RadioFrames.mark`).
+        var frames: [UInt32] = []
+        /// Seconds from the start of the log to the first frame of the flight,
+        /// and to its landing, or to the last frame heard in the air.
+        var from_s: Double?
+        var to_s: Double?
+        /// The landing was heard, so the log has the flight to its end.
+        var landed = false
     }
 
     /// The summary file beside the log's CSV.
@@ -49,11 +63,20 @@ nonisolated enum RadioFlights {
                 o = known
             } else {
                 o = Open(index: flights.count, launchMs: seenOnPad.contains(r.rocketId) ? now : nil)
-                flights.append(Flight(rocket_id: r.rocketId))
+                flights.append(Flight(rocket_id: r.rocketId, network_id: r.networkId, from_s: Double(now) / 1000))
             }
             if r.landed == 1, o.landedMs == nil {
                 o.landedMs = now
+                flights[o.index].to_s = Double(now) / 1000
+                flights[o.index].landed = true
                 if let launch = o.launchMs, now > launch { flights[o.index].flight_time_s = Double(now - launch) / 1000 }
+            }
+            if r.landed != 1, o.landedMs == nil {
+                flights[o.index].to_s = Double(now) / 1000
+                if flights[o.index].frames.count < RadioFrames.kept { flights[o.index].frames.append(r.mark) }
+            }
+            if r.flightId != 0, !flights[o.index].flight_ids.contains(r.flightId) {
+                flights[o.index].flight_ids.append(r.flightId)
             }
             if r.frame == "slow" {
                 flights[o.index].max_altitude_m = max(flights[o.index].max_altitude_m ?? r.maxAlt, r.maxAlt)

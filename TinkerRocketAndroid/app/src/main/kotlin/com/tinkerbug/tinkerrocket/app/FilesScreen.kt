@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -29,11 +30,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.protocol.BsLogCsvGenerator
 import com.tinkerbug.tinkerrocket.protocol.CsvGenerator
 import com.tinkerbug.tinkerrocket.protocol.FileInfo
+import com.tinkerbug.tinkerrocket.session.BaseLogFetch
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DownloadFailure
 import com.tinkerbug.tinkerrocket.session.DownloadProgress
@@ -41,6 +44,7 @@ import com.tinkerbug.tinkerrocket.session.DownloadResult
 import com.tinkerbug.tinkerrocket.session.FilesEmptyState
 import com.tinkerbug.tinkerrocket.session.FilesText
 import com.tinkerbug.tinkerrocket.session.FleetDevice
+import com.tinkerbug.tinkerrocket.session.JointDownload
 import com.tinkerbug.tinkerrocket.session.TransferLaunchRisk
 import com.tinkerbug.tinkerrocket.session.TransferRate
 import com.tinkerbug.tinkerrocket.session.armNeedsConsent
@@ -76,6 +80,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import com.tinkerbug.tinkerrocket.protocol.FilePageNavigator
+import com.tinkerbug.tinkerrocket.protocol.FlightPairing
 import com.tinkerbug.tinkerrocket.protocol.FlightSource
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import java.time.Instant
@@ -94,7 +99,20 @@ fun FilesScreen(
     fleetScope: CoroutineScope,
     /** #1658: the downloaded flight records the rocket this unit is in. */
     profileStore: RocketProfileStore? = null,
+    /**
+     * #2210: the connected base station that can have heard this rocket
+     * (FleetManager.baseStationHearing). Its log of a flight is downloaded
+     * with the flight. None on a base station's own screen.
+     */
+    baseStation: FleetDevice<DeviceSession>? = null,
 ) {
+    // #2210: the rocket's file whose base station log is on its way, and what
+    // came of it for each, for as long as the screen is open. Above the pages
+    // this one gives way to, so they are still here after a chart.
+    var gettingLogOf by remember(device.session) { mutableStateOf<String?>(null) }
+    var baseLogOutcomes by remember(device.session) {
+        mutableStateOf<Map<String, JointDownload.Outcome>>(emptyMap())
+    }
     // Post-flight chart route: set = show that flight's chart.
     var charted by remember { mutableStateOf<FlightCache.SavedFlight?>(null) }
     charted?.let { flight ->
@@ -105,10 +123,19 @@ fun FilesScreen(
     val files by session.files.collectAsState()
     val page by session.currentPage.collectAsState()
     val hasMore by session.hasMoreFiles.collectAsState()
+    // What a full page of this board's list holds: 5 on an older board, else
+    // what the link carries (#1144, #2210). The page count is taken in it.
+    val filePageSize by session.filePageSize.collectAsState()
     val downloadState by session.downloadState.collectAsState()
     // The board may still send a file whose download failed.
     val sendsFile by session.sendsFile.collectAsState()
-    val busy = downloadState.active || sendsFile
+    // #2210: nothing else is started while a base station's log comes.
+    val busy = downloadState.active || sendsFile || gettingLogOf != null
+    // The base station whose log of a flight comes with it.
+    val jointBase = baseStation?.session?.takeIf { !session.isBaseStation }?.let { base ->
+        val connected by base.isConnected.collectAsState()
+        base.takeIf { connected }
+    }
     val context = LocalContext.current
     val identity by session.identity.collectAsState()
     val unitId = identity.unitId
@@ -132,10 +159,13 @@ fun FilesScreen(
     openFlight?.let { flight ->
         FlightDetailScreen(
             flight = flight,
-            onBack = { openFlight = null },
+            // Its page may have worked its numbers out, or changed which base
+            // station logs are on it (#2210): the rows are read again.
+            onBack = { openFlight = null; csvEpoch++ },
             // The board's copy stays, so its row offers the download again.
+            // #2210: a rocket's flight takes the base station logs on it along.
             onDelete = {
-                FlightCache.deleteSavedFlight(context, flight)
+                FlightCache.deleteSavedFlights(context, listOf(flight))
                 openFlight = null
                 csvEpoch++
             },
@@ -205,7 +235,7 @@ fun FilesScreen(
         // reports no count → discovered mode.
         val totalPages = rocketStorage
             ?.takeIf { !session.isBaseStation && it.initialized }
-            ?.let { FilePageNavigator.totalPages(it.flightCount, FilePageNavigator.FILES_PER_PAGE) }
+            ?.let { FilePageNavigator.totalPages(it.flightCount, filePageSize) }
 
         // iOS header row: title + page/count caption left, Select/Cancel and
         // the blue Refresh pill right.
@@ -271,7 +301,17 @@ fun FilesScreen(
             }
         }
 
-        if (downloadState.active) {
+        if (gettingLogOf != null) {
+            // #2210: the base station's log of the flight first.
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                Text(
+                    JointDownload.GETTING,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else if (downloadState.active) {
             DownloadProgressCard(downloadState, session.isBaseStation)
         }
         if (sendsFile && !downloadState.active) {
@@ -379,9 +419,27 @@ fun FilesScreen(
             )
         }
 
-        val download: (FileInfo) -> Unit = { file ->
+        val download: (FileInfo) -> Unit = download@{ file ->
+            // One flight at a time.
+            if (gettingLogOf != null) return@download
             status = null
+            // #2210: with a base station connected too, its log of the flight
+            // first: that takes seconds and the flight minutes, and whatever
+            // comes of it the flight follows.
+            val base = jointBase
+            if (base != null) {
+                baseLogOutcomes = baseLogOutcomes - file.name
+                gettingLogOf = file.name
+            }
             fleetScope.launch {
+                if (base != null) {
+                    try {
+                        val outcome = baseLogOf(context, file, base, profileStore)
+                        baseLogOutcomes = baseLogOutcomes + (file.name to outcome)
+                    } finally {
+                        gettingLogOf = null
+                    }
+                }
                 status = downloadAndConvert(context, session, file, profileStore)
                 csvEpoch++      // a CSV may now exist for this row
             }
@@ -444,12 +502,16 @@ fun FilesScreen(
                                     else selection + (file.name to file)
                     },
                     onDelete = { fileToDelete = file },
+                    gettingBaseLog = gettingLogOf == file.name,
+                    baseLogNote = baseLogOutcomes[file.name]?.let(JointDownload::text),
                 )
             }
             if (!busy && !selecting && somethingToDownload) {
                 item {
                     Text(
-                        FilesText.cannotStop(session.isBaseStation, started = false),
+                        // #2210: a download gets the base station's log too.
+                        if (jointBase == null) FilesText.cannotStop(session.isBaseStation, started = false)
+                        else JointDownload.BEFORE,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp),
@@ -656,6 +718,10 @@ private fun FileRow(
     selected: Boolean = false,
     onToggleSelected: () -> Unit = {},
     onDelete: () -> Unit = {},
+    /** #2210: the base station's log of this flight is on its way, before the flight. */
+    gettingBaseLog: Boolean = false,
+    /** What came of getting the base station's log, where that needs saying. */
+    baseLogNote: String? = null,
 ) {
     val hasCsv = flight != null
     Card(
@@ -704,6 +770,15 @@ private fun FileRow(
                         color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusBad,
                     )
                 }
+                // #2210: the base station's log is on the saved flight's page;
+                // else what came of getting it, where that needs saying.
+                (FlightPairing.listLine(flight?.baseLogs?.size ?: 0) ?: baseLogNote?.takeIf { !gettingBaseLog })?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+                    )
+                }
             }
             // Per-row actions would fight the selection gesture, so they step
             // aside while selecting.
@@ -734,6 +809,11 @@ private fun FileRow(
                             tint = tr.savedFlights,
                         )
                     }
+                } else if (gettingBaseLog) {
+                    // The progress mark, where its Download was.
+                    Box(Modifier.size(48.dp).testTag(GETTING_BASE_LOG_TAG), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                    }
                 } else {
                     IconButton(onClick = onDownload, enabled = !busy) {
                         Icon(
@@ -752,6 +832,9 @@ private fun FileRow(
         }
     }
 }
+
+/** The progress mark of the row whose base station log is on its way (#2210). */
+internal const val GETTING_BASE_LOG_TAG = "gettingBaseLog"
 
 // iOS FileCache mirror.  Moved to FlightCache for #635 so Saved Flights can
 // browse the same layout with no device attached; these stay as thin aliases
@@ -776,6 +859,8 @@ private fun downloadSource(session: DeviceSession, profileStore: RocketProfileSt
         unitName = text(id.unitName),
         rocketProfile = profileStore?.flightRocketOf(id.unitId)?.name,
         rocketId = if (id.unitId.isNotEmpty()) id.rocketId else null,
+        // #2210: 0 is no network set, and no word on which it was.
+        networkId = id.networkId.takeIf { id.unitId.isNotEmpty() && it != 0 },
         fcBoard = id.fcBoardRev,
         ocBoard = id.ocBoardRev,
         fcFw = text(id.fcFirmwareVersion),
@@ -805,6 +890,29 @@ private suspend fun downloadAndConvert(
     return (result as? DownloadResult.Success)?.let { save(context, session, file, name, it, profileStore) }
 }
 
+/**
+ * #2210: what came of getting the base station's log of a rocket's flight from
+ * [base]: picked from its list, and downloaded and kept as its own Files screen
+ * does, unless this phone has it by that screen's own test. Runs where
+ * [downloadAndConvert] does.
+ */
+private suspend fun baseLogOf(
+    context: Context,
+    flight: FileInfo,
+    base: DeviceSession,
+    profileStore: RocketProfileStore?,
+): JointDownload.Outcome {
+    val unitId = base.identity.value.unitId
+    return BaseLogFetch.get(
+        flight = flight.name,
+        base = base,
+        isSaved = { log ->
+            FlightCache.isCachedComplete(context, FlightCache.cachedName(context, log.name, unitId), log.size)
+        },
+        download = { log -> downloadAndConvert(context, base, log, profileStore) != null },
+    )
+}
+
 /** The file that came, and the CSV and summary made of it, kept on this phone. */
 private suspend fun save(
     context: Context,
@@ -817,7 +925,9 @@ private suspend fun save(
     profileStore: RocketProfileStore?,
 ): String? = withContext(Dispatchers.Default) {
     // #1658: snapshotted before the conversion, while still connected.
-    val source = downloadSource(session, profileStore)
+    // #2210: with the flight ID the rocket lists this flight with, for putting
+    // it together with the base station log that heard it.
+    val source = downloadSource(session, profileStore).copy(flightId = file.flightId)
     try {
         binFileFor(context, name).writeBytes(result.bytes)
     } catch (e: java.io.IOException) {
@@ -866,8 +976,14 @@ private suspend fun save(
             csvFileFor(context, name).writeText(csv)
             // #1658: the log's own records of its computer and its GNSS
             // receiver win; the live identity adds the rocket, the FC and when.
-            summaryFileFor(context, name)
-                .writeText(summary.copy(source = FlightSource.merged(summary.source, source)).toJson())
+            // #2210: what a person decided about its base station logs
+            // outlives a new download of the flight.
+            summaryFileFor(context, name).writeText(
+                summary.copy(
+                    source = FlightSource.merged(summary.source, source),
+                    baseLogs = FlightCache.baseLogDecisions(context, name),
+                ).toJson(),
+            )
             "Saved ${file.name} (${result.bytes.size / 1000} kB) + CSV$shortNote"
         }
     } catch (e: Exception) {

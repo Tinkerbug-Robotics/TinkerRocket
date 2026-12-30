@@ -433,6 +433,8 @@ public class CsvGenerator {
             settings = flightSettings,
             source = logSource,
             summaryVersion = FlightSummary.CURRENT_VERSION,
+            // #2210: every frame the rocket sent is in its log as sent (0xF1).
+            radio = RadioFrames.sent(frames.filter { it.type == MsgType.LORA }.map { it.payload }),
         )
         // T08-S8 (#2157): a bench recording has none of these.
         if (launchTimestamp == null) return summary

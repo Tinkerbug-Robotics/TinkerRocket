@@ -529,10 +529,18 @@ class MainActivity : ComponentActivity() {
                                         },
                                     ) }
                                     1 -> if (page != null) {
+                                        // #2210: a rocket's flight comes with the log of
+                                        // the base station that heard it, when one is
+                                        // connected: read again when the fleet changes,
+                                        // or the base station on screen.
+                                        val onScreen by fleet.foregroundBSID.collectAsState()
                                         FilesScreen(
                                             device = page,
                                             fleetScope = container.fleetScope,
                                             profileStore = container.profileStore,
+                                            baseStation = remember(devices, onScreen, page) {
+                                                fleet.baseStationHearing(page)
+                                            },
                                         )
                                     }
                                     2 -> MapTab(

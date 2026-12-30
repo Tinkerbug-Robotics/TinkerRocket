@@ -11,6 +11,10 @@ import UniformTypeIdentifiers
 
 struct FileManagerView: View {
     @ObservedObject var device: BLEDevice
+    /// #2210: the connected base station that hears this rocket. Its log of a
+    /// flight is downloaded with the flight. None on a base station's own screen.
+    var baseStation: () -> BLEDevice? = { nil }
+    @StateObject private var baseLog = BaseLogFetch()
     /// #1658: the downloaded flight records the rocket this board flies in.
     @EnvironmentObject private var profileStore: RocketProfileStore
     @ObservedObject private var failures = DownloadFailures.shared
@@ -118,9 +122,9 @@ struct FileManagerView: View {
                     } else {
                         if !displayedFiles.isEmpty {
                             Button("Select") { isSelecting = true }
-                                .foregroundColor(device.isBusyWithFile ? .gray : .blue)
+                                .foregroundColor(device.isBusyWithFile || baseLog.isBusy ? .gray : .blue)
                                 .padding(.trailing, 4)
-                                .disabled(device.isBusyWithFile)
+                                .disabled(device.isBusyWithFile || baseLog.isBusy)
                         }
                         Button(action: {
                             print("Requesting file list...")
@@ -142,7 +146,18 @@ struct FileManagerView: View {
                 .padding()
 
                 // Download progress
-                if device.isDownloading {
+                if baseLog.isBusy {
+                    HStack(alignment: .top, spacing: 8) {
+                        ProgressView()
+                        Text(JointDownload.getting)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                    }
+                    .padding(.horizontal)
+                    .padding(.bottom, 8)
+                } else if device.isDownloading {
                     DownloadProgressCard(device: device)
                         .padding(.horizontal)
                         .padding(.bottom, 8)
@@ -267,13 +282,19 @@ struct FileManagerView: View {
                                         device: device,
                                         failure: failures.reasons[device.cachedName(for: file.name)],
                                         flight: saved[file.name],
-                                        onDeleteFromPhone: { deleteFromPhone(file.name) }
+                                        onDeleteFromPhone: { deleteFromPhone(file.name) },
+                                        gettingBaseLog: baseLog.flight == file.name,
+                                        waits: baseLog.isBusy,
+                                        baseLogNote: baseLog.outcomes[file.name].flatMap(JointDownload.text)
                                     )
                                 }
                             }
                         } footer: {
-                            if !device.isDownloading, !isSelecting, displayedFiles.contains(where: { !isSaved($0.name) }) {
-                                Text(FilesText.cannotStop(baseStation: device.isBaseStation, started: false))
+                            if !device.isDownloading, !baseLog.isBusy, !isSelecting,
+                               displayedFiles.contains(where: { !isSaved($0.name) }) {
+                                Text(jointBase == nil
+                                     ? FilesText.cannotStop(baseStation: device.isBaseStation, started: false)
+                                     : JointDownload.before)
                             }
                         }
                         // The way there without disconnecting (T08-S7).
@@ -351,11 +372,11 @@ struct FileManagerView: View {
                                 }
                                 .padding(.horizontal, 16)
                                 .padding(.vertical, 8)
-                                .background(selection.isEmpty || device.isBusyWithFile ? Color.gray : Color.red)
+                                .background(selection.isEmpty || device.isBusyWithFile || baseLog.isBusy ? Color.gray : Color.red)
                                 .foregroundColor(.white)
                                 .cornerRadius(8)
                             }
-                            .disabled(selection.isEmpty || device.isBusyWithFile)
+                            .disabled(selection.isEmpty || device.isBusyWithFile || baseLog.isBusy)
                         }
                         .padding(.horizontal)
                         .padding(.bottom, 10)
@@ -420,12 +441,27 @@ struct FileManagerView: View {
 
     /// The board's copy stays, so its row offers the download again.
     private func deleteFromPhone(_ name: String) {
-        if let flight = saved[name] { FileCache.shared.deleteCachedFlight(flight) }
+        // #2210: a rocket's flight takes the base station logs on it along.
+        if let flight = saved[name] { FileCache.shared.deleteSavedFlights([flight]) }
         saved[name] = nil
         device.downloadStates[name] = nil
     }
 
+    /// #2210: the base station whose log of a flight comes with it.
+    private var jointBase: BLEDevice? {
+        guard !device.isBaseStation, let base = baseStation(), base.isConnected else { return nil }
+        return base
+    }
+
+    /// With a base station connected too, its log of the flight first: that
+    /// takes seconds and the flight minutes, and whatever comes of it the
+    /// flight follows.
     private func download(_ file: FileInfo) {
+        guard let base = jointBase else { return downloadFromBoard(file) }
+        baseLog.get(for: file.name, from: base) { downloadFromBoard(file) }
+    }
+
+    private func downloadFromBoard(_ file: FileInfo) {
         let rocket = profileStore.rocketName(ofBoard: device.unitID)
         device.downloadAndCacheFlight(file.name, rocketProfile: rocket) { success in
             print("[DOWNLOAD] \(success ? "Success" : "Failed"): \(file.name)")
@@ -578,6 +614,12 @@ struct FileRow: View {
     /// This phone's copy: a tap on the row opens it.
     var flight: CachedFlight? = nil
     var onDeleteFromPhone: () -> Void = {}
+    /// #2210: the base station's log of this flight is on its way, before the flight.
+    var gettingBaseLog: Bool = false
+    /// That of any flight is: nothing else is started meanwhile.
+    var waits: Bool = false
+    /// What came of getting the base station's log, where that needs saying.
+    var baseLogNote: String? = nil
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     private var isSaved: Bool { device.getDownloadState(for: file.name) == .completed }
@@ -626,6 +668,18 @@ struct FileRow: View {
                         .foregroundColor(.red)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+
+                // #2210: the base station's log is on the saved flight's page.
+                if let logs = FlightPairing.listLine(logs: flight?.baseLogs.count ?? 0) {
+                    Text(logs)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                } else if let baseLogNote, !gettingBaseLog {
+                    Text(baseLogNote)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             Spacer()
@@ -643,11 +697,11 @@ struct FileRow: View {
                 // Delete button
                 Button(action: onDelete) {
                     Image(systemName: "trash")
-                        .foregroundColor(device.isBusyWithFile ? .gray : .red)
+                        .foregroundColor(device.isBusyWithFile || waits ? .gray : .red)
                         .accessibilityLabel("Delete")
                 }
                 .buttonStyle(BorderlessButtonStyle())
-                .disabled(device.isBusyWithFile)
+                .disabled(device.isBusyWithFile || waits)
             }
         }
         .padding(.vertical, 4)
@@ -657,7 +711,7 @@ struct FileRow: View {
     // Download button content based on state
     @ViewBuilder
     private var downloadButtonContent: some View {
-        let state = device.getDownloadState(for: file.name)
+        let state = gettingBaseLog ? .downloading : device.getDownloadState(for: file.name)
 
         switch state {
         case .notDownloaded:
@@ -690,7 +744,7 @@ struct FileRow: View {
         if !device.isConnected { return true }
         // #1076: one transfer at a time — do not offer the tap that would
         // have wedged the first row.
-        if device.isBusyWithFile { return true }
+        if device.isBusyWithFile || waits { return true }
         let state = device.getDownloadState(for: file.name)
         return state == .downloading || state == .generatingCSV || state == .completed
     }

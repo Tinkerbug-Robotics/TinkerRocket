@@ -32,6 +32,31 @@ enum CachedFlightType {
     case loraLog
 }
 
+/// #2210: a base station log on a rocket flight's page.
+struct BaseLogOnFlight: Identifiable {
+    let log: CachedFlight
+    /// How it came to be there.
+    let basis: FlightPairing.Basis
+    /// The flight in that log; nil where the app cannot tell which it is.
+    let heard: FlightFigures?
+    /// This rocket's CSV of a log that holds several rockets; nil for a log
+    /// of one rocket, which has none.
+    var split: CachedFlight? = nil
+    var id: String { log.name }
+
+    /// What the flight's page opens: this rocket's part of the log where the
+    /// log has parts.
+    var shown: CachedFlight { split ?? log }
+}
+
+/// #2210: a base station log with a flight's rocket and flight ID that was
+/// not put on it.
+struct RefusedBaseLog: Identifiable {
+    let log: CachedFlight
+    let why: FlightPairing.Why
+    var id: String { log.name }
+}
+
 struct CachedFlight: Identifiable {
     let name: String          // Original filename in cache (e.g., "flight_20260224_021306.csv")
     let type: CachedFlightType
@@ -56,18 +81,91 @@ struct CachedFlight: Identifiable {
     /// #1658: the FC's board from the log (summary `settings.board`). nil when
     /// the summary predates the field; FlightDetailView then reads the log.
     var fcBoard: String? = nil
+    /// A base station's log: its summary's version (a rocket's is in `figures`).
+    var radioVersion: Int? = nil
+
+    // #2210: one flight, both logs. Worked out by `FileCache.listCachedFlights`
+    // from the summaries (FlightPairing), not kept in any file.
+    /// A rocket's flight: the base station logs that heard it.
+    var baseLogs: [BaseLogOnFlight] = []
+    /// A rocket's flight: logs with its rocket and flight ID that were not
+    /// put on it, and why.
+    var refusedBaseLogs: [RefusedBaseLog] = []
+    /// A base station's log, or one rocket's CSV of it: the rocket flights it
+    /// is on, by name. It is on their pages then, and no entry of its own.
+    var onFlights: [String] = []
+    /// A base station's log of several rockets: its per-rocket CSVs that are
+    /// entries of their own, by name (a rocket with no flight of this log on
+    /// this phone). The log stays on the phone while it has one.
+    var listedParts: [String] = []
 
     var id: String { name }
+
+    /// An entry of its own in Saved Flights.
+    var isListed: Bool { onFlights.isEmpty }
+
+    /// A base station's log, or one rocket's CSV of it: deleting the entries
+    /// `going` takes it along. It stays while another flight has it, or (the
+    /// log) another rocket's CSV of it is an entry of its own.
+    func goes(with going: Set<String>) -> Bool {
+        onFlights.allSatisfy(going.contains) && listedParts.allSatisfy(going.contains)
+    }
+
+    /// The name its log has on the board ("lora_20261230_101000.bin"): what a
+    /// flight's summary names a base station log by.
+    var logName: String {
+        if let binaryURL { return binaryURL.lastPathComponent }
+        return FileCache.bsRocketSplit(of: name)?.combined ?? name
+    }
 
     /// Saved by an app from before some of the numbers, with the log to work
     /// them out from.
     var needsNewSummary: Bool {
         guard binaryURL != nil else { return false }
-        return type == .rocket ? (figures.version ?? 1) < FlightSummary.currentVersion : radioFlights == nil
+        return type == .rocket ? (figures.version ?? 1) < FlightSummary.currentVersion
+            : radioFlights == nil || (radioVersion ?? 1) < FlightSummary.currentVersion
     }
 
-    /// What sharing it sends: its CSV, its log and its summary.
-    var files: [URL] { [csvURL, binaryURL, summaryURL].compactMap { $0 } }
+    /// What sharing it sends: its CSV, its log and its summary, and those of
+    /// the base station logs on it.
+    var files: [URL] {
+        [csvURL, binaryURL, summaryURL].compactMap { $0 }
+            + baseLogs.flatMap { $0.log.files + ($0.split.map { [$0.csvURL] } ?? []) }
+    }
+
+    /// What FlightPairing goes by for a rocket's flight.
+    var pairingFacts: FlightPairing.Rocket {
+        FlightPairing.Rocket(
+            name: name,
+            networkID: figures.radio?.network_id ?? source?.network_id,
+            rocketID: figures.radio?.rocket_id ?? source?.rocket_id,
+            flightIDs: (figures.radio?.flight_ids ?? []) + [source?.flight_id].compactMap { $0 },
+            frames: figures.radio.map { Set($0.frames) },
+            maxAltitudeM: figures.maxAltitudeM,
+            landing: figures.landing,
+            endedAt: flightDate,
+            added: figures.baseLogs.added,
+            removed: figures.baseLogs.removed)
+    }
+
+    /// What FlightPairing goes by for the flights in a base station's log.
+    /// The times are from the start of the log, which its name gives where a
+    /// phone had set the base station's clock.
+    var heardFacts: [FlightPairing.Heard] {
+        let began = flightDate
+        return (radioFlights ?? []).enumerated().compactMap { index, flight in
+            guard let rocket = flight.rocketID else { return nil }
+            return FlightPairing.Heard(
+                log: logName, index: index,
+                networkID: flight.radio?.network_id, rocketID: rocket,
+                flightIDs: flight.radio?.flight_ids ?? [],
+                frames: flight.radio.map { Set($0.frames) },
+                maxAltitudeM: flight.maxAltitudeM, landing: flight.landing,
+                landed: flight.landingHeard,
+                from: flight.fromS.flatMap { s in began?.addingTimeInterval(s) },
+                to: flight.toS.flatMap { s in began?.addingTimeInterval(s) })
+        }
+    }
 
     /// Its highest altitude and speed, for a list.
     func headline(system: UnitSystem) -> String? {
@@ -512,7 +610,68 @@ nonisolated class FileCache {
         // Beside the CSV, whose name the list went by.
         let stem = flight.name.hasSuffix(".bin.csv") ? flight.name.dropLast(8) : flight.name.dropLast(4)
         let url = csvCacheURL.appendingPathComponent(stem + ".json")
+        // Reading the log takes seconds, and a base station log may have been
+        // put on the flight or taken off meanwhile: what the file says now.
+        summaryLock.lock()
+        defer { summaryLock.unlock() }
+        let decided = Self.baseLogs(inSummaryAt: url)
+        if !decided.isEmpty { summary.base_logs = decided }
         return (try? generator.writeSummary(summary, to: url)) != nil
+    }
+
+    /// Held while a flight's summary is read, changed and written again.
+    private let summaryLock = NSLock()
+
+    private static func baseLogs(inSummaryAt url: URL) -> FlightBaseLogs {
+        FlightFigures.object(at: url).map { FlightBaseLogs(json: $0["base_logs"] as? [String: Any] ?? [:]) }
+            ?? FlightBaseLogs()
+    }
+
+    /// #2210: a base station log's summary from before the app kept what
+    /// puts a log on a flight is worked out again from its log. They are
+    /// small, so every one is done at once; a rocket's own summary waits for
+    /// its page (a rocket's log takes seconds to read). Reads the logs, so
+    /// call it off the main thread. True when a summary changed.
+    @discardableResult
+    func refreshBaseLogSummaries() -> Bool {
+        var changed = false
+        for log in listCachedFlights() where log.type == .loraLog && log.bsLogRocketID == nil && log.needsNewSummary {
+            if refreshSummary(of: log) { changed = true }
+        }
+        return changed
+    }
+
+    /// #2210: put a base station log on a flight by hand, or take it off.
+    /// Kept in the flight's summary file (`base_logs`), which is made if the
+    /// flight has none. False when it could not be written.
+    @discardableResult
+    func setBaseLog(_ logName: String, on: Bool, for flight: CachedFlight) -> Bool {
+        guard flight.type == .rocket else { return false }
+        let stem = flight.name.hasSuffix(".bin.csv") ? flight.name.dropLast(8) : flight.name.dropLast(4)
+        let url = flight.summaryURL ?? csvCacheURL.appendingPathComponent(stem + ".json")
+        summaryLock.lock()
+        defer { summaryLock.unlock() }
+        // From the file, not from `flight`: the page may have had it from
+        // before the last change.
+        let decided = Self.baseLogs(inSummaryAt: url).with(logName, on: on)
+        let old = try? Data(contentsOf: url)
+        // Through the summary's own type, which writes it as it was. One this
+        // build cannot read whole (#1077) keeps every key it has.
+        if let old, var summary = try? JSONDecoder().decode(FlightSummary.self, from: old) {
+            summary.base_logs = decided
+            return (try? CSVGenerator().writeSummary(summary, to: url)) != nil
+        }
+        var object = old.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
+        object["base_logs"] = ["added": decided.added, "removed": decided.removed]
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+        else { return false }
+        return (try? data.write(to: url, options: .atomic)) != nil
+    }
+
+    /// #2210: what a person decided about the base station logs of the flight
+    /// saved under `binaryFilename`, so a new download of it keeps them.
+    func baseLogDecisions(for binaryFilename: String) -> FlightBaseLogs? {
+        getCachedSummary(for: binaryFilename).flatMap(FlightFigures.read).map(\.baseLogs).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// The name `listCachedFlights` has a saved copy under, from its cached name
@@ -693,6 +852,34 @@ nonisolated class FileCache {
 
     // MARK: - Delete Cached Flight
 
+    /// #2210: delete saved flights, each with the base station logs on it
+    /// that are then on no other flight. A log two flights share goes with
+    /// the last of them.
+    func deleteSavedFlights(_ flights: [CachedFlight]) {
+        // As the phone has them now: a log taken off a flight on its page a
+        // moment ago is no longer that flight's to take along.
+        let names = Set(flights.map(\.name))
+        let on = listCachedFlights().filter { names.contains($0.name) }.flatMap(\.baseLogs)
+        flights.forEach(deleteCachedFlight)
+        // A log goes, its rockets' CSVs with it, when nothing left on the
+        // phone is of it. Else only the CSV of the rocket whose flight went,
+        // unless another flight of that rocket still opens it (a rocket that
+        // flew twice while one log ran).
+        on.map(\.log).filter { $0.goes(with: names) }.forEach(deleteCachedFlight)
+        on.compactMap(\.split).filter { $0.goes(with: names) }.forEach(deleteCachedFlight)
+    }
+
+    /// How many of a flight's base station logs deleting it takes along:
+    /// those on no other flight.
+    static func logsGoing(with flights: [CachedFlight]) -> Int {
+        let going = Set(flights.map(\.name))
+        var logs: [String: Bool] = [:]
+        for flight in flights {
+            for on in flight.baseLogs { logs[on.log.name] = on.log.goes(with: going) }
+        }
+        return logs.values.filter { $0 }.count
+    }
+
     /// Delete all cached files for a given flight (CSV + binary + summary if present)
     func deleteCachedFlight(_ flight: CachedFlight) {
         // Remove CSV file
@@ -810,6 +997,7 @@ nonisolated class FileCache {
                 .flatMap { try? Data(contentsOf: $0) }
                 .flatMap { try? JSONDecoder().decode(FlightSummaryIdentity.self, from: $0) }
 
+            let summary = summaryURL.flatMap(FlightFigures.object)
             results.append(CachedFlight(
                 name: filename,
                 type: type,
@@ -818,16 +1006,18 @@ nonisolated class FileCache {
                 summaryURL: summaryURL,
                 size: size,
                 modificationDate: modDate,
-                figures: type == .rocket ? summaryURL.flatMap(FlightFigures.read) ?? FlightFigures() : FlightFigures(),
+                figures: type == .rocket ? summary.map { FlightFigures(json: $0) } ?? FlightFigures() : FlightFigures(),
                 radioFlights: type == .loraLog
-                    ? summaryURL.flatMap(FlightFigures.readRadio)?
+                    ? summary.flatMap(FlightFigures.radio)?
                         .filter { flight in split.map { Int($0.rocketID) == flight.rocketID } ?? true }
                     : nil,
                 bsLogRocketID: split?.rocketID,
                 source: identity?.source,
-                fcBoard: identity?.settings?.board
+                fcBoard: identity?.settings?.board,
+                radioVersion: type == .loraLog ? (summary?["summary_version"] as? NSNumber)?.intValue : nil
             ))
         }
+        Self.putLogsOnFlights(&results)
 
         // The newest flight first; one whose name has no date goes by its
         // download. Each base-station log's per-rocket CSVs come right under
@@ -849,5 +1039,74 @@ nonisolated class FileCache {
         }
 
         return results
+    }
+
+    /// #2210: which base station log is of which rocket flight, from the
+    /// summaries alone (FlightPairing). Each flight gets its logs, and each
+    /// log the flights it is on. Of a log that holds several rockets, each
+    /// rocket's CSV goes with that rocket's flights, whose page opens it.
+    static func putLogsOnFlights(_ flights: inout [CachedFlight]) {
+        let logs = flights.filter { $0.type == .loraLog && $0.bsLogRocketID == nil }
+        guard !logs.isEmpty else { return }
+        let rockets = flights.filter { $0.type == .rocket }
+        let pairs = FlightPairing.pair(
+            rockets: rockets.map(\.pairingFacts),
+            heard: logs.flatMap(\.heardFacts),
+            logs: logs.map(\.logName))
+        guard !pairs.links.isEmpty || !pairs.refusals.isEmpty else { return }
+
+        let logsByName = Dictionary(logs.map { ($0.logName, $0) }, uniquingKeysWith: { a, _ in a })
+        /// The flight in the log that a link is of; nil where the app cannot tell.
+        func heard(_ link: FlightPairing.Link) -> FlightFigures? {
+            guard let index = link.index, let flights = logsByName[link.log]?.radioFlights,
+                  flights.indices.contains(index) else { return nil }
+            return flights[index]
+        }
+        // One rocket's CSV of a log, by the log and the rocket. It goes with
+        // that rocket's flights: the flight heard, else the flight's own rocket.
+        struct Part: Hashable { let log: String; let rocket: Int }
+        func part(_ link: FlightPairing.Link, of flight: CachedFlight) -> Part? {
+            (heard(link)?.rocketID ?? flight.pairingFacts.rocketID).map { Part(log: link.log, rocket: $0) }
+        }
+        var parts: [Part: CachedFlight] = [:]
+        for flight in flights where flight.type == .loraLog {
+            if let rocket = flight.bsLogRocketID { parts[Part(log: flight.logName, rocket: Int(rocket))] = flight }
+        }
+        for rocket in rockets {
+            for link in pairs.links[rocket.name] ?? [] {
+                if let part = part(link, of: rocket) { parts[part]?.onFlights.append(rocket.name) }
+            }
+        }
+        var whole: [String: CachedFlight] = [:]
+        for var log in logs {
+            log.onFlights = pairs.flights(of: log.logName)
+            log.listedParts = parts.filter { $0.key.log == log.logName && $0.value.onFlights.isEmpty }
+                .map(\.value.name).sorted()
+            whole[log.logName] = log
+        }
+
+        for i in flights.indices {
+            let flight = flights[i]
+            switch flight.type {
+            case .rocket:
+                var seen: Set<String> = []
+                flights[i].baseLogs = (pairs.links[flight.name] ?? []).compactMap { link in
+                    guard seen.insert(link.log).inserted, let log = whole[link.log] else { return nil }
+                    return BaseLogOnFlight(log: log, basis: link.basis, heard: heard(link),
+                                           split: part(link, of: flight).flatMap { parts[$0] })
+                }
+                flights[i].refusedBaseLogs = (pairs.refusals[flight.name] ?? []).compactMap { refusal in
+                    whole[refusal.log].map { RefusedBaseLog(log: $0, why: refusal.why) }
+                }
+            case .loraLog:
+                if let rocket = flight.bsLogRocketID {
+                    // Another rocket's CSV, with no flight of its own here, stays an entry.
+                    flights[i].onFlights = parts[Part(log: flight.logName, rocket: Int(rocket))]?.onFlights ?? []
+                } else if let log = whole[flight.logName] {
+                    flights[i].onFlights = log.onFlights
+                    flights[i].listedParts = log.listedParts
+                }
+            }
+        }
     }
 }

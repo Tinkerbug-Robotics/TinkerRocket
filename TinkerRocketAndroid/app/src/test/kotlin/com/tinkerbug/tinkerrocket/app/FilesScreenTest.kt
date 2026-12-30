@@ -14,6 +14,7 @@ import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.DownloadFailure
 import com.tinkerbug.tinkerrocket.session.FilesEmptyState
 import com.tinkerbug.tinkerrocket.session.FilesText
+import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -97,6 +98,31 @@ class FilesScreenTest : BoardTestBench() {
         assertEquals(0, count(failure(DownloadFailure.STOPPED)))
     }
 
+    /**
+     * #2210: a download writes down the flight ID the rocket lists the flight
+     * with, for putting the flight together with the base station log that
+     * heard it. The radio network is the one the log itself names.
+     */
+    @Test
+    fun aDownload_keepsTheFlightIdTheRocketListsItWith() {
+        // A short flight's log, packed by the firmware's own packers.
+        val log = File(System.getProperty("tr.appBehaviorFixtures")!!).resolveSibling("wire/csv/tiny_flight.bin").readBytes()
+        val board = Board("BOARD1")
+        board.reports()
+        board.saysItIs("Atlas", "V9", network = 3, boardId = 2)
+        board.storage(HEARS_LAUNCH)
+        board.lists("""[{"name":"flight_7.bin","size":${log.size},"fid":529}]""")
+        show { FilesScreen(board.device, scope) }
+        compose.onNodeWithContentDescription("Download").performClick()
+        board.sendsFile(log)
+        compose.waitUntil(20_000) { FlightCache.savedFlight(context, "flight_7.bin")?.source != null }
+
+        val saved = FlightCache.savedFlight(context, "flight_7.bin")!!
+        assertEquals(529, saved.source?.flightId)
+        assertEquals("the log's own word on it", 7, saved.source?.networkId)
+        assertEquals(listOf(529), saved.pairingFacts.flightIds)
+    }
+
     /** The page closes when the connection drops, and says it when it is opened again. */
     @Test
     fun aDroppedConnection_isStillNamedOnTheNextOne() {
@@ -146,7 +172,7 @@ class FilesScreenTest : BoardTestBench() {
         FlightCache.binFileFor(context, "flight_1.bin").writeBytes(ByteArray(2000))
         FlightCache.csvFileFor(context, "flight_1.bin").writeText("t\n0\n")
         FlightCache.summaryFileFor(context, "flight_1.bin").writeText(
-            """{"summary_version":3,"max_altitude_m":356.3,"max_speed_mps":97.9,"flight_time_s":74.95,
+            """{"summary_version":4,"max_altitude_m":356.3,"max_speed_mps":97.9,"flight_time_s":74.95,
                 "landing":{"lat":40.16485,"lon":-74.08116,"landed":true}}""",
         )
         board.lists("""[{"name":"flight_1.bin","size":2000}]""")

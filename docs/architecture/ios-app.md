@@ -175,6 +175,64 @@ alone (`FileCache.refreshSummary`). A base station's log has a summary too, with
 each flight heard in it (`RadioFlights`). `FlightFigures` reads both, and what the
 app says of them is in `SavedFlightText`. Android writes and reads the same files.
 
+### One flight, both logs (#2210)
+
+A flight leaves two logs: the rocket's own, and the base station's log of what it heard. In
+Saved Flights they are one entry. The base station's log is on the flight's page, under
+"Base Station Log", and is shared and deleted with the flight. A log with no flight of a rocket
+on the phone stays an entry of its own.
+
+A log that heard several rockets has one CSV per rocket beside the whole one. Each rocket's goes
+with that rocket's flight: the flight's page opens it, and it is shared and deleted with the
+flight. The log itself is on every one of those flights and is deleted with the last of them. A
+rocket in it with no flight on the phone keeps its CSV as an entry of its own, and the log stays
+on the phone for as long as there is one (`CachedFlight.goes(with:)`).
+
+**What makes two logs one flight** is worked out from the two summary files each time the list
+is read (`FileCache.putLogsOnFlights`, by the rules of `FlightPairing`), and is not stored. So
+flights and logs that were on the phone before are put together too, in whatever order they
+arrive, and a log taken off the phone leaves nothing behind. The rules, in order:
+
+1. Another Board ID, or another network where both logs know theirs: not the same flight.
+2. **The frames.** The rocket's log has every radio frame it sent (`0xF1`) and the base
+   station's every frame it heard. Each summary keeps a mark (CRC-32) of every frame sent or
+   heard in the air, up to 5000 (`FlightRadio`, `RadioFrames`). Three marks in common: the same
+   flight. Twenty or more on each side and none in common: not the same, unless a summary is
+   full, since the marks it left out may be the ones in common.
+3. The time. A rocket names its flight at the landing, and a base station's log says when it
+   heard the flight. A flight that ended before the log heard it, or long after, is not in it.
+4. The highest altitude, where they differ by more than 30 m and by more than 35 %.
+5. Where it came down, where both saw the landing and they are more than 1 km apart.
+6. **The flight ID**, where both have one: the same ID with nothing above against it is the
+   same flight, another ID is not.
+7. With no ID and no frames to go by (logs from before #2210), the time alone, and only where
+   no other flight on the phone fits the same part of the log.
+
+A log that has a flight's ID and Board ID and was still not put with it is named on the flight's
+page with the reason and "Add Anyway". "Add a Base Station Log" and "Remove from This Flight"
+are always there, and only what is decided by hand is stored, in the flight's summary
+(`base_logs`, `FileCache.setBaseLog`). It outlives a new download and a summary that is read
+again: both take what the file says at the moment they write, since reading a rocket's log
+takes seconds and a log may be taken off meanwhile. A base station's log that an old base station kept as text has no summary, and can only
+be added by hand.
+
+`summary_version` is 4. A flight's summary has `radio` (network, Board ID, the flight IDs and
+the marks), `source.network_id` and `source.flight_id`; each flight in a base station log's
+summary has `network_id`, `flight_ids`, `frames`, and `from_s`, `to_s` and `landed` (when it was
+heard, in seconds from the start of the log). A base station log's older summary is written
+again when Saved Flights opens, a flight's when its page opens. Android writes and reads the
+same files and plays the same cases (`tests_cpp/fixtures/app_behavior/flight_pairing.json`).
+
+**One download for both** (`JointDownload`, `BaseLogFetch`). With a rocket and a base station
+both connected, Download on a rocket's flight first asks the base station for its list and gets
+the log that was open when the rocket landed: the newest one begun no later than 2 minutes after
+the time in the flight's name and no earlier than 12 hours before it. That takes seconds. Then
+the flight comes, which takes minutes. The page says so before, and to keep the phone near both.
+With no such log, a base station that is busy or does not answer within 5 seconds, or a flight
+whose name has no time, the flight comes anyway and its row says what happened. A base station
+on another network is not asked. With only one of the two connected, that one is downloaded, and
+the two are put together when the other is. Shared cases: `joint_download.json`.
+
 `CSVParser` reads them back for the chart and trajectory views, and is one of the more
 heavily tested pieces in the app.
 `FlightTimeline` finds in a parsed log what the chart marks (launch, burnout, apogee, pyro

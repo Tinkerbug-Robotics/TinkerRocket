@@ -61,6 +61,7 @@ import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.DeploymentWatcher
 import com.tinkerbug.tinkerrocket.session.FakeFirmware
 import com.tinkerbug.tinkerrocket.session.FilesText
+import com.tinkerbug.tinkerrocket.session.JointDownload
 import com.tinkerbug.tinkerrocket.session.FlightWatch
 import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.PreflightItem
@@ -355,6 +356,35 @@ class TinkerRocketAppTest {
             assertEquals(listOf(1, 1), listOf(count("Connect to Board ARD1?"), count("Base Station Logs")))
             compose.onNodeWithText("Base Station Logs").performClick()
             assertEquals(1, count("LoRa Logs"))
+        }
+    }
+
+    /**
+     * #2210: the rocket's Files page is given the base station that can have
+     * heard it, whose log of a flight comes with the flight; one set to another
+     * network is not that.
+     */
+    @Test
+    fun besideABaseStation_aFlightsDownload_getsItsLogToo() {
+        rocket("Atlas", "BOARD1")
+        container.knownDevices.markProvisioned("STATION")
+        val alone = FilesText.cannotStop(baseStation = false, started = false)
+        open {
+            val station = connect("bs:01", "STATION", type = "B")
+            val board = connect("aa:01", "BOARD1").also { it.settingsAreRead() }
+            val files = """[{"name":"flight_20261230_101500.bin","size":2000}]""".encodeToByteArray()
+            board.onCommand = { if (it == BleCommandId.FILE_LIST) board.answer(files) }
+            icon("Files")
+            waitFor("its files are listed") { count(JointDownload.BEFORE) == 1 }
+            assertEquals(0, count(alone))
+
+            board.report("""{"type":"config_identity","uid":"BOARD1","dt":"R","nid":5}""")
+            station.report("""{"type":"config_identity","uid":"STATION","dt":"B","nid":7}""")
+            waitFor("the base station is on another network") { count(alone) == 1 }
+            assertEquals(0, count(JointDownload.BEFORE))
+
+            station.report("""{"type":"config_identity","uid":"STATION","dt":"B","nid":5}""")
+            waitFor("and on the rocket's again") { count(JointDownload.BEFORE) == 1 }
         }
     }
 
@@ -850,7 +880,7 @@ class TinkerRocketAppTest {
             """.trimIndent(),
         )
         FlightCache.summaryFileFor(app, name).writeText(
-            """{"summary_version":3,"max_altitude_m":356.3,"max_speed_mps":97.9,"flight_time_s":74.95,
+            """{"summary_version":4,"max_altitude_m":356.3,"max_speed_mps":97.9,"flight_time_s":74.95,
                 "landing":{"lat":40.16485,"lon":-74.08116,"landed":true}}""",
         )
         return FlightCache.savedFlight(app, name)!!

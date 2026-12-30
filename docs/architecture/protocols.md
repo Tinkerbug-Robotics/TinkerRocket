@@ -171,8 +171,14 @@ a number from 1 to 65535, low byte first. 0 means none.
 - **Where it is kept.** In the frames themselves, which both logs hold: the rocket logs each frame
   it sends (`0xF1`), the base station each frame it hears. And in the flight's entry of the rocket's
   file list, as `"fid"` after `"size"` (command 2). An entry without an ID has no key, and is the
-  same bytes as before. An entry with one can be 12 bytes longer, so the rocket fits fewer on a page
-  than the app asked for (at an MTU of 185, 2 instead of 3). Both apps take a shorter page.
+  same bytes as before. An entry with one can be 12 bytes longer (68 in all, against 56), so fewer
+  fit on a page (at an MTU of 185, 2 instead of 3). Both apps ask a rocket for the number of
+  68-byte entries that fit their link, and a base station, whose list has no IDs, for the number of
+  56-byte ones (`FileListPaging`, `FilePageNavigator`). A page counts as full, with another one
+  after it, at the smaller of what was asked and 5, or at the longest page the board has served if
+  that is longer. Before #2210 both apps counted on 5 whatever they had asked for, so on a link
+  that carries fewer than five entries (an MTU under 289) only the first page could be reached.
+  Shared cases: `tests_cpp/fixtures/app_behavior/file_list_paging.json`.
 - **To the phone** the base station sends it as `"fid"`, at the head of Tier 2, on the frame it
   relays for a SLOW frame (one in six) and on every third of its 2 s repeats. A relayed frame is
   already cut short at an MTU of 512, so a key at the end would never arrive. At an MTU of 185
@@ -187,8 +193,12 @@ a number from 1 to 65535, low byte first. 0 means none.
   one, depending on whether the index was saved in between. The base station's log holds every ID
   the rocket sent, so both files are found from it.
 - A base station forgets a rocket's ID when the rocket's frame counter starts over, until the next
-  SLOW frame brings one. No app reads the ID yet, from the file list, the telemetry or the logs'
-  rows (`Row.flightId` in both apps' base station log readers, `flight_id` in `bs_log.py`).
+  SLOW frame brings one.
+- **What the apps do with it.** They keep it with a downloaded flight (from the file list, in the
+  summary's `source.flight_id`), with each flight heard in a base station's log (`flight_ids`, from
+  the rows), and with a saved landing (from `"fid"`). It is one of the things that decide whether a
+  base station's log is of a flight, and never the only one: see "One flight, both logs" in
+  [ios-app.md](ios-app.md). `bs_log.py` has it as `flight_id` and does nothing with it yet.
 
 **Where the rocket last had a fix** (#2157) comes from the base station's memory: `"fla"` and
 `"flo"` in degrees and `"fag"`, its age in seconds. They are sent only on a relayed frame whose own

@@ -698,6 +698,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         files = []
         currentPage = 0
         hasMoreFiles = false
+        largestFileListPage = 0     // the next link may carry another page size
         clearSimBanner()
         clearPoweringOn()
         powerOff = PowerOffWatch()
@@ -2477,41 +2478,35 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     // which means an iPhone at 185 with four or more flights got NO list.
     //
     // cmd 2 now carries an optional per_page byte derived from the MTU we
-    // negotiated. These mirror `FilePageNavigator` on Android and
-    // `tr_flightlog::wire_format` in the firmware, and must move with them.
-
-    /// `{"name":"` 9 + filename ≤ 27 + `","size":` 9 + ≤ 10 digits + `}` 1.
-    static let fileListEntryMaxBytes = 56
-    static let fileListMaxPerPage = 16
-    static let fileListDefaultPerPage = 5
-
-    /// Entries that fit a notification budget: `n*E + (n-1) + 2 <= budget`.
-    static func fileListEntriesThatFit(_ budgetBytes: Int) -> Int {
-        if budgetBytes < fileListEntryMaxBytes + 2 { return 1 }
-        return (budgetBytes - 1) / (fileListEntryMaxBytes + 1)
-    }
+    // negotiated. The arithmetic is `FileListPaging`, which mirrors
+    // `FilePageNavigator` on Android and `tr_flightlog::wire_format` in the
+    // firmware, and must move with them.
 
     /// Page size to ask this link for. `maximumWriteValueLength(for:
     /// .withoutResponse)` is ATT MTU − 3, which is exactly the notification
-    /// budget the firmware computes as `maxNotifyBytes()`.
+    /// budget the firmware computes as `maxNotifyBytes()`.  A rocket's entry
+    /// can carry a flight ID and is wider than a base station's (#2210).
     var fileListPerPage: Int {
-        guard let peripheral = peripheral else { return Self.fileListDefaultPerPage }
-        let budget = peripheral.maximumWriteValueLength(for: .withoutResponse)
-        // 20 is the pre-negotiation default (ATT MTU 23). It means "not
-        // negotiated yet", not "this link carries 20 bytes" — guessing low
-        // there would make paging crawl for that window, and a link genuinely
-        // stuck at 23 cannot carry one 56-byte entry anyway.
-        if budget <= 20 { return Self.fileListDefaultPerPage }
-        return min(max(Self.fileListEntriesThatFit(budget), 1), Self.fileListMaxPerPage)
+        guard let peripheral = peripheral else { return FileListPaging.defaultPerPage }
+        return FileListPaging.perPage(
+            budgetBytes: peripheral.maximumWriteValueLength(for: .withoutResponse),
+            baseStation: isBaseStation)
     }
 
-    /// #1144: the page size the DEVICE serves, learned from what arrives.
+    /// The page size last asked for, and the largest page this link has sent.
+    private var askedFileListPerPage = FileListPaging.defaultPerPage
+    private var largestFileListPage = 0
+
+    /// #1144: the size of a full page from this DEVICE.
     ///
     /// The per_page byte is a request, not a contract: firmware predating
     /// #1144 ignores it and serves 5 whatever we ask. Judging "is this page
-    /// full" against our own request stops paging at page 0 against such a
-    /// device. Monotonic so a partial last page cannot shrink the yardstick.
-    private(set) var observedFileListPageSize = 5
+    /// full" against our own request alone stops paging at page 0 against
+    /// such a device, and judging it against 5 alone does the same on a link
+    /// that carries fewer than five entries (#2210).
+    var observedFileListPageSize: Int {
+        FileListPaging.fullPage(asked: askedFileListPerPage, largestServed: largestFileListPage)
+    }
 
     func requestFileList(page: UInt8 = 0) {
         guard let characteristic = commandCharacteristic,
@@ -2519,7 +2514,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // #1144: [cmd][page][per_page]. A firmware predating this ignores the
         // third byte and serves its historical 5, which observedFileListPageSize
         // then picks up from the page itself.
-        let data = Data([2, page, UInt8(clamping: fileListPerPage)])
+        askedFileListPerPage = fileListPerPage
+        let data = Data([2, page, UInt8(clamping: askedFileListPerPage)])
         writeCommand(data, to: characteristic, on: peripheral)
         currentPage = page
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
@@ -2882,6 +2878,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 // #1658: the log's own records of its computer and its GNSS
                 // receiver win; the live identity adds the rocket, the FC and when.
                 summary.source = FlightSource.merged(log: summary.source, live: source)
+                // #2210: what a person decided about its base station logs
+                // outlives a new download of the flight.
+                summary.base_logs = cache.baseLogDecisions(for: filename)
                 let summaryTempName: String
                 if filename.hasSuffix(".bin") {
                     summaryTempName = String(filename.dropLast(4)) + ".json"
@@ -2980,6 +2979,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             unit_name: text(unitName),
             rocket_profile: rocketProfile,
             rocket_id: known ? Int(rocketID) : nil,
+            // #2210: 0 is no network set, and no word on which it was.
+            network_id: known && networkID != 0 ? Int(networkID) : nil,
             fc_board: fcBoardRev,
             oc_board: ocBoardRev,
             fc_fw: text(fcFirmwareVersion),
@@ -2996,7 +2997,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     func downloadAndCacheFlight(_ filename: String, rocketProfile: String? = nil,
                                 cache: FileCache = .shared,
                                 completion: @escaping (Bool) -> Void) {
-        let source = isBaseStation ? nil : downloadSource(rocketProfile: rocketProfile)
+        let source: FlightSource? = isBaseStation ? nil : {
+            var source = downloadSource(rocketProfile: rocketProfile)
+            // #2210: the flight ID the rocket lists this flight with, for
+            // putting it together with the base station log that heard it.
+            source.flight_id = files.first { $0.name == filename }?.flightID.map(Int.init)
+            return source
+        }()
         DispatchQueue.main.async { self.downloadStates[filename] = .downloading }
         if isBaseStation {
             downloadFile(filename) { [weak self] fileURL in
@@ -4204,11 +4211,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         do {
             let fileList = try jsonDecoder.decode([FileInfo].self, from: data)
             self.files = fileList
-            // #1144: against what the device SERVES, not what we asked for.
-            self.observedFileListPageSize = max(self.observedFileListPageSize,
-                                                fileList.count)
-            self.hasMoreFiles = !fileList.isEmpty
-                && fileList.count >= self.observedFileListPageSize
+            // #1144: against what the device SERVES, not only what we asked for.
+            self.largestFileListPage = max(self.largestFileListPage, fileList.count)
+            self.hasMoreFiles = FileListPaging.hasMore(
+                count: fileList.count, fullPage: self.observedFileListPageSize)
         } catch {
             print("Failed to parse file list: \(error)")
         }

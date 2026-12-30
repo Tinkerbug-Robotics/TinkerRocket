@@ -148,9 +148,12 @@ class FileListPageTest {
 
     @Test
     fun `a small MTU asks for fewer entries than the historical five`() {
-        // ATT MTU 185 -> 182 B budget -> 3 entries of 56 B worst case.
-        assertEquals(3, FilePageNavigator.perPageForMtu(185))
-        assertEquals(4, FilePageNavigator.perPageForMtu(247))
+        // ATT MTU 185 -> 182 B budget -> 3 entries of 56 B worst case, a base
+        // station's. A rocket's entry can carry a flight ID (#2210): 68 B, so 2.
+        assertEquals(3, FilePageNavigator.perPageForMtu(185, baseStation = true))
+        assertEquals(4, FilePageNavigator.perPageForMtu(247, baseStation = true))
+        assertEquals(2, FilePageNavigator.perPageForMtu(185, baseStation = false))
+        assertEquals(3, FilePageNavigator.perPageForMtu(247, baseStation = false))
     }
 
     @Test
@@ -159,8 +162,10 @@ class FileListPageTest {
         // MtuChanged arrives. Reading it as a real budget would make every
         // session crawl at 1 entry/page for that window, and a link genuinely
         // stuck at 23 cannot carry one 56-byte entry anyway.
-        assertEquals(FilePageNavigator.FILES_PER_PAGE, FilePageNavigator.perPageForMtu(23))
-        assertEquals(FilePageNavigator.FILES_PER_PAGE, FilePageNavigator.perPageForMtu(0))
+        for (baseStation in listOf(true, false)) {
+            assertEquals(FilePageNavigator.FILES_PER_PAGE, FilePageNavigator.perPageForMtu(23, baseStation))
+            assertEquals(FilePageNavigator.FILES_PER_PAGE, FilePageNavigator.perPageForMtu(0, baseStation))
+        }
     }
 
     @Test

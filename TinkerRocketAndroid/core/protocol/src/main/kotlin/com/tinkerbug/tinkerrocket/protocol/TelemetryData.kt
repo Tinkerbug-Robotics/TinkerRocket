@@ -259,6 +259,12 @@ public data class TelemetryData(
     val wrKbs: Float? = null,                 // "wrk"  Flash write rate kB/s
     val framesRx: Long = 0,                   // "frx"  u32 (UInt32 clamping)
     val framesDrop: Long = 0,                 // "fdr"  u32 (UInt32 clamping)
+    /**
+     * #2210: the flight ID a base station relays from the rocket's SLOW frame,
+     * on one frame in a few. null on any other frame, on a direct link, and
+     * from a rocket that sends none.
+     */
+    val flightId: Int? = null,                // "fid"  1...65535
     val maxAltM: Float? = null,               // "malt"
     val maxSpeedMps: Float? = null,           // "mspd"
     val pressureAlt: Float? = null,           // "palt" baro pressure altitude m
@@ -1192,6 +1198,7 @@ public data class TelemetryData(
             wrKbs = strictFloat(json, "wrk"),
             framesRx = clampU32(flexLong(json, "frx") ?: 0),            // #571
             framesDrop = clampU32(flexLong(json, "fdr") ?: 0),          // #571
+            flightId = flexLong(json, "fid")?.takeIf { it in 1L..65535L }?.toInt(),   // #2210
             maxAltM = strictFloat(json, "malt"),
             maxSpeedMps = strictFloat(json, "mspd"),
             pressureAlt = strictFloat(json, "palt"),

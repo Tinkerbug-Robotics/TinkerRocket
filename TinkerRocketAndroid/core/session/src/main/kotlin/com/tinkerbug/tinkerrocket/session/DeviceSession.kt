@@ -1436,14 +1436,19 @@ public class DeviceSession(
             is FileOpsMessage.FileList -> {
                 _files.value = msg.page.files
                 // #1144: "a full page means there is another" is only correct
-                // against the size we ASKED for. The decoder cannot know it —
-                // it sees JSON, not the request — so apply it here, where the
-                // request was made. Comparing against a hardcoded 5 would stop
-                // paging early on a small-MTU link (3/page never equals 5).
-                observedPageSize = FilePageNavigator.observePageSize(
-                    observedPageSize, msg.page.files.size)
-                _hasMoreFiles.value =
-                    msg.page.copy(pageSize = observedPageSize).hasMore
+                // against the size of a full page from THIS board. The decoder
+                // cannot know it — it sees JSON, not the request — so apply it
+                // here, where the request was made. Comparing against a
+                // hardcoded 5 would stop paging early on a small-MTU link
+                // (3/page never equals 5), which is what starting the
+                // yardstick at 5 did until #2210.
+                largestPageServed = FilePageNavigator.observePageSize(
+                    largestPageServed, msg.page.files.size)
+                val full = FilePageNavigator.fullPageSize(askedPerPage, largestPageServed)
+                _filePageSize.value = full
+                _hasMoreFiles.value = msg.page.copy(pageSize = full).hasMore
+                // #2210: after the page is taken in whole, for who waits for it.
+                _fileListsTakenIn.update { it + 1 }
             }
             null -> Unit   // malformed non-scan frame: silently dropped
         }
@@ -1461,15 +1466,50 @@ public class DeviceSession(
     /**
      * #1144: the page size travels with the request, derived from the MTU this
      * session negotiated. What the device SERVES is tracked separately in
-     * [observedPageSize] — the byte is a request, and a device predating #1144
+     * [largestPageServed] — the byte is a request, and a device predating #1144
      * ignores it — because that is what "is this page full" must be judged
      * against.
      */
-    private var observedPageSize: Int = FilePageNavigator.FILES_PER_PAGE
+    private var askedPerPage: Int = FilePageNavigator.FILES_PER_PAGE
+    private var largestPageServed: Int = 0
+
+    /**
+     * How many entries a full page of this board's list has
+     * ([FilePageNavigator.fullPageSize]): what the page count of a rocket's
+     * list is taken in.
+     */
+    private val _filePageSize = MutableStateFlow(FilePageNavigator.FILES_PER_PAGE)
+    public val filePageSize: StateFlow<Int> = _filePageSize.asStateFlow()
+
+    /**
+     * How many lists this session has taken in (#2210). [files] says nothing
+     * when a page has the same files as the one before it, so who waits for
+     * an answer to [requestFileList] waits for this.
+     */
+    private val _fileListsTakenIn = MutableStateFlow(0)
+    public val fileListsTakenIn: StateFlow<Int> = _fileListsTakenIn.asStateFlow()
+
+    /**
+     * Asks for [page] of the list and gives it once the board has answered:
+     * [files], with [hasMoreFiles] and [currentPage] set for it. null when no
+     * list came within [timeoutMs]. A list the board was asked for just
+     * before is taken for this one, as a screen that shows [files] takes it.
+     */
+    public suspend fun fileListPage(page: Int, timeoutMs: Long = FILE_LIST_ANSWER_MS): List<FileInfo>? {
+        val before = _fileListsTakenIn.value
+        requestFileList(page)
+        return withTimeoutOrNull(timeoutMs) {
+            _fileListsTakenIn.first { it != before }
+            _files.value
+        }
+    }
 
     public fun requestFileList(page: Int = 0) {
         sessionScope.launch {
-            val perPage = FilePageNavigator.perPageForMtu(_negotiatedMtu.value)
+            // #2210: a rocket's entry can carry a flight ID and is wider than
+            // a base station's, so a rocket is asked for a shorter page.
+            val perPage = FilePageNavigator.perPageForMtu(_negotiatedMtu.value, isBaseStation)
+            askedPerPage = perPage
             if (!writeCommand(Commands.fileList(page, perPage))) return@launch
             _currentPage.value = page
             launch {
@@ -3107,6 +3147,12 @@ public class DeviceSession(
 
         /** iOS asyncAfter(0.5) between the cmd-2 write and the explicit read. */
         public const val FILE_LIST_READ_DELAY_MS: Long = 500
+
+        /**
+         * How long [fileListPage] waits for a list. A base station answers one
+         * in under a second (iOS `BaseLogFetch.answerWithin`).
+         */
+        public const val FILE_LIST_ANSWER_MS: Long = 5_000
 
         /** iOS 3.0 s download stall timer. */
         public const val DOWNLOAD_STALL_MS: Long = 3_000

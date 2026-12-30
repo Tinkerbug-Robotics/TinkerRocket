@@ -51,7 +51,7 @@ class FlightNumbersTest {
             assertEquals(lon, s.landing!!.lon, 1e-5, log)
             assertEquals(true, s.landing!!.landed, log)
             assertEquals(emptyList(), s.pyroEvents, "$log: none fired, which is not the same as not known")
-            assertEquals(3, s.summaryVersion)
+            assertEquals(4, s.summaryVersion)
         }
     }
 

@@ -86,6 +86,10 @@ struct SavedLanding: Codable, Equatable, Identifiable {
     /// (T08-S11); nil in an entry saved before the app kept them.
     var maxAltitudeM: Double? = nil
     var maxSpeedMps: Double? = nil
+    /// #2210: the flight ID the rocket sent during it, which its own log and
+    /// the base station's log of this flight have too; nil when none was
+    /// heard (a rocket that sends none, or one on a direct link).
+    var flightID: UInt16? = nil
 
     var key: RocketKey { RocketKey(networkID: networkID, rocketID: rocketID) }
 }
@@ -187,6 +191,9 @@ final class LandingLog: ObservableObject {
         }
         r.maxAltitudeM = highest(r.maxAltitudeM, t.max_alt_m)
         r.maxSpeedMps = highest(r.maxSpeedMps, t.max_speed_mps)
+        // The rocket takes a new ID only when it gets ready for its next
+        // flight, and by then this record is closed.
+        if let id = t.flight_id { r.flightID = id }
         let frozen = r.landedAt.map { now.timeIntervalSince($0) > Self.landedSettleS } ?? false
         if !frozen, let fix = LastValidRocketFix.fromTelemetry(t, rocketID: key.rocketID, now: now) {
             r.lastPosition = SavedLanding.Position(

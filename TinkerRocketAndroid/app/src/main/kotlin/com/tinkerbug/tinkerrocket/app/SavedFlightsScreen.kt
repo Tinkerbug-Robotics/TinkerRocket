@@ -24,6 +24,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,7 +35,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
+import com.tinkerbug.tinkerrocket.protocol.FlightPairing
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Flights already downloaded to this phone — browsable with nothing connected.
@@ -57,8 +61,16 @@ fun SavedFlightsScreen(onBack: () -> Unit) {
     // show up here without an app restart.
     // #1080: a delete has to re-list, so this is state rather than a one-shot
     // remember.
-    var flights by remember { mutableStateOf(FlightCache.listSavedFlights(context)) }
+    // #2210: one entry for a flight. A base station log that is on a flight is
+    // on that flight's page.
+    fun listed(): List<FlightCache.SavedFlight> = FlightCache.listSavedFlights(context).filter { it.isListed }
+    var flights by remember { mutableStateOf(listed()) }
     var flightToDelete by remember { mutableStateOf<FlightCache.SavedFlight?>(null) }
+    // #2210: a base station log saved by an app from before it kept what puts
+    // a log on a flight is read again, once, and off the main thread.
+    LaunchedEffect(Unit) {
+        if (withContext(Dispatchers.Default) { FlightCache.refreshBaseLogSummaries(context) }) flights = listed()
+    }
 
     var charted by remember { mutableStateOf<FlightCache.SavedFlight?>(null) }
     charted?.let { flight ->
@@ -66,9 +78,10 @@ fun SavedFlightsScreen(onBack: () -> Unit) {
         return
     }
 
-    fun delete(flight: FlightCache.SavedFlight) {
-        FlightCache.deleteSavedFlight(context, flight)
-        flights = FlightCache.listSavedFlights(context)
+    // #2210: a rocket's flight takes the base station logs on it along.
+    fun delete(doomed: List<FlightCache.SavedFlight>) {
+        FlightCache.deleteSavedFlights(context, doomed)
+        flights = listed()
     }
     // A base-station log and its per-rocket CSVs (#1676 item 8): say which
     // files go along and which stay.
@@ -84,10 +97,11 @@ fun SavedFlightsScreen(onBack: () -> Unit) {
             flight, deleteNote(flight),
             onBack = {
                 openFlight = null
-                // Its page may have worked its numbers out.
-                flights = FlightCache.listSavedFlights(context)
+                // Its page may have worked its numbers out, or changed which
+                // base station logs are on it.
+                flights = listed()
             },
-            onDelete = { openFlight = null; delete(flight) },
+            onDelete = { openFlight = null; delete(listOf(flight)) },
         )
         return
     }
@@ -171,16 +185,24 @@ fun SavedFlightsScreen(onBack: () -> Unit) {
 
     selection?.takeIf { confirmBulkDelete }?.let { chosen ->
         val s = if (chosen.size == 1) "" else "s"
+        val doomed = flights.filter { it.name in chosen }
         AlertDialog(
             onDismissRequest = { confirmBulkDelete = false },
             title = { Text("Delete ${chosen.size} Flight$s?") },
-            text = { Text("Removes ${chosen.size} flight$s from this phone only. This cannot be undone.") },
+            text = {
+                Text(
+                    listOfNotNull(
+                        "Removes ${chosen.size} flight$s from this phone only.",
+                        FlightPairing.deleteNote(FlightCache.logsGoing(doomed), flights = chosen.size),
+                        "This cannot be undone.",
+                    ).joinToString(" "),
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
-                    flights.filter { it.name in chosen }.forEach { FlightCache.deleteSavedFlight(context, it) }
                     confirmBulkDelete = false
                     selection = null
-                    flights = FlightCache.listSavedFlights(context)
+                    delete(doomed)
                 }) { Text("Delete") }
             },
             dismissButton = { TextButton(onClick = { confirmBulkDelete = false }) { Text("Cancel") } },
@@ -190,7 +212,7 @@ fun SavedFlightsScreen(onBack: () -> Unit) {
     flightToDelete?.let { doomed ->
         DeleteFromPhoneDialog(doomed, deleteNote(doomed), onDismiss = { flightToDelete = null }) {
             flightToDelete = null
-            delete(doomed)
+            delete(listOf(doomed))
         }
     }
 }
@@ -233,6 +255,10 @@ private fun SavedFlightRow(
             }
             if (flight.isLoraLog) {
                 Text("LoRa Log", style = MaterialTheme.typography.bodySmall, color = tr.statusWarn)
+            }
+            // #2210: the base station's log of this flight is on its page.
+            FlightPairing.listLine(flight.baseLogs.size)?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = tr.statusWarn)
             }
             Text(
                 listOfNotNull(

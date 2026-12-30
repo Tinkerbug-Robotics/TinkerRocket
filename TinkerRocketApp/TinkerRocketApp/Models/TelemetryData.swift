@@ -111,6 +111,10 @@ struct TelemetryData: Codable {
     var wr_kbs: Float?                // Flash write rate kB/s
     var frames_rx: UInt32 = 0         // Frames received
     var frames_drop: UInt32 = 0       // Frames dropped
+    /// #2210: the flight ID a base station relays from the rocket's SLOW
+    /// frame, on one frame in a few. nil on any other frame, on a direct link,
+    /// and from a rocket that sends none.
+    var flight_id: UInt16?
     var max_alt_m: Float?             // Maximum altitude meters
     var max_speed_mps: Float?         // Maximum speed m/s
     var pressure_alt: Float?          // Barometric pressure altitude meters
@@ -918,6 +922,7 @@ struct TelemetryData: Codable {
         case wr_kbs = "wrk"
         case frames_rx = "frx"
         case frames_drop = "fdr"
+        case flight_id = "fid"
         case max_alt_m = "malt"
         case max_speed_mps = "mspd"
         case pressure_alt = "palt"
@@ -985,11 +990,13 @@ struct TelemetryData: Codable {
         // and the catch discards the WHOLE telemetry frame. Mirrors the defensive
         // config decode. Float fields already accept int JSON, so only the ints
         // below need this.
+        // Int(_:) traps on a number it cannot hold: such a one is none.
+        func whole(_ d: Double) -> Int? { d.isFinite && abs(d) < 1e15 ? Int(d) : nil }
         func flexInt(_ key: CodingKeys) -> Int? {
             if let i = try? c.decodeIfPresent(Int.self, forKey: key) { return i }
-            if let d = try? c.decodeIfPresent(Double.self, forKey: key) { return Int(d) }
+            if let d = try? c.decodeIfPresent(Double.self, forKey: key) { return whole(d) }
             if let s = try? c.decodeIfPresent(String.self, forKey: key) {
-                return Int(s) ?? Double(s).map { Int($0) }
+                return Int(s) ?? Double(s).flatMap(whole)
             }
             return nil
         }
@@ -1042,6 +1049,7 @@ struct TelemetryData: Codable {
         wr_kbs = try c.decodeIfPresent(Float.self, forKey: .wr_kbs)
         frames_rx = UInt32(clamping: flexInt(.frames_rx) ?? 0)      // #571
         frames_drop = UInt32(clamping: flexInt(.frames_drop) ?? 0)  // #571
+        flight_id = flexInt(.flight_id).flatMap { (1...65535).contains($0) ? UInt16($0) : nil }
         max_alt_m = try c.decodeIfPresent(Float.self, forKey: .max_alt_m)
         max_speed_mps = try c.decodeIfPresent(Float.self, forKey: .max_speed_mps)
         pressure_alt = try c.decodeIfPresent(Float.self, forKey: .pressure_alt)

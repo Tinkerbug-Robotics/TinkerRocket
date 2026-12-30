@@ -22,6 +22,14 @@
       "fired_time_s" : 5.8
     }
   ],
+  "radio" : {
+    "flight_ids" : [
+
+    ],
+    "frames" : [
+
+    ]
+  },
   "settings" : {
     "board" : "V9",
     "camera" : {
@@ -115,11 +123,12 @@
     }
   },
   "source" : {
+    "network_id" : 7,
     "oc_board" : "M1",
     "oc_fw" : "41b2ab92-m1+20261022-1126",
     "rocket_id" : 2,
     "unit_id" : "9e8a1b2c",
     "unit_name" : "Twenty-char unitname"
   },
-  "summary_version" : 3
+  "summary_version" : 4
 }

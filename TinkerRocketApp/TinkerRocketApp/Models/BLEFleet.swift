@@ -323,6 +323,17 @@ class BLEFleet: NSObject, ObservableObject {
         devices.filter { $0.isBaseStation && $0.isConnected }
     }
 
+    /// #2210: the connected base station whose log of a rocket's flight is
+    /// downloaded with the flight. One set to another network cannot have
+    /// heard the rocket. Of several, the one on screen.
+    func baseStation(hearing rocket: BLEDevice) -> BLEDevice? {
+        guard !rocket.isBaseStation else { return nil }
+        let fits = baseStations.filter {
+            $0.networkID == 0 || rocket.networkID == 0 || $0.networkID == rocket.networkID
+        }
+        return fits.first { $0.peripheralID == foregroundBaseStation?.peripheralID } ?? fits.first
+    }
+
     /// The base station whose pair is on screen: the user's explicit pick
     /// while that BS is still connected, else the first connected BS.
     var foregroundBaseStation: BLEDevice? {

@@ -84,6 +84,7 @@ class FlightSourceTest {
         assertEquals(
             FlightSource(
                 unitId = "9e8a1b2c", unitName = "Twenty-char unitname", rocketId = 2,
+                networkId = 7,   // #2210: the network it was on is in the same record
                 ocBoard = "M1", ocFw = "41b2ab92-m1+20261022-1126",
             ),
             summary.source,

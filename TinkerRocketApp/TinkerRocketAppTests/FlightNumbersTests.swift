@@ -45,7 +45,7 @@ final class FlightNumbersTests: XCTestCase {
             XCTAssertEqual(try XCTUnwrap(s.landing).lon, f.landing[1], accuracy: 1e-5, f.log)
             XCTAssertEqual(s.landing?.landed, true, f.log)
             XCTAssertEqual(s.pyro_events, [], "\(f.log): none fired, which is not the same as not known")
-            XCTAssertEqual(s.summary_version, 3)
+            XCTAssertEqual(s.summary_version, 4)
         }
     }
 

@@ -916,6 +916,21 @@ public class FleetManager<S : Any>(
     }
 
     /**
+     * #2210: the connected base station whose log of a rocket's flight is
+     * downloaded with the flight. One set to another network cannot have heard
+     * the rocket (0 is no network set). Of several, the one on screen. None
+     * for a base station's own files. iOS `BLEFleet.baseStation(hearing:)`.
+     */
+    public fun baseStationHearing(rocket: FleetDevice<S>): FleetDevice<S>? {
+        if (rocket.isBaseStation) return null
+        // As the fleet has it now: its network comes a moment after it connects.
+        val network = (_devices.value[rocket.deviceId] ?: rocket).networkId
+        val fits = baseStations().filter { it.networkId == 0 || network == 0 || it.networkId == network }
+        val onScreen = foregroundBaseStation()?.deviceId
+        return fits.firstOrNull { it.deviceId == onScreen } ?: fits.firstOrNull()
+    }
+
+    /**
      * The link that speaks: the foreground base station, and only ever a base
      * station (iOS `BLEFleet.voiceDevice`). It speaks one rocket, the computer
      * on screen ([DeviceSession.voiceRocketId], [VoiceRocketPolicy]), so

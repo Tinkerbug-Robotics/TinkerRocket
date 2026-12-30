@@ -249,6 +249,12 @@ abstract class BoardTestBench {
             byteArrayOf(offset.toByte(), 0, 0, 0, 4, 0, if (last) 1 else 0, 1, 2, 3, 4),
         )
 
+        /** The whole of a file in one piece, the last. */
+        fun sendsFile(bytes: ByteArray) = link.send(
+            TrCharacteristic.FILE_TRANSFER,
+            byteArrayOf(0, 0, 0, 0, bytes.size.toByte(), (bytes.size shr 8).toByte(), 1) + bytes,
+        )
+
         /** It can't send the rest of the file. */
         fun givesUp() = link.send(TrCharacteristic.FILE_TRANSFER, byteArrayOf(4, 0, 0, 0, 0, 0, 3))
 

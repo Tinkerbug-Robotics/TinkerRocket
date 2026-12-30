@@ -1,0 +1,534 @@
+{
+  "_comment": [
+    "Which base station log is of which rocket flight (#2210). Read by FlightPairingTests.swift",
+    "and FlightPairingTest.kt.",
+    "",
+    "A rocket's flight log and the part of a base station's log that heard the same flight are",
+    "one flight. What decides, in this order:",
+    "  1. Another rocket (rocket ID, or network ID where both logs give one): different.",
+    "  2. The frames. The rocket's log holds every frame it sent and the base station's every",
+    "     frame it heard, byte for byte. Of the frames sent in the air (launch flag set, landed",
+    "     flag not), 3 or more in both logs: the same flight. 20 or more in each and none in",
+    "     both: different, unless a summary is full. A summary keeps the first 5000 of a",
+    "     flight's frames, and the ones it left out may be the ones in both.",
+    "  3. The times, where a phone set both clocks. The rocket's file is named when its log",
+    "     ended, the base station's when it began, and each flight heard has its seconds from",
+    "     there. A log that ended more than 2 minutes before the flight was first heard, or more",
+    "     than 12 hours after it was last heard: different.",
+    "  4. The highest altitude: more than 30 m and 35 % apart is different. Where the landing",
+    "     was not heard the radio may have lost the rocket on the way up, so only an altitude",
+    "     by radio that is higher than the log's counts.",
+    "  5. Where it came down, where both logs saw it land: more than 1 km apart is different.",
+    "  6. The flight ID, where both logs have one: the same ID is the same flight, another ID",
+    "     is another flight.",
+    "  7. With no ID in one of them: a rocket's log that ended between 2 minutes before the",
+    "     flight was first heard and 15 minutes after it was last heard is the same flight, by",
+    "     its time. This one counts only where it leaves no choice (see pairs).",
+    "  Else the app cannot say, and puts nothing together.",
+    "",
+    "verdicts: expect is same:frames, same:id, same:times, different:<why> or unsure.",
+    "sameNumbers is whether both logs name the same rocket and flight ID: only then does the",
+    "flight's page say why a log was not added.",
+    "",
+    "frames is a list of [first, count] runs of frame marks; left out, the summary has none",
+    "(written by an older app). Times are seconds. landing is [lat, lon, seen to land].",
+    "",
+    "pairs: whole phones. links are by the rocket flight's name; a flight with none is left out.",
+    "by is frames, id, times or hand. index is the flight in the log (null: added by hand, and",
+    "no flight in that log is this rocket's). refused is what the flight's page says was not",
+    "added and why.",
+    "",
+    "frame: one radio frame (hex) and what the apps read from it. mark is its CRC-32.",
+    "",
+    "texts: the words on a flight's page."
+  ],
+  "verdicts": [
+    {
+      "name": "the same frames in both logs",
+      "rocket": { "networkId": 3, "rocketId": 2, "frames": [[1000, 150]] },
+      "heard": { "networkId": 3, "rocketId": 2, "frames": [[1010, 120]], "landed": true },
+      "expect": "same:frames", "sameNumbers": false
+    },
+    {
+      "name": "three frames in both are enough",
+      "rocket": { "rocketId": 2, "frames": [[1000, 150]] },
+      "heard": { "rocketId": 2, "frames": [[1147, 3], [9000, 40]], "landed": true },
+      "expect": "same:frames", "sameNumbers": false
+    },
+    {
+      "name": "a full summary cannot say the frames are others: the rocket's",
+      "rocket": { "rocketId": 2, "frames": [[1000, 5000]] },
+      "heard": { "rocketId": 2, "frames": [[900000, 200]], "landed": true },
+      "expect": "unsure", "sameNumbers": false
+    },
+    {
+      "name": "a full summary cannot say the frames are others: the base station's",
+      "rocket": { "rocketId": 2, "frames": [[1000, 200]] },
+      "heard": { "rocketId": 2, "frames": [[900000, 5000]], "landed": true },
+      "expect": "unsure", "sameNumbers": false
+    },
+    {
+      "name": "one frame short of full, and none in both: different",
+      "rocket": { "rocketId": 2, "frames": [[1000, 4999]] },
+      "heard": { "rocketId": 2, "frames": [[900000, 4999]], "landed": true },
+      "expect": "different:frames", "sameNumbers": false
+    },
+    {
+      "name": "both summaries full and none in both: the flight ID decides",
+      "rocket": { "networkId": 3, "rocketId": 2, "flightIds": [529], "frames": [[1000, 5000]] },
+      "heard": { "networkId": 3, "rocketId": 2, "flightIds": [529], "frames": [[900000, 5000]], "landed": true },
+      "expect": "same:id", "sameNumbers": true
+    },
+    {
+      "name": "the frames decide before the ID: another ID heard, the same frames",
+      "rocket": { "networkId": 3, "rocketId": 2, "flightIds": [529], "frames": [[1000, 150]] },
+      "heard": { "networkId": 3, "rocketId": 2, "flightIds": [530], "frames": [[1000, 150]], "landed": true },
+      "expect": "same:frames", "sameNumbers": false
+    },
+    {
+      "name": "two frames in both are no proof; the ID decides",
+      "rocket": { "networkId": 3, "rocketId": 2, "flightIds": [529], "frames": [[1000, 150]] },
+      "heard": { "networkId": 3, "rocketId": 2, "flightIds": [529], "frames": [[1000, 2], [9000, 10]], "landed": false },
+      "expect": "same:id", "sameNumbers": true
+    },
+    {
+      "name": "frames in both logs and none shared: another flight, whatever the ID says",
+      "rocket": { "networkId": 3, "rocketId": 2, "flightIds": [3], "frames": [[1000, 150]] },
+      "heard": { "networkId": 3, "rocketId": 2, "flightIds": [3], "frames": [[5000, 150]], "landed": true },
+      "expect": "different:frames", "sameNumbers": true
+    },
+    {
+      "name": "twenty frames in each and none shared is the least that says different",
+      "rocket": { "rocketId": 2, "frames": [[1000, 20]] },
+      "heard": { "rocketId": 2, "frames": [[5000, 20]], "landed": true },
+      "expect": "different:frames", "sameNumbers": false
+    },
+    {
+      "name": "nineteen frames heard are too few to say different",
+      "rocket": { "rocketId": 2, "frames": [[1000, 150]] },
+      "heard": { "rocketId": 2, "frames": [[5000, 19]], "landed": false },
+      "expect": "unsure", "sameNumbers": false
+    },
+    {
+      "name": "a rocket's log with no frames says nothing by them",
+      "rocket": { "rocketId": 2, "frames": [], "endedAt": 5000 },
+      "heard": { "rocketId": 2, "frames": [[5000, 150]], "landed": true, "from": 4900, "to": 4990 },
+      "expect": "same:times", "sameNumbers": false
+    },
+    {
+      "name": "another rocket ID",
+      "rocket": { "networkId": 3, "rocketId": 2, "flightIds": [529], "frames": [[1000, 150]] },
+      "heard": { "networkId": 3, "rocketId": 4, "flightIds": [529], "frames": [[1000, 150]], "landed": true },
+      "expect": "different:rocket", "sameNumbers": false
+    },
+    {
+      "name": "another network",
+      "rocket": { "networkId": 3, "rocketId": 2, "flightIds": [529] },
+      "heard": { "networkId": 8, "rocketId": 2, "flightIds": [529], "landed": true },
+      "expect": "different:rocket", "sameNumbers": false
+    },
+    {
+      "name": "a network not known in the rocket's summary is no difference",
+      "rocket": { "rocketId": 2, "flightIds": [529] },
+      "heard": { "networkId": 8, "rocketId": 2, "flightIds": [529], "landed": true },
+      "expect": "same:id", "sameNumbers": true
+    },
+    {
+      "name": "network 0 is none set, and no difference",
+      "rocket": { "networkId": 0, "rocketId": 2, "flightIds": [529] },
+      "heard": { "networkId": 8, "rocketId": 2, "flightIds": [529], "landed": true },
+      "expect": "same:id", "sameNumbers": true
+    },
+    {
+      "name": "a rocket ID not known in the rocket's summary is no difference",
+      "rocket": { "endedAt": 5000 },
+      "heard": { "networkId": 8, "rocketId": 2, "landed": true, "from": 4900, "to": 4990 },
+      "expect": "same:times", "sameNumbers": false
+    },
+    {
+      "name": "the same ID, and times and altitude agree",
+      "rocket": { "networkId": 3, "rocketId": 2, "flightIds": [529], "maxAltitudeM": 357, "endedAt": 5000 },
+      "heard": { "networkId": 3, "rocketId": 2, "flightIds": [529], "maxAltitudeM": 356, "landed": true, "from": 4925, "to": 5000.5 },
+      "expect": "same:id", "sameNumbers": true
+    },
+    {
+      "name": "the same ID with nothing else known",
+      "rocket": { "rocketId": 2, "flightIds": [529] },
+      "heard": { "rocketId": 2, "flightIds": [529], "landed": false },
+      "expect": "same:id", "sameNumbers": true
+    },
+    {
+      "name": "a rocket restarted in the air: either of its IDs",
+      "rocket": { "rocketId": 2, "flightIds": [530] },
+      "heard": { "rocketId": 2, "flightIds": [529, 530], "landed": true },
+      "expect": "same:id", "sameNumbers": true
+    },
+    {
+      "name": "the same ID, but the rocket's log ended before the flight was heard",
+      "rocket": { "networkId": 3, "rocketId": 2, "flightIds": [529], "endedAt": 4000 },
+      "heard": { "networkId": 3, "rocketId": 2, "flightIds": [529], "landed": true, "from": 4925, "to": 5000 },
+      "expect": "different:times", "sameNumbers": true
+    },
+    {
+      "name": "two minutes before it was first heard is still the same time",
+      "rocket": { "rocketId": 2, "flightIds": [529], "endedAt": 4805 },
+      "heard": { "rocketId": 2, "flightIds": [529], "landed": true, "from": 4925, "to": 5000 },
+      "expect": "same:id", "sameNumbers": true
+    },
+    {
+      "name": "a second more than two minutes before is not",
+      "rocket": { "rocketId": 2, "flightIds": [529], "endedAt": 4804 },
+      "heard": { "rocketId": 2, "flightIds": [529], "landed": true, "from": 4925, "to": 5000 },
+      "expect": "different:times", "sameNumbers": true
+    },
+    {
+      "name": "the same ID, the rocket's log ended the next day",
+      "rocket": { "rocketId": 2, "flightIds": [529], "endedAt": 91400 },
+      "heard": { "rocketId": 2, "flightIds": [529], "landed": true, "from": 4925, "to": 5000 },
+      "expect": "different:times", "sameNumbers": true
+    },
+    {
+      "name": "the same ID, the rocket's log ended hours later: left recording, not another flight",
+      "rocket": { "rocketId": 2, "flightIds": [529], "endedAt": 48200 },
+      "heard": { "rocketId": 2, "flightIds": [529], "landed": true, "from": 4925, "to": 5000 },
+      "expect": "same:id", "sameNumbers": true
+    },
+    {
+      "name": "the same ID, the highest altitude too different",
+      "rocket": { "rocketId": 2, "flightIds": [529], "maxAltitudeM": 357 },
+      "heard": { "rocketId": 2, "flightIds": [529], "maxAltitudeM": 120, "landed": true },
+      "expect": "different:altitude", "sameNumbers": true
+    },
+    {
+      "name": "the radio lost the rocket on the way up: less height by radio is no difference",
+      "rocket": { "rocketId": 2, "flightIds": [529], "maxAltitudeM": 357 },
+      "heard": { "rocketId": 2, "flightIds": [529], "maxAltitudeM": 120, "landed": false },
+      "expect": "same:id", "sameNumbers": true
+    },
+    {
+      "name": "more height by radio than the log holds is one",
+      "rocket": { "rocketId": 2, "flightIds": [529], "maxAltitudeM": 357 },
+      "heard": { "rocketId": 2, "flightIds": [529], "maxAltitudeM": 600, "landed": false },
+      "expect": "different:altitude", "sameNumbers": true
+    },
+    {
+      "name": "35 % apart is the same: the log's 175 m with an ejection charge in it, 129 m by radio",
+      "rocket": { "rocketId": 2, "flightIds": [529], "maxAltitudeM": 175 },
+      "heard": { "rocketId": 2, "flightIds": [529], "maxAltitudeM": 129, "landed": true },
+      "expect": "same:id", "sameNumbers": true
+    },
+    {
+      "name": "a low flight: 30 m apart is the same",
+      "rocket": { "rocketId": 2, "flightIds": [529], "maxAltitudeM": 67 },
+      "heard": { "rocketId": 2, "flightIds": [529], "maxAltitudeM": 37, "landed": true },
+      "expect": "same:id", "sameNumbers": true
+    },
+    {
+      "name": "a low flight: 31 m apart is not",
+      "rocket": { "rocketId": 2, "flightIds": [529], "maxAltitudeM": 67 },
+      "heard": { "rocketId": 2, "flightIds": [529], "maxAltitudeM": 36, "landed": true },
+      "expect": "different:altitude", "sameNumbers": true
+    },
+    {
+      "name": "the same ID, down two kilometres apart",
+      "rocket": { "rocketId": 2, "flightIds": [529], "landing": [21.3, -157.8, true] },
+      "heard": { "rocketId": 2, "flightIds": [529], "landing": [21.318, -157.8, true], "landed": true },
+      "expect": "different:landing", "sameNumbers": true
+    },
+    {
+      "name": "down 500 m apart is the same place",
+      "rocket": { "rocketId": 2, "flightIds": [529], "landing": [21.3, -157.8, true] },
+      "heard": { "rocketId": 2, "flightIds": [529], "landing": [21.3045, -157.8, true], "landed": true },
+      "expect": "same:id", "sameNumbers": true
+    },
+    {
+      "name": "a last position heard in the air is no landing",
+      "rocket": { "rocketId": 2, "flightIds": [529], "landing": [21.3, -157.8, true] },
+      "heard": { "rocketId": 2, "flightIds": [529], "landing": [21.318, -157.8, false], "landed": false },
+      "expect": "same:id", "sameNumbers": true
+    },
+    {
+      "name": "another flight ID",
+      "rocket": { "networkId": 3, "rocketId": 2, "flightIds": [529], "endedAt": 5000 },
+      "heard": { "networkId": 3, "rocketId": 2, "flightIds": [528], "landed": true, "from": 4925, "to": 5000 },
+      "expect": "different:id", "sameNumbers": false
+    },
+    {
+      "name": "no ID in either log: the times decide",
+      "rocket": { "maxAltitudeM": 357, "endedAt": 5000 },
+      "heard": { "rocketId": 1, "maxAltitudeM": 356, "landed": true, "from": 4925, "to": 5000.5 },
+      "expect": "same:times", "sameNumbers": false
+    },
+    {
+      "name": "an ID only in the rocket's log: the times decide",
+      "rocket": { "rocketId": 2, "flightIds": [529], "endedAt": 5000 },
+      "heard": { "rocketId": 2, "landed": true, "from": 4925, "to": 5000 },
+      "expect": "same:times", "sameNumbers": false
+    },
+    {
+      "name": "no ID: ended 15 minutes after it was last heard is still the same time",
+      "rocket": { "endedAt": 5900 },
+      "heard": { "rocketId": 1, "landed": false, "from": 4925, "to": 5000 },
+      "expect": "same:times", "sameNumbers": false
+    },
+    {
+      "name": "no ID: a second later than that, the app cannot say",
+      "rocket": { "endedAt": 5901 },
+      "heard": { "rocketId": 1, "landed": false, "from": 4925, "to": 5000 },
+      "expect": "unsure", "sameNumbers": false
+    },
+    {
+      "name": "no ID: the times fit and the altitude does not",
+      "rocket": { "maxAltitudeM": 107, "endedAt": 5000 },
+      "heard": { "rocketId": 1, "maxAltitudeM": 356, "landed": true, "from": 4925, "to": 5000 },
+      "expect": "different:altitude", "sameNumbers": false
+    },
+    {
+      "name": "no ID and the rocket's file has no time",
+      "rocket": { "maxAltitudeM": 357 },
+      "heard": { "rocketId": 1, "maxAltitudeM": 356, "landed": true, "from": 4925, "to": 5000 },
+      "expect": "unsure", "sameNumbers": false
+    },
+    {
+      "name": "no ID and the base station's log has no time",
+      "rocket": { "maxAltitudeM": 357, "endedAt": 5000 },
+      "heard": { "rocketId": 1, "maxAltitudeM": 356, "landed": true },
+      "expect": "unsure", "sameNumbers": false
+    }
+  ],
+  "pairs": [
+    {
+      "name": "one flight and the log that heard it",
+      "logs": ["lora_a.bin"],
+      "rockets": [{ "name": "flight_1", "rocketId": 2, "flightIds": [529], "frames": [[1000, 150]] }],
+      "heard": [{ "log": "lora_a.bin", "index": 0, "rocketId": 2, "flightIds": [529], "frames": [[1000, 140]], "landed": true }],
+      "links": { "flight_1": [{ "log": "lora_a.bin", "index": 0, "by": "frames" }] },
+      "refused": {}
+    },
+    {
+      "name": "the example day (examples/flights): four flights, and a log that heard the first",
+      "logs": ["lora_20260705_173025.bin"],
+      "rockets": [
+        { "name": "flight_20260705_174532", "maxAltitudeM": 356.26, "landing": [40.16485, -74.08116, true], "endedAt": 1783273532 },
+        { "name": "flight_20260705_183745", "maxAltitudeM": 107.42, "landing": [40.16367, -74.08127, true], "endedAt": 1783276665 },
+        { "name": "flight_20260705_191300", "maxAltitudeM": 129.1, "landing": [40.16334, -74.08059, true], "endedAt": 1783278780 },
+        { "name": "flight_20260705_195028", "maxAltitudeM": 67.22, "landing": [40.16353, -74.08107, true], "endedAt": 1783281028 }
+      ],
+      "heard": [{
+        "log": "lora_20260705_173025.bin", "index": 0, "rocketId": 1, "maxAltitudeM": 356, "landed": true,
+        "from": 1783273455.9, "to": 1783273532.5
+      }],
+      "links": { "flight_20260705_174532": [{ "log": "lora_20260705_173025.bin", "index": 0, "by": "times" }] },
+      "refused": {}
+    },
+    {
+      "name": "two flights fit one heard flight by time: neither is added",
+      "logs": ["lora_a.bin"],
+      "rockets": [{ "name": "flight_1", "endedAt": 5000 }, { "name": "flight_2", "endedAt": 5030 }],
+      "heard": [{ "log": "lora_a.bin", "index": 0, "rocketId": 1, "landed": true, "from": 4925, "to": 5000 }],
+      "links": {},
+      "refused": {}
+    },
+    {
+      "name": "one flight fits two heard flights in a log by time: neither is added",
+      "logs": ["lora_a.bin"],
+      "rockets": [{ "name": "flight_1", "endedAt": 5000 }],
+      "heard": [
+        { "log": "lora_a.bin", "index": 0, "rocketId": 1, "landed": true, "from": 4925, "to": 5000 },
+        { "log": "lora_a.bin", "index": 1, "rocketId": 2, "landed": true, "from": 4930, "to": 5010 }
+      ],
+      "links": {},
+      "refused": {}
+    },
+    {
+      "name": "by time alone is not added to a heard flight that is another's by its frames",
+      "logs": ["lora_a.bin"],
+      "rockets": [
+        { "name": "flight_1", "rocketId": 2, "frames": [[1000, 150]], "endedAt": 5000 },
+        { "name": "flight_2", "endedAt": 5010 }
+      ],
+      "heard": [{ "log": "lora_a.bin", "index": 0, "rocketId": 2, "frames": [[1000, 150]], "landed": true, "from": 4925, "to": 5000 }],
+      "links": { "flight_1": [{ "log": "lora_a.bin", "index": 0, "by": "frames" }] },
+      "refused": {}
+    },
+    {
+      "name": "a log two rockets share belongs to both flights",
+      "logs": ["lora_a.bin"],
+      "rockets": [
+        { "name": "flight_1", "rocketId": 2, "frames": [[1000, 150]] },
+        { "name": "flight_2", "rocketId": 3, "frames": [[3000, 150]] }
+      ],
+      "heard": [
+        { "log": "lora_a.bin", "index": 0, "rocketId": 2, "frames": [[1000, 150]], "landed": true },
+        { "log": "lora_a.bin", "index": 1, "rocketId": 3, "frames": [[3000, 150]], "landed": true }
+      ],
+      "links": {
+        "flight_1": [{ "log": "lora_a.bin", "index": 0, "by": "frames" }],
+        "flight_2": [{ "log": "lora_a.bin", "index": 1, "by": "frames" }]
+      },
+      "refused": {}
+    },
+    {
+      "name": "two base stations heard the flight: both logs",
+      "logs": ["lora_a.bin", "lora_b.bin"],
+      "rockets": [{ "name": "flight_1", "rocketId": 2, "flightIds": [7], "frames": [[1000, 150]] }],
+      "heard": [
+        { "log": "lora_b.bin", "index": 0, "rocketId": 2, "flightIds": [7], "frames": [[1040, 60]], "landed": false },
+        { "log": "lora_a.bin", "index": 0, "rocketId": 2, "flightIds": [7], "frames": [[1000, 150]], "landed": true }
+      ],
+      "links": {
+        "flight_1": [{ "log": "lora_a.bin", "index": 0, "by": "frames" }, { "log": "lora_b.bin", "index": 0, "by": "frames" }]
+      },
+      "refused": {}
+    },
+    {
+      "name": "taken off by hand: it stays off",
+      "logs": ["lora_a.bin"],
+      "rockets": [{ "name": "flight_1", "rocketId": 2, "frames": [[1000, 150]], "removed": ["lora_a.bin"] }],
+      "heard": [{ "log": "lora_a.bin", "index": 0, "rocketId": 2, "frames": [[1000, 150]], "landed": true }],
+      "links": {},
+      "refused": {}
+    },
+    {
+      "name": "added by hand: a log the app could read no flight from",
+      "logs": ["lora_old.csv"],
+      "rockets": [{ "name": "flight_1", "maxAltitudeM": 357, "added": ["lora_old.csv"] }],
+      "heard": [],
+      "links": { "flight_1": [{ "log": "lora_old.csv", "index": null, "by": "hand" }] },
+      "refused": {}
+    },
+    {
+      "name": "added by hand to a log of two rockets: the part of this rocket",
+      "logs": ["lora_a.bin"],
+      "rockets": [{ "name": "flight_1", "rocketId": 3, "added": ["lora_a.bin"] }],
+      "heard": [
+        { "log": "lora_a.bin", "index": 0, "rocketId": 2, "landed": true },
+        { "log": "lora_a.bin", "index": 1, "rocketId": 3, "landed": true }
+      ],
+      "links": { "flight_1": [{ "log": "lora_a.bin", "index": 1, "by": "hand" }] },
+      "refused": {}
+    },
+    {
+      "name": "added by hand over a difference the app found",
+      "logs": ["lora_a.bin"],
+      "rockets": [{ "name": "flight_1", "rocketId": 2, "flightIds": [529], "maxAltitudeM": 357, "added": ["lora_a.bin"] }],
+      "heard": [{ "log": "lora_a.bin", "index": 0, "rocketId": 2, "flightIds": [529], "maxAltitudeM": 120, "landed": true }],
+      "links": { "flight_1": [{ "log": "lora_a.bin", "index": 0, "by": "hand" }] },
+      "refused": {}
+    },
+    {
+      "name": "a log added by hand and no longer on the phone is no link",
+      "logs": [],
+      "rockets": [{ "name": "flight_1", "rocketId": 2, "added": ["lora_gone.bin"] }],
+      "heard": [],
+      "links": {},
+      "refused": {}
+    },
+    {
+      "name": "the same rocket and flight ID, and the logs disagree: the page says why",
+      "logs": ["lora_a.bin"],
+      "rockets": [{ "name": "flight_1", "networkId": 3, "rocketId": 2, "flightIds": [529], "maxAltitudeM": 357 }],
+      "heard": [{ "log": "lora_a.bin", "index": 0, "networkId": 3, "rocketId": 2, "flightIds": [529], "maxAltitudeM": 120, "landed": true }],
+      "links": {},
+      "refused": { "flight_1": [{ "log": "lora_a.bin", "why": "altitude" }] }
+    },
+    {
+      "name": "an ID used again after the rocket's storage was cleared: the frames find the flight, and the other says nothing",
+      "logs": ["lora_a.bin"],
+      "rockets": [
+        { "name": "flight_old", "rocketId": 2, "flightIds": [3], "frames": [[1000, 150]] },
+        { "name": "flight_new", "rocketId": 2, "flightIds": [3], "frames": [[7000, 150]] }
+      ],
+      "heard": [{ "log": "lora_a.bin", "index": 0, "rocketId": 2, "flightIds": [3], "frames": [[7000, 150]], "landed": true }],
+      "links": { "flight_new": [{ "log": "lora_a.bin", "index": 0, "by": "frames" }] },
+      "refused": {}
+    },
+    {
+      "name": "another rocket's flight is never said to be refused",
+      "logs": ["lora_a.bin"],
+      "rockets": [{ "name": "flight_1", "rocketId": 2, "flightIds": [529], "frames": [[1000, 150]] }],
+      "heard": [{ "log": "lora_a.bin", "index": 0, "rocketId": 4, "flightIds": [529], "frames": [[5000, 150]], "landed": true }],
+      "links": {},
+      "refused": {}
+    }
+  ],
+  "frame": [
+    {
+      "name": "a FAST frame in the air",
+      "hex": "030205640070311112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+      "telemetry": true, "networkId": 3, "rocketId": 2, "inTheAir": true, "flightId": 0, "mark": 1372041631
+    },
+    {
+      "name": "a FAST frame on the pad",
+      "hex": "030205630070201112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+      "telemetry": true, "networkId": 3, "rocketId": 2, "inTheAir": false, "flightId": 0, "mark": 2151133331
+    },
+    {
+      "name": "a FAST frame after landing",
+      "hex": "0302052c0170491112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+      "telemetry": true, "networkId": 3, "rocketId": 2, "inTheAir": false, "flightId": 0, "mark": 380478557
+    },
+    {
+      "name": "a v8 SLOW frame in the air, flight 529",
+      "hex": "03020565008131202122232425262728292a2b2c2d2e2f30311102",
+      "telemetry": true, "networkId": 3, "rocketId": 2, "inTheAir": true, "flightId": 529, "mark": 699924609
+    },
+    {
+      "name": "a v8 SLOW frame on the pad, flight 529",
+      "hex": "0302055f008120202122232425262728292a2b2c2d2e2f30311102",
+      "telemetry": true, "networkId": 3, "rocketId": 2, "inTheAir": false, "flightId": 529, "mark": 1997398021
+    },
+    {
+      "name": "a v8 SLOW frame with no flight ID",
+      "hex": "03020560008131202122232425262728292a2b2c2d2e2f30310000",
+      "telemetry": true, "networkId": 3, "rocketId": 2, "inTheAir": true, "flightId": 0, "mark": 2085403077
+    },
+    {
+      "name": "a v7 SLOW frame has no flight ID",
+      "hex": "0709050c007131202122232425262728292a2b2c2d2e2f30",
+      "telemetry": true, "networkId": 7, "rocketId": 9, "inTheAir": true, "flightId": 0, "mark": 4186708879
+    },
+    {
+      "name": "the bench boards' 25-byte v8 is not telemetry",
+      "hex": "03020565008131202122232425262728292a2b2c2d2e2f3031",
+      "telemetry": false
+    },
+    {
+      "name": "too short for a header",
+      "hex": "030205",
+      "telemetry": false
+    }
+  ],
+  "texts": {
+    "section": "Base Station Log",
+    "by": {
+      "frames": "The same radio frames are in both logs.",
+      "id": "The same flight ID, and the logs agree.",
+      "times": "Recorded at the same time, with no flight ID to go by.",
+      "hand": "Added by you."
+    },
+    "refused": {
+      "frames": "Not added: it has this flight's ID, but none of its radio frames are in this flight's log.",
+      "times": "Not added: it has this flight's ID, but it was recorded at another time.",
+      "altitude": "Not added: it has this flight's ID, but its highest altitude does not fit this flight.",
+      "landing": "Not added: it has this flight's ID, but the rocket came down somewhere else in it."
+    },
+    "add": "Add a Base Station Log",
+    "addAnyway": "Add Anyway",
+    "remove": "Remove from This Flight",
+    "removeNote": "A log removed from this flight stays on this phone, as an entry of its own.",
+    "deleteNote": [
+      { "logs": 0, "flights": 1, "expect": null },
+      { "logs": 1, "flights": 1, "expect": "Its base station log is deleted with it." },
+      { "logs": 3, "flights": 1, "expect": "Its 3 base station logs are deleted with it." },
+      { "logs": 0, "flights": 4, "expect": null },
+      { "logs": 1, "flights": 2, "expect": "Their base station log is deleted with them." },
+      { "logs": 2, "flights": 3, "expect": "Their 2 base station logs are deleted with them." }
+    ],
+    "listLine": [
+      { "logs": 0, "expect": null },
+      { "logs": 1, "expect": "With the base station's log" },
+      { "logs": 2, "expect": "With 2 base station logs" }
+    ]
+  }
+}

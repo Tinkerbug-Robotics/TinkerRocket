@@ -16,6 +16,24 @@ internal object RadioFlights {
         val maxSpeedMps: Double? = null,
         val flightTimeS: Double? = null,
         val landing: FlightLanding? = null,
+        // #2210: what puts this flight together with the rocket's own log
+        // (FlightPairing). The same keys as a rocket summary's `radio` block.
+        val networkId: Int? = null,
+        /**
+         * The flight IDs heard during it (a v8 SLOW frame has one), in the
+         * order first heard. Empty: none.
+         */
+        val flightIds: List<Int> = emptyList(),
+        /** A mark for each frame heard in the air ([RadioFrames.mark]). */
+        val frames: List<Long> = emptyList(),
+        /**
+         * Seconds from the start of the log to the first frame of the flight,
+         * and to its landing, or to the last frame heard in the air.
+         */
+        val fromS: Double? = null,
+        val toS: Double? = null,
+        /** The landing was heard, so the log has the flight to its end. */
+        val landed: Boolean = false,
     )
 
     /** The summary file beside the log's CSV. */
@@ -32,6 +50,12 @@ internal object RadioFlights {
                         "max_speed_mps" to f.maxSpeedMps.finiteOrNull()?.let(::JsonPrimitive),
                         "flight_time_s" to f.flightTimeS?.let(::JsonPrimitive),
                         "landing" to f.landing?.toJsonObject(),
+                        "network_id" to f.networkId?.let(::JsonPrimitive),
+                        "flight_ids" to JsonArray(f.flightIds.map(::JsonPrimitive)),
+                        "frames" to JsonArray(f.frames.map(::JsonPrimitive)),
+                        "from_s" to f.fromS?.let(::JsonPrimitive),
+                        "to_s" to f.toS?.let(::JsonPrimitive),
+                        "landed" to JsonPrimitive(f.landed),
                     )
                 },
             ),
@@ -55,6 +79,8 @@ internal object RadioFlights {
      */
     fun find(rows: List<BsLogCsvGenerator.Row>): List<Flight> {
         val flights = ArrayList<Flight>()
+        // Each flight's marks, gathered beside it: a flight has thousands.
+        val marks = ArrayList<ArrayList<Long>>()
         val open = HashMap<Int, Open>()
         val seenOnPad = HashSet<Int>()
         for (r in rows) {
@@ -64,14 +90,21 @@ internal object RadioFlights {
                 continue
             }
             val o = open.getOrPut(r.rocketId) {
-                flights += Flight(r.rocketId)
+                flights += Flight(r.rocketId, networkId = r.networkId, fromS = r.timeMs / 1000.0)
+                marks += ArrayList<Long>()
                 Open(flights.lastIndex, r.timeMs.takeIf { r.rocketId in seenOnPad })
             }
             var f = flights[o.index]
             if (r.landed == 1 && o.landedMs == null) {
                 o.landedMs = r.timeMs
+                f = f.copy(toS = r.timeMs / 1000.0, landed = true)
                 if (o.launchMs != null && r.timeMs > o.launchMs) f = f.copy(flightTimeS = (r.timeMs - o.launchMs) / 1000.0)
             }
+            if (r.landed != 1 && o.landedMs == null) {
+                f = f.copy(toS = r.timeMs / 1000.0)
+                if (marks[o.index].size < RadioFrames.KEPT) marks[o.index] += r.mark
+            }
+            if (r.flightId != 0 && r.flightId !in f.flightIds) f = f.copy(flightIds = f.flightIds + r.flightId)
             if (r.frame == "slow") {
                 f = f.copy(
                     maxAltitudeM = maxOf(f.maxAltitudeM ?: r.maxAlt, r.maxAlt),
@@ -86,6 +119,6 @@ internal object RadioFlights {
             if (o.landedMs != null) f = f.copy(landing = f.landing?.copy(landed = true))
             flights[o.index] = f
         }
-        return flights
+        return flights.mapIndexed { i, f -> f.copy(frames = marks[i]) }
     }
 }

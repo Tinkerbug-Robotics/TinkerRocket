@@ -1,7 +1,9 @@
 package com.tinkerbug.tinkerrocket.app
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -15,6 +17,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -35,6 +39,7 @@ import com.tinkerbug.tinkerrocket.app.theme.TrCard
 import com.tinkerbug.tinkerrocket.app.theme.TrCompactButton
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.FlightLanding
+import com.tinkerbug.tinkerrocket.protocol.FlightPairing
 import com.tinkerbug.tinkerrocket.session.SavedFlightText
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
@@ -44,9 +49,12 @@ import kotlinx.coroutines.withContext
  * One saved flight: its numbers, what its pyro channels did, where it came
  * from, and the ways to its chart, its files and its deletion (#2157, T08-S10).
  * iOS `FlightDetailView`. Reached from Saved Flights and, while a board is
- * connected, from a downloaded row of its Files page.
+ * connected, from a downloaded row of its Files page. A rocket's flight has
+ * the base station logs that heard it on its page (#2210), and each of those
+ * opens its own page from there.
  *
- * [onDelete] removes it from the phone and leaves the page.
+ * [onDelete] removes it from the phone and leaves the page; null where the
+ * page has no way to delete it: a base station log opened from its flight.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -55,14 +63,22 @@ internal fun FlightDetailScreen(
     /** What a deletion takes along, or leaves. */
     deleteNote: String = "",
     onBack: () -> Unit,
-    onDelete: () -> Unit,
+    onDelete: (() -> Unit)?,
 ) {
     val context = LocalContext.current
     var showsChart by remember(flight.name) { mutableStateOf(false) }
-    // The same flight with the numbers an older download was saved without.
+    // The same flight with the numbers an older download was saved without,
+    // or as it is after a base station log was put on it or taken off.
     var refreshed by remember(flight.name) { mutableStateOf<FlightCache.SavedFlight?>(null) }
     if (showsChart) {
         FlightChartScreen(refreshed ?: flight, onBack = { showsChart = false })
+        return
+    }
+    // #2210: the page of a base station log on this flight. Its flight is
+    // what is deleted, so that page has no delete of its own.
+    var openLog by remember(flight.name) { mutableStateOf<FlightCache.SavedFlight?>(null) }
+    openLog?.let { log ->
+        FlightDetailScreen(log, onBack = { openLog = null }, onDelete = null)
         return
     }
     BackHandler(onBack = onBack)
@@ -71,8 +87,13 @@ internal fun FlightDetailScreen(
     // #1658: a summary written before settings.board has no board; the log has it.
     var logBoard by remember(flight.name) { mutableStateOf<String?>(null) }
     LaunchedEffect(flight.name) {
-        if (flight.needsNewSummary && refreshed == null) {
-            refreshed = withContext(Dispatchers.Default) { FlightCache.refreshSummary(context, flight) }
+        // As the page has it now: a base station log put on it or taken off
+        // (#2210) leaves an older summary as much in need of its numbers.
+        val current = refreshed ?: flight
+        if (current.needsNewSummary) {
+            // A log that cannot be read leaves the page as it is, with what
+            // was changed on it meanwhile.
+            withContext(Dispatchers.Default) { FlightCache.refreshSummary(context, current) }?.let { refreshed = it }
         }
         isReadingLog = false
         val bin = flight.bin
@@ -82,6 +103,16 @@ internal fun FlightDetailScreen(
     }
     val shown = refreshed ?: flight
     var askingToDelete by remember { mutableStateOf(false) }
+    // #2210: the base station logs on this phone that are not on this flight.
+    val otherLogs = remember(shown) {
+        if (shown.isLoraLog) return@remember emptyList()
+        val mine = shown.baseLogs.map { it.log.name }
+        FlightCache.listSavedFlights(context).filter { it.isLoraLog && it.bsLogSplit == null && it.name !in mine }
+    }
+    fun setLog(log: FlightCache.SavedFlight, on: Boolean) {
+        if (!FlightCache.setBaseLog(context, log.logName, on, shown)) return
+        FlightCache.savedFlight(context, flight.name)?.let { refreshed = it }
+    }
 
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -101,9 +132,16 @@ internal fun FlightDetailScreen(
                 TrCompactButton(
                     "Share", color, { FlightCache.share(context, listOf(shown)) }, enabled = shown.hasAnyFile, needsLink = false,
                 )
-                TrCompactButton("Delete", TrTheme.colors.driftCast, { askingToDelete = true }, needsLink = false)
+                if (onDelete != null) {
+                    TrCompactButton("Delete", TrTheme.colors.driftCast, { askingToDelete = true }, needsLink = false)
+                }
             }
-            if (shown.isLoraLog) HeardByRadio(shown, isReadingLog) else Numbers(shown, isReadingLog)
+            if (shown.isLoraLog) {
+                HeardByRadio(shown, isReadingLog)
+            } else {
+                Numbers(shown, isReadingLog)
+                BaseStationLogs(shown, otherLogs, onOpen = { openLog = it }, onSet = ::setLog)
+            }
             if (!shown.isLoraLog) Source(shown, logBoard)
             Section("File") {
                 Line("Type", if (shown.isLoraLog) "LoRa Log" else "Rocket Flight")
@@ -114,10 +152,67 @@ internal fun FlightDetailScreen(
         }
     }
 
-    if (askingToDelete) {
+    if (askingToDelete && onDelete != null) {
         DeleteFromPhoneDialog(shown, deleteNote, onDismiss = { askingToDelete = false }) {
             askingToDelete = false
             onDelete()
+        }
+    }
+}
+
+/**
+ * The base station's log of this flight (#2210): the logs that heard it, each
+ * with how the app came to put it here; a log with this flight's ID that it
+ * did not put here, and why; and a way to add one by hand or take one off.
+ */
+@Composable
+private fun BaseStationLogs(
+    flight: FlightCache.SavedFlight,
+    /** The base station logs on this phone that are not on this flight. */
+    otherLogs: List<FlightCache.SavedFlight>,
+    onOpen: (FlightCache.SavedFlight) -> Unit,
+    onSet: (FlightCache.SavedFlight, Boolean) -> Unit,
+) {
+    if (flight.baseLogs.isEmpty() && flight.refusedBaseLogs.isEmpty() && otherLogs.isEmpty()) return
+    val units = LocalUnitSystem.current
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val action = TrTheme.colors.savedFlights
+    Section(FlightPairing.SECTION_TITLE) {
+        for (on in flight.baseLogs) {
+            // This rocket's part of a log that holds several rockets.
+            Column(Modifier.fillMaxWidth().clickable { onOpen(on.shown) }) {
+                Text(on.shown.title, style = MaterialTheme.typography.bodyMedium)
+                on.heard?.let { SavedFlightText.headline(it, units) }?.let {
+                    Text("By radio: $it", style = MaterialTheme.typography.bodySmall, color = quiet)
+                }
+                Text(FlightPairing.text(on.basis), style = MaterialTheme.typography.bodySmall, color = quiet)
+            }
+            TextButton(onClick = { onSet(on.log, false) }) { Text(FlightPairing.REMOVE_TITLE, color = action) }
+        }
+        for (refused in flight.refusedBaseLogs) {
+            Column(Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}) {
+                Text(refused.log.title, style = MaterialTheme.typography.bodyMedium)
+                FlightPairing.text(refused.why)?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = TrTheme.colors.statusWarn)
+                }
+            }
+            TextButton(onClick = { onSet(refused.log, true) }) { Text(FlightPairing.ADD_ANYWAY_TITLE, color = action) }
+        }
+        // A refused log has its own way on, just above.
+        val toAdd = otherLogs.filter { log -> flight.refusedBaseLogs.none { it.log.name == log.name } }
+        if (toAdd.isNotEmpty()) {
+            var choosing by remember { mutableStateOf(false) }
+            Box {
+                TextButton(onClick = { choosing = true }) { Text(FlightPairing.ADD_TITLE, color = action) }
+                DropdownMenu(choosing, onDismissRequest = { choosing = false }) {
+                    for (log in toAdd) {
+                        DropdownMenuItem({ Text(log.title) }, onClick = { choosing = false; onSet(log, true) })
+                    }
+                }
+            }
+        }
+        if (flight.baseLogs.isNotEmpty()) {
+            Text(FlightPairing.REMOVE_NOTE, style = MaterialTheme.typography.bodySmall, color = quiet)
         }
     }
 }
@@ -250,7 +345,11 @@ internal fun DeleteFromPhoneDialog(
 ) = AlertDialog(
     onDismissRequest = onDismiss,
     title = { Text("Delete from this phone?") },
-    text = { Text("Removes \"${flight.title}\" from this phone only. ${note}This cannot be undone.") },
+    text = {
+        // #2210: the base station logs that are on no other flight go with it.
+        val logs = FlightPairing.deleteNote(FlightCache.logsGoing(listOf(flight)))?.plus(" ").orEmpty()
+        Text("Removes \"${flight.title}\" from this phone only. $note${logs}This cannot be undone.")
+    },
     confirmButton = { TextButton(onClick = onDelete) { Text("Delete") } },
     dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
 )

@@ -8,8 +8,10 @@ import java.time.Instant
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.BsLogCsvGenerator
 import com.tinkerbug.tinkerrocket.protocol.CsvGenerator
+import com.tinkerbug.tinkerrocket.protocol.FlightBaseLogs
 import com.tinkerbug.tinkerrocket.protocol.FlightFigures
 import com.tinkerbug.tinkerrocket.protocol.FlightFiles
+import com.tinkerbug.tinkerrocket.protocol.FlightPairing
 import com.tinkerbug.tinkerrocket.protocol.FlightSettingsData
 import com.tinkerbug.tinkerrocket.protocol.FlightSource
 import com.tinkerbug.tinkerrocket.protocol.FlightSummary
@@ -17,6 +19,7 @@ import com.tinkerbug.tinkerrocket.protocol.MessageParser
 import com.tinkerbug.tinkerrocket.protocol.MsgType
 import com.tinkerbug.tinkerrocket.session.SavedFlightText
 import com.tinkerbug.tinkerrocket.session.UnitSystem
+import kotlin.math.roundToLong
 
 /**
  * On-phone flight storage — the iOS FileCache mirror.
@@ -111,6 +114,32 @@ internal object FlightCache {
             ?.boardRevName
     }.getOrNull()
 
+    /** #2210: a base station log on a rocket flight's page. */
+    data class BaseLogOnFlight(
+        val log: SavedFlight,
+        /** How it came to be there. */
+        val basis: FlightPairing.Basis,
+        /** The flight in that log; null where the app cannot tell which it is. */
+        val heard: FlightFigures?,
+        /**
+         * This rocket's CSV of a log that holds several rockets; null for a
+         * log of one rocket, which has none.
+         */
+        val split: SavedFlight? = null,
+    ) {
+        /**
+         * What the flight's page opens: this rocket's part of the log where
+         * the log has parts.
+         */
+        val shown: SavedFlight get() = split ?: log
+    }
+
+    /**
+     * #2210: a base station log with a flight's rocket and flight ID that was
+     * not put on it.
+     */
+    data class RefusedBaseLog(val log: SavedFlight, val why: FlightPairing.Why)
+
     /**
      * One downloaded flight as it exists on the phone.
      *
@@ -150,7 +179,47 @@ internal object FlightCache {
          * everything else.
          */
         val bsLogSplit: FlightFiles.BsRocketSplit? = null,
+        /** A base station's log: its summary's version (a rocket's is in [figures]). */
+        val radioVersion: Int? = null,
+        // #2210: one flight, both logs. Worked out by [listSavedFlights] from
+        // the summaries (FlightPairing), not kept in any file.
+        /** A rocket's flight: the base station logs that heard it. */
+        val baseLogs: List<BaseLogOnFlight> = emptyList(),
+        /**
+         * A rocket's flight: logs with its rocket and flight ID that were not
+         * put on it, and why.
+         */
+        val refusedBaseLogs: List<RefusedBaseLog> = emptyList(),
+        /**
+         * A base station's log, or one rocket's CSV of it: the rocket flights
+         * it is on, by name. It is on their pages then, and no entry of its own.
+         */
+        val onFlights: List<String> = emptyList(),
+        /**
+         * A base station's log of several rockets: its per-rocket CSVs that
+         * are entries of their own, by name (a rocket with no flight of this
+         * log on this phone). The log stays on the phone while it has one.
+         */
+        val listedParts: List<String> = emptyList(),
     ) {
+        /** An entry of its own in Saved Flights. */
+        val isListed: Boolean get() = onFlights.isEmpty()
+
+        /**
+         * A base station's log: deleting the entries [going] takes it along.
+         * It stays while another flight has it, or another rocket's CSV of it
+         * is an entry of its own. iOS `CachedFlight.goes(with:)`.
+         */
+        fun goesWith(going: Set<String>): Boolean =
+            onFlights.all { it in going } && listedParts.all { it in going }
+
+        /**
+         * The name its log has on the board ("lora_20261230_101000.bin"; one
+         * from before the binary logs is a CSV there, "lora_003.csv"): what a
+         * flight's summary names a base station log by, on both phones.
+         */
+        val logName: String get() = bin?.name ?: bsLogSplit?.combined ?: csvName
+
         /** The rocket a per-rocket CSV holds; null for every other entry. */
         val bsLogRocketId: Int? get() = bsLogSplit?.rocketId
 
@@ -174,8 +243,44 @@ internal object FlightCache {
          */
         val needsNewSummary: Boolean get() = when {
             bin == null || csv == null -> false
-            isLoraLog -> radioFlights == null
+            isLoraLog -> radioFlights == null || (radioVersion ?: 1) < FlightSummary.CURRENT_VERSION
             else -> (figures.version ?: 1) < FlightSummary.CURRENT_VERSION
+        }
+
+        /** What FlightPairing goes by for a rocket's flight. */
+        val pairingFacts: FlightPairing.Rocket get() = FlightPairing.Rocket(
+            name = name,
+            networkId = figures.radio?.networkId ?: source?.networkId,
+            rocketId = figures.radio?.rocketId ?: source?.rocketId,
+            flightIds = figures.radio?.flightIds.orEmpty() + listOfNotNull(source?.flightId),
+            frames = figures.radio?.frames?.toSet(),
+            maxAltitudeM = figures.maxAltitudeM,
+            landing = figures.landing,
+            endedAt = flightDate,
+            added = figures.baseLogs.added,
+            removed = figures.baseLogs.removed,
+        )
+
+        /**
+         * What FlightPairing goes by for the flights in a base station's log.
+         * The times are from the start of the log, which its name gives where
+         * a phone had set the base station's clock.
+         */
+        val heardFacts: List<FlightPairing.Heard> get() {
+            val began = flightDate
+            fun at(seconds: Double?): Instant? = seconds?.let { began?.plusMillis((it * 1000).roundToLong()) }
+            return radioFlights.orEmpty().mapIndexedNotNull { index, flight ->
+                val rocket = flight.rocketId ?: return@mapIndexedNotNull null
+                FlightPairing.Heard(
+                    log = logName, index = index,
+                    networkId = flight.radio?.networkId, rocketId = rocket,
+                    flightIds = flight.radio?.flightIds.orEmpty(),
+                    frames = flight.radio?.frames?.toSet(),
+                    maxAltitudeM = flight.maxAltitudeM, landing = flight.landing,
+                    landed = flight.landingHeard,
+                    from = at(flight.fromS), to = at(flight.toS),
+                )
+            }
         }
 
         /** The family of the board that flew it; null when neither the summary nor the log says. */
@@ -232,6 +337,7 @@ internal object FlightCache {
             // fails to parse never blanks another.
             val summaryText = summaryFileFor(context, name).takeIf { it.exists() }
                 ?.let { runCatching { it.readText() }.getOrNull() }
+            val figures = summaryText?.let(FlightFigures::fromJson) ?: FlightFigures()
             SavedFlight(
                 name = name,
                 bin = bin,
@@ -240,17 +346,19 @@ internal object FlightCache {
                 // what a "how big was this flight" glance means.
                 sizeBytes = bin?.length() ?: csv?.length() ?: 0L,
                 lastModified = maxOf(bin?.lastModified() ?: 0L, csv?.lastModified() ?: 0L),
-                figures = summaryText?.let(FlightFigures::fromJson) ?: FlightFigures(),
+                figures = figures,
                 radioFlights = if (name.startsWith("lora_")) summaryText?.let(FlightFigures::radioFromJson) else null,
                 source = summaryText?.let(FlightSummary::sourceFromJson),
                 fcBoard = summaryText?.let(FlightSummary::boardFromJson),
+                radioVersion = figures.version.takeIf { name.startsWith("lora_") },
             )
         }
         val splits = splitCsvs.map { csv ->
             val split = FlightFiles.bsRocketSplit(csv.name)!!
             val logBin = split.combined.removeSuffix(".csv") + ".bin"
             // The log's summary has every rocket's flights.
-            val heard = flights.firstOrNull { it.name == logBin }?.radioFlights
+            val log = flights.firstOrNull { it.name == logBin }
+            val heard = log?.radioFlights
             SavedFlight(
                 name = csv.name.removeSuffix(".csv") + ".bin",
                 // The log's .bin rides along on Share: the post-flight tools
@@ -263,9 +371,72 @@ internal object FlightCache {
                 lastModified = csv.lastModified(),
                 bsLogSplit = split,
                 radioFlights = heard?.filter { it.rocketId == split.rocketId },
+                radioVersion = log?.radioVersion,
             )
         }
-        return newestFirst(flights + splits)
+        return newestFirst(putLogsOnFlights(flights + splits))
+    }
+
+    /**
+     * #2210: which base station log is of which rocket flight, from the
+     * summaries alone (FlightPairing). Each flight gets its logs, and each log
+     * the flights it is on. Of a log that holds several rockets, each rocket's
+     * CSV goes with that rocket's flights, whose page opens it. iOS
+     * `FileCache.putLogsOnFlights`.
+     */
+    private fun putLogsOnFlights(all: List<SavedFlight>): List<SavedFlight> {
+        val logs = all.filter { it.isLoraLog && it.bsLogSplit == null }
+        if (logs.isEmpty()) return all
+        val rockets = all.filter { !it.isLoraLog }
+        val pairs = FlightPairing.pair(
+            rockets = rockets.map { it.pairingFacts },
+            heard = logs.flatMap { it.heardFacts },
+            logs = logs.map { it.logName },
+        )
+        if (pairs.links.isEmpty() && pairs.refusals.isEmpty()) return all
+
+        val logsByName = logs.associateBy { it.logName }
+        /** The flight in the log that a link is of; null where the app cannot tell. */
+        fun heard(link: FlightPairing.Link): FlightFigures? =
+            link.index?.let { logsByName[link.log]?.radioFlights?.getOrNull(it) }
+        // One rocket's CSV of a log, by the log and the rocket. It goes with
+        // that rocket's flights: the flight heard, else the flight's own rocket.
+        fun part(link: FlightPairing.Link, flight: SavedFlight): Pair<String, Int>? =
+            (heard(link)?.rocketId ?: flight.pairingFacts.rocketId)?.let { link.log to it }
+        val flightsOfPart = mutableMapOf<Pair<String, Int>, List<String>>()
+        for (rocket in rockets) {
+            for (link in pairs.links[rocket.name].orEmpty()) {
+                val key = part(link, rocket) ?: continue
+                flightsOfPart[key] = (flightsOfPart[key].orEmpty() + rocket.name).distinct()
+            }
+        }
+        // Another rocket's CSV, with no flight of its own here, stays an entry.
+        val parts = all.filter { it.bsLogSplit != null }.associate { csv ->
+            val key = csv.logName to csv.bsLogSplit!!.rocketId
+            key to csv.copy(onFlights = flightsOfPart[key].orEmpty())
+        }
+        val whole = logs.associate { log ->
+            log.logName to log.copy(
+                onFlights = pairs.flights(log.logName),
+                listedParts = parts.filter { (key, csv) -> key.first == log.logName && csv.isListed }
+                    .map { it.value.name }.sorted(),
+            )
+        }
+        return all.map { flight ->
+            when {
+                flight.bsLogSplit != null -> parts[flight.logName to flight.bsLogSplit.rocketId] ?: flight
+                flight.isLoraLog -> whole[flight.logName] ?: flight
+                else -> flight.copy(
+                    baseLogs = pairs.links[flight.name].orEmpty().distinctBy { it.log }.mapNotNull { link ->
+                        val log = whole[link.log] ?: return@mapNotNull null
+                        BaseLogOnFlight(log, link.basis, heard(link), split = part(link, flight)?.let { parts[it] })
+                    },
+                    refusedBaseLogs = pairs.refusals[flight.name].orEmpty().mapNotNull { refusal ->
+                        whole[refusal.log]?.let { RefusedBaseLog(it, refusal.why) }
+                    },
+                )
+            }
+        }
     }
 
     /**
@@ -316,15 +487,69 @@ internal object FlightCache {
      */
     fun refreshSummary(context: Context, flight: SavedFlight): SavedFlight? = runCatching {
         val bin = flight.bin?.takeIf { flight.needsNewSummary } ?: return null
-        val json = if (flight.isLoraLog) {
-            BsLogCsvGenerator().summaryJson(bin.readBytes())
+        val file = summaryFileFor(context, flight.bsLogName ?: flight.name)
+        if (flight.isLoraLog) {
+            file.writeText(BsLogCsvGenerator().summaryJson(bin.readBytes()))
         } else {
-            val summary = CsvGenerator().summary(bin.readBytes())
-            summary.copy(source = flight.source ?: summary.source).toJson()
+            val summary = CsvGenerator().summary(bin.readBytes()).let { it.copy(source = flight.source ?: it.source) }
+            // #2210: what was decided by hand about its base station logs
+            // stays, as the file has it now: reading the log takes seconds, and
+            // a log may have been taken off on the flight's page meanwhile.
+            synchronized(summaryLock) {
+                file.writeText(summary.copy(baseLogs = baseLogDecisions(context, flight.name)).toJson())
+            }
         }
-        summaryFileFor(context, flight.bsLogName ?: flight.name).writeText(json)
         savedFlight(context, flight.name)
     }.getOrNull()
+
+    /** One at a time reads a flight's summary, changes it and writes it back. */
+    private val summaryLock = Any()
+
+    /**
+     * #2210: a base station log's summary from before the app kept what puts
+     * a log on a flight is worked out again from its log. They are small, so
+     * every one is done at once; a rocket's own summary waits for its page (a
+     * rocket's log takes seconds to read). Reads the logs, so call it off the
+     * main thread. True when a summary changed. iOS
+     * `FileCache.refreshBaseLogSummaries`.
+     */
+    fun refreshBaseLogSummaries(context: Context): Boolean {
+        var changed = false
+        for (log in listSavedFlights(context)) {
+            if (!log.isLoraLog || log.bsLogSplit != null || !log.needsNewSummary) continue
+            if (refreshSummary(context, log) != null) changed = true
+        }
+        return changed
+    }
+
+    /**
+     * #2210: put a base station log on a flight by hand, or take it off.
+     * [logName] is the log's [SavedFlight.logName]. Kept in the flight's
+     * summary file (`base_logs`), which is made if the flight has none; every
+     * other key in it stays. False when it could not be written. iOS
+     * `FileCache.setBaseLog`.
+     */
+    fun setBaseLog(context: Context, logName: String, on: Boolean, flight: SavedFlight): Boolean {
+        if (flight.isLoraLog) return false
+        val file = summaryFileFor(context, flight.name)
+        return runCatching {
+            synchronized(summaryLock) {
+                val old = file.takeIf { it.exists() }?.readText()
+                val decided = old?.let(FlightFigures::fromJson)?.baseLogs ?: FlightBaseLogs()
+                file.writeText(decided.with(logName, on).writtenInto(old))
+            }
+        }.isSuccess
+    }
+
+    /**
+     * #2210: what a person decided about the base station logs of the flight
+     * saved under [name], so reading its log again, or a new download of it,
+     * keeps them. null: nothing.
+     */
+    fun baseLogDecisions(context: Context, name: String): FlightBaseLogs? =
+        summaryFileFor(context, name).takeIf { it.exists() }
+            ?.let { runCatching { it.readText() }.getOrNull() }
+            ?.let(FlightFigures::fromJson)?.baseLogs?.takeUnless { it.isEmpty }
 
     /** A saved flight by its cached name ([cachedName]). */
     fun savedFlight(context: Context, name: String): SavedFlight? =
@@ -337,14 +562,36 @@ internal object FlightCache {
     }
 
     /**
-     * #1067: share a flight as every file that exists for it — the raw `.bin`,
-     * the converted `.csv` and the `.json` summary — through the app's
-     * FileProvider, as iOS does. The post-flight tools take the `.bin` as
-     * their only input; sharing the CSV alone stranded every Android log on
-     * the phone, and once the board copy was deleted that was the only copy.
-     * No-op if none of the files exist. `file_paths.xml` already exposes all
-     * of filesDir, so BinaryCache needs no manifest change.
+     * #2210: delete saved flights, each with the base station logs on it that
+     * are then on no other flight. A log two flights share goes with the last
+     * of them. iOS `FileCache.deleteSavedFlights`.
      */
+    fun deleteSavedFlights(context: Context, flights: List<SavedFlight>) {
+        // As the phone has them now, before anything goes: a log taken off a
+        // flight on its page a moment ago is no longer that flight's to take
+        // along.
+        val names = flights.map { it.name }.toSet()
+        val on = listSavedFlights(context).filter { it.name in names }.flatMap { it.baseLogs }
+        flights.forEach { deleteSavedFlight(context, it) }
+        // A log goes, its rockets' CSVs with it, when nothing left on the
+        // phone is of it. Else only the CSV of the rocket whose flight went,
+        // unless another flight of that rocket still opens it.
+        on.map { it.log }.distinctBy { it.name }.filter { it.goesWith(names) }
+            .forEach { deleteSavedFlight(context, it) }
+        on.mapNotNull { it.split }.distinctBy { it.name }.filter { it.goesWith(names) }
+            .forEach { deleteSavedFlight(context, it) }
+    }
+
+    /**
+     * How many of the flights' base station logs deleting them takes along:
+     * those on no other flight, with no other rocket's CSV still an entry.
+     * iOS `FileCache.logsGoing(with:)`.
+     */
+    fun logsGoing(flights: List<SavedFlight>): Int {
+        val going = flights.map { it.name }.toSet()
+        return flights.flatMap { it.baseLogs }.map { it.log }.distinctBy { it.name }.count { it.goesWith(going) }
+    }
+
     /**
      * #1080: delete one downloaded flight from THIS PHONE — the .bin, the
      * .csv and the summary sidecar together, the way iOS's swipe-to-delete
@@ -376,13 +623,25 @@ internal object FlightCache {
     }
 
     /**
-     * What sharing them sends: each one's CSV, log and summary, once: the
-     * rockets of one base station log share its .bin and its summary.
+     * What sharing them sends: each one's CSV, log and summary, and those of
+     * the base station logs on it with its own rocket's CSV of each (#2210),
+     * once: the rockets of one base station log share its .bin and its
+     * summary, and two flights may share a log.
      */
     fun files(context: Context, flights: List<SavedFlight>): List<File> = flights
+        .flatMap { flight -> listOf(flight) + flight.baseLogs.flatMap { listOfNotNull(it.log, it.split) } }
         .flatMap { listOfNotNull(it.bin, it.csv, summaryFileFor(context, it.bsLogName ?: it.name)) }
         .filter { it.exists() }.distinct()
 
+    /**
+     * #1067: share a flight as every file that exists for it — the raw `.bin`,
+     * the converted `.csv` and the `.json` summary — through the app's
+     * FileProvider, as iOS does. The post-flight tools take the `.bin` as
+     * their only input; sharing the CSV alone stranded every Android log on
+     * the phone, and once the board copy was deleted that was the only copy.
+     * No-op if none of the files exist. `file_paths.xml` already exposes all
+     * of filesDir, so BinaryCache needs no manifest change.
+     */
     fun share(context: Context, flights: List<SavedFlight>) {
         val present = files(context, flights)
         if (present.isEmpty()) return

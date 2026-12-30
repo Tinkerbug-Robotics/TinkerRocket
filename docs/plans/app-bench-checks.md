@@ -219,3 +219,21 @@ Setup: two rockets, a base station, an iPhone, and a Pixel.
 - [ ] **An update that stops.** Start a whole-board update and close the app after the first computer. Open it again: "Not ready — update not finished", and the step is open, until Finish Update has run.
 - [ ] **The SIM banner.** Pixel beside iPhone: start a simulated flight on each. The question before it mentions Stop. "SIM MODE" stands over every card, as large on both, and Stop can be hit with a thumb. After the landing it reads "SIM FINISHED". Stop ends it, and the rocket is ready again. (`T07-S2`, `GAP-B5`, `GAP-B6`)
 - [ ] **The tag.** Both rockets on the base station, a simulation on the one that is not followed: its row has "SIM" on both phones, and loses it after Stop.
+
+## One flight, both logs (2026-12-30, #2210)
+
+Which logs are one flight has tests in both apps over cases they share, and against one real day: the four flights and the base station's log in `examples/flights`. No rocket with a flight ID has flown, nothing has been downloaded from two boards at once, and the limits (2 minutes for the clocks, 15 minutes after the landing, 30 m or 35 % of altitude, 1 km between landings) come from that one day.
+
+Setup: a rocket and a base station on firmware with the flight ID (#2214), both of whose clocks a phone has set. An iPhone and a Pixel. Some flights and base station logs from before the update on one of the phones, if there are any.
+
+- [ ] **A small link.** iPhone, rocket with five flights or more: the page count under "Flights" is right, and every page can be reached. Before, on an iPhone only the first page could.
+- [ ] **One download.** Fly with the base station logging (a simulated flight will do if both boards log it). With both connected, open the rocket's Files: the line under the list says that the base station's log comes first and to keep the phone near both. Download the flight: "Getting the base station's log of this flight first…" for some seconds, then the flight's own bar. Write down how long the log took. Afterwards the row has "With the base station's log".
+- [ ] **One entry.** Saved Flights has one entry for it. Its page has Base Station Log, with "The same radio frames are in both logs." A tap on the log opens the log's own page.
+- [ ] **One at a time.** With only the rocket connected, download another flight. Later, with only the base station connected, download its log of that flight: Saved Flights has one entry for the two.
+- [ ] **The base station out of reach.** Both connected, then carry the base station away until its link drops, and download a flight: it comes after at most 5 s, and its row says that the base station's log was not downloaded and where to get it.
+- [ ] **By hand.** Remove from This Flight: the log is an entry of its own again, and stays one after the app is closed and opened. Add a Base Station Log puts it back.
+- [ ] **Sharing and deleting.** Share the flight to a computer: the files of both logs arrive, each once. Delete the flight: the question says that its base station log is deleted with it, and both are gone.
+- [ ] **Two rockets.** Two rockets flown on one base station log: each flight's page has that log, a tap on it opens that rocket's part of it ("… · Rocket N"), and the log goes with the second flight that is deleted, not the first.
+- [ ] **Two rockets, one flight.** The same log on a phone that has only one of the two flights: Saved Flights has that flight and an entry for the other rocket's part of the log. Delete the flight: the question does not say that a log is deleted, and afterwards the log is an entry again, beside the other rocket's part.
+- [ ] **Flights from before.** Open Saved Flights on the phone with older flights: those that a base station heard are one entry each, with "Recorded at the same time, with no flight ID to go by." Write down every pair that is wrong and every one that is missing, with both file names: the limits are set from these.
+- [ ] **The same flight ID again.** If a rocket's storage was cleared between two flights: the newer flight's page does not have the older flight's log, or names it with "Not added: …".

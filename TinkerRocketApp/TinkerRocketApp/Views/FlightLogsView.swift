@@ -77,8 +77,8 @@ struct FlightLogsView: View {
                                 .buttonStyle(.plain)
                             } else {
                                 NavigationLink(destination: FlightDetailView(flight: flight, onDelete: {
-                                    FileCache.shared.deleteCachedFlight(flight)
-                                    cachedFlights = FileCache.shared.listCachedFlights()
+                                    FileCache.shared.deleteSavedFlights([flight])
+                                    reload()
                                 })) {
                                     FlightLogRow(flight: flight)
                                 }
@@ -104,15 +104,29 @@ struct FlightLogsView: View {
                     Button("Delete", role: .destructive) { deleteSelected() }
                     Button("Cancel", role: .cancel) {}
                 } message: {
-                    Text("Removes \(selection.count) flight\(selection.count == 1 ? "" : "s") from this phone only. This cannot be undone.")
+                    Text(["Removes \(selection.count) flight\(selection.count == 1 ? "" : "s") from this phone only.",
+                          FlightPairing.deleteNote(logsGoing: FileCache.logsGoing(with: selected), flights: selection.count),
+                          "This cannot be undone."].compactMap { $0 }.joined(separator: " "))
                 }
             }
         }
         .navigationTitle("Saved Flights")
         .brandedToolbar()
-        .onAppear {
-            cachedFlights = FileCache.shared.listCachedFlights()
+        .onAppear { reload() }
+        .task {
+            // #2210: a base station log saved by an app from before it kept
+            // what puts a log on a flight is read again, once.
+            let changed = await Task.detached(priority: .utility) {
+                FileCache.shared.refreshBaseLogSummaries()
+            }.value
+            if changed { reload() }
         }
+    }
+
+    /// One entry for a flight: a base station log that is on a flight is on
+    /// that flight's page (#2210).
+    private func reload() {
+        cachedFlights = FileCache.shared.listCachedFlights().filter(\.isListed)
     }
 
     private var selected: [CachedFlight] { cachedFlights.filter { selection.contains($0.id) } }
@@ -143,9 +157,9 @@ struct FlightLogsView: View {
     }
 
     private func deleteSelected() {
-        for flight in selected { FileCache.shared.deleteCachedFlight(flight) }
+        FileCache.shared.deleteSavedFlights(selected)
         exitSelection()
-        cachedFlights = FileCache.shared.listCachedFlights()
+        reload()
     }
 }
 
@@ -194,6 +208,13 @@ struct FlightLogRow: View {
                     Text(headline)
                         .font(.caption)
                         .foregroundColor(.secondary)
+                }
+
+                // #2210: the base station's log of this flight is on its page.
+                if let logs = FlightPairing.listLine(logs: flight.baseLogs.count) {
+                    Text(logs)
+                        .font(.caption)
+                        .foregroundColor(.orange)
                 }
             }
         }

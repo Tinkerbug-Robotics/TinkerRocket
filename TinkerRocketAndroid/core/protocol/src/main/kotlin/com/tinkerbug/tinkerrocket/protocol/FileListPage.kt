@@ -2,6 +2,7 @@ package com.tinkerbug.tinkerrocket.protocol
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.time.Instant
@@ -20,6 +21,13 @@ public data class FileInfo(
     val name: String,
     /** Wire u32 (device-reported byte size), widened to Long. */
     val size: Long,
+    /**
+     * The flight ID the rocket sent by radio during this flight (#2210), 1 to
+     * 65535, or null: an older rocket, a flight written from recovered data,
+     * or a base station's log. A hint and not proof of which flight a base
+     * station heard: [FlightPairing] checks it against the logs themselves.
+     */
+    val flightId: Int? = null,
 ) {
     /**
      * UTC timestamp parsed from "flight_YYYYMMDD?HHMMSS…" / "lora_…" device
@@ -120,9 +128,18 @@ public data class FileListPage(
                 val nameEl = obj["name"] as? JsonPrimitive ?: return null
                 if (!nameEl.isString) return null
                 val size = u32Exactly(obj["size"] as? JsonPrimitive ?: return null) ?: return null
-                files.add(FileInfo(name = nameEl.content, size = size))
+                files.add(FileInfo(name = nameEl.content, size = size, flightId = flightId(obj["fid"])))
             }
             return FileListPage(files)
+        }
+
+        /**
+         * #2210: an ID the app cannot use (not a whole number from 1 to 65535)
+         * loses only itself. The list is worth more than the ID.
+         */
+        private fun flightId(el: JsonElement?): Int? {
+            val v = u32Exactly(el as? JsonPrimitive ?: return null) ?: return null
+            return if (v in 1L..65535L) v.toInt() else null
         }
 
         /** JSONDecoder `UInt32` unboxing: exact-integral number in 0..2^32-1. */

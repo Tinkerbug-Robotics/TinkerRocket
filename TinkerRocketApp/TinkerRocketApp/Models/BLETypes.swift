@@ -94,7 +94,17 @@ enum PyroPathBlock: Equatable {
 struct FileInfo: Identifiable, Codable, Equatable {
     let name: String
     let size: UInt32
+    /// The flight ID the rocket sent by radio during this flight (#2210), or
+    /// nil: an older rocket, a flight written from recovered data, or a base
+    /// station's log.  A hint and not proof of which flight a base station
+    /// heard: `FlightPairing` checks it against the logs themselves.
+    var flightID: UInt16? = nil
     var id: String { name }
+
+    enum CodingKeys: String, CodingKey {
+        case name, size
+        case flightID = "fid"
+    }
 
     private static let utcDateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -152,6 +162,19 @@ struct FileInfo: Identifiable, Codable, Equatable {
     }
 
     var timestampDisplay: String { displayTitle }
+}
+
+extension FileInfo {
+    /// A name or size the app cannot read fails the page, as it always has.
+    /// A flight ID it cannot read (not a whole number from 1 to 65535) loses
+    /// only itself: the list is worth more than the ID.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        size = try c.decode(UInt32.self, forKey: .size)
+        let id = try? c.decodeIfPresent(UInt16.self, forKey: .flightID)
+        flightID = id == 0 ? nil : id
+    }
 }
 
 enum DownloadState {

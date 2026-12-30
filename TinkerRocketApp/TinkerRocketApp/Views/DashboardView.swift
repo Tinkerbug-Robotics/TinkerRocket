@@ -413,7 +413,9 @@ struct DashboardView: View {
                     PyroTestPicker(device: device, rocket: rocket)
                 case .files(let device):
                     NavigationView {
-                        FileManagerView(device: device).toolbar {
+                        FileManagerView(device: device, baseStation: { [weak fleet] in
+                            fleet?.baseStation(hearing: device)
+                        }).toolbar {
                             ToolbarItem(placement: .navigationBarTrailing) { Button("Done") { activeSheet = nil } }
                         }
                     }

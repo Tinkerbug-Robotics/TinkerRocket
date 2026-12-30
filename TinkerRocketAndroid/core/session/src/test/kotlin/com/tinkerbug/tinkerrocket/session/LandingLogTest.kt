@@ -251,11 +251,44 @@ class LandingLogTest {
             "Apogee 3694 ft · Max Speed 1480 ft/s (Mach 1.3), heard live",
             SavedLandingText.peakLine(saved, UnitSystem.IMPERIAL),
         )
-        // An entry an older app saved has neither, and still loads.
-        file.writeText(file.readText().replace(Regex("\"max(AltitudeM|SpeedMps)\":[0-9.]+,"), ""))
+        // An entry an older app saved has neither, nor a flight ID (#2210), and still loads.
+        val older = file.readText().replace(Regex("\"(maxAltitudeM|maxSpeedMps|flightId)\":[0-9.a-z]+,"), "")
+        for (gone in listOf("maxAltitudeM", "maxSpeedMps", "flightId")) assertTrue(gone !in older, gone)
+        file.writeText(older)
         val old = log(file).landings.value.first()
+        assertEquals(saved.id, old.id)
         assertNull(old.maxAltitudeM)
+        assertNull(old.flightId)
         assertNull(SavedLandingText.peakLine(old, UnitSystem.IMPERIAL))
+    }
+
+    /**
+     * #2210: the flight ID a base station relays stays with the landing. It
+     * comes on one frame in a few, and a frame without it changes nothing.
+     */
+    @Test
+    fun theFlightIdHeard_isKept() {
+        runTest {
+            val file = tempFile()
+            val log = log(file)
+            fun heard(st: String, fs: Int, rest: String) {
+                nowMs += 500
+                log.noteFrame(frame("{\"st\":\"$st\",\"fs\":$fs$rest}"), key)
+            }
+            heard("READY", 0, ",\"fid\":528")
+            // Two: the record is in the list once a frame has changed it.
+            repeat(2) { heard("INFLIGHT", 1, "") }
+            log.flush()
+            assertNull(log.landings.value.single().flightId, "the one heard on the pad was another record's")
+            heard("INFLIGHT", 1, ",\"fid\":529")
+            heard("INFLIGHT", 1, ",\"fid\":0")
+            heard("INFLIGHT", 1, ",\"fid\":70000")
+            heard("LANDED", 1545, "")
+            log.flush()
+            runCurrent()
+            assertEquals(529, log(file).landings.value.first().flightId)
+            assertTrue("\"flightId\":529" in file.readText())
+        }
     }
 
     /** The list's words, in feet. */
