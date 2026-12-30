@@ -181,6 +181,7 @@ class MainActivity : ComponentActivity() {
         // Update check: once per app start, one network hit per day, silent on
         // every failure (no signal at a launch site is normal). Fleet scope so
         // it survives the activity; the banner reads the StateFlow whenever.
+        // The dev edition only: in the store edition this returns at once.
         container.fleetScope.launch { container.updateChecker.checkThrottled() }
 
         // A .trfw opened from another app. Once per delivery: an activity

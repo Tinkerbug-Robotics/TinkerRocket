@@ -697,6 +697,35 @@ class DeviceSessionTest {
         assertEquals(9000L, h.session.effectiveDataAgeMs.value)
     }
 
+    /**
+     * #2157, T05-S1: a phone that connects while a rocket is silent gets its
+     * last packet from the base station, with the packet's age. The rocket was
+     * last heard then, not when the phone connected.
+     */
+    @Test
+    fun aRocketFirstHeardWhileSilent_isAsOldAsItsPacket() = runTest {
+        val h = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson = null   // keep the seeded BS type
+        }
+        runCurrent()
+        h.fw.emitTelemetry(sourceRocketId = 1, dataStatusRaw = 1, dataAgeMs = 240_000)
+        runCurrent()
+        val first = h.session.remoteRockets.value.single()
+        assertEquals(240_000L, currentTime - first.lastSeenMs)
+        assertIs<RocketFreshness.Lost>(RocketFreshness.from(first.lastSeenMs, currentTime))
+
+        // The next repeat does not move it: the time since goes on counting.
+        advanceTimeBy(2_000)
+        h.fw.emitTelemetry(sourceRocketId = 1, dataStatusRaw = 1, dataAgeMs = 242_000)
+        runCurrent()
+        assertEquals(first.lastSeenMs, h.session.remoteRockets.value.single().lastSeenMs)
+
+        // Heard again: now.
+        h.fw.emitTelemetry(sourceRocketId = 1, dataStatusRaw = 0)
+        runCurrent()
+        assertEquals(currentTime, h.session.remoteRockets.value.single().lastSeenMs)
+    }
+
     @Test
     fun relayedTelemetry_onlyFocusedRocketMirrors() = runTest {
         val h = startedSession(type = BleDeviceType.BASE_STATION) {

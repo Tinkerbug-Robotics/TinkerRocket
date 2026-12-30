@@ -48,8 +48,8 @@ struct RollWaypoint: Codable, Equatable, Identifiable {
     var mode: RollSegmentMode = .angle
 }
 
-/// Saved magnetometer hard-iron calibration, captured from a cal run and
-/// re-pushed to the board on connect.  Tagged with the hardware ID it was
+/// Saved magnetometer hard-iron calibration: the phone's copy of what the
+/// board has, sent back only to a board that has none (CalibrationSync).  Tagged with the hardware ID it was
 /// captured on: applying a cal taken on a different board would make heading
 /// drift, so it is kept in that board's record (BoardRecord) and only there.
 struct MagCalData: Codable, Equatable {

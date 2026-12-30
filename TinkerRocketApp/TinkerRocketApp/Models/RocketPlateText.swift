@@ -11,8 +11,9 @@ import CoreLocation
 import Foundation
 
 enum RocketPlateText {
+    /// `sats` 0: a fix from the base station's memory, which does not say.
     static func lastFix(ageS: Double, sats: Int) -> String {
-        "Last fix \(RocketFreshness.ageText(max(0, ageS))) ago, \(sats) sats"
+        "Last fix \(RocketFreshness.ageText(max(0, ageS))) ago" + (sats > 0 ? ", \(sats) sats" : "")
     }
 
     /// "1840 ft NE, 47°".

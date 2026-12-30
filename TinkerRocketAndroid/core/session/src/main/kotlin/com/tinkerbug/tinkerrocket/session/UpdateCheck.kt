@@ -9,6 +9,8 @@ import kotlinx.serialization.json.jsonPrimitive
  * In-app update check against GitHub Releases (plan §1: sideload APK via
  * GitHub Releases + trivial update check → open browser). Android-only BY
  * DESIGN — iOS updates ride the App Store; ledger records the divergence.
+ * And the dev edition only: the store edition is updated by Google Play, and
+ * the APK on GitHub is another app to it (`AppFeatures.offersAppUpdate`).
  *
  * Pure logic: parsing and version ordering live here so they're JVM-testable;
  * the network fetch and throttle are the app's thin `UpdateChecker`.

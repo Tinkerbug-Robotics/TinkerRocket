@@ -102,7 +102,7 @@ final class EspImageTests: XCTestCase {
         let v = EspImage.check(Data(count: 16), expectedProject: EspImage.projectFC)
         XCTAssertTrue(v.isRefusal)
         if case .refuse(_, let why) = v {
-            XCTAssertTrue(why.contains("not an ESP-IDF firmware image"))
+            XCTAssertTrue(why.contains("not a firmware file"))
         }
     }
 

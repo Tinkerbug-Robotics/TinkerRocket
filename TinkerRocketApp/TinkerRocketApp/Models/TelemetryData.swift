@@ -117,6 +117,14 @@ struct TelemetryData: Codable {
     var altitude_rate: Float?         // Vertical rate m/s
     var gnss_alt: Float?              // GNSS altitude meters (from ECEF, base station only)
 
+    /// Where the rocket last had a usable fix, from the base station's memory
+    /// (#2157, `T05-S1`), and how many whole seconds ago that was.  Sent only on
+    /// a relayed frame whose own packet has no usable position.  Never where
+    /// the rocket is now: that is `latitude` and `longitude`.
+    var last_fix_lat: Double?
+    var last_fix_lon: Double?
+    var last_fix_age_s: Int?
+
     // EKF launch-relative ENU velocity (#191).  nil = firmware predates the
     // fields or no FC data — the ascent landing prediction gates on these.
     var vel_e: Float?                 // East m/s
@@ -915,6 +923,9 @@ struct TelemetryData: Codable {
         case pressure_alt = "palt"
         case altitude_rate = "arate"
         case gnss_alt = "galt"
+        case last_fix_lat = "fla"
+        case last_fix_lon = "flo"
+        case last_fix_age_s = "fag"
         case vel_e = "ve"      // #191 EKF ENU velocity
         case vel_n = "vn"
         case vel_u = "vu"
@@ -1036,6 +1047,9 @@ struct TelemetryData: Codable {
         pressure_alt = try c.decodeIfPresent(Float.self, forKey: .pressure_alt)
         altitude_rate = try c.decodeIfPresent(Float.self, forKey: .altitude_rate)
         gnss_alt = try c.decodeIfPresent(Float.self, forKey: .gnss_alt)
+        last_fix_lat = try c.decodeIfPresent(Double.self, forKey: .last_fix_lat)
+        last_fix_lon = try c.decodeIfPresent(Double.self, forKey: .last_fix_lon)
+        last_fix_age_s = flexInt(.last_fix_age_s)
         vel_e = try c.decodeIfPresent(Float.self, forKey: .vel_e)
         vel_n = try c.decodeIfPresent(Float.self, forKey: .vel_n)
         vel_u = try c.decodeIfPresent(Float.self, forKey: .vel_u)

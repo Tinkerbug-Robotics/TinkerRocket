@@ -3358,7 +3358,7 @@ struct SignalStrengthView: View {
             // this since #570 and neither app decoded it, so the blackout it
             // exists to explain stayed silent (#838 item 4).
             if isBaseStation, let drops = telemetry.size_drops, drops > 0 {
-                Label("Protocol mismatch: \(drops) packets dropped. Flash the rocket and base station from the same build.",
+                Label(FirmwareStamp.unreadPacketsLine(drops),
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundColor(.orange)

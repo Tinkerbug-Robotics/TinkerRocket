@@ -4,6 +4,7 @@ import com.tinkerbug.tinkerrocket.protocol.BatteryType
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.Klobuchar
+import com.tinkerbug.tinkerrocket.protocol.MagCalStatus
 import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.protocol.SensorCalStatus
@@ -152,13 +153,6 @@ public class ActiveRocketSyncer(
         public val storedName: String = storedAs ?: name
     }
 
-    /** What the app knows of a calibration the board's record lacks. */
-    public sealed interface CalAdvisory {
-        public data object None : CalAdvisory
-        public data object Missing : CalAdvisory
-        public data object RocketHasUnsavedCal : CalAdvisory
-    }
-
     private val _attachedTo = MutableStateFlow<DeviceSession?>(null)
 
     /**
@@ -240,11 +234,11 @@ public class ActiveRocketSyncer(
     /** The settings the board does not report back, by name ([unreportedGroups]). */
     public val unreportedGroups: StateFlow<List<String>> = _unreportedGroups.asStateFlow()
 
-    private val _magCalAdvisory = MutableStateFlow<CalAdvisory>(CalAdvisory.None)
-    public val magCalAdvisory: StateFlow<CalAdvisory> = _magCalAdvisory.asStateFlow()
+    private val _magCalAdvisory = MutableStateFlow(CalibrationSync.Advisory.NONE)
+    public val magCalAdvisory: StateFlow<CalibrationSync.Advisory> = _magCalAdvisory.asStateFlow()
 
-    private val _sensorCalAdvisory = MutableStateFlow<CalAdvisory>(CalAdvisory.None)
-    public val sensorCalAdvisory: StateFlow<CalAdvisory> = _sensorCalAdvisory.asStateFlow()
+    private val _sensorCalAdvisory = MutableStateFlow(CalibrationSync.Advisory.NONE)
+    public val sensorCalAdvisory: StateFlow<CalibrationSync.Advisory> = _sensorCalAdvisory.asStateFlow()
 
     /**
      * Whether the app must send this rocket no settings now: a whole-rocket
@@ -260,8 +254,14 @@ public class ActiveRocketSyncer(
     private val session: DeviceSession? get() = _attachedTo.value
     private var store: RocketProfileStore? = null
     private var jobs = mutableListOf<Job>()
+
+    /** The board was asked for its calibration, and its next status frame says. */
     private var magCalReadPending = false
     private var sensorCalReadPending = false
+
+    /** The phone's copy that went to a board with none ([syncCalibrations]). */
+    private var magCalSent: MagCalData? = null
+    private var sensorCalSent: SensorCalData? = null
 
     /** Goes up with every telemetry frame and [refresh]: neither shows in any other flow. */
     private val nudges = MutableStateFlow(0)
@@ -296,24 +296,10 @@ public class ActiveRocketSyncer(
             ).conflate().collect { runGuarded(session, store) }
         }
 
-        // Connect-time cal READ replies (only honoured right after we ask).
-        jobs += scope.launch {
-            session.magCalStatus.filterNotNull().collect { status ->
-                if (!magCalReadPending) return@collect
-                magCalReadPending = false
-                _magCalAdvisory.value =
-                    if (status.subType == MagCalSubType.APPLIED) CalAdvisory.RocketHasUnsavedCal
-                    else CalAdvisory.Missing
-            }
-        }
-        jobs += scope.launch {
-            session.sensorCalStatus.filterNotNull().collect { status ->
-                if (!sensorCalReadPending) return@collect
-                sensorCalReadPending = false
-                _sensorCalAdvisory.value =
-                    if (status.valid) CalAdvisory.RocketHasUnsavedCal else CalAdvisory.Missing
-            }
-        }
+        // The answers to [syncCalibrations].  Every frame: a board that repeats
+        // what it said before the question changes no StateFlow.
+        jobs += scope.launch { session.magCalFrames.collect { takeMagCal(session, store, it) } }
+        jobs += scope.launch { session.sensorCalFrames.collect { takeSensorCal(session, store, it) } }
     }
 
     public fun detach() {
@@ -322,6 +308,10 @@ public class ActiveRocketSyncer(
         session?.onOwnTelemetry = null
         lastHeardMs = null
         waits.forEach { it.drop() }
+        // Not answered yet: the link asks again if it is attached again.
+        if ((magCalReadPending && magCalSent == null) || (sensorCalReadPending && sensorCalSent == null)) {
+            session?.updateSettingsLink { it.copy(calibrationsSynced = false) }
+        }
         // The saved choice again, where an Unassigned board had none.
         store?.restoreActive()
         _attachedTo.value = null
@@ -329,6 +319,8 @@ public class ActiveRocketSyncer(
         store = null
         magCalReadPending = false
         sensorCalReadPending = false
+        magCalSent = null
+        sensorCalSent = null
         _syncState.value = SyncState.Idle
         _pyroQuestion.value = null
         _shownRocketId.value = null
@@ -337,8 +329,8 @@ public class ActiveRocketSyncer(
         _matchedPyroRocketId.value = null
         _exchange.value = SettingsExchange()
         _unreportedGroups.value = emptyList()
-        _magCalAdvisory.value = CalAdvisory.None
-        _sensorCalAdvisory.value = CalAdvisory.None
+        _magCalAdvisory.value = CalibrationSync.Advisory.NONE
+        _sensorCalAdvisory.value = CalibrationSync.Advisory.NONE
     }
 
     /** [settingsHold] may answer otherwise now. */
@@ -390,7 +382,7 @@ public class ActiveRocketSyncer(
             if (settled) break
         }
         val now = Now(s, st)
-        if (now.matched && now.canTake && !s.settingsLink.value.calibrationsSynced) syncCalibrations(s, st, now.unitId)
+        if (now.matched && now.canTake && !s.settingsLink.value.calibrationsSynced) syncCalibrations(s)
         beginWaits(s, now, askAgain)
         show(s, now)
     }
@@ -877,48 +869,67 @@ public class ActiveRocketSyncer(
     // ── Calibrations ─────────────────────────────────────────────────────
 
     /**
-     * Push the board its own saved calibrations, once per connection.  Where
-     * the app has none, ask the board whether it carries one, to offer saving
-     * it (rather than silently overwriting either side).
+     * Asks the board for its calibrations, once per connection and after Send
+     * All.  What it answers decides ([CalibrationSync]): the board's own is the
+     * phone's copy from then on, and a board that has none is sent the phone's.
      */
-    private fun syncCalibrations(s: DeviceSession, st: RocketProfileStore, unitId: String) {
+    private fun syncCalibrations(s: DeviceSession) {
         s.updateSettingsLink { it.copy(calibrationsSynced = true) }
-        val saved = st.calibrationsOf(unitId)
-        val mag = saved.mag
-        if (mag != null) {
-            _magCalAdvisory.value = CalAdvisory.None
-            s.sendCommandFrame(Commands.magCalApply(mag.offsetX, mag.offsetY, mag.offsetZ, mag.fieldRuT, mag.residualUT))
-        } else {
-            magCalReadPending = true
-            s.sendBareCommand(BleCommandId.MAG_CAL_READ_OC)
+        magCalSent = null
+        magCalReadPending = true
+        s.sendBareCommand(BleCommandId.MAG_CAL_READ_OC)
+        sensorCalSent = null
+        sensorCalReadPending = true
+        s.sendBareCommand(BleCommandId.SENSOR_CAL_READ_OC)
+    }
+
+    private fun takeMagCal(s: DeviceSession, st: RocketProfileStore, status: MagCalStatus) {
+        val unitId = s.identity.value.unitId
+        if (!magCalReadPending || unitId.isEmpty()) return
+        val step = CalibrationSync.mag(status, st.calibrationsOf(unitId).mag, magCalSent != null, unitId, s.nowMs())
+        step.keep?.let { st.saveMagCal(unitId, it) }
+        magCalReadPending = !step.done
+        step.send?.let { cal ->
+            if (!Now(s, st).canTake) return askForCalibrationsLater(s)
+            magCalSent = cal
+            s.sendCommandFrame(Commands.magCalApply(cal.offsetX, cal.offsetY, cal.offsetZ, cal.fieldRuT, cal.residualUT))
         }
-        val sensor = saved.sensor
-        if (sensor != null) {
-            _sensorCalAdvisory.value = CalAdvisory.None
-            s.sendCommandFrame(
-                Commands.sensorCalApply(
-                    sensor.gyroX, sensor.gyroY, sensor.gyroZ, sensor.hgX, sensor.hgY, sensor.hgZ,
-                ),
-            )
-        } else {
-            sensorCalReadPending = true
-            s.sendBareCommand(BleCommandId.SENSOR_CAL_READ_OC)
+        step.advisory?.let { _magCalAdvisory.value = it }
+    }
+
+    private fun takeSensorCal(s: DeviceSession, st: RocketProfileStore, status: SensorCalStatus) {
+        val unitId = s.identity.value.unitId
+        if (!sensorCalReadPending || unitId.isEmpty()) return
+        val step = CalibrationSync.gyro(status, st.calibrationsOf(unitId).sensor, sensorCalSent != null, unitId, s.nowMs())
+        step.keep?.let { st.saveSensorCal(unitId, it) }
+        sensorCalReadPending = !step.done
+        step.send?.let { cal ->
+            if (!Now(s, st).canTake) return askForCalibrationsLater(s)
+            sensorCalSent = cal
+            s.sendCommandFrame(Commands.sensorCalApply(cal.gyroX, cal.gyroY, cal.gyroZ, cal.hgX, cal.hgY, cal.hgZ))
         }
+        step.advisory?.let { _sensorCalAdvisory.value = it }
+    }
+
+    /** The board has none, and can't be sent any now (a file is on its way, say). */
+    private fun askForCalibrationsLater(s: DeviceSession) {
+        magCalReadPending = false
+        sensorCalReadPending = false
+        s.updateSettingsLink { it.copy(calibrationsSynced = false) }
     }
 
     /**
-     * Save the mag cal the board carries in its record: what the advisory
-     * offers, or what the calibration screen hears, with the status it had
-     * heard [before].  One that the user has just accepted there was made in the
-     * rocket the board is in.  Otherwise the board was only asked, or has
-     * started again, and says which one it has: it is the saved one when the
-     * offset is that one's, and else nobody knows which rocket it was made in.
+     * Save the mag cal the calibration screen hears of in the board's record,
+     * with the status it had heard [before].  One that the user has just
+     * accepted there was made in the rocket the board is in.  Otherwise the
+     * board was only asked, or has started again, and says which one it has: it
+     * is the saved one when the offset is that one's, and else nobody knows
+     * which rocket it was made in.
      *
-     * Refused while the hardware ID is unknown: the identity readback lands
-     * later than the status frame that offers it, and a calibration of no
-     * board could never be pushed again.  The advisory stands until then.
-     * Saved on [scope], the store's single writer: the calibration screens
-     * call from the main thread.
+     * Refused while the hardware ID is unknown: the identity readback can land
+     * later than the status frame, and a calibration of no board could never
+     * be sent to one.  Saved on [scope], the store's single writer: the
+     * calibration screens call from the main thread.
      */
     public fun saveMagCalFromBoard(nowMs: Long, before: MagCalSubType? = null) {
         val s = session ?: return
@@ -941,12 +952,7 @@ public class ActiveRocketSyncer(
             }
             st.saveMagCal(unitId, cal.copy(rocketId = rocketId))
         }
-        _magCalAdvisory.value = CalAdvisory.None
-    }
-
-    /** #1059: the same for the sensor cal the board carries. */
-    public fun saveSensorCalFromBoard(nowMs: Long) {
-        session?.sensorCalStatus?.value?.let { saveSensorCal(it, nowMs) }
+        _magCalAdvisory.value = CalibrationSync.Advisory.NONE
     }
 
     /**
@@ -967,15 +973,15 @@ public class ActiveRocketSyncer(
         )
         if (!cal.isFinite) return false
         scope.launch { st.saveSensorCal(unitId, cal) }
-        _sensorCalAdvisory.value = CalAdvisory.None
+        _sensorCalAdvisory.value = CalibrationSync.Advisory.NONE
         return true
     }
 
     /**
      * After the six-face screen saved the high-g's alignment (#1629): the
      * sensor cal saved for [unitId], the board it saved to, takes the [bias]
-     * its flight computer now uses (board frame, m/s²), or the connect-time
-     * push would put the older bias back under the new alignment.  The gyro
+     * its flight computer now uses (board frame, m/s²), or the phone's copy
+     * would have the older bias until the next connect reads it.  The gyro
      * offsets and the date stay the pad calibration's.  Nothing where none is
      * saved.  On [scope], the store's single writer.
      */

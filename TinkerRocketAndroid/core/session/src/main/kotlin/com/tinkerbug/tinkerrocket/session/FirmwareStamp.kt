@@ -27,27 +27,101 @@ public object FirmwareStamp {
         return sha.ifEmpty { null }
     }
 
-    /** One unit's firmware for the mismatch check: who, and the stamp. */
-    public data class Unit(val label: String, val version: String?)
+    /**
+     * One unit's firmware for the mismatch check: who, and the stamp.
+     * [rocket] is set on the two entries of a rocket whose own computers
+     * disagree, and names that rocket.
+     */
+    public data class Unit(val label: String, val version: String?, val rocket: String? = null)
+
+    /** Where every one of these lines sends the reader. The form `pinned_rows.json` pins. */
+    public const val WHERE: String = "Settings › Firmware"
 
     /**
-     * One line naming each commit and the units on it, or null when every unit
-     * that reported a version is on the same commit (or fewer than two
-     * reported). Grouped by commit in first-seen order, so the base station
-     * (listed first by [units]) leads:
-     * "Firmware differs — ee4fe786: Base 1, Booster · ab12cd34: Dart".
+     * One sentence that says which unit to update, and where, or null when
+     * every unit that reported a version is on the same commit (or fewer than
+     * two reported) (#2157, `T10-S8`). Before this it listed the commits
+     * ("Firmware differs — ee4fe786: Base 1, Booster · ab12cd34: Dart"), which
+     * says neither. Pinned by
+     * tests_cpp/fixtures/app_behavior/firmware_mismatch.json; iOS twin:
+     * `FirmwareStamp.mismatchLine`.
+     *
+     *  - A rocket whose own two computers disagree comes first: its update
+     *    did not finish, and running it again is the whole fix.
+     *  - Otherwise the units on the older firmware are named, by the build
+     *    time in the stamp. Only when every stamp has one, none is a
+     *    developer's build, and the newest commit's builds are all later than
+     *    every other's: a wrong "older" would send the reader to update the
+     *    wrong unit.
+     *  - Otherwise every unit is named, and none is called older.
      */
     public fun mismatchLine(units: List<Unit>): String? {
-        val labels = LinkedHashMap<String, MutableList<String>>()
+        val groups = LinkedHashMap<String, MutableList<Unit>>()
         for (unit in units) {
             val sha = gitSha(unit.version) ?: continue
-            val list = labels.getOrPut(sha) { mutableListOf() }
-            if (unit.label !in list) list += unit.label
+            val list = groups.getOrPut(sha) { mutableListOf() }
+            if (list.none { it.label == unit.label }) list += unit
         }
-        if (labels.size < 2) return null
-        return "Firmware differs — " +
-            labels.entries.joinToString(" · ") { (sha, who) -> "$sha: ${who.joinToString(", ")}" }
+        if (groups.size < 2) return null
+
+        groups.values.flatten().firstNotNullOfOrNull { it.rocket }?.let { rocket ->
+            return "Firmware versions differ inside $rocket: run its firmware update again in $WHERE."
+        }
+
+        val newest = newestGroup(groups)
+        if (newest == null) {
+            val all = groups.values.flatten().map { it.label }
+            return "Firmware versions differ: ${listed(all)} are not on the same release. " +
+                "Update them all in $WHERE."
+        }
+        val older = groups.filterKeys { it != newest }
+        val names = older.values.flatten().map { it.label }
+        val one = names.size == 1
+        return "Firmware versions differ: ${listed(names)} ${if (one) "is" else "are"} on " +
+            "${if (older.size == 1) "an older release" else "older releases"} than " +
+            "${listed(groups.getValue(newest).map { it.label })}. " +
+            "Update ${if (one) "it" else "them"} in $WHERE."
     }
+
+    /**
+     * The commit whose builds are all later than every other commit's, or
+     * null when the stamps cannot say (see [mismatchLine]).
+     */
+    private fun newestGroup(groups: Map<String, List<Unit>>): String? {
+        val times = groups.mapValues { (_, units) ->
+            units.map { unit ->
+                val version = unit.version.orEmpty()
+                if (DEVELOPER_MARKS.any { it in version }) return null
+                RocketUpdatePlan.buildStamp(version) ?: return null
+            }
+        }
+        val newest = times.maxByOrNull { it.value.max() }?.key ?: return null
+        val earliest = times.getValue(newest).min()
+        if (times.any { (sha, t) -> sha != newest && t.max() >= earliest }) return null
+        return newest
+    }
+
+    /** A stamp with one of these is a developer's build, whose time says nothing about a release. */
+    private val DEVELOPER_MARKS = listOf("-dirty", "-bench")
+
+    /** "A", "A and B", "A, B, and C". */
+    private fun listed(names: List<String>): String = when (names.size) {
+        0 -> ""
+        1 -> names[0]
+        2 -> "${names[0]} and ${names[1]}"
+        else -> names.dropLast(1).joinToString(", ") + ", and " + names.last()
+    }
+
+    /**
+     * The Signal card's line for packets of our own rocket that the base
+     * station could not read because the two run different firmware (#2157,
+     * `T10-S8`). Once "Protocol mismatch: 12 packets dropped. Flash the rocket
+     * and base station from the same build."
+     */
+    public fun unreadPacketsLine(count: Int): String =
+        "The rocket and the base station are on different firmware: $count " +
+            "${if (count == 1) "packet" else "packets"} could not be read. " +
+            "Update both to the same release in $WHERE."
 
     /**
      * The units to compare: the base station first (it leads the line), then
@@ -81,8 +155,8 @@ public object FirmwareStamp {
             val fcSha = gitSha(fc)
             when {
                 ocSha != null && fcSha != null && ocSha != fcSha -> {
-                    out += Unit("${subject.name} OC", oc)
-                    out += Unit("${subject.name} FC", fc)
+                    out += Unit("${subject.name} OC", oc, rocket = subject.name)
+                    out += Unit("${subject.name} FC", fc, rocket = subject.name)
                 }
                 ocSha != null -> out += Unit(subject.name, oc)
                 else -> out += Unit(subject.name, fc)

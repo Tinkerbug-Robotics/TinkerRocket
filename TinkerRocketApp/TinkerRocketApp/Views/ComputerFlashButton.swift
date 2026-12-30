@@ -34,9 +34,8 @@ struct ComputerFlashButton: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Button(action: tap) {
-                Label(failed
-                      ? "Try again"
-                      : (targetIsFC ? "Flash Flight Computer" : "Flash \(device.displayName)"),
+                Label(UpdateScreenText.flash(failed: failed, targetIsFC: targetIsFC,
+                                             name: device.displayName),
                       systemImage: failed ? "arrow.clockwise" : "arrow.up.circle.fill")
                     .frame(maxWidth: .infinity)
             }

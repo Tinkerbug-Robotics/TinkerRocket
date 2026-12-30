@@ -1105,51 +1105,112 @@ final class SettingsSyncTests: XCTestCase {
 
     private func magCal(x: Int16) -> MagCalData {
         MagCalData(offsetX: x, offsetY: 2, offsetZ: 3, fieldR_uT: 50, residualUT: 1, calibratedOnUnitID: unit,
-                   calibratedAt: Date())
+                   calibratedAt: Date(timeIntervalSince1970: 0))
     }
 
     private func sensorCal(x: Int16) -> SensorCalData {
-        SensorCalData(gyroX: x, gyroY: 2, gyroZ: 3, hgX: 0, hgY: 0, hgZ: 0, calibratedOnUnitID: unit,
-                      calibratedAt: Date())
+        SensorCalData(gyroX: x, gyroY: 2, gyroZ: 3, hgX: 0.5, hgY: 1, hgZ: 2, calibratedOnUnitID: unit,
+                      calibratedAt: Date(timeIntervalSince1970: 0))
     }
 
-    /// The first offset of every push: magnetometer, then sensor.
-    private var pushed: [[UInt8]] { [rig.payloads(of: 55).map { $0[0] }, rig.payloads(of: 62).map { $0[0] }] }
+    private func magStatus(_ subType: MagCalSubType, x: Int16 = 0) -> MagCalStatus {
+        MagCalStatus(subType: subType, coverageBins: 26, sampleCount: 1000, instantaneousFieldUT: 48,
+                     offsetX: x, offsetY: 2, offsetZ: 3, fieldR_uT: 50, residualUT: 1, rejectCode: .ok,
+                     coverageMask: 0, liveX_uT: 0, liveY_uT: 0, liveZ_uT: 0, partialMask: 0)
+    }
 
-    /// They are the board's, whatever rocket it is in: pushed when it is first
-    /// matched on a connection, and again with Send All.
-    func testTheBoardsOwnCalibrationsArePushedOncePerConnection() {
+    /// What the flight computer answers when it is asked. nil: it has none.
+    private func answers(mag: Int16?, gyro: Int16?) {
+        rig.device.magCalStatus = mag.map { magStatus(.applied, x: $0) } ?? magStatus(.idle)
+        rig.device.sensorCalStatus = SensorCalStatus(valid: gyro != nil, gyroX: gyro ?? 0,
+                                                     gyroY: gyro == nil ? 0 : 2, gyroZ: gyro == nil ? 0 : 3,
+                                                     hgX: gyro == nil ? 0 : 0.5, hgY: gyro == nil ? 0 : 1,
+                                                     hgZ: gyro == nil ? 0 : 2)
+        settleMainQueue()
+    }
+
+    /// The first offset of every calibration sent: magnetometer, then gyro.
+    private var calsSent: [[UInt8]] { [rig.payloads(of: 55).map { $0[0] }, rig.payloads(of: 62).map { $0[0] }] }
+
+    /// How often each was asked for. The device asks once itself (#1629).
+    private var calsAsked: [Int] { [rig.payloads(of: 61).count, rig.payloads(of: 63).count] }
+
+    private var calAdvisories: [CalibrationSync.Advisory] {
+        [rig.syncer.magCalAdvisory, rig.syncer.sensorCalAdvisory]
+    }
+
+    /// #2157 T09-S3: the phone's copies went to the board at every connect,
+    /// over what it had measured itself since, or another phone had.
+    func testTheBoardsOwnCalibrationsAreKeptAndNeverWrittenOver() {
         rig.store.saveMagCal(magCal(x: 1), for: unit)
         rig.store.saveSensorCal(sensorCal(x: 4), for: unit)
         rig.rocket("Atlas")
         connect()
+        let before = calsAsked
         rig.report("config")
-        XCTAssertEqual(pushed, [[], []], "not before the flight computer has answered")
+        XCTAssertEqual(calsAsked, before, "not before the flight computer has answered")
         rig.report("config_pyro")
-        XCTAssertEqual(pushed, [[1], [4]])
+        XCTAssertEqual(calsAsked, before.map { $0 + 1 })
+        XCTAssertEqual(calsSent, [[], []], "it is read first")
+
+        answers(mag: 7, gyro: 8)
+        let kept = rig.store.calibrations(of: unit)
+        XCTAssertEqual(kept.mag?.offsetX, 7)
+        XCTAssertEqual(kept.mag?.calibratedAt, rig.now)
+        XCTAssertNil(kept.mag?.rocketId, "nobody knows where it was made")
+        XCTAssertEqual(kept.sensor?.gyroX, 8)
+        XCTAssertEqual(calAdvisories, [.none, .none], "and nobody is asked")
+
+        // They are the board's, whatever rocket it is in: once per connection.
         rig.reportAll()
         rig.edit { $0.pidKp = 0.2 }
         rig.rocket("Borealis")
         rig.store.unassignBoard(unit)
         settleMainQueue()
         rig.rocket("Cirrus")
-        XCTAssertEqual(pushed, [[1], [4]])
+        XCTAssertEqual(calsAsked, before.map { $0 + 1 })
+
+        // Send All goes by the same rule, and the same ones keep their date.
+        rig.pass(2.5)
         rig.syncer.sendAllSettings()
         settleMainQueue()
-        XCTAssertEqual(pushed, [[1, 1], [4, 4]])
-        rig.disconnect()
-
-        // Calibrated again: the newest is what the next connection pushes.
-        rig.store.saveMagCal(magCal(x: 9), for: unit)
-        rig.openApp()
-        connect()
-        rig.report("config_pyro")
-        XCTAssertEqual(pushed, [[9], [4]])
-        XCTAssertEqual(rig.syncer.magCalAdvisory, .none)
+        XCTAssertEqual(calsAsked, before.map { $0 + 2 })
+        answers(mag: 7, gyro: 8)
+        XCTAssertEqual(rig.store.calibrations(of: unit).mag, kept.mag)
+        XCTAssertEqual(rig.store.calibrations(of: unit).sensor, kept.sensor)
+        XCTAssertEqual(calsSent, [[], []])
     }
 
-    /// With the flight computer off they would be lost, and count as pushed.
-    func testTheCalibrationsOfABoardThatIsOffArePushedOnceItRuns() {
+    func testABoardWithNoneIsSentThePhonesCopiesOnce() {
+        rig.store.saveMagCal(magCal(x: 1), for: unit)
+        rig.store.saveSensorCal(sensorCal(x: 4), for: unit)
+        rig.rocket()
+        rig.connectAndReport()
+        answers(mag: nil, gyro: nil)
+        XCTAssertEqual(calsSent, [[1], [4]])
+        XCTAssertEqual(calAdvisories, [.sent, .sent])
+
+        // The answer to a read that was asked before they went out.
+        answers(mag: nil, gyro: nil)
+        XCTAssertEqual(calsSent, [[1], [4]])
+        // The board says what it has now.
+        answers(mag: 1, gyro: 4)
+        XCTAssertEqual(calAdvisories, [.sent, .sent])
+        XCTAssertEqual(rig.store.calibrations(of: unit).mag, magCal(x: 1))
+        XCTAssertEqual(rig.store.calibrations(of: unit).sensor, sensorCal(x: 4))
+
+        // It is of this connection, and Send All finds that the board has them.
+        rig.syncer.sendAllSettings()
+        settleMainQueue()
+        answers(mag: 1, gyro: 4)
+        XCTAssertEqual(calsSent, [[1], [4]])
+        XCTAssertEqual(calAdvisories, [.none, .none])
+        rig.disconnect()
+        XCTAssertEqual(calAdvisories, [.none, .none])
+    }
+
+    /// With the flight computer off it would never be asked.
+    func testABoardThatIsOffIsAskedOnceItRuns() {
         rig.store.saveMagCal(magCal(x: 1), for: unit)
         rig.rocket()
         rig.connect()
@@ -1157,114 +1218,135 @@ final class SettingsSyncTests: XCTestCase {
         rig.identify()
         rig.report("config_pyro")
         XCTAssertTrue(rig.syncer.isMatched)
-        XCTAssertEqual(pushed, [[], []])
+        let before = calsAsked
         rig.power(.on)
-        XCTAssertEqual(pushed, [[1], []])
-
-        rig.power(.off)
-        rig.syncer.sendAllSettings()
-        settleMainQueue()
-        XCTAssertEqual(pushed, [[1], []])
-        rig.power(.on)
-        XCTAssertEqual(pushed, [[1, 1], []])
+        XCTAssertGreaterThan(calsAsked[0], before[0])
+        XCTAssertEqual(calsSent, [[], []])
+        answers(mag: nil, gyro: nil)
+        XCTAssertEqual(calsSent, [[1], []])
+        XCTAssertEqual(calAdvisories, [.sent, .missing])
     }
 
-    func testACalibrationMadeOnABoardInNoRocketIsPushedWhenItIsInOne() {
+    /// The copy stays, for the day the board has none.
+    func testABoardThatDoesNotAnswerIsSentNothing() {
+        rig.store.saveMagCal(magCal(x: 1), for: unit)
+        rig.store.saveSensorCal(sensorCal(x: 4), for: unit)
+        rig.rocket()
+        rig.connectAndReport()
+        rig.pass(60)
+        XCTAssertEqual(calsSent, [[], []])
+        XCTAssertEqual(rig.store.calibrations(of: unit).mag, magCal(x: 1))
+        XCTAssertEqual(rig.store.calibrations(of: unit).sensor, sensorCal(x: 4))
+        XCTAssertEqual(calAdvisories, [.none, .none])
+    }
+
+    /// A rocket update holds the settings back, or a file is on its way: the
+    /// board is asked again after that.
+    func testWhatTheBoardCannotBeSentNowGoesOutLater() {
+        rig.store.saveMagCal(magCal(x: 1), for: unit)
+        rig.rocket()
+        rig.connectAndReport()
+        let before = calsAsked
+        rig.held = true
+        rig.syncer.refresh()
+        settleMainQueue()
+        answers(mag: nil, gyro: nil)
+        XCTAssertEqual(calsSent, [[], []])
+        XCTAssertEqual(rig.syncer.magCalAdvisory, .none, "it says nothing it has not done")
+        XCTAssertEqual(calsAsked, before)
+        rig.held = false
+        rig.syncer.refresh()
+        settleMainQueue()
+        XCTAssertEqual(calsAsked, before.map { $0 + 1 })
+        answers(mag: nil, gyro: nil)
+        XCTAssertEqual(calsSent, [[1], []])
+        XCTAssertEqual(rig.syncer.magCalAdvisory, .sent)
+    }
+
+    /// The tools of another board were opened before this one had answered.
+    func testABoardLetGoOfBeforeItAnsweredIsAskedAgain() {
+        rig.store.saveMagCal(magCal(x: 1), for: unit)
+        rig.rocket()
+        rig.connectAndReport()
+        let before = calsAsked
+        rig.syncer.detach()
+        answers(mag: nil, gyro: nil)
+        rig.syncer.attach(device: rig.device, store: rig.store)
+        settleMainQueue()
+        XCTAssertEqual(calsAsked, before.map { $0 + 1 })
+        XCTAssertEqual(calsSent, [[], []], "what it said before is no answer to this")
+        answers(mag: nil, gyro: 8)
+        XCTAssertEqual(calsSent, [[1], []])
+
+        // Answered, it is not.
+        rig.syncer.detach()
+        rig.syncer.attach(device: rig.device, store: rig.store)
+        settleMainQueue()
+        XCTAssertEqual(calsAsked, before.map { $0 + 1 })
+        XCTAssertEqual(calsSent, [[1], []])
+    }
+
+    func testACalibrationMadeOnABoardInNoRocketStaysTheBoards() {
         connect()
         rig.report("config_pyro")
         XCTAssertEqual(state, .needsRocket(nil))
         rig.store.saveMagCal(magCal(x: 1), for: unit)
         settleMainQueue()
         XCTAssertEqual(state, .needsRocket(nil), "a record of its own puts it in no rocket")
-        XCTAssertEqual(pushed, [[], []])
+        let before = calsAsked
         rig.rocket()
-        XCTAssertEqual(pushed, [[1], []])
+        XCTAssertEqual(calsAsked, before.map { $0 + 1 })
+        answers(mag: 1, gyro: nil)
+        XCTAssertEqual(calsSent, [[], []])
+        XCTAssertEqual(rig.store.calibrations(of: unit).mag, magCal(x: 1))
     }
 
-    /// With none saved the board is asked, and one it has can be saved.
-    func testTheCalibrationsABoardCarriesCanBeSaved() {
-        func answer(mag: MagCalSubType, sensor: Bool) {
-            rig.device.magCalStatus = MagCalStatus(
-                subType: mag, coverageBins: 26, sampleCount: 1000, instantaneousFieldUT: 48, offsetX: 7, offsetY: 5,
-                offsetZ: -6, fieldR_uT: 49.5, residualUT: 1.2, rejectCode: .ok, coverageMask: 0,
-                liveX_uT: 0, liveY_uT: 0, liveZ_uT: 0, partialMask: 0)
-            rig.device.sensorCalStatus = SensorCalStatus(valid: sensor, gyroX: 8, gyroY: 4, gyroZ: -5,
-                                                         hgX: 0.11, hgY: -0.22, hgZ: 9.7)
+    /// Neither side may have any. What the board says later, while one is
+    /// made, is no answer to that question: its screen saves it.
+    func testABoardWithNoCalibrationsIsSaidToHaveNone() {
+        rig.rocket()
+        rig.connectAndReport()
+        XCTAssertEqual(calAdvisories, [.none, .none], "asked, not answered")
+        answers(mag: nil, gyro: nil)
+        XCTAssertEqual(calAdvisories, [.missing, .missing])
+        answers(mag: 7, gyro: 8)
+        XCTAssertEqual(calAdvisories, [.missing, .missing])
+        XCTAssertNil(rig.store.calibrations(of: unit).mag)
+        XCTAssertNil(rig.store.calibrations(of: unit).sensor)
+        XCTAssertEqual(calsSent, [[], []])
+
+        rig.store.saveMagCal(magCal(x: 7), for: unit)
+        settleMainQueue()
+        XCTAssertEqual(calAdvisories, [.none, .missing])
+        rig.store.saveSensorCal(sensorCal(x: 8), for: unit)
+        settleMainQueue()
+        XCTAssertEqual(calAdvisories, [.none, .none])
+    }
+
+    /// The calibration screen saves the one it made, with its rocket: the
+    /// syncer is not to come first.
+    func testAMagCalBeingMadeIsLeftToItsScreen() {
+        rig.rocket()
+        rig.connectAndReport()
+        for subType: MagCalSubType in [.sampling, .review, .applied] {
+            rig.device.magCalStatus = magStatus(subType, x: 7)
             settleMainQueue()
         }
-        rig.rocket()
-        rig.connectAndReport()
-        XCTAssertEqual(rig.syncer.magCalAdvisory, .none, "asked, not answered")
-        answer(mag: .idle, sensor: false)
-        XCTAssertEqual(rig.syncer.magCalAdvisory, .missing)
-        XCTAssertEqual(rig.syncer.sensorCalAdvisory, .missing)
-        rig.syncer.saveMagCalFromBoard()
-        rig.syncer.saveSensorCalFromBoard()
-        XCTAssertNil(rig.store.calibrations(of: unit).mag, "there is none to save")
-        XCTAssertNil(rig.store.calibrations(of: unit).sensor)
-        rig.disconnect()
-
-        rig.connectAndReport()
-        answer(mag: .applied, sensor: true)
-        XCTAssertEqual(rig.syncer.magCalAdvisory, .rocketHasUnsavedCal)
-        XCTAssertEqual(rig.syncer.sensorCalAdvisory, .rocketHasUnsavedCal)
-        rig.syncer.saveMagCalFromBoard()
-        rig.syncer.saveSensorCalFromBoard()
-        settleMainQueue()
-        XCTAssertEqual(rig.syncer.magCalAdvisory, .none)
-        XCTAssertEqual(rig.syncer.sensorCalAdvisory, .none)
-        XCTAssertEqual(rig.store.calibrations(of: unit).mag?.offsetX, 7)
-        XCTAssertNil(rig.store.calibrations(of: unit).mag?.rocketId, "nobody knows where it was made")
-        XCTAssertEqual(rig.store.calibrations(of: unit).sensor?.gyroX, 8)
-        XCTAssertEqual(pushed, [[], []])
-        answer(mag: .applied, sensor: true)
-        XCTAssertEqual(rig.syncer.magCalAdvisory, .none, "not the answer to the question: a calibration was made")
-        XCTAssertEqual(rig.syncer.sensorCalAdvisory, .none)
-        rig.disconnect()
-
-        rig.connectAndReport()
-        XCTAssertEqual(pushed, [[7], [8]])
+        XCTAssertNil(rig.store.calibrations(of: unit).mag)
     }
 
-    /// A calibration was run, and its screen has put it in the board's record.
-    func testNothingIsSaidOfACalibrationOnceTheRecordHasIt() {
-        rig.rocket()
-        rig.connectAndReport()
-        rig.device.magCalStatus = MagCalStatus(
-            subType: .idle, coverageBins: 0, sampleCount: 0, instantaneousFieldUT: 48, offsetX: 0, offsetY: 0,
-            offsetZ: 0, fieldR_uT: 0, residualUT: 0, rejectCode: .ok, coverageMask: 0,
-            liveX_uT: 0, liveY_uT: 0, liveZ_uT: 0, partialMask: 0)
-        rig.device.sensorCalStatus = SensorCalStatus(valid: true, gyroX: 8, gyroY: 4, gyroZ: -5,
-                                                     hgX: 0.11, hgY: -0.22, hgZ: 9.7)
-        settleMainQueue()
-        XCTAssertEqual(rig.syncer.magCalAdvisory, .missing)
-        XCTAssertEqual(rig.syncer.sensorCalAdvisory, .rocketHasUnsavedCal)
-        rig.store.saveMagCal(magCal(x: 1), for: unit)
-        settleMainQueue()
-        XCTAssertEqual(rig.syncer.magCalAdvisory, .none)
-        XCTAssertEqual(rig.syncer.sensorCalAdvisory, .rocketHasUnsavedCal)
+    /// No file can hold such a number. The board has one all the same, so it
+    /// is sent none.
+    func testACalibrationThatIsNotFiniteIsNotKeptAndNotReplaced() {
         rig.store.saveSensorCal(sensorCal(x: 4), for: unit)
-        settleMainQueue()
-        XCTAssertEqual(rig.syncer.sensorCalAdvisory, .none)
-    }
-
-    /// The store has no way to write such a number down. The offer stays.
-    func testACalibrationThatIsNotFiniteIsNotSaved() {
         rig.rocket()
         rig.connectAndReport()
-        rig.device.magCalStatus = MagCalStatus(
-            subType: .applied, coverageBins: 26, sampleCount: 1000, instantaneousFieldUT: 48, offsetX: 7, offsetY: 5,
-            offsetZ: -6, fieldR_uT: .nan, residualUT: 1.2, rejectCode: .ok, coverageMask: 0,
-            liveX_uT: 0, liveY_uT: 0, liveZ_uT: 0, partialMask: 0)
         rig.device.sensorCalStatus = SensorCalStatus(valid: true, gyroX: 8, gyroY: 4, gyroZ: -5,
                                                      hgX: 0.11, hgY: .infinity, hgZ: 9.7)
         settleMainQueue()
-        rig.syncer.saveMagCalFromBoard()
-        rig.syncer.saveSensorCalFromBoard()
-        XCTAssertNil(rig.store.calibrations(of: unit).mag)
-        XCTAssertNil(rig.store.calibrations(of: unit).sensor)
-        XCTAssertEqual(rig.syncer.magCalAdvisory, .rocketHasUnsavedCal)
-        XCTAssertEqual(rig.syncer.sensorCalAdvisory, .rocketHasUnsavedCal)
+        XCTAssertEqual(rig.store.calibrations(of: unit).sensor, sensorCal(x: 4))
+        XCTAssertEqual(calsSent, [[], []])
+        XCTAssertEqual(rig.syncer.sensorCalAdvisory, .none)
     }
 
     // MARK: - The active rocket
@@ -1304,6 +1386,7 @@ final class SettingsSyncTests: XCTestCase {
         rig.store.moveBoard("OTHER", to: id)
         rig.store.delivered(all, to: "OTHER")
         rig.connectAndReport()
+        answers(mag: nil, gyro: nil)
         let other = BLEDevice(peripheral: nil, name: "TR-R-Other")
         other.nowProvider = { [rig = rig!] in rig.now }
         func otherTakesWrites() {

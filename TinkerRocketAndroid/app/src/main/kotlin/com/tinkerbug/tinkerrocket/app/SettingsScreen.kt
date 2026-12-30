@@ -84,11 +84,11 @@ import com.tinkerbug.tinkerrocket.session.LoraRegion
 import com.tinkerbug.tinkerrocket.session.LoraRegionText
 import com.tinkerbug.tinkerrocket.session.LoraAutoApply
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
-import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.CalAdvisory
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BoardCalibration
 import com.tinkerbug.tinkerrocket.session.BoardRecord
 import com.tinkerbug.tinkerrocket.session.BoardText
+import com.tinkerbug.tinkerrocket.session.CalibrationSync
 import com.tinkerbug.tinkerrocket.session.ConfigGroups
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.KnownDevice
@@ -1411,19 +1411,6 @@ private fun Notice(message: String) {
     }
 }
 
-@Composable
-private fun CalBanner(kind: String, advisory: CalAdvisory, onSave: () -> Unit) {
-    when (advisory) {
-        CalAdvisory.None -> Unit
-        CalAdvisory.Missing -> Notice("No $kind calibration saved. Run calibration in Settings.")
-        CalAdvisory.RocketHasUnsavedCal -> Banner(
-            "This board has an unsaved $kind calibration. Save it?",
-            "Save ${kind.replaceFirstChar { it.titlecase(Locale.ROOT) }} Calibration",
-            onSave,
-        )
-    }
-}
-
 /**
  * The rocket's app-only fields (docs/plans/rockets-and-devices.md): the
  * descent profile behind the landing prediction, the voice callouts and Drift
@@ -1545,8 +1532,8 @@ internal fun RocketSyncSection(
     canSendAll: Boolean,
     /** My Devices, for the name of the board that is synced instead of this one. */
     knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore? = null,
-    magAdvisory: CalAdvisory = syncer.magCalAdvisory.collectAsState().value,
-    sensorAdvisory: CalAdvisory = syncer.sensorCalAdvisory.collectAsState().value,
+    magAdvisory: CalibrationSync.Advisory = syncer.magCalAdvisory.collectAsState().value,
+    sensorAdvisory: CalibrationSync.Advisory = syncer.sensorCalAdvisory.collectAsState().value,
     exchange: SettingsExchange = syncer.exchange.collectAsState().value,
     unreportedGroups: List<String> = syncer.unreportedGroups.collectAsState().value,
 ) {
@@ -1564,14 +1551,8 @@ internal fun RocketSyncSection(
     if (writeFailed && unreportedGroups.isEmpty()) OutlinedButton(onClick = sendAll) { Text(SEND_ALL) }
     exchange.readText(rocketName.orEmpty())?.let { Notice(it) }
     exchange.sentText?.let { Notice(it) }
-    CalBanner("magnetometer", magAdvisory) {
-        fleetScope.launch { syncer.saveMagCalFromBoard(System.currentTimeMillis()) }
-    }
-    // Running one is the dashboard's Gyro cal tool (#1600 phase 5), which
-    // saves its result itself.
-    CalBanner("sensor", sensorAdvisory) {
-        fleetScope.launch { syncer.saveSensorCalFromBoard(System.currentTimeMillis()) }
-    }
+    CalibrationSync.text(CalibrationSync.MAGNETOMETER, magAdvisory)?.let { Notice(it) }
+    CalibrationSync.text(CalibrationSync.GYRO, sensorAdvisory)?.let { Notice(it) }
     if (unreportedGroups.isNotEmpty()) UnverifiedSettingsBanner(unreportedGroups, canSendAll, sendAll)
 }
 

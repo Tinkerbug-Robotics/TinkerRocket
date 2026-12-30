@@ -30,7 +30,7 @@ nonisolated enum BoardFirmware: String, Equatable {
     ///     "unknown" while one has not said, and then nobody can tell.
     static func of(held: Bool, runningOC: String, runningFC: String) -> BoardFirmware? {
         if held { return .unfinished }
-        // By the commit alone, as the dashboard's "Firmware differs" line: a
+        // By the commit alone, as the dashboard's "Firmware versions differ" line: a
         // board suffix or a build time does not say which source it is.
         guard let oc = RocketUpdatePlan.commit(of: runningOC),
               let fc = RocketUpdatePlan.commit(of: runningFC), oc != fc else { return nil }

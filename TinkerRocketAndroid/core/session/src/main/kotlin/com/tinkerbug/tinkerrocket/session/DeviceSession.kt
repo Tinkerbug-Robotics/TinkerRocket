@@ -1195,10 +1195,11 @@ public class DeviceSession(
                     rocketId = rid,
                     unitName = data.sourceUnitName ?: "",
                     telemetry = data,
-                    // First sighting: even a stale re-push tells us the rocket
-                    // existed, and leaving this at 0 would render as decades of
-                    // age. Stamp it once, then let the guard above hold it.
-                    lastSeenMs = now,
+                    // First sighting. A stale re-push says how old its packet
+                    // is, so the rocket was last heard that long ago, not now
+                    // (#2157, T05-S1): a phone that connects while a rocket is
+                    // silent showed it as just heard. The guard above holds it.
+                    lastSeenMs = data.heardAtMs(now),
                 )
             }
             _remoteRockets.value = remoteMap.values.toList()
@@ -1762,6 +1763,19 @@ public class DeviceSession(
             if (isBaseStation && age != null && age > t.dataAgeMs) age else t.dataAgeMs
         _focusedPadPacing.value = if (droppedAtMs != null) null else focusedPadPacingNow(t, age)
     }
+
+    /**
+     * The spacing the focused relayed rocket keeps between frames on the
+     * ground, ms; 0 = the usual rate, or no relayed rocket. Unlike
+     * [focusedPadPacing] it does not end when a frame is late: it is what the
+     * map's age colors are read against ([AgeGrade]). iOS `focusedPadGapMs`.
+     */
+    public val focusedPadGapMs: Long
+        get() {
+            if (!isBaseStation) return 0
+            val focus = _focusRocketId.value ?: return 0
+            return _remoteRockets.value.firstOrNull { it.rocketId == focus }?.padGapMs(_rocketConfig.value) ?: 0
+        }
 
     private fun focusedPadPacingNow(t: TelemetryData, age: Long?): PadPacing? {
         if (!isBaseStation || t.dataStatus == TelemetryData.DataStatus.SYNCING || age == null) return null
@@ -3240,7 +3254,7 @@ public data class RelayedRocket(
     val rocketId: Int,
     val unitName: String,
     val telemetry: TelemetryData,
-    /** Session-clock millis of the last relayed frame. */
+    /** Session-clock millis of when the rocket was last heard ([heardAtMs] of its last live frame). */
     val lastSeenMs: Long,
     /** The last non-empty relayed name ("run"); seeded from [unitName]. */
     val lastHeardName: String? = unitName.ifEmpty { null },

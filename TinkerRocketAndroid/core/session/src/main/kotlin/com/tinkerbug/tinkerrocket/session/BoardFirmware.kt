@@ -50,7 +50,7 @@ public enum class BoardFirmware(
          */
         public fun of(held: Boolean, runningOc: String, runningFc: String): BoardFirmware? {
             if (held) return UNFINISHED
-            // By the commit alone, as the dashboard's "Firmware differs" line: a
+            // By the commit alone, as the dashboard's "Firmware versions differ" line: a
             // board suffix or a build time does not say which source it is.
             val oc = RocketUpdatePlan.commit(runningOc) ?: return null
             val fc = RocketUpdatePlan.commit(runningFc) ?: return null

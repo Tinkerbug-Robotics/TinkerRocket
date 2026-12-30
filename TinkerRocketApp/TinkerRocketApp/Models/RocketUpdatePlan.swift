@@ -98,13 +98,14 @@ nonisolated enum RocketUpdatePairRefusal: String, Equatable {
         case .notTwo:
             return "Choose exactly two files: the out computer's .bin and the flight computer's .bin."
         case .notFirmware:
-            return "One of the files is not an ESP-IDF firmware image. Pick the .bin files the build produced."
+            return "One of the files is not a firmware file. Choose the .trfw file of a release, "
+                + "or its two .bin files."
         case .noOutComputer:
-            return "Neither file is an out computer image (out_computer)."
+            return "Neither file is the out computer's firmware."
         case .noFlightComputer:
-            return "Neither file is a flight computer image (flight_computer)."
+            return "Neither file is the flight computer's firmware."
         case .differentCommits:
-            return "The two images come from different commits. Build both from the same commit."
+            return "The two files are not from the same release. Choose two files from one release."
         }
     }
 }

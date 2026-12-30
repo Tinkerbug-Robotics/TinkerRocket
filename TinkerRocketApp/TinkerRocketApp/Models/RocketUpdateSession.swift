@@ -290,8 +290,9 @@ final class RocketUpdateSession: ObservableObject {
                 throw RunError(message: "The \(computer.name) took the new image and restarted "
                     + "but has not reported its version, so the update cannot be checked. "
                     + "Make sure the rocket is on, then tap Finish update.")
-            case .failed(let reason):
-                throw RunError(message: "Updating the \(computer.name) failed: \(reason)")
+            case .failed(let reason, let detail):
+                throw RunError(message: UpdateFailureText.inBoardUpdate(
+                    computer: computer.name, UpdateFailure(reason, detail)))
             default:
                 try await sleep(Self.pollSeconds)
             }

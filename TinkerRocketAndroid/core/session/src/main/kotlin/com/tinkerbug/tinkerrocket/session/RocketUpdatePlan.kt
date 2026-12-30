@@ -105,13 +105,14 @@ public enum class RocketUpdatePairRefusal(public val raw: String) {
             NOT_TWO ->
                 "Choose exactly two files: the out computer's .bin and the flight computer's .bin."
             NOT_FIRMWARE ->
-                "One of the files is not an ESP-IDF firmware image. Pick the .bin files the build produced."
+                "One of the files is not a firmware file. Choose the .trfw file of a release, " +
+                    "or its two .bin files."
             NO_OUT_COMPUTER ->
-                "Neither file is an out computer image (out_computer)."
+                "Neither file is the out computer's firmware."
             NO_FLIGHT_COMPUTER ->
-                "Neither file is a flight computer image (flight_computer)."
+                "Neither file is the flight computer's firmware."
             DIFFERENT_COMMITS ->
-                "The two images come from different commits. Build both from the same commit."
+                "The two files are not from the same release. Choose two files from one release."
         }
 }
 
