@@ -112,13 +112,13 @@ public object FlightComputerNotice {
             "The flight computer hasn't reported yet. Its settings unlock once it's running. " +
                 "The radio, network ID and firmware still work."
         noFlightLoop ->
-            "Its flight loop didn't start: this firmware leaves it too little memory. A power " +
-                "cycle won't help, and the app's update can't reach it. Flash a different image " +
+            "Its flight loop didn't start: this firmware leaves it too little memory. A " +
+                "restart won't help, and the app's update can't reach it. Flash a different image " +
                 "over USB. The radio and network ID still work."
         rescue ->
             "Its last boots failed, so it started only what a firmware update needs. Update " +
-                "the flight computer from Firmware in Settings, or power-cycle the rocket to try a " +
-                "normal boot."
+                "the flight computer from Firmware in Settings, or restart it to try a normal " +
+                "start."
         else ->
             "Its settings unlock once it finishes starting. The radio, network ID and " +
                 "firmware still work. If it's stuck, try a flight computer update; it " +

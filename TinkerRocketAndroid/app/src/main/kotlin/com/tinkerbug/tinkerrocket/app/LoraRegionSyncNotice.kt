@@ -50,7 +50,7 @@ internal fun LoraRegionSyncNotice(
 
 @Composable
 internal fun LoraRegionNoticeCard(notice: LoraRegionSyncer.Notice, onChoose: (LoraRegionSyncer.Choice) -> Unit) {
-    val color = if (notice.warn) TrTheme.colors.statusWarn else MaterialTheme.colorScheme.onSurfaceVariant
+    val color = if (notice.warn) TrTheme.colors.rowCaution else MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
             Icon(

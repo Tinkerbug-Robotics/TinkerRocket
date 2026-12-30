@@ -331,7 +331,7 @@ private fun PyroChannelFields(
         help = PyroTriggerRule.triggerHelp(draft.mode, draft.untilOn),
     ) { onEdit(draft.value(it)) }
     AboveApogee.editorLine(draft.channel, apogeeFt, draft.units)?.let {
-        Text(it, style = MaterialTheme.typography.bodySmall, color = TrTheme.colors.statusWarn)
+        Text(it, style = MaterialTheme.typography.bodySmall, color = TrTheme.colors.rowCaution)
     }
     if (!draft.isAscent) return@PageCard
     // Staging / air start: the channel's limits (owner, 2026-12-06).  The one
@@ -546,7 +546,7 @@ internal fun PyroTestPicker(session: DeviceSession, rocket: PyroRocket, onBack: 
                     }
                     Text(
                         "Test", fontWeight = FontWeight.SemiBold,
-                        color = if (block == null) TrTheme.colors.statusWarn else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (block == null) TrTheme.colors.rowCaution else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -561,7 +561,7 @@ internal fun PyroTestPicker(session: DeviceSession, rocket: PyroRocket, onBack: 
 private fun UnknownBoardNote(session: DeviceSession) {
     val unknown by remember(session) { session.followsUnknownBoardFlow() }.collectAsState(initial = false)
     if (unknown) {
-        Text(PyroTestText.UNKNOWN_BOARD, style = MaterialTheme.typography.bodySmall, color = TrTheme.colors.statusWarn)
+        Text(PyroTestText.UNKNOWN_BOARD, style = MaterialTheme.typography.bodySmall, color = TrTheme.colors.rowCaution)
     }
 }
 
@@ -571,7 +571,7 @@ internal fun PyroTestNote(block: PyroTestBlock?, relayed: Boolean, modifier: Mod
     val text = block?.text ?: PyroTestText.STAND_BACK.takeIf { relayed } ?: return
     Text(
         text, modifier, style = MaterialTheme.typography.bodySmall,
-        color = if (block != null) TrTheme.colors.statusWarn else MaterialTheme.colorScheme.onSurfaceVariant,
+        color = if (block != null) TrTheme.colors.rowCaution else MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
@@ -626,7 +626,7 @@ private fun PyroTestControls(session: DeviceSession, rocket: PyroRocket, channel
         }
     }
     TextButton(enabled = block == null, onClick = { onTest(PyroTestRun(session, rocket.target(channel, units))) }) {
-        Text(PyroChannelText.TEST, color = if (block == null) TrTheme.colors.statusWarn else Color.Unspecified)
+        Text(PyroChannelText.TEST, color = if (block == null) TrTheme.colors.rowCaution else Color.Unspecified)
     }
     UnknownBoardNote(session)
     PyroTestNote(block, relayed = session.isBaseStation)

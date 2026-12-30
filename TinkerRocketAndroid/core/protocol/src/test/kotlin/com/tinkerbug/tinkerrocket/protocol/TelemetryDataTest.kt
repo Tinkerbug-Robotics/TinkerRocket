@@ -468,7 +468,7 @@ class TelemetryDataTest {
     /**
      * #1766: readiness is judged on the sensors only on the pad (READY,
      * PRELAUNCH, or no state received yet). LANDED says how to re-arm (a
-     * sim's: its Stop; a real flight's: a power-cycle), INFLIGHT is "In
+     * sim's: its Stop; a real flight's: a restart), INFLIGHT is "In
      * flight", and anything else -- a state the firmware could not name
      * included -- is "Do not fly", whatever the sensors say.
      */
@@ -482,7 +482,7 @@ class TelemetryDataTest {
         assertEquals(TelemetryData.FlightReadiness.NOT_READY, at("UNKNOWN").flightReadiness)     // received: not named
         val landed = at("LANDED").flightReadiness
         assertEquals(TelemetryData.FlightReadiness.LANDED, landed)
-        assertTrue(landed.label.startsWith("Do not fly") && landed.label.contains("power-cycle"))
+        assertTrue(landed.label.startsWith("Do not fly") && landed.label.contains("restart"))
         val sim = at("LANDED", fs = 0x100).flightReadiness                                     // NSF_SIM_ACTIVE
         assertEquals(TelemetryData.FlightReadiness.LANDED_SIM, sim)
         assertTrue(sim.label.startsWith("Do not fly") && sim.label.contains("Stop"))
@@ -585,13 +585,13 @@ class TelemetryDataTest {
         3 to "The GNSS board's IMU starts aiding once the board has a fix.",
         4 to "The GNSS board's IMU is getting ready to aid. Keep the rocket still.",
         5 to "The GNSS board doesn't know how it's mounted, so its IMU can't fully aid. Run Accelerometer Calibration in Settings.",
-        6 to "The GNSS board's IMU aids the vertical only until the flight computer's attitude and heading are ready. Check the EKF and Mag dots.",
+        6 to "The GNSS board's IMU aids the vertical only until the flight computer's attitude and heading are ready. Check the Nav and Mag dots.",
         7 to "The GNSS board's IMU aids the vertical only while it checks the flight computer's attitude.",
         8 to "The GNSS board's mounting doesn't match the flight computer's attitude, so its IMU aids the vertical only. If the board moved, rerun Accelerometer Calibration.",
-        9 to "The GNSS board's IMU is off or didn't start, so it won't aid. Power-cycle the rocket; if the dot stays red, check the GNSS board's settings.",
-        10 to "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its at-rest check. Keep the rocket still and power-cycle it; if the dot stays red, check the GNSS board's settings.",
-        11 to "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still and power-cycle it; if the dot stays red, rerun Accelerometer Calibration before flying.",
-        12 to "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red on the pad, power-cycle the rocket.",
+        9 to "The GNSS board's IMU is off or didn't start, so it won't aid. Restart the flight computer; if the dot stays red, check the GNSS board's settings.",
+        10 to "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its at-rest check. Keep the rocket still and restart the flight computer; if the dot stays red, check the GNSS board's settings.",
+        11 to "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still and restart the flight computer; if the dot stays red, rerun Accelerometer Calibration before flying.",
+        12 to "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red on the pad, restart the flight computer.",
     )
 
     @Test
@@ -639,7 +639,7 @@ class TelemetryDataTest {
         for ((gi, state, detail) in expected) {
             val t = decodeHealth(h, gi)
             assertEquals(
-                listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "EKF", "GNSS IMU", "IMU", "Baro"),
+                listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "Nav", "GNSS IMU", "IMU", "Baro"),
                 t.sensorHealthRows.map { it.name },
             )
             val row = t.sensorHealthRows.single { it.name == "GNSS IMU" }
@@ -723,7 +723,7 @@ class TelemetryDataTest {
         // Still the only row with a line of its own, in the same place.
         assertTrue(red.sensorHealthRows.filter { it.name != "GNSS IMU" }.all { it.detail == null })
         assertEquals(
-            listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "EKF", "GNSS IMU", "IMU", "Baro"),
+            listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "Nav", "GNSS IMU", "IMU", "Baro"),
             red.sensorHealthRows.map { it.name },
         )
         // The function itself, by colour, with and without a reason.
@@ -822,14 +822,14 @@ class TelemetryDataTest {
         )) {
             val t = decodeMount(h, mo)
             assertEquals(
-                listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "EKF", "Mounting", "IMU", "Baro"),
+                listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "Nav", "Mounting", "IMU", "Baro"),
                 t.sensorHealthRows.map { it.name },
             )
             val row = t.sensorHealthRows.single { it.name == "Mounting" }
             assertEquals(state, row.state)
             assertEquals(detail, row.detail)
             assertEquals(
-                listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "EKF", "Mounting", "GNSS IMU", "IMU", "Baro"),
+                listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "Nav", "Mounting", "GNSS IMU", "IMU", "Baro"),
                 decodeMount(h, mo, gi = "1").sensorHealthRows.map { it.name },
             )
         }

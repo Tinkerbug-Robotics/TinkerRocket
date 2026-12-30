@@ -159,7 +159,7 @@ nonisolated extension PadCalStatus {
     var gyroAccelText: String {
         switch state {
         case .idle?:
-            return "No gyro calibration since the rocket powered up"
+            return "No gyro calibration since the flight computer was powered on"
         case .running?:
             return "Calibrating, \(calProgress) % — keep the rocket still"
         case .done?:

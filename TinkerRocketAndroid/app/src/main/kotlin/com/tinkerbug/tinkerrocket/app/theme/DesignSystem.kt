@@ -154,9 +154,9 @@ fun TrPyroContinuityBadge(
 ) {
     val tr = TrTheme.colors
     val color = when (reading.tone) {
-        PyroReading.Tone.GOOD -> tr.statusOk
-        PyroReading.Tone.BAD -> tr.statusBad
-        PyroReading.Tone.CAUTION -> tr.statusWarn
+        PyroReading.Tone.GOOD -> tr.rowOk
+        PyroReading.Tone.BAD -> tr.rowStop
+        PyroReading.Tone.CAUTION -> tr.rowCaution
         PyroReading.Tone.QUIET -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     ContinuityBadge(reading.text, color, reading.measured, modifier, 8.dp, textStyle)
@@ -167,8 +167,8 @@ fun TrPyroContinuityBadge(
 fun TrPyroContinuityBadge(state: PyroContinuity, dotSize: Dp) {
     val tr = TrTheme.colors
     val (text, color) = when (state) {
-        PyroContinuity.PRESENT -> PyroReading.CLOSED to tr.statusOk
-        PyroContinuity.OPEN -> PyroReading.OPEN to tr.statusBad
+        PyroContinuity.PRESENT -> PyroReading.CLOSED to tr.rowOk
+        PyroContinuity.OPEN -> PyroReading.OPEN to tr.rowStop
         PyroContinuity.UNTESTED -> PyroReading.NOT_READ to tr.statusIdle
         // Dimmer: the link cannot tell. iOS separates the two the same way.
         PyroContinuity.NO_DATA -> PyroReading.NOT_READ to tr.statusIdle.copy(alpha = 0.6f)

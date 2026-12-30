@@ -194,7 +194,7 @@ final class PreflightChecklistTests: XCTestCase {
 
     /// The board lacks some of the rocket's settings.
     private let lacking: [(ActiveRocketSyncer.SyncState, String)] = [
-        (.waitingForPower([.pyro]), "Power on the rocket to send: Pyro."),
+        (.waitingForPower([.pyro]), "Power on the flight computer to send: Pyro."),
         (.waitingInFlight([.pyro]), "Not sent in flight: Pyro."),
         (.waitingForDownload([.pyro]), "Not sent during a file download: Pyro."),
         (.sending([.pid, .pyro]), "Sending the rocket's settings to this board: PID gains, Pyro..."),
@@ -209,7 +209,7 @@ final class PreflightChecklistTests: XCTestCase {
         (.otherBoard("Bench 2"), "Not synced while Bench 2 is. Tap this board's rocket on the dashboard to sync it."),
         (.needsRocket(nil), "Not in a rocket. Choose the rocket this board flies in"),
         (.needsRocket(.erased), "Not in a rocket. Choose the rocket this board flies in"),
-        (.waitingForPower([]), "Power on the rocket to check its settings."),
+        (.waitingForPower([]), "Power on the flight computer to check its settings."),
     ]
 
     /// What the settings step goes by, the first that says something: the

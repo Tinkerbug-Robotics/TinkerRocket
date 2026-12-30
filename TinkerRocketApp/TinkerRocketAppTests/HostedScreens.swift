@@ -30,6 +30,13 @@ extension UIViewController {
     /// What the screen says. Not what is presented over it.
     var labels: Set<String> { Set(Self.elements(in: view!).compactMap(\.accessibilityLabel)) }
 
+    /// What each element reads out after its label, by that label.
+    var values: [String: String] {
+        Dictionary(Self.elements(in: view!).compactMap { element in
+            element.accessibilityLabel.flatMap { label in element.accessibilityValue.map { (label, $0) } }
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
     /// What on it can be tapped.
     var buttons: Set<String> {
         Set(Self.elements(in: view!).filter { $0.accessibilityTraits.contains(.button) }.compactMap(\.accessibilityLabel))
