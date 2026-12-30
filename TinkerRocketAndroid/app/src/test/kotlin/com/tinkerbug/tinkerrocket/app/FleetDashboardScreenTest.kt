@@ -42,10 +42,14 @@ import com.tinkerbug.tinkerrocket.session.DeploymentKind
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.FlightSeen
+import com.tinkerbug.tinkerrocket.session.LinkLoss
 import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.LoraRegionTable
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PhoneHeight
+import com.tinkerbug.tinkerrocket.session.PowerOnText
+import com.tinkerbug.tinkerrocket.session.PyroLadder
+import com.tinkerbug.tinkerrocket.session.PyroRocket
 import com.tinkerbug.tinkerrocket.session.RecoveryProfile
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RowTap
@@ -603,23 +607,78 @@ class FleetDashboardScreenTest : BoardTestBench() {
 
     /**
      * After landing the radio is the only link: the card says what to do with
-     * the charges, and sends nobody back to Bluetooth for a trigger.
+     * the charges and sends nobody back to Bluetooth for a trigger.  What the
+     * radio does not carry is said once, as a fact with nothing to tap (#2157).
      */
     @Test
     fun aLandedRocketOverTheRadio_asksForNoBluetooth() {
         val twoCharges = 5 shl 12   // the health word: channels 1 and 2 enabled
         val noCharge = 1
-        for ((frame, said, asks) in listOf(
-            Triple(""""st":"PRELAUNCH","h":$twoCharges""", 0, 1),
-            Triple(""""st":"INFLIGHT","fs":1601,"h":$twoCharges""", 1, 0),
-            Triple(""""st":"LANDED","fs":1601,"h":$twoCharges""", 1, 0),
-            Triple(""""st":"LANDED","fs":1601,"h":$noCharge""", 0, 0),
+        data class Want(val frame: String, val title: String, val said: Int, val notSent: Int, val footer: String)
+        for (want in listOf(
+            Want(""""st":"PRELAUNCH","h":$twoCharges""", "Pyro ARMED", 0, 0, PyroLadder.RADIO_NO_POWER_OFF),
+            // In the air the rocket's row says it too; on the ground the row says "Treat as Live".
+            Want(""""st":"INFLIGHT","fs":1601,"h":$twoCharges""", "Pyro ARMED", 0, 3, PyroLadder.RADIO_NO_FIRED),
+            Want(""""st":"LANDED","fs":1601,"h":$twoCharges""", "Pyro LOCKED", 1, 2, PyroLadder.RADIO_NO_FIRED),
+            Want(""""st":"LANDED","fs":1601,"h":$noCharge""", "Pyro LOCKED", 0, 0, PyroLadder.RADIO_NO_POWER_OFF),
         )) {
+            val frame = want.frame
             station.says("""{"rid":1,"run":"Bench 1",$frame}""")
             showDashboard(station)
-            assertEquals(frame, said, count("Cannot tell which charges fired. Treat all as live."))
-            assertEquals(frame, asks, count("Bluetooth", substring = true))
+            assertEquals(frame, 1, count(want.title))
+            assertEquals(frame, want.said, count(PyroLadder.FIRED_UNKNOWN))
+            assertEquals(frame, want.notSent, count("Not Sent"))
+            assertEquals(frame, 1, count(want.footer))
+            // The triggers of a board this phone never had on Bluetooth: asked for on the pad only.
+            assertEquals(frame, if ("PRELAUNCH" in frame) 1 else 0, count(PyroRocket.UNKNOWN_NOTE))
+            assertEquals(frame, listOf(0, 0, 0), listOf("FIRED", "Not Fired", "Pyro SAFE").map(::count))
         }
+    }
+
+    /**
+     * On its own link the card's title is one of the five state words of
+     * docs/glossary.md, from the Power On tap to the landing (#2157).
+     */
+    @Test
+    fun thePyroCard_saysOneStateAtATime() {
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        val twoCharges = 5 shl 12
+        val states = listOf("Pyro SAFE", "Pyro ARMED", "Pyro FIRING", "Pyro LOCKED", "Pyro NOT KNOWN")
+        fun shows(title: String, vararg lines: String) {
+            assertEquals(title, states.map { if (it == title) 1 else 0 }, states.map(::count))
+            assertEquals(title, lines.map { 1 }, lines.map(::count))
+        }
+        board.saysNow("""{"st":"READY","fs":0}""")
+        shows("Pyro SAFE", LinkLoss.SAFE, PowerOnText.CAPTION)
+
+        // Armed from the tap, before the board has answered.
+        compose.onNodeWithText("Power on").performScrollTo().performClick()
+        compose.waitForIdle()
+        shows("Pyro ARMED", PyroLadder.ARMED_STARTING, PowerOnText.BUSY_CAPTION)
+        assertEquals(0, count(PowerOnText.CAPTION))
+
+        board.saysNow("""{"st":"PRELAUNCH","fs":16,"h":$twoCharges}""")
+        shows("Pyro ARMED", PyroLadder.ARMED_ON)
+        assertEquals(0, count(PowerOnText.BUSY_CAPTION))
+        board.saysNow("""{"st":"PRELAUNCH","fs":16,"ps":1,"h":$twoCharges}""")
+        shows("Pyro FIRING", PyroLadder.FIRING)
+        board.saysNow("""{"st":"INFLIGHT","fs":1617,"ps":4,"h":$twoCharges}""")
+        shows("Pyro ARMED", PyroLadder.ARMED_IN_FLIGHT)
+        assertEquals(listOf(1, 0), listOf("FIRED", "Not Fired").map(::count))
+
+        // A charge that got no pulse is said first, and on its tile.
+        board.saysNow("""{"st":"LANDED","fs":1617,"ps":4,"h":$twoCharges}""")
+        shows(
+            "Pyro LOCKED", "CH2 was not fired. Treat its charge as live.", PyroLadder.LOCKED, "CH1 FIRED.",
+            PyroLadder.FIRED_MEANS,
+        )
+        assertEquals(listOf(1, 1), listOf("FIRED", "Not Fired").map(::count))
+
+        // A simulation's pulses are dry: no tile says FIRED of them. Its row says "Sim" as well.
+        board.saysNow("""{"st":"LANDED","fs":1873,"ps":20,"h":$twoCharges}""")
+        shows("Pyro LOCKED", PyroLadder.LOCKED_SIM, PyroLadder.SIM_FIRES_NOTHING)
+        assertEquals(listOf(0, 0, 3), listOf("FIRED", "Not Fired", "Sim").map(::count))
     }
 
     /** The base station hears nothing while it scans. */
@@ -653,6 +712,34 @@ class FleetDashboardScreenTest : BoardTestBench() {
             val bottom = compose.onNodeWithText("BLE").getUnclippedBoundsInRoot().bottom + 12.dp   // the card's edge
             val room = compose.onRoot().getUnclippedBoundsInRoot().bottom - (72 + 48).dp
             assertTrue("$state: the card ends at $bottom of $room", bottom <= room)
+        }
+    }
+
+    /**
+     * The pyro card on the narrowest phone, in each state (#2157): the longest
+     * trigger has to fit half its width, beside nothing.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w320dp-h2400dp")
+    fun thePyroCard_fitsTheNarrowestPhone() {
+        val board = Board("BOARD1").also { it.reports() }
+        board.says(
+            """{"type":"config_pyro","p1e":true,"p1m":0,"p1v":1.25,"p2e":true,"p2m":1,"p2v":213.36,""" +
+                """"p3e":false,"p3m":0,"p3v":0,"p4e":false,"p4m":0,"p4v":0,"src":"fc","fnv":true}""",
+        )
+        showDashboard(board)
+        val twoCharges = 5 shl 12
+        for (frame in listOf(
+            """{"st":"READY","fs":0}""",
+            """{"st":"PRELAUNCH","fs":16,"h":$twoCharges}""",
+            """{"st":"LANDED","fs":1617,"ps":4,"h":$twoCharges}""",
+            """{"st":"LANDED","fs":1873,"ps":20,"h":$twoCharges}""",
+        )) {
+            board.saysNow(frame)
+            assertEquals(frame, 1, count("700ft AGL on descent"))
+            val card = listOf("Pyro ", "CH", "AGL", "Fired", "FIRED", "Sim", "charge", "flight computer")
+            assertEquals(frame, emptyList<String>(), (compose.cut() + compose.broken()).filter { text -> card.any { it in text } })
         }
     }
 

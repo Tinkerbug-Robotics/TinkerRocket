@@ -197,6 +197,27 @@ class RocketScreensTest : BoardTestBench() {
     }
 
     /** The opened one's, while another rocket's board is connected. */
+    /** To read back before a flight: each channel in the words of its tile.  They are changed in the settings (#2157). */
+    @Test
+    fun aRocketsPage_listsItsPyroChannels() {
+        val atlas = rocket("Atlas")
+        showPage(atlas)
+        fun said(vararg texts: String) = texts.map { count(it) }
+        assertEquals(listOf(1, 1, 0), said("Pyro channels", "Not set yet.", "CH1"))
+        store.edit(atlas) {
+            it.copy(
+                pyro1Enabled = true, pyro1TriggerMode = 0, pyro1TriggerValue = 1f,
+                pyro2Enabled = true, pyro2TriggerMode = 1, pyro2TriggerValue = 150f,
+            )
+        }
+        compose.waitForIdle()
+        assertEquals(
+            listOf(0, 1, 1, 1, 1, 1, 1, 2),
+            said("Not set yet.", "CH1", "CH2", "CH3", "CH4", "1.0s after apogee", "492ft AGL on descent", "Disabled"),
+        )
+        compose.onNodeWithText("CH2").assertHasNoClickAction()
+    }
+
     @Test
     fun aRocketsNameAndNotes_areChangedOnItsPage() {
         rocket("Atlas", board = "BOARD1")

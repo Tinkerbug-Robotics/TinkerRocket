@@ -158,7 +158,7 @@ class RocketPickerScreenTest {
         show()
         compose.onNodeWithText("Borealis").performClick()
         compose.onNodeWithText(
-            "Borealis's settings are sent to the board now: Pyro. Pyro: CH1 off, CH2 492ft on descent, CH3 off, " +
+            "Borealis's settings are sent to the board now: Pyro. Pyro: CH1 off, CH2 492ft AGL on descent, CH3 off, " +
                 "CH4 off. Anything not set on Borealis is read from the board.",
         ).assertIsDisplayed()
     }
@@ -171,7 +171,7 @@ class RocketPickerScreenTest {
         compose.onNodeWithText("Borealis").performClick()
         compose.onNodeWithText(
             "Borealis's settings are sent to the board the next time it is connected and powered on: Pyro. Pyro: CH1 off, " +
-                "CH2 492ft on descent, CH3 off, CH4 off. Anything not set on Borealis is read from the board.",
+                "CH2 492ft AGL on descent, CH3 off, CH4 off. Anything not set on Borealis is read from the board.",
         ).assertIsDisplayed()
         compose.onNodeWithText("Cancel").performClick()
         compose.onNodeWithText("New rocket").performClick()

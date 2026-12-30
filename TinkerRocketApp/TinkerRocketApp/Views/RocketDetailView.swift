@@ -230,6 +230,7 @@ struct RocketDetailView: View {
                     }
                 }
 
+                pyroSection
                 recoverySection(rocket)
 
                 Section {
@@ -251,6 +252,23 @@ struct RocketDetailView: View {
         .sheet(isPresented: $showSettings) {
             RocketSettingsHost(rocketId: rocketId)
                 .environmentObject(fleet)
+        }
+    }
+
+    // MARK: Pyro channels
+
+    /// What each one does in flight, to read back before a flight; they are
+    /// changed under Rocket Settings (#2157).
+    private var pyroSection: some View {
+        Section("Pyro Channels") {
+            if let settings = store.settings(of: rocketId), settings.owned.contains(.pyro) {
+                let channels = ActiveRocketSyncer.pyroChannels(settings)
+                ForEach(1...channels.count, id: \.self) { ch in
+                    PyroChannelRow(channel: ch, config: channels[ch - 1]).accessibilityElement(children: .combine)
+                }
+            } else {
+                Text(BoardText.pyroNotSet).foregroundColor(.secondary)
+            }
         }
     }
 

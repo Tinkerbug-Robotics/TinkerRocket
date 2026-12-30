@@ -13,7 +13,7 @@ not a description of today's strings.
 ## The rule for the four safety words
 
 ARMED, SAFE, FIRING and LOCKED name the board's pyro state and nothing else.
-They are not used for radio hopping ("Hopping armed"), for a button (the green
+They are not used for radio hopping ("Hopping armed", now "Hopping not started"), for a button (the green
 SAFE that stops a test countdown becomes STOP), or for settings that are greyed
 out ("Locked while the rocket is flying"). Wherever the pyro state is shown,
 exactly one of the five lines in the first table shows.
@@ -35,6 +35,7 @@ exactly one of the five lines in the first table shows.
 | enabled | The channel has a trigger in the rocket's settings, so the flight computer fires it in flight. A test can fire a channel that is not enabled. | Disabled, off, "Pyro on / Pyro off" | Settings, tiles, checklist |
 | CONT / OPEN / not read | The channel measures a closed circuit / no circuit / has no fresh reading. True only on the flight battery. | NO CONT, NOT TESTED, NO DATA (badge), "Continuity gone" | Tiles, row, checklist |
 | FIRED / not fired | The flight computer sent that channel's pulse / the flight ended without it. FIRED is not proof the charge burned. | "did not fire" | Tiles, row |
+| Sim | On the tile of a channel that a simulated flight "fired": the flight computer marks it and gives no pulse, so the charge is still live. | FIRED for it | Tiles, row |
 | live, treat as live | A charge that can still go off. "Treat as live" when the app cannot tell. | LIVE | Row, pyro card, test results, guides |
 | NOT SENT | The radio does not carry this value. Connect by Bluetooth to read it. | "(via LoRa)"; "not sent" used for settings | Tiles and row through a base station |
 | charge; CH1 to CH4 | Whatever is wired to a pyro channel; "igniter" only for a motor. Channels are written CH1 to CH4. | e-match; Pyro 1, Ch 1, Pyro CH 1 | Everywhere |

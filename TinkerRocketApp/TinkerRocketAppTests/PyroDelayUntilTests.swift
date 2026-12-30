@@ -552,7 +552,7 @@ final class PyroDelayUntilTests: XCTestCase {
         XCTAssertEqual(PyroTriggerRule.valueLabel(mode: PyroTriggerRule.modeTimeAfterBurnout, untilOn: false), "Delay")
         // A recovery channel never waits on the forecast, whatever its stored toggle says.
         XCTAssertEqual(PyroTriggerRule.valueLabel(mode: 0, untilOn: true), "Delay")
-        XCTAssertEqual(PyroTriggerRule.valueLabel(mode: PyroTriggerRule.modeAltitudeOnDescent, untilOn: true), "Altitude")
+        XCTAssertEqual(PyroTriggerRule.valueLabel(mode: PyroTriggerRule.modeAltitudeOnDescent, untilOn: true), "Altitude AGL")
 
         XCTAssertEqual(PyroTriggerRule.triggerHelp(mode: PyroTriggerRule.modeTimeAfterBurnout, untilOn: true),
                        "Fires no sooner than this many seconds after the first burnout.")

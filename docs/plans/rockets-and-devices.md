@@ -743,7 +743,7 @@ that can't take settings in every text below that says when they are sent, and i
   connected and powered on" otherwise.
   - Sends nothing: "The board's settings, pyro channels included, are read into <rocket><when>."
   - Sends something: "<rocket>'s settings are sent to the board<when>: <groups>." Then, when `PYRO` is one of them, a
-    line that says what each channel will be, in order: "Pyro: CH1 1.0s after apogee, CH2 150m on descent, CH3 off, CH4
+    line that says what each channel will be, in order: "Pyro: CH1 1.0s after apogee, CH2 150m AGL on descent, CH3 off, CH4
     off." or "Pyro: all channels off." (the words of the dashboard's pyro tiles; a delay after apogee has one decimal,
     and a second when the value has one: "0.25s". A connected board reports one, so its tile has no more than that once
     it has reported). Then, when something is read: "Pyro channels, and anything else not set on <rocket>, are read from
@@ -777,7 +777,7 @@ that can't take settings in every text below that says when they are sent, and i
   so another phone may have set them. <Rocket> has a pyro change waiting for this board. Nothing is sent until you
   choose." Then CH1 to CH4, each with "On the board" and the rocket's name beside what that side has: "Off", or the
   trigger as the pyro tiles say it, and for a channel that fires on the way up its limits too ("1.25s after burnout,
-  max tilt 25° (45° since launch), min height 49ft, min climb 49ft/s, delay until tilt 12° or 15.5s"). A channel
+  max tilt 25° (45° since launch), min height 49ft AGL, min climb 49ft/s, delay until tilt 12° or 15.5s"). A channel
   that is the same on both takes one quiet line ("CH3  Off on both"), so the ones that differ stand out and the buttons
   stay in sight. When no channel reads differently, the difference is in what those words leave out: then a
   channel that is off shows its trigger ("Off (1.0s after apogee)"), and heights and rates have one decimal. Buttons:

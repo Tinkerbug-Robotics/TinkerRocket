@@ -328,7 +328,7 @@ final class MyDevicesTests: XCTestCase {
         var question = try await root.alert()
         XCTAssertEqual(question.title, "Fly Bench 2 in Borealis?")
         XCTAssertEqual(question.message, "Borealis's settings are sent to the board the next time it is connected and"
-                       + " powered on: Pyro. Pyro: CH1 off, CH2 492ft on descent, CH3 off, CH4 off."
+                       + " powered on: Pyro. Pyro: CH1 off, CH2 492ft AGL on descent, CH3 off, CH4 off."
                        + " Anything not set on Borealis is read from the board. Borealis already has a board."
                        + " The first one to connect sets what is not set yet, and the others are sent it.")
         try await question.press("Cancel")
@@ -359,7 +359,7 @@ final class MyDevicesTests: XCTestCase {
         let root = await host(page("a1b2c3d4"))
         try await root.pick("Borealis")
         let question = try await root.alert()
-        XCTAssertTrue(question.message?.contains("CH2 150m on descent") ?? false, question.message ?? "")
+        XCTAssertTrue(question.message?.contains("CH2 150m AGL on descent") ?? false, question.message ?? "")
     }
 
     /// The question can't change its words: when they no longer hold it closes,

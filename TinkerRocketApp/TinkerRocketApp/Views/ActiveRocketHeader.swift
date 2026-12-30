@@ -96,8 +96,7 @@ struct ActiveRocketHeader: View {
             }
         }
         if p.owned.contains(.pyro) {
-            let anyPyro = p.pyro1Enabled || p.pyro2Enabled || p.pyro3Enabled || p.pyro4Enabled
-            parts.append(anyPyro ? "Pyro on" : "Pyro off")
+            parts.append(BoardText.pyroEnabled(ActiveRocketSyncer.pyroChannels(p)))
         }
         parts.append(store.magCalNote(of: device.unitID))
         return parts.joined(separator: " \u{2022} ")

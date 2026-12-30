@@ -101,6 +101,8 @@ public data class PyroRocket(
     /** Null while the app does not know what is set; [note] says what to do. */
     val channels: List<PyroChannelConfig>?,
     val note: String? = null,
+    /** [note] stands out: the board would fire by other settings than its rocket's. */
+    val noteWarns: Boolean = false,
 ) {
     public fun target(channel: Int, units: UnitSystem): PyroTestTarget =
         PyroTestTarget(channel, name, boardId, PyroTestText.setting(channels?.get(channel - 1), units))
@@ -113,6 +115,11 @@ public data class PyroRocket(
         public const val UNKNOWN_NOTE: String =
             "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them, " +
                 "or set them in its settings."
+
+        /** A change of them waits on this phone (#2157 GAP-B2). */
+        public const val OWED_NOTE: String =
+            "The board does not have this rocket's new pyro settings yet, so it would fire by its old ones. " +
+                "To send them, connect to it over Bluetooth with the flight computer on."
     }
 }
 
@@ -244,7 +251,7 @@ public object PyroTestText {
             if (!draft.isAscent) return@buildList
             add("Max tilt since launch" to "${draft.tiltEver}°")
             add("Max tilt when it fires" to "${draft.tilt}°")
-            add("Min height above pad" to "${draft.minHeight} $height")
+            add("Min height AGL" to "${draft.minHeight} $height")
             add("Min climb rate" to "${draft.minClimb} $height/s")
             if (!c.untilTiltOn) return@buildList
             add("Predicted tilt" to "${draft.untilTilt}°")
@@ -290,11 +297,16 @@ public fun FleetManager<DeviceSession>.pyroRocket(
             shared = boardIdShared(session, id),
         )
     }
-    val held = settings(ConfigGroup.PYRO)
-    // Connecting to the board does not help while the rocket would refuse them.
-    val notSent = settings()?.takeIf { ConfigGroup.PYRO in it.ownedGroups }
-        ?.let { SettingsLimits.notSentText(ConfigGroup.PYRO, it) }
+    settings(ConfigGroup.PYRO)?.let { return PyroRocket(name, focus, it.pyroChannels) }
+    // The rocket has some of its own, so its board is owed them.
+    val waiting = settings()?.takeIf { ConfigGroup.PYRO in it.ownedGroups }
+        ?: return PyroRocket(name, focus, channels = null, note = PyroRocket.UNKNOWN_NOTE)
     return PyroRocket(
-        name, focus, held?.pyroChannels, note = if (held == null) notSent ?: PyroRocket.UNKNOWN_NOTE else null,
+        name, focus, channels = null,
+        // Connecting to the board does not help while the rocket would refuse them.
+        note = SettingsLimits.notSentText(ConfigGroup.PYRO, waiting) ?: PyroRocket.OWED_NOTE,
+        // As the pad verdict has it: with no channel on in either, nothing is missing (owner, 2026-12-28).
+        noteWarns = PreflightChecklist.enabledPyroChannels(waiting).isNotEmpty() ||
+            PadVerdict.enabledChannels(session.telemetry.value).isNotEmpty(),
     )
 }

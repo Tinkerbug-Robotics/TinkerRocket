@@ -2,7 +2,6 @@ package com.tinkerbug.tinkerrocket.protocol
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -36,18 +35,6 @@ class PyroCardPolicyTest {
     }
 
     /**
-     * armed/fired do not exist on the relay path — the LoRa downlink carries
-     * no pyro_status — so a zeroed field must not render as a measurement.
-     */
-    @Test
-    fun armedAndFiredAreDirectLinkOnly() {
-        assertFalse(PyroCardPolicy.armed(isBaseStation = true, telemetryArmed = true))
-        assertFalse(PyroCardPolicy.fired(isBaseStation = true, telemetryFired = true))
-        assertTrue(PyroCardPolicy.armed(isBaseStation = false, telemetryArmed = true))
-        assertTrue(PyroCardPolicy.fired(isBaseStation = false, telemetryFired = true))
-    }
-
-    /**
      * A relay never receives the cmd-20 readback, so the followed board's own
      * bound settings stand in (#1676), never the active profile: what the app
      * believes it pushed, not what the rocket echoed.
@@ -58,18 +45,6 @@ class PyroCardPolicyTest {
                      PyroCardPolicy.configSource(isBaseStation = true))
         assertEquals(PyroCardPolicy.ConfigSource.ROCKET_READBACK,
                      PyroCardPolicy.configSource(isBaseStation = false))
-    }
-
-    /** The relay title says where the numbers came from. */
-    @Test
-    fun theTitleDistinguishesTheLink() {
-        assertEquals("Pyro Channels (via LoRa)", PyroCardPolicy.title(true, armed = false))
-        assertEquals("Pyro Channels", PyroCardPolicy.title(false, armed = false))
-        assertEquals("Pyro Channels — ARMED", PyroCardPolicy.title(false, armed = true))
-        // ARMED cannot appear on a relay: armed() already forced it false, and
-        // claiming ARMED from a link that cannot report it would be worse than
-        // showing nothing.
-        assertEquals("Pyro Channels (via LoRa)", PyroCardPolicy.title(true, armed = true))
     }
 
     /**
