@@ -18,6 +18,8 @@ struct LastValidRocketFix: Equatable {
     let rocketID: UInt8
     let latitude: Double
     let longitude: Double
+    /// Satellites in the fix; 0 when it came from the base station's memory,
+    /// which does not say.
     let numSats: Int
     /// When the rocket was heard with it (`TelemetryData.heardAt`).
     let fixDate: Date
@@ -75,6 +77,32 @@ struct LastValidRocketFix: Equatable {
             altitude: telemetry.gnss_alt.map { Altitude(aboveEllipsoidM: Double($0), heardAt: heardAt) }
         )
     }
+
+    /// The fix the base station remembers for a rocket whose own packet has
+    /// none ("fla", "flo", "fag"; #2157, `T05-S1`): a phone that connects after
+    /// the rocket lost its fix is told where it last was.  Nil when the frame
+    /// carries none.
+    ///
+    /// Only for the fix cache.  It says nothing about where the rocket is in
+    /// THIS frame, so what records a flight frame by frame reads
+    /// `fromTelemetry` alone.
+    static func keptByBaseStation(_ telemetry: TelemetryData,
+                                  rocketID: UInt8,
+                                  now: Date = Date()) -> LastValidRocketFix? {
+        guard rocketID > 0,
+              let lat = telemetry.last_fix_lat,
+              let lon = telemetry.last_fix_lon,
+              let ageS = telemetry.last_fix_age_s, ageS >= 0,
+              !(lat == 0 && lon == 0) else { return nil }
+        return LastValidRocketFix(rocketID: rocketID, latitude: lat, longitude: lon, numSats: 0,
+                                  fixDate: now.addingTimeInterval(-Double(ageS)))
+    }
+
+    /// How much newer the base station's kept fix has to be to replace one this
+    /// phone heard itself.  Its age comes in whole seconds, rounded down, so
+    /// the same fix reads up to a second newer than it is, and a different part
+    /// of a second on every frame.
+    static let keptFixMargin: TimeInterval = 2
 }
 
 extension TelemetryData {

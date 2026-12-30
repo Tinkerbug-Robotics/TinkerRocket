@@ -67,6 +67,30 @@ final class MultiRocketSafetyTests: XCTestCase {
                        "the base station omits dup once it clears")
     }
 
+    // MARK: - When a rocket was last heard
+
+    /// #2157, T05-S1: a phone that connects while a rocket is silent gets its
+    /// last packet from the base station, with the packet's age.  The rocket
+    /// was last heard then, not when the phone connected.
+    func testARocketFirstHeardWhileSilent_isAsOldAsItsPacket() throws {
+        let bs = makeBaseStation()
+        bs.parseTelemetryData(frame(rid: 1, extra: #""ds":1,"age":240000"#))
+        let remote = try XCTUnwrap(bs.remoteRockets.first)
+        XCTAssertEqual(-remote.lastSeen.timeIntervalSinceNow, 240, accuracy: 2)
+        guard case .lost = RocketFreshness.from(lastSeen: remote.lastSeen, now: Date()) else {
+            return XCTFail("four minutes of silence is lost")
+        }
+
+        // The next repeat does not move it: the time since goes on counting.
+        let first = remote.lastSeen
+        bs.parseTelemetryData(frame(rid: 1, extra: #""ds":1,"age":242000"#))
+        XCTAssertEqual(remote.lastSeen, first)
+
+        // Heard again: now.
+        bs.parseTelemetryData(frame(rid: 1))
+        XCTAssertEqual(-remote.lastSeen.timeIntervalSinceNow, 0, accuracy: 2)
+    }
+
     // MARK: - Name alternation, the app's own check
 
     func testAlternatingNames_twoChangesInsideTheWindow_flag() {

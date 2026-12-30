@@ -27,6 +27,7 @@ public data class LastValidRocketFix(
     val rocketId: Int,
     val latitude: Double,
     val longitude: Double,
+    /** Satellites in the fix; 0 when it came from the base station's memory, which does not say. */
     val numSats: Int,
     /** When the rocket was heard with it ([heardAtMs]; injected clock, epoch millis). */
     val fixEpochMillis: Long,
@@ -82,6 +83,40 @@ public data class LastValidRocketFix(
                 altitude = telemetry.gnssAlt?.let { Altitude(it.toDouble(), heardAtMs) },
             )
         }
+
+        /**
+         * The fix the base station remembers for a rocket whose own packet has
+         * none ("fla", "flo", "fag"; #2157, `T05-S1`): a phone that connects
+         * after the rocket lost its fix is told where it last was. Null when
+         * the frame carries none.
+         *
+         * Only for the fix cache. It says nothing about where the rocket is in
+         * THIS frame, so what records a flight frame by frame reads
+         * [fromTelemetry] alone.
+         */
+        public fun keptByBaseStation(
+            telemetry: TelemetryData,
+            rocketId: Int,
+            nowMillis: Long,
+        ): LastValidRocketFix? {
+            if (rocketId <= 0) return null
+            val lat = telemetry.lastFixLat ?: return null
+            val lon = telemetry.lastFixLon ?: return null
+            val ageS = telemetry.lastFixAgeS ?: return null
+            if (ageS < 0 || (lat == 0.0 && lon == 0.0)) return null
+            return LastValidRocketFix(
+                rocketId = rocketId, latitude = lat, longitude = lon, numSats = 0,
+                fixEpochMillis = nowMillis - ageS * 1000L,
+            )
+        }
+
+        /**
+         * How much newer the base station's kept fix has to be to replace one
+         * this phone heard itself. Its age comes in whole seconds, rounded
+         * down, so the same fix reads up to a second newer than it is, and a
+         * different part of a second on every frame.
+         */
+        public const val KEPT_FIX_MARGIN_MS: Long = 2_000
     }
 }
 

@@ -503,6 +503,15 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         return PadPacing(ageMs: Int(age), gapMs: gap, regionName: region.flatMap(LoraRegion.name))
     }
 
+    /// The spacing the focused relayed rocket keeps between frames on the
+    /// ground, ms; 0 = the usual rate, or no relayed rocket.  Unlike
+    /// `focusedPadPacing` it does not end when a frame is late: it is what the
+    /// map's age colors are read against (`AgeGrade`).
+    var focusedPadGapMs: Int {
+        guard isBaseStation, let focus = focusRocketID else { return 0 }
+        return remoteRockets.first { $0.rocketID == focus }?.padGapMs(baseStation: rocketConfig) ?? 0
+    }
+
     func refreshFocusedRelayFreshness(now: Date = Date()) {
         guard isBaseStation, let focus = focusRocketID,
               let remote = remoteRockets.first(where: { $0.rocketID == focus })
@@ -3777,6 +3786,11 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                         unitName: newTelemetry.source_unit_name ?? ""
                     )
                     remote.telemetry = newTelemetry
+                    // First sighting.  A stale re-push says how old its packet
+                    // is, so the rocket was last heard that long ago, not now
+                    // (#2157, T05-S1): a phone that connects while a rocket is
+                    // silent showed it as just heard.
+                    remote.lastSeen = newTelemetry.heardAt(now: Date())
                     remoteRockets.append(remote)
                     print("[BS] New remote rocket: rid=\(rocketID) name=\(remote.unitName)")
                     triggerAutoChannelSelectIfNeeded()
