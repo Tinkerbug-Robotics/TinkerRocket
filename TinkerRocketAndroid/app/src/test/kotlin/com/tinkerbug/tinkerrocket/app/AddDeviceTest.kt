@@ -123,7 +123,7 @@ class AddDeviceTest {
                 onDone = {},
             )
         }
-        compose.onNodeWithText("No devices — bluetooth is off.").assertExists()
+        compose.onNodeWithText("No devices — Bluetooth is off.").assertExists()
         compose.onNodeWithText("Scan again").assertIsNotEnabled()
     }
 }

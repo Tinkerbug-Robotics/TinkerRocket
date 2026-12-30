@@ -2223,7 +2223,10 @@ struct DevicePickerView: View {
                 }
                 .padding(.vertical, 20)
             } else if fleet.discoveredDevices.isEmpty {
-                Text("No devices found. Tap Scan to search.")
+                // Not to tap a button that is greyed out. Unknown is over in a moment.
+                let bluetooth = fleet.bluetoothAvailability
+                Text(bluetooth.canScan || bluetooth == .unknown
+                     ? "No devices found. Tap Scan to search." : "No devices — \(bluetooth.headline).")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .padding(.vertical, 10)

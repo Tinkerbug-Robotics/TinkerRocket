@@ -121,6 +121,7 @@ class FrontPageTest : BoardTestBench() {
         showFrontPage()
         val advice = BluetoothAvailability.ADAPTER_OFF.advice!!
         assertInOrder("TinkerRocket", OwnerCopy.PROTECT_TITLE, "Scan", advice, "Available Devices", "Rockets")
+        assertEquals(1, count("No devices — Bluetooth is off."))
         val fix: Dp = bounds(BluetoothAvailability.ADAPTER_OFF.fix.label!!).bottom
         assertTrue("the last of them ends at $fix", fix <= 640.dp)
     }

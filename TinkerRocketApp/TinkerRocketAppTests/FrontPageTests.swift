@@ -53,6 +53,7 @@ final class FrontPageTests: XCTestCase {
         let root = await host(height: height)
         fleet.bluetoothAvailability = .ready
         await settle()
+        XCTAssertTrue(root.labels.contains("No devices found. Tap Scan to search."), "\(root.labels)")
         try assertInOrder(["Scan", "Available Devices", "Virtual Rocket", "Rockets", "Saved Flights",
                            "Preflight Checklist"], on: root)
         for i in stride(from: 0, to: places.count, by: 2) {
@@ -90,6 +91,7 @@ final class FrontPageTests: XCTestCase {
         fleet.bluetoothAvailability = .denied
         await settle(0.5)
         let advice = try XCTUnwrap(BluetoothAvailability.denied.advice)
+        XCTAssertTrue(root.labels.contains("No devices — Bluetooth not authorized."), "\(root.labels)")
         try assertInOrder([OwnerCopy.protectTitle, "Scan", "Available Devices", "Rockets"], on: root)
         for line in [OwnerCopy.protect, advice, "Open Settings"] {
             let bottom = try frame(line, on: root).maxY

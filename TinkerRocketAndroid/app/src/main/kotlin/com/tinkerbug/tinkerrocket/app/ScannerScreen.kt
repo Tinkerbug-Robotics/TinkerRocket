@@ -259,7 +259,7 @@ fun ScannerScreen(
                         if (bluetooth.canScan) {
                             "No devices found. Tap Scan to search."
                         } else {
-                            "No devices — ${bluetooth.headline.replaceFirstChar { it.lowercase() }}."
+                            "No devices — ${bluetooth.headline}."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -554,7 +554,7 @@ internal fun AddDeviceDialog(
                             if (bluetooth.canScan) {
                                 "No devices found. Tap Scan again to search."
                             } else {
-                                "No devices — ${bluetooth.headline.replaceFirstChar { it.lowercase() }}."
+                                "No devices — ${bluetooth.headline}."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
