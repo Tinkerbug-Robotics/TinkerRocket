@@ -132,7 +132,7 @@ struct PadVerdict: Equatable {
     static let faultTrip = "pyro fault trip"
 
     /// Under the health dots of a relayed rocket: what no reason can name there.
-    static let notOverRadio = "Not checked over the radio: pyro fault protection, hold-up backup, calibration."
+    static let notOverRadio = "Not checked over the radio: pyro fault protection, hold-up capacitor, calibration."
 
     /// The health dots under the verdict. For a pyro channel the board's own
     /// word is only that a charge is connected, by the settings it has. While

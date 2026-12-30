@@ -56,7 +56,7 @@
             "pyro": ["ok", "ok", "na", "na"], "measured": ["ok", "ok", "bad", "bad"]},
  "noGnss": {"noAnswer": "The GNSS module does not answer", "noFix": "There was no GNSS fix in time",
             "leftOut": "The flight computer started without its GNSS module"},
- "notOverRadio": "Not checked over the radio: pyro fault protection, hold-up backup, calibration.",
+ "notOverRadio": "Not checked over the radio: pyro fault protection, hold-up capacitor, calibration.",
  "cases": [
   {"name": "on the pad and ready, Bluetooth",
    "row": {"phase": "ON PAD", "age": ["Now", "neutral"], "line2": "verdict", "verdict": "Ready to fly", "level": "ok", "more": 0,
