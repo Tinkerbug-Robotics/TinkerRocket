@@ -21,7 +21,7 @@ final class PyroLadderCasesTests: XCTestCase {
 
     private func cases(_ file: Object) throws -> [Object] {
         let cases = try XCTUnwrap(file["cases"] as? [Object])
-        XCTAssertGreaterThanOrEqual(cases.count, 47, "the file lost its cases")
+        XCTAssertGreaterThanOrEqual(cases.count, 70, "the file lost its cases")
         return cases
     }
 
@@ -70,8 +70,9 @@ final class PyroLadderCasesTests: XCTestCase {
         }
     }
 
-    /// Through a base station neither SAFE nor FIRING, and no channel is ever
-    /// said to have fired or not.
+    /// Through a base station neither SAFE nor FIRING.  And without a word of
+    /// the rocket's on its charges ("pr") no channel is said to have fired or
+    /// not: that must never come of a missing report.
     func testWhatTheRadioCannotSay() throws {
         let file = try fixture()
         for one in try cases(file) {
@@ -79,9 +80,12 @@ final class PyroLadderCasesTests: XCTestCase {
             var relayed = one
             relayed["relayed"] = true
             for key in ["powerOffSent", "poweringOn", "linkDown"] { relayed[key] = nil }
+            var frame = one["frame"] as? Object ?? [:]
+            frame["pr"] = NSNull()
+            relayed["frame"] = frame
             let got = try ladder(relayed, base: file)
             XCTAssertTrue([.armed, .locked, .notKnown].contains(got.state), name)
-            XCTAssertTrue(got.marks.allSatisfy { $0 == nil || $0 == .notSent }, name)
+            XCTAssertTrue(got.marks.allSatisfy { $0 == nil || $0 == .notReported }, name)
             XCTAssertNotNil(got.footer, name)
             XCTAssertFalse(got.lines.contains { $0.text.contains("FIRED.") || $0.text.contains("not fired") }, name)
             // On its own link there is no footer.

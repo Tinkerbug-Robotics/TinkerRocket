@@ -921,23 +921,26 @@ struct ConnectedDashboardView: View {
             UnsupportedBoardBannerView()
         }
 
+        // It decides whether anyone may go near the rocket, so before the rest.
+        if let text = RestoredFlight.cardText(telemetry, relayed: relayed) {
+            RestoredFlightCard(text: text, answer: device.restoredFlightAnswer, connected: device.isConnected) {
+                Haptics.play(.endRestoredFlight)
+                device.endRestoredFlight()
+            }
+        }
+
         // #393: gate on the rocket's REPORTED sim state (fs bit 8) OR the
         // local launch latch.  The latch alone dies on BLE reconnect
         // (BLEDevice is recreated), which made the Stop-sim control vanish
         // mid-sim; telemetry keeps the banner up as long as the sim runs.
         if SimBanner.isShown(phase: phase, started: device.simLaunched, telemetry) {
-            SimModeBannerView(finished: SimBanner.isFinished(telemetry)) {
+            SimModeBannerView(finished: SimBanner.isFinished(telemetry), order: device.relayOrders[.simulation]) {
                 Haptics.play(.simStop)
-                // #390: stop the sim on the focused rocket only when the
-                // link is a BS relay (broadcast stop would also hit a
-                // neighboring rocket mid-sim).
-                if relayed, let rid = device.focusRocketID {
-                    device.sendRelayCommand(targetRocketID: rid, innerCommand: 7)
-                } else {
-                    device.sendCommand(7)
-                }
-                device.clearSimBanner()
+                device.stopSimulation()
             }
+        } else if let line = device.relayOrders[.simulation]?.line {
+            // Through a base station: the rocket did not take the start.
+            StartRefusedBannerView(text: line.text) { device.forgetRelayOrder(.simulation) }
         }
 
         if device.groundTestActive {
@@ -1485,9 +1488,26 @@ struct SearchingBanner: View {
     }
 }
 
+/// Under a button whose command goes through a base station: that the rocket has
+/// yet to be seen doing it, or that it did not (`RelayOrder`). Nothing once done.
+struct RelayOrderLine: View {
+    let order: RelayOrder.Open?
+
+    var body: some View {
+        if let line = order?.line {
+            Text(line.text)
+                .font(.caption)
+                .foregroundColor(line.level == .caution ? .orange : .secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct SimModeBannerView: View {
     /// The simulated flight has landed, and Stop is what ends it.
     var finished = false
+    /// A start or a stop through a base station, not seen done yet.
+    var order: RelayOrder.Open?
     var onStop: () -> Void
     @Environment(\.dynamicTypeSize) private var textSize
 
@@ -1496,11 +1516,11 @@ struct SimModeBannerView: View {
         let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout())
         layout {
             VStack(spacing: 4) {
-                Text(SimBanner.title(finished: finished))
+                Text(SimBanner.title(finished: finished, order: order))
                     .font(.system(.largeTitle, design: .monospaced, weight: .bold))
                     .foregroundColor(.orange)
                     .minimumScaleFactor(0.6)
-                Text(SimBanner.detail(finished: finished))
+                Text(SimBanner.detail(finished: finished, order: order))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -2649,8 +2669,8 @@ struct PyroChannelsView: View {
     /// The test fire, from the button under the tiles.
     let test: () -> Void
 
-    /// The LoRa downlink carries no pyro_status, so the pulse and fired bits do
-    /// not exist on this path.
+    /// The pulse bits do not exist on this path, and which channels fired is
+    /// what the rocket last reported (RadioPyroReport).
     private var relayMode: Bool { device.isBaseStation }
 
     /// The charges have had their chance: coming down, or on the ground.
@@ -2875,24 +2895,7 @@ struct RecordingCard: View {
             if device.features.camera {
                 Button(action: {
                     Haptics.play(.camera)
-                    // #390: on a BS link, target the focused rocket explicitly
-                    // (cmd 50 relay) with the desired state computed from ITS
-                    // telemetry — the legacy BS camera toggle broadcast to every
-                    // rocket in range and keyed its on/off decision off whichever
-                    // rocket was heard last.
-                    if relayed, let rid = device.focusRocketID {
-                        let desired: UInt8 = telemetry.camera_recording ? 0 : 1
-                        device.sendRelayCommand(targetRocketID: rid,
-                                                innerCommand: 1,
-                                                innerPayload: Data([desired]))
-                    } else {
-                        // Direct link: send the desired state too.  A bare toggle
-                        // inverts whenever the app and the OC disagree about the
-                        // current state (a "start" tap stopping the camera —
-                        // bench 2026-08-16); firmware still accepts the bare form.
-                        let desired: UInt8 = telemetry.camera_recording ? 0 : 1
-                        device.sendRawCommand(1, payload: Data([desired]))
-                    }
+                    device.setCamera(on: !telemetry.camera_recording)
                 }) {
                     HStack {
                         Image(systemName: telemetry.camera_recording ? "video.fill" : "video")
@@ -2910,6 +2913,7 @@ struct RecordingCard: View {
                 // same guard the rocket-log button below already carries. Android
                 // greys both.
                 .disabled(relayed && device.focusRocketID == nil)
+                RelayOrderLine(order: device.relayOrders[.camera])
             }
 
             // Rocket flash recording and the BS CSV are separate controls
@@ -2918,18 +2922,7 @@ struct RecordingCard: View {
             // toggle was always fighting one side's state.
             Button(action: {
                 Haptics.play(.logging)
-                if relayed, let rid = device.focusRocketID {
-                    // Same targeted-relay pattern as the camera button.
-                    let desired: UInt8 = telemetry.rocketLoggingActive ? 0 : 1
-                    device.sendRelayCommand(targetRocketID: rid,
-                                            innerCommand: 23,
-                                            innerPayload: Data([desired]))
-                } else {
-                    // Direct link: desired state, same reason as the camera
-                    // button above.
-                    let desired: UInt8 = telemetry.rocketLoggingActive ? 0 : 1
-                    device.sendRawCommand(23, payload: Data([desired]))
-                }
+                device.setRocketLog(on: !telemetry.rocketLoggingActive)
             }) {
                 let active = telemetry.rocketLoggingActive
                 HStack {
@@ -2945,6 +2938,7 @@ struct RecordingCard: View {
                 .cornerRadius(10)
             }
             .disabled(relayed && device.focusRocketID == nil)
+            RelayOrderLine(order: device.relayOrders[.rocketLog])
 
             // BS-only CSV logging (cmd 46) — never uplinks to the rocket.
             // Beside a rocket on its own link it is in the menu of the base
@@ -3166,24 +3160,7 @@ struct TestingControlsView: View {
         payload.append(Data(bytes: &b, count: 4))
         payload.append(Data(bytes: &d, count: 4))
 
-        device.sendTimeSync()  // Fresh phone time for unique sim filenames
-        // #390: on a BS link, target the focused rocket (cmd 50) instead of
-        // the legacy broadcast — a second powered rocket must not launch a
-        // sim because its neighbor did.
-        if device.isBaseStation, let rid = device.focusRocketID {
-            device.sendRelayCommand(targetRocketID: rid, innerCommand: 5,
-                                    innerPayload: payload)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                device.markSimLaunched()
-                device.sendRelayCommand(targetRocketID: rid, innerCommand: 6)
-            }
-        } else {
-            device.sendRawCommand(5, payload: payload)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                device.markSimLaunched()
-                device.sendCommand(6)
-            }
-        }
+        device.startSimulation(settings: payload)
     }
 
     private func toggleGroundTest() {

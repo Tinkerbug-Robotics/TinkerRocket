@@ -49,7 +49,7 @@ class PyroLadderCasesTest {
 
     @Test
     fun everyCaseOfTheSharedFile() {
-        if (cases.size < 47) fail("the file lost its cases")
+        if (cases.size < 70) fail("the file lost its cases")
         val failures = mutableListOf<String>()
         for (one in cases) {
             val name = one.text("name")
@@ -91,15 +91,21 @@ class PyroLadderCasesTest {
         }
     }
 
-    /** Through a base station neither SAFE nor FIRING, and no channel is ever said to have fired or not. */
+    /**
+     * Through a base station neither SAFE nor FIRING. And without a word of the
+     * rocket's on its charges ("pr") no channel is said to have fired or not:
+     * that must never come of a missing report.
+     */
     @Test
     fun whatTheRadioCannotSay() {
         for (one in cases) {
-            val relayed = one + ("relayed" to JsonPrimitive(true)) - "powerOffSent" - "poweringOn" - "linkDown"
+            val frame = (one["frame"] as? JsonObject ?: JsonObject(emptyMap())) + ("pr" to JsonNull)
+            val relayed = one + ("relayed" to JsonPrimitive(true)) + ("frame" to JsonObject(frame)) -
+                "powerOffSent" - "poweringOn" - "linkDown"
             val got = ladder(relayed)
             val name = one.text("name")
             assertEquals(true, got.state in setOf(State.ARMED, State.LOCKED, State.NOT_KNOWN), name)
-            assertEquals(true, got.marks.all { it == null || it == PyroLadder.Mark.NOT_SENT }, name)
+            assertEquals(true, got.marks.all { it == null || it == PyroLadder.Mark.NOT_REPORTED }, name)
             assertNotNull(got.footer, name)
             assertEquals(false, got.lines.any { "FIRED." in it.text || "not fired" in it.text }, name)
         }

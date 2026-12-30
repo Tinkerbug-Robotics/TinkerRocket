@@ -8,6 +8,10 @@
 //  name, and what a base station's radio does not carry.  Pure rules, no
 //  views: `PyroChannelsView` only draws them.
 //
+//  Through a base station the charges are the rocket's own report
+//  (`RadioPyroReport`).  Nothing may read as "not fired" for want of one: that
+//  takes a report from after the landing.
+//
 //  Exactly one state shows wherever the card does.  A wrong SAFE is worse than
 //  no word, so SAFE is said only of live Bluetooth data that has the flight
 //  computer off, and never while a Power On is on its way.  Everything else
@@ -47,8 +51,8 @@ struct PyroLadder: Equatable {
         case fired = "FIRED"
         /// Enabled, and the flight ended without its pulse: its charge is live.
         case notFired = "Not Fired"
-        /// The radio does not carry whether it fired.
-        case notSent = "Not Sent"
+        /// Through a base station: the rocket has not said whether it fired.
+        case notReported = "Not Reported"
         /// A simulated flight ran its pulse dry: nothing was sent to the charge.
         case sim = "Sim"
 
@@ -85,8 +89,9 @@ struct PyroLadder: Equatable {
     static let firedMeans = "FIRED means that the pulse was sent, not that the charge burned."
 
     static let radioNoPowerOff = "The radio does not carry Power Off. It needs Bluetooth at the rocket."
-    static let radioNoFired = "The radio does not carry which charges fired, or Power Off."
-        + " Both need Bluetooth at the rocket."
+    /// From launch on. The rocket is found through the base station, so nothing
+    /// here sends anybody to Bluetooth (owner, 2026-12-28).
+    static let radioNoPowerOffFlown = "The radio does not carry Power Off."
 
     // MARK: - The rule
 
@@ -103,7 +108,7 @@ struct PyroLadder: Equatable {
         var lost = false
         if case .lost = freshness { lost = true }
         let state = state(t, phase: phase, relayed: relayed, live: live, lost: lost, poweringOn: poweringOn)
-        let charges = t.state == "LANDED" ? chargeLines(t, relayed: relayed) : []
+        let charges = t.state == "LANDED" ? chargeLines(t, relayed: relayed, lost: lost) : []
         // What to keep clear of comes first: red, then orange, then the rest as it stands.
         let all = stateLines(state, phase: phase, sim: t.sim_active) + charges
         let lines = [StatusLevel.stop, .caution].flatMap { level in all.filter { $0.level == level } }
@@ -111,8 +116,8 @@ struct PyroLadder: Equatable {
         return PyroLadder(
             state: state, lines: lines,
             // Nobody has seen the board since Power Off: its card has no tiles.
-            marks: (1...4).map { powerOffSent ? nil : mark(t, channel: $0, phase: phase, relayed: relayed) },
-            footer: relayed ? footer(t, phase: phase) : nil)
+            marks: powerOffSent ? [nil, nil, nil, nil] : marks(t, phase: phase, relayed: relayed, lost: lost),
+            footer: !relayed ? nil : phase.inFlight || phase == .landed ? radioNoPowerOffFlown : radioNoPowerOff)
     }
 
     private static func state(_ t: TelemetryData, phase: DisplayPhase, relayed: Bool, live: Bool, lost: Bool,
@@ -144,42 +149,48 @@ struct PyroLadder: Equatable {
     /// says nothing of a charge that was not fired, so these always stand with
     /// it (docs/glossary.md).  Red only for a charge that is known to be live,
     /// orange where nobody can tell.
-    private static func chargeLines(_ t: TelemetryData, relayed: Bool) -> [Line] {
+    private static func chargeLines(_ t: TelemetryData, relayed: Bool, lost: Bool) -> [Line] {
         if t.sim_active { return [Line(simFiresNothing)] }
-        if PadVerdict.firedUnknown(t, relayed: relayed) { return [Line(firedUnknown, .caution)] }
-        if relayed { return [Line(noneEnabled)] }
-        let fired = (1...4).filter { t.pyroFired(channel: $0) }
-        let unfired = PadVerdict.unfiredChannels(t, relayed: false)
+        let fired = PadVerdict.firedChannels(t, relayed: relayed)
+        let unfired = PadVerdict.unfiredChannels(t, relayed: relayed)
+        let unknown = PadVerdict.firedUnknown(t, relayed: relayed, lost: lost)
+        // It fired and its circuit is still closed: the charge may not have burned.
+        let closed = PadVerdict.noFlightBattery(t) ? [] : fired.filter { t.pyroMeasuredContinuity(channel: $0) == .ok }
         var lines: [Line] = []
         if !unfired.isEmpty {
-            let (were, charges) = unfired.count == 1 ? ("was", "its charge") : ("were", "their charges")
-            lines.append(Line("\(list(unfired)) \(were) not fired. Treat \(charges) as live.", .stop))
+            lines.append(Line("\(list(unfired)) \(unfired.count == 1 ? "was" : "were") not fired. \(treat(unfired)).", .stop))
+        }
+        if !unknown.isEmpty {
+            lines.append(Line(fired.isEmpty ? firedUnknown
+                              : "Cannot tell whether \(list(unknown)) fired. \(treat(unknown)).", .caution))
+        }
+        if !closed.isEmpty {
+            lines.append(Line("\(list(closed)) FIRED but still \(closed.count == 1 ? "reads" : "read") CONT."
+                              + " \(treat(closed)).", .caution))
         }
         if !fired.isEmpty {
             lines.append(Line("\(list(fired)) FIRED."))
             lines.append(Line(firedMeans))
-        } else if unfired.isEmpty && t.hasSensorHealth {
+        } else if unfired.isEmpty && unknown.isEmpty && t.hasSensorHealth {
             lines.append(Line(noneEnabled))
         }
         return lines
     }
 
-    private static func mark(_ t: TelemetryData, channel: Int, phase: DisplayPhase, relayed: Bool) -> Mark? {
-        let flown = phase.inFlight || phase == .landed
-        if relayed {
-            // Without a health word nobody knows which channels are enabled.
-            let enabled = !t.hasSensorHealth || PadVerdict.enabledChannels(t).contains(channel)
-            return flown && enabled && !t.sim_active ? .notSent : nil
-        }
-        if phase == .off || phase == .waiting { return nil }
-        if t.pyroFired(channel: channel) { return t.sim_active && flown ? .sim : .fired }
-        return PadVerdict.unfiredChannels(t, relayed: false).contains(channel) ? .notFired : nil
+    private static func treat(_ channels: [Int]) -> String {
+        "Treat \(channels.count == 1 ? "its charge" : "their charges") as live"
     }
 
-    /// Power Off is never sent over the radio; which charges fired matters once it has launched.
-    private static func footer(_ t: TelemetryData, phase: DisplayPhase) -> String {
+    private static func marks(_ t: TelemetryData, phase: DisplayPhase, relayed: Bool, lost: Bool) -> [Mark?] {
+        if phase == .off || phase == .waiting { return [nil, nil, nil, nil] }
         let flown = phase.inFlight || phase == .landed
-        return flown && PadVerdict.firedUnknown(t, relayed: true) ? radioNoFired : radioNoPowerOff
+        let fired = PadVerdict.firedChannels(t, relayed: relayed)
+        let unfired = PadVerdict.unfiredChannels(t, relayed: relayed)
+        let unknown = flown ? PadVerdict.firedUnknown(t, relayed: relayed, lost: lost) : []
+        return (1...4).map { channel in
+            if fired.contains(channel) { return t.sim_active && flown ? .sim : .fired }
+            return unfired.contains(channel) ? .notFired : unknown.contains(channel) ? .notReported : nil
+        }
     }
 
     /// "CH1", "CH1 and CH2", "CH1, CH2 and CH3", as Power Off's question has them.
