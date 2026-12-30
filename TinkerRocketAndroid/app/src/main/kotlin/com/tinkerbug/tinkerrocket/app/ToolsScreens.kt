@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.StartRefusal
@@ -226,6 +227,7 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
     }
     var launching by remember { mutableStateOf(false) }
     var confirmLaunch by remember { mutableStateOf(false) }
+    val vibrate = rememberHaptics()
 
     fun persist() {
         prefs.edit()
@@ -288,6 +290,7 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
                 },
                 confirmButton = {
                     TextButton(onClick = {
+                        vibrate(HapticTap.SIM_LAUNCH)
                         confirmLaunch = false
                         launching = true
                         scope.launch {

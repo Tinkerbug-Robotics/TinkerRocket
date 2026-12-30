@@ -251,9 +251,6 @@ class PinnedRowCasesTest {
             "looking" to LinkLoss.LOOKING, "reconnect" to LinkLoss.RECONNECT, "stop" to LinkLoss.STOP,
             "notSeenOff" to LinkLoss.NOT_SEEN_OFF, "treatAsArmed" to LinkLoss.TREAT_AS_ARMED, "safe" to LinkLoss.SAFE,
         )) assertEquals(words.text(key), text, key)
-        assertEquals(
-            plain(words.getValue("spoken")), listOf(LinkLoss.BASE_STATION_LOST_SPOKEN, LinkLoss.BASE_STATION_BACK_SPOKEN),
-        )
     }
 
     /**

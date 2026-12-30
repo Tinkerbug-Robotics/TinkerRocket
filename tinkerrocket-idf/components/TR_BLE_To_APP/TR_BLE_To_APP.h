@@ -99,6 +99,12 @@ public:
         // 3 left out this boot. "fs" bits 11-12: the reason for bits 22-23 of
         // sensor_health, which say only that it did.
         uint8_t no_gnss_why = 0;
+        // #2157: the flight computer was switched on by the board itself, from
+        // a flight that never ended cleanly (the flight token), not by the
+        // user; and a flight taken up again after a restart is in progress, the
+        // one cmd 69 can end. "fs" bits 13 and 14.
+        bool    self_powered = false;
+        bool    restored_flight = false;
         // LoRa region (LoraRegion.h code) the rocket transmits under: the
         // rocket's own on a direct link, the v7 SLOW frame's on a relayed one.
         // 0 = none, or a rocket from before v7 (not emitted).

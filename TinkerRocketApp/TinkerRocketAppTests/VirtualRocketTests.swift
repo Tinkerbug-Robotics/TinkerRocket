@@ -113,8 +113,8 @@ final class VirtualRocketTests: XCTestCase {
             XCTAssertEqual(calls.filter { $0.hasPrefix("Burnout") }.count, 1, "flight \(flight): \(calls)")
             XCTAssertEqual(calls.filter { $0.hasPrefix("Apogee") }.count, 1, "flight \(flight): \(calls)")
             XCTAssertEqual(calls.filter { $0.hasPrefix("Landed") }.count, 1, "flight \(flight): \(calls)")
-            XCTAssertTrue(calls.first?.hasPrefix("Burnout") ?? false,
-                          "nothing may speak before burnout (flight \(flight)): \(calls)")
+            XCTAssertEqual(calls.prefix(2).map { $0.components(separatedBy: ".")[0] }, ["Liftoff", "Burnout"],
+                           "only the liftoff may speak before burnout (flight \(flight)): \(calls)")
             XCTAssertTrue(calls.last?.hasPrefix("Landed") ?? false, "flight \(flight): \(calls)")
 
             // Apogee altitude reaches the callout (script max = 400 m).
@@ -129,12 +129,12 @@ final class VirtualRocketTests: XCTestCase {
             // Ascent altitude cadence between burnout and apogee, climbing.
             let ordered = Array(calls)
             let apogeeIx = ordered.firstIndex { $0.hasPrefix("Apogee") } ?? 1
-            let ascent = ordered.isEmpty ? [] : Array(ordered[1..<max(apogeeIx, 1)])
+            let ascent = ordered.isEmpty ? [] : Array(ordered[min(2, ordered.count)..<max(apogeeIx, 2)])
             XCTAssertFalse(ascent.isEmpty, "flight \(flight): \(calls)")
             XCTAssertTrue(ascent.allSatisfy { $0.contains("climbing") }, "flight \(flight): \(calls)")
 
             // The drift under canopy gives the landed callout a distance.
-            XCTAssertTrue(calls.last?.contains("away") ?? false, "\(calls.last ?? "")")
+            XCTAssertTrue(calls.last?.contains("of the pad") ?? false, "\(calls.last ?? "")")
 
             // Back to READY idle, then the next flight's PRELAUNCH edge must
             // reset the one-shots (the second-flight-mute regression).
