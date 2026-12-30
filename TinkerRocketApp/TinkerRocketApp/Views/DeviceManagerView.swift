@@ -696,7 +696,12 @@ struct KnownDeviceDetailView: View {
                     // when it was read. A board never read says so rather
                     // than "not calibrated".
                     let cal = rec.calibration ?? BoardCalibration()
-                    infoRow("Magnetometer", BoardCalibration.rowText(cal.mag))
+                    VStack(alignment: .leading, spacing: 2) {
+                        infoRow("Magnetometer", BoardCalibration.rowText(cal.mag))
+                        if let note = rockets.magCalNote(unitID, cal.mag) {
+                            Text(note.text).font(.caption).foregroundColor(note.isElsewhere ? .orange : .secondary)
+                        }
+                    }
                     infoRow("Accelerometer", BoardCalibration.rowText(cal.accel))
                     infoRow("Gyro", BoardCalibration.rowText(cal.gyro))
                     infoRow("High-g alignment", BoardCalibration.highGRowText(cal.highGAligned))

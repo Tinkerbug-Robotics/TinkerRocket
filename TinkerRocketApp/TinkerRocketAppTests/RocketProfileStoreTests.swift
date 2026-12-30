@@ -784,33 +784,52 @@ final class RocketProfileStoreTests: XCTestCase {
         let store = makeStore()
         let atlas = store.addRocket(name: "Atlas").id, comet = store.addRocket(name: "Comet").id
         store.moveBoard("A", to: atlas)
+        var cal = magCal(on: "A")
         func question(_ rocket: UUID?) -> [String?] {
             let cal = store.magCalElsewhere("A", than: rocket)
             return [cal.isElsewhere ? "again" : nil, cal.rocket]
         }
         XCTAssertEqual(question(comet), [nil, nil], "there is none")
-        XCTAssertEqual(store.magCalNote(of: "A"), "Uncalibrated")
+        let day = cal.calibratedAt.formatted(date: .abbreviated, time: .omitted)
+        func note(_ value: Bool? = true, heard: MagCalStatus? = nil) -> [String?] {
+            let note = store.magCalNote("A", value, heard: heard)
+            return [note?.text, note?.isElsewhere == true ? "elsewhere" : nil]
+        }
+        XCTAssertEqual(note(), [nil, nil], "there is no record of it")
 
         // One that nobody knows the rocket of, as from an older version.
         store.saveMagCal(magCal(on: "A"), for: "A")
         for rocket in [atlas, comet, nil] { XCTAssertEqual(question(rocket), ["again", nil]) }
-        XCTAssertEqual(store.magCalNote(of: "A"), "Cal saved")
+        XCTAssertEqual(note(), [nil, nil], "nor when it was made")
 
-        var cal = magCal(on: "A")
         cal.rocketId = atlas
         store.saveMagCal(cal, for: "A")
         XCTAssertEqual(question(atlas), [nil, nil])
         for rocket in [comet, nil] { XCTAssertEqual(question(rocket), ["again", "Atlas"]) }
-        XCTAssertEqual(store.magCalNote(of: "A"), "Cal saved")
+        XCTAssertEqual(note(), ["Made \(day), in Atlas.", nil])
+        // The board's own word goes first: with none on it, or another one, this record says nothing.
+        for value in [false, nil] as [Bool?] { XCTAssertEqual(note(value), [nil, nil]) }
+        XCTAssertEqual(note(heard: applied(x: cal.offsetX)), ["Made \(day), in Atlas.", nil])
+        XCTAssertEqual(note(heard: applied(x: cal.offsetX + 1)), [nil, nil], "made with another phone since")
         store.moveBoard("A", to: comet)
-        XCTAssertEqual(store.magCalNote(of: "A"), "Cal from another rocket")
+        XCTAssertEqual(note(), ["Made \(day), in Atlas. Calibrate it again in Comet.", "elsewhere"])
         XCTAssertEqual(makeStore().calibrations(of: "A").mag, cal, "as it was, on disk too")
         store.renameRocket(atlas, to: "Atlas II")
         XCTAssertEqual(question(nil), ["again", "Atlas II"])
 
         store.deleteRocket(atlas)
         for rocket in [comet, nil] { XCTAssertEqual(question(rocket), ["again", nil]) }
-        XCTAssertEqual(store.magCalNote(of: "A"), "Cal from another rocket")
+        XCTAssertEqual(note(), ["Made \(day), in another rocket. Calibrate it again in Comet.", "elsewhere"])
+        store.unassignBoard("A")
+        XCTAssertEqual(note(), ["Made \(day), in another rocket.", nil], "in no rocket now, so there is none to do it in")
+    }
+
+    private func applied(x: Int16) -> MagCalStatus {
+        let cal = magCal(on: "A")
+        return MagCalStatus(
+            subType: .applied, coverageBins: 26, sampleCount: 1000, instantaneousFieldUT: 48, offsetX: x,
+            offsetY: cal.offsetY, offsetZ: cal.offsetZ, fieldR_uT: 49.5, residualUT: 1.2, rejectCode: .ok, coverageMask: 0,
+            liveX_uT: 0, liveY_uT: 0, liveZ_uT: 0, partialMask: 0)
     }
 
     /// What the calibration screen saves. A board says that its calibration is
@@ -834,9 +853,11 @@ final class RocketProfileStoreTests: XCTestCase {
         }
 
         // The offset that is saved already is that one, whatever came before.
+        let made = store.calibrations(of: "A").mag
+        XCTAssertEqual(made?.rocketId, atlas)
         store.moveBoard("A", to: comet)
         for before in [nil, .idle, .applied, .aborted, .sampling, .review, .verifying] as [MagCalSubType?] {
-            XCTAssertEqual(applied(x: 3, after: before)?.rocketId, atlas, "still the one made there")
+            XCTAssertEqual(applied(x: 3, after: before), made, "still the one made there and then")
         }
         for (x, before) in [(4, nil), (5, .applied), (6, .sampling)] as [(Int16, MagCalSubType?)] {
             XCTAssertNil(applied(x: x, after: before)?.rocketId, "made with another phone")

@@ -240,7 +240,6 @@ public:
     const uint16_t ism6_high_g_fs_g_;
     const uint16_t ism6_gyro_fs_dps_;
 
-    volatile bool bmp585_data_ready;
     volatile bool mmc5983ma_data_ready;
     volatile bool iis2mdc_data_ready;
     volatile bool gnss_data_ready;
@@ -660,7 +659,6 @@ private:
     TR_GNSSReceiverUBloxSerial gnss_receiver;
 #endif
     ISM6HG256Data ism6hg256_data;   // scratch for the poll task (queue is the handoff)
-    BMP585Data bmp585_data;
     MMC5983MAData mmc5983ma_data;
     IIS2MDCData iis2mdc_data;
     GNSSData gnss_data;
@@ -705,6 +703,19 @@ private:
     static constexpr UBaseType_t ISM6_QUEUE_DEPTH = 512;
     volatile uint32_t ism6_queue_drops = 0;
 
+    // Barometer handoff queue (poll task -> consumer), for the IMU queue's
+    // reason. The part makes a sample every ~2.03 ms. The one slot this
+    // replaces lost a sample whenever a flight-loop pass ran longer than that:
+    // on a Beetle, whose loop makes ~500 passes a second with the navigation
+    // filter running, the log held 445-450 of the ~490 a second. The consumer
+    // logs every one; the estimators still take the freshest once a pass.
+    // 64 samples = ~130 ms, twice the usual ~65 ms stall (above). Overflow
+    // drops the OLDEST and counts it (bmp_q_drops in [GAP DIAG], zeroed with
+    // the IMU's). 768 bytes of internal RAM.
+    QueueHandle_t bmp585Queue = nullptr;
+    static constexpr UBaseType_t BMP585_QUEUE_DEPTH = 64;
+    volatile uint32_t bmp585_queue_drops = 0;
+
     // #1140 item 2: BMP585 interrupts that arrived while this task was not
     // draining, and were therefore coalesced into one read.
     //
@@ -743,6 +754,10 @@ public:
     // Zero the drop counter (and nothing else).  Called once by the consumer
     // when it begins draining, so the gauge counts only consumer-era drops.
     void resetIsm6QueueDrops() { ism6_queue_drops = 0; }
+
+    // The barometer queue's, zeroed at the same moment for the same reason.
+    void resetBmp585QueueDrops() { bmp585_queue_drops = 0; }
+    uint32_t getBmp585QueueDrops() const { return bmp585_queue_drops; }
 
     // Consumer-era IMU-queue drop count since the last resetIsm6QueueDrops().
     // Nonzero means loop_fc() stalled long enough to overflow the handoff queue
@@ -789,7 +804,6 @@ public:
 
 private:
 
-    SemaphoreHandle_t bmp585DataSemaphore;
     SemaphoreHandle_t mmc5983maDataSemaphore;
     SemaphoreHandle_t iis2mdcDataSemaphore;
     SemaphoreHandle_t gnssDataSemaphore;

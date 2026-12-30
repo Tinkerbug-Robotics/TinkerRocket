@@ -143,6 +143,19 @@ public class PreflightStore(
     }
 
     /**
+     * Put the starter steps on an empty checklist.  Each one the Step Menu has
+     * already is that one, as it is there; the others join the menu.
+     */
+    public fun useStarterList(list: ChecklistId) {
+        if (effectiveItems(list).isNotEmpty()) return
+        val menu = _master.value.items
+        val steps = PreflightStarter.steps.map { PreflightStarter.existing(it, menu) ?: it }
+        val added = steps.filter { it !in menu }
+        if (added.isNotEmpty()) mutateMaster { it.copy(items = it.items + added) }
+        editAssigned(list) { steps.map { it.id } }
+    }
+
+    /**
      * Give [list] the same steps, in the same order, as [source].  The run
      * does not come along; a tick [list] already holds stays only where its
      * step is still on it.  Copying a list onto itself, or from one with the

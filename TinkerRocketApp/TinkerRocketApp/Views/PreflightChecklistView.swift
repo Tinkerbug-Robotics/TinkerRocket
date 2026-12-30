@@ -141,6 +141,7 @@ private struct PreflightChecklistBody: View {
 
     @EnvironmentObject var preflight: PreflightStore
     @EnvironmentObject var profileStore: RocketProfileStore
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     @State private var editing = false
     /// The step in the edit sheet; one not yet in the Step Menu is being made.
@@ -156,6 +157,18 @@ private struct PreflightChecklistBody: View {
 
     private var name: String { name(list) }
 
+    /// What the board of this list has, or the boards of its rocket.
+    private var features: AppFeatures {
+        AppFeatures(families: known.families(list.unitID.map { [$0] } ?? profileStore.boards(in: list.rocketId)))
+    }
+
+    /// The rocket's own numbers, so it needs no link.
+    private var aboveApogee: String? {
+        guard let settings = profileStore.settings(of: list.rocketId), settings.owned.contains(.pyro) else { return nil }
+        return AboveApogee.checklistLine(ActiveRocketSyncer.pyroChannels(settings),
+                                         apogeeFt: profileStore.rocket(list.rocketId)?.apogeeAglFt, units: unitSystem)
+    }
+
     var body: some View {
         let items = preflight.effectiveItems(for: list)
         let config = preflight.config(for: list)
@@ -168,7 +181,7 @@ private struct PreflightChecklistBody: View {
         }
         // Drag handles while editing; no accidental reorder while ticking.
         .environment(\.editMode, .constant(editing ? .active : .inactive))
-        .navigationTitle(editing ? "Edit Checklist" : "Preflight")
+        .navigationTitle(editing ? "Edit Checklist" : "Preflight Checklist")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -271,21 +284,32 @@ private struct PreflightChecklistBody: View {
                         .font(.caption)
                         .foregroundColor(.orange)
                 }
+                if let line = aboveApogee {
+                    Text(line)
+                        .font(.caption)
+                        .foregroundColor(.orange)
+                }
             }
             .padding(.vertical, 4)
         }
 
         if items.isEmpty {
             Section {
-                Text("No steps yet. Add the ones you need: from the Step Menu, new ones, or another checklist.")
+                Text("No steps yet. Start from the starter list and change what you like, or add your own steps.")
                     .font(.caption)
                     .foregroundColor(.secondary)
+                Button {
+                    withAnimation { preflight.useStarterList(for: list) }
+                } label: {
+                    Label("Use the Starter List", systemImage: "checklist")
+                }
                 Button {
                     withAnimation { editing = true }
                 } label: {
                     Label("Add Steps", systemImage: "plus")
                 }
             }
+            copySection(items)
         }
 
         ForEach(PreflightChecklist.sections(items)) { section in
@@ -307,7 +331,7 @@ private struct PreflightChecklistBody: View {
         }
 
         if items.contains(where: { $0.kind.isAuto }) {
-            Text("Steps marked \u{201C}auto\u{201D} are verified by the app, not by hand. Once seen good they stay ticked until you reset. If the rocket reports one bad while it is on the pad, its tick comes off. \u{201C}Board settings confirmed\u{201D} also comes off when the board still has to be sent a setting.")
+            Text("Steps marked \u{201C}auto\u{201D} are verified by the app, not by hand. Once seen good they stay ticked until you reset. A tick with only an outline is held: it was seen good, and the app cannot look right now. If the rocket reports one bad while it is on the pad, its tick comes off. \u{201C}Board settings confirmed\u{201D} also comes off when the board still has to be sent a setting.")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .listRowBackground(Color.clear)
@@ -415,14 +439,14 @@ private struct PreflightChecklistBody: View {
                 Text(item.detail).foregroundColor(.secondary)
             }
         case .held(let since, let note):
-            Text("Verified \(PreflightClock.text(since))" + (note.map { " \u{00B7} \($0)" } ?? ""))
+            Text(PreflightChecklist.heldText(at: PreflightClock.text(since), note: note))
                 .foregroundColor(.secondary)
         case .lapsed(let wasGood, let reason):
             // Some of the settings step's reasons are sentences already.
             Text("\(reason)\(reason.hasSuffix(".") ? "" : ".") Was good \(PreflightClock.text(wasGood)).")
                 .foregroundColor(.red)
         case .pending(let reason):
-            Text(reason).foregroundColor(.orange)
+            Text(reason).foregroundColor(PreflightChecklist.isStop(item.kind, in: ctx) ? .red : .orange)
         case .notApplicable(let reason):
             Text(reason).foregroundColor(.secondary)
         }
@@ -431,9 +455,13 @@ private struct PreflightChecklistBody: View {
     @ViewBuilder
     private func stateIcon(_ state: PreflightAutoState) -> some View {
         switch state {
-        case .good, .held:
+        // A flown list is a record: nothing in it is waited for.
+        case .good, .held(_, note: nil):
             Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
                 .accessibilityLabel("Verified")
+        case .held:
+            Image(systemName: "checkmark.circle").foregroundColor(.green)
+                .accessibilityLabel("Held")
         case .lapsed:
             Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.red)
                 .accessibilityLabel("No longer good")
@@ -483,7 +511,7 @@ private struct PreflightChecklistBody: View {
         }
 
         Section {
-            let available = preflight.unassignedItems(for: list)
+            let available = preflight.unassignedItems(for: list).filter { $0.kind.isOffered(for: features) }
             if available.isEmpty {
                 Text(preflight.master.items.isEmpty
                      ? "The Step Menu is empty. Make this checklist\u{2019}s first step with New Step."
@@ -509,6 +537,11 @@ private struct PreflightChecklistBody: View {
                                   note: "Steps already made, for this checklist or another.")
         }
 
+        copySection(items)
+    }
+
+    @ViewBuilder
+    private func copySection(_ items: [PreflightItem]) -> some View {
         let others = known.checklistsToCopy(to: list, rockets: profileStore, preflight: preflight)
         if !others.isEmpty {
             Section {
@@ -547,9 +580,7 @@ private struct PreflightChecklistBody: View {
             } label: {
                 Label("Heading\u{2026}", systemImage: "text.alignleft")
             }
-            let unused = PreflightItemKind.allCases.filter {
-                $0.isAuto && !preflight.masterAutoKinds.contains($0)
-            }
+            let unused = PreflightItemKind.addable(for: features).filter { !preflight.masterAutoKinds.contains($0) }
             if !unused.isEmpty {
                 Divider()
                 ForEach(unused, id: \.self) { kind in

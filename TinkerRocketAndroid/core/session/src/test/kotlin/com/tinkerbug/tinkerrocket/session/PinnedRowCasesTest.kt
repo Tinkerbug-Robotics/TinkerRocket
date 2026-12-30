@@ -91,6 +91,45 @@ class PinnedRowCasesTest {
         if (failures.isNotEmpty()) fail("${failures.size} differences:\n" + failures.joinToString("\n"))
     }
 
+    /**
+     * The checklist's "Ready to fly" step says what the row says, for every
+     * row of the file: ticked on "Ready to fly" alone, red where that is red.
+     * A frame the checklist judges no step by leaves it waiting.
+     */
+    @Test
+    fun theReadyToFlyStep_goesByTheVerdict() {
+        val unjudged = mutableListOf<String?>()
+        val said = mutableMapOf<StatusLevel, Int>()
+        for (one in file.getValue("cases").jsonArray.map { it.jsonObject }.filter { "fresh" !in it && "powerOffSent" !in it }) {
+            val name = one.text("name")
+            val ctx = PreflightAutoContext(
+                isConnected = true, hasTelemetry = true, isRelay = one.flag("relayed"), telemetry = telemetry(one),
+                known = PadVerdict.Known(
+                    pyroSettings(one), one.flag("sharesID"),
+                    firmware = BoardFirmware.UNFINISHED.takeIf { one.flag("updateUnfinished") }, family = family(one),
+                ),
+            )
+            val row = PinnedRow.of(ctx.telemetry, ctx.isRelay, RocketFreshness.Live, nowMs = 0, known = ctx.known)
+            val step = PreflightChecklist.autoStatus(PreflightItemKind.READY_TO_FLY, ctx)
+            val waits = step as? PreflightAutoStatus.Waiting
+            if (waits != null && waits.reason != row.verdict.headline) {
+                unjudged += name
+                assertEquals(false, PreflightChecklist.isStop(PreflightItemKind.READY_TO_FLY, ctx), name)
+                continue
+            }
+            val want = when (row.verdict.level) {
+                StatusLevel.OK -> PreflightAutoStatus.Satisfied
+                StatusLevel.NEUTRAL -> PreflightAutoStatus.Waiting(row.verdict.headline)
+                else -> PreflightAutoStatus.Pending(row.verdict.headline)
+            }
+            assertEquals(want, step, name)
+            assertEquals(row.verdict.level == StatusLevel.STOP, PreflightChecklist.isStop(PreflightItemKind.READY_TO_FLY, ctx), name)
+            said.merge(row.verdict.level, 1, Int::plus)
+        }
+        assertEquals(plain(file.getValue("readyToFly").jsonObject.getValue("waitsForTelemetry")), unjudged)
+        for (level in StatusLevel.entries) if ((said[level] ?: 0) < 5) fail("the file has too few $level rows: $said")
+    }
+
     /** What a tap on a dot that is not green opens. */
     @Test
     fun everyDotOfTheSharedFile() {
