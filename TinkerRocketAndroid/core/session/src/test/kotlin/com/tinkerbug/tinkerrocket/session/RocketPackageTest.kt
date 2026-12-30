@@ -207,8 +207,8 @@ class RocketPackageTest {
         inbox.receive("mantis.trfw", packageBytes("ok.trfw"))
         assertEquals("mantis.trfw", inbox.pending.value?.name)
         assertEquals(
-            "Firmware for a Tinker-Mantis V10 (local-c0ffee12) is ready. Connect to the board and tap Firmware on " +
-                "its dashboard to install it.",
+            "Firmware for a Tinker-Mantis V10 (local-c0ffee12) is ready. Connect to the board and open Firmware " +
+                "in Settings to install it.",
             inbox.notice.value,
         )
         assertNotNull(inbox.take())

@@ -6,7 +6,7 @@ import kotlin.test.assertNull
 
 /**
  * #1676 item 5: the board/firmware line on a relayed rocket's header and the
- * fleet's "Firmware differs" line. The first three cases are ports of iOS
+ * fleet's "Firmware versions differ" line. The first three cases are ports of iOS
  * MultiRocketWireTests' firmware-stamp cases; the fleet half (which units are
  * compared) is in FleetSessionCompositionTest.
  */
@@ -59,8 +59,12 @@ class FirmwareStampTest {
         assertNull(FirmwareStamp.mismatchLine(same), "dirty, board and bench suffixes are not a mismatch")
 
         val differ = same + FirmwareStamp.Unit("Pad Rocket", "ab12cd34-v7+20261001-0900")
+        // #2157, T10-S8: which units, and where; no commit. Booster's is a
+        // developer's build, so nobody is called older (FirmwareMismatchTest
+        // has the rest).
         assertEquals(
-            "Firmware differs — ee4fe786: Base 1, Booster · ab12cd34: Pad Rocket",
+            "Firmware versions differ: Base 1, Booster, and Pad Rocket are not on the same release. " +
+                "Update them all in Settings › Firmware.",
             FirmwareStamp.mismatchLine(differ),
         )
     }
