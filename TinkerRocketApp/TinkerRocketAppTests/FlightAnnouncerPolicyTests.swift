@@ -70,7 +70,7 @@ final class FlightAnnouncerPolicyTests: XCTestCase {
         return t
     }
 
-    private let LAUNCH = 0x01, LANDED_F = 0x08
+    private let LAUNCH = 0x01, LANDED_F = 0x08, BURNOUT = 0x200
     /// What production actually delivers past apogee: the live vote AND the
     /// latched phase bit `BLEDevice` synthesizes on every frame (#968).
     private let APO = 0x04 | 0x400
@@ -78,67 +78,57 @@ final class FlightAnnouncerPolicyTests: XCTestCase {
     /// ~15 m AGL, but the latch still says the flight is past apogee.
     private let APO_VOTE_CLEARED = 0x400
 
-    /// Drive a burnout: a baseline frame, a genuinely rising frame, then three
-    /// stable ones.  The rise is load-bearing — a plateau with no observed
-    /// climb is the "arrived mid-flight" case, which must NOT announce.
+    /// A frame of the boost, then the first with the motor out.
     private func driveBurnout(_ a: FlightAnnouncer, speed: Float = 80) {
-        a.processTelemetry(frame(maxSpeed: speed - 20))
         a.processTelemetry(frame(maxSpeed: speed))
-        for _ in 0..<3 { a.processTelemetry(frame(maxSpeed: speed)) }
+        a.processTelemetry(frame(maxSpeed: speed, fs: BURNOUT))
     }
 
     // ── Burnout ──────────────────────────────────────────────────────────
 
-    func testBurnout_announcedAfterThreeStableFrames_withMaxSpeed() {
+    /// By the board's own word, not by a top speed that stands still. How it
+    /// goes by radio is in the shared cases (`VoiceAlertCasesTests`).
+    func testBurnout_announcedWhenTheBoardSaysSo_withMaxSpeed() {
         let a = makeAnnouncer()
-        a.processTelemetry(frame(maxSpeed: 50))
-        a.processTelemetry(frame(maxSpeed: 80))     // still rising — resets counter
-        a.processTelemetry(frame(maxSpeed: 80))     // stable 1
-        a.processTelemetry(frame(maxSpeed: 80))     // stable 2
-        XCTAssertTrue(spy.spoken.isEmpty, "not yet — needs 3 stable frames")
-        a.processTelemetry(frame(maxSpeed: 80))     // stable 3
+        for v: Float in [20, 50, 80, 80, 80, 80, 80] { a.processTelemetry(frame(maxSpeed: v)) }
+        XCTAssertTrue(spy.spoken.isEmpty, "the motor is still burning")
+        a.processTelemetry(frame(maxSpeed: 80, fs: BURNOUT))
         XCTAssertEqual(spy.texts, ["Burnout. Max speed 80 meters per second"])
         XCTAssertTrue(spy.spoken[0].interrupt, "burnout is an immediate callout")
+        // One-shot: the flag stays for the rest of the flight.
+        a.processTelemetry(frame(maxSpeed: 80, fs: BURNOUT))
+        XCTAssertEqual(spy.spoken.count, 1)
     }
 
+    /// A board that was lifted off the bench: launch, then burnout.
     func testBurnout_ignoredBelowMinimumSpeed() {
         let a = makeAnnouncer()
-        for _ in 0..<10 { a.processTelemetry(frame(maxSpeed: 8)) }   // under 10 m/s floor
+        a.processTelemetry(frame(maxSpeed: 8))
+        for _ in 0..<10 { a.processTelemetry(frame(maxSpeed: 8, rate: 2, fs: BURNOUT)) }
         XCTAssertTrue(spy.spoken.isEmpty)
     }
 
-    func testBurnout_jitterWithinHalfMps_countsAsStable() {
-        let a = makeAnnouncer()
-        a.processTelemetry(frame(maxSpeed: 60.0))   // baseline
-        a.processTelemetry(frame(maxSpeed: 80.0))   // genuine climb, observed
-        a.processTelemetry(frame(maxSpeed: 80.3))   // +0.3 — jitter, counts stable
-        a.processTelemetry(frame(maxSpeed: 80.1))
-        a.processTelemetry(frame(maxSpeed: 80.2))
-        XCTAssertEqual(spy.spoken.count, 1, "jitter under 0.5 m/s must not reset the counter")
-    }
-
     /// The 2026-08-27 sim-flight report: voice switched on part-way through
-    /// announced "Burnout" minutes late, just before landing.  `max_speed_mps`
-    /// is a RUNNING MAXIMUM, so "stopped increasing" is permanently true once
-    /// the motor is out — a detector that keys on the plateau alone fires for
-    /// anyone who starts watching late, reading out a stale peak speed.
+    /// announced "Burnout" minutes late, just before landing. The flag is up
+    /// for the rest of the flight, so the first frame heard with it is no
+    /// burnout; the altitude is read out all the same.
     func testBurnout_notAnnounced_whenObservationStartsAfterTheBurn() {
         let a = makeAnnouncer()
-        // Every frame carries the same already-peaked running max — exactly
-        // what the telemetry looks like on the way down under canopy.
-        for _ in 0..<10 { a.processTelemetry(frame(maxSpeed: 120)) }
-        XCTAssertTrue(spy.spoken.isEmpty,
-                      "a plateau with no observed climb is a late arrival, not a burnout")
+        for _ in 0..<10 { a.processTelemetry(frame(maxSpeed: 120, fs: BURNOUT)) }
+        XCTAssertTrue(spy.spoken.isEmpty, "a late arrival, not a burnout")
+        a.processTelemetry(frame(maxSpeed: 120, palt: 500, rate: 40, fs: BURNOUT))
+        XCTAssertEqual(spy.texts, ["500 meters, climbing 40 meters per second"])
     }
 
-    /// The case the fix must not break: enabling voice DURING the boost still
-    /// produces a correct, timely callout, because the climb is then observed.
+    /// The case that must not break: enabling voice DURING the boost still
+    /// produces a correct, timely callout.
     func testBurnout_announced_whenVoiceEnabledDuringBoost() {
-        let a = makeAnnouncer()
-        a.processTelemetry(frame(maxSpeed: 40))     // baseline, still climbing
-        a.processTelemetry(frame(maxSpeed: 70))     // rise observed
-        a.processTelemetry(frame(maxSpeed: 95))     // still rising
-        for _ in 0..<3 { a.processTelemetry(frame(maxSpeed: 95)) }
+        let a = makeAnnouncer(enabled: false)
+        a.processTelemetry(frame(maxSpeed: 40))
+        a.processTelemetry(frame(maxSpeed: 70))
+        a.isEnabled = true
+        spy.spoken.removeAll()
+        a.processTelemetry(frame(maxSpeed: 95, fs: BURNOUT))
         XCTAssertEqual(spy.texts, ["Burnout. Max speed 95 meters per second"])
     }
 

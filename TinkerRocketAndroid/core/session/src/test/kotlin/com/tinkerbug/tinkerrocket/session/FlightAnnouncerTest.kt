@@ -72,6 +72,7 @@ class FlightAnnouncerTest {
         apoVoteCleared: Boolean = false,
         landed: Boolean = false,
         launch: Boolean = false,
+        burnout: Boolean = false,
         lat: Double? = null,
         lon: Double? = null,
         status: TelemetryData.DataStatus = TelemetryData.DataStatus.LIVE,
@@ -86,6 +87,7 @@ class FlightAnnouncerTest {
         // `apoVoteCleared` is the last seconds of a real flight: the vote has
         // decayed below ~15 m AGL but the latch still holds.
         flightStatusBits = (if (launch) 0x01 else 0) or
+            (if (burnout) 0x200 else 0) or
             (if (apo) (0x04 or 0x400) else 0) or
             (if (apoVoteCleared) 0x400 else 0) or
             (if (landed) 0x08 else 0),
@@ -105,15 +107,10 @@ class FlightAnnouncerTest {
         )
     }
 
-    /**
-     * Drive to a just-burned-out state: burnout announced, log cleared.
-     * The climb is load-bearing — a plateau with no observed rise is the
-     * "started watching mid-flight" case, which deliberately stays silent.
-     */
+    /** Drive to a just-burned-out state: burnout announced, log cleared. */
     private fun Rig.burnOut(maxSpeed: Float = 60f) {
-        announcer.processTelemetry(frame(maxSpeed = maxSpeed - 20f))
         announcer.processTelemetry(frame(maxSpeed = maxSpeed))
-        repeat(3) { announcer.processTelemetry(frame(maxSpeed = maxSpeed)) }
+        announcer.processTelemetry(frame(maxSpeed = maxSpeed, burnout = true))
         speech.spoken.clear()
         speech.interrupts.clear()
     }
@@ -348,20 +345,18 @@ class FlightAnnouncerTest {
 
     // ── 3. Flight profile (new — the policy state machine) ───────────────
 
+    /** By the board's own word, not by a top speed that stands still. How it
+     *  goes by radio is in the shared cases ([VoiceAlertCasesTest]). */
     @Test
-    fun burnout_announcedAfterThreeStableFrames_withMaxSpeed() {
+    fun burnout_announcedWhenTheBoardSaysSo_withMaxSpeed() {
         val rig = Rig()
-        // Accelerating: each frame raises max_speed → counter stays 0.
-        for (v in listOf(20f, 40f, 60f)) rig.announcer.processTelemetry(frame(maxSpeed = v))
-        assertEquals(0, rig.speech.spoken.size, "still accelerating — no burnout yet")
-        // Stable: three consecutive unchanged frames confirm burnout.
-        repeat(2) { rig.announcer.processTelemetry(frame(maxSpeed = 60f)) }
-        assertEquals(0, rig.speech.spoken.size, "two stable frames are not enough")
-        rig.announcer.processTelemetry(frame(maxSpeed = 60f))
+        for (v in listOf(20f, 40f, 60f, 60f, 60f, 60f, 60f)) rig.announcer.processTelemetry(frame(maxSpeed = v))
+        assertEquals(0, rig.speech.spoken.size, "the motor is still burning")
+        rig.announcer.processTelemetry(frame(maxSpeed = 60f, burnout = true))
         assertEquals(listOf("Burnout. Max speed 60 meters per second"), rig.speech.spoken)
         assertEquals(listOf(true), rig.interruptsOf())
-        // One-shot: further stable frames stay silent.
-        rig.announcer.processTelemetry(frame(maxSpeed = 60f))
+        // One-shot: the flag stays for the rest of the flight.
+        rig.announcer.processTelemetry(frame(maxSpeed = 60f, burnout = true))
         assertEquals(1, rig.speech.spoken.size)
     }
 
@@ -370,48 +365,35 @@ class FlightAnnouncerTest {
     @Test
     fun burnout_ignoredBelowMinimumSpeed() {
         val rig = Rig()
-        // A rocket sitting on the pad jitters below 10 m/s forever.
-        repeat(10) { rig.announcer.processTelemetry(frame(maxSpeed = 5f)) }
+        // A board that was lifted off the bench: launch, then burnout.
+        rig.announcer.processTelemetry(frame(maxSpeed = 5f))
+        repeat(10) { rig.announcer.processTelemetry(frame(maxSpeed = 5f, rate = 2f, burnout = true)) }
         assertEquals(0, rig.speech.spoken.size)
-    }
-
-    @Test
-    fun burnout_jitterWithinHalfMps_countsAsStable() {
-        val rig = Rig()
-        rig.announcer.processTelemetry(frame(maxSpeed = 40f))   // baseline
-        rig.announcer.processTelemetry(frame(maxSpeed = 60f))   // genuine climb, observed
-        // +0.4 m/s is telemetry jitter, not acceleration.
-        for (v in listOf(60.4f, 60.2f, 60.4f)) rig.announcer.processTelemetry(frame(maxSpeed = v))
-        assertEquals(1, rig.speech.spoken.size)
-        assertEquals("Burnout. Max speed 60 meters per second", rig.speech.spoken.first())
     }
 
     /**
      * The 2026-08-27 sim-flight report: voice switched on part-way through the
-     * flight announced "Burnout" minutes late, just before landing.
-     * `maxSpeedMps` is a RUNNING MAXIMUM, so "stopped increasing" is
-     * permanently true once the motor is out — a detector keyed on the plateau
-     * alone fires for anyone who starts watching late, reading out a stale peak.
+     * flight announced "Burnout" minutes late, just before landing. The flag is
+     * up for the rest of the flight, so the first frame heard with it is no
+     * burnout; the altitude is read out all the same.
      */
     @Test
     fun burnout_notAnnounced_whenObservationStartsAfterTheBurn() {
         val rig = Rig()
-        // Every frame carries the same already-peaked running max — exactly
-        // what the telemetry looks like on the way down under canopy.
-        repeat(10) { rig.announcer.processTelemetry(frame(maxSpeed = 120f)) }
-        assertEquals(
-            0,
-            rig.speech.spoken.size,
-            "a plateau with no observed climb is a late arrival, not a burnout",
-        )
+        repeat(10) { rig.announcer.processTelemetry(frame(maxSpeed = 120f, burnout = true)) }
+        assertEquals(0, rig.speech.spoken.size, "a late arrival, not a burnout")
+        rig.announcer.processTelemetry(frame(maxSpeed = 120f, palt = 500f, rate = 40f, burnout = true))
+        assertEquals(listOf("500 meters, climbing 40 meters per second"), rig.speech.spoken)
     }
 
-    /** The case the fix must not break: enabling voice DURING the boost. */
+    /** The case that must not break: enabling voice DURING the boost. */
     @Test
     fun burnout_announced_whenVoiceEnabledDuringBoost() {
-        val rig = Rig()
-        for (v in listOf(40f, 70f, 95f)) rig.announcer.processTelemetry(frame(maxSpeed = v))
-        repeat(3) { rig.announcer.processTelemetry(frame(maxSpeed = 95f)) }
+        val rig = Rig(initialEnabled = false)
+        for (v in listOf(40f, 70f)) rig.announcer.processTelemetry(frame(maxSpeed = v))
+        rig.announcer.setEnabled(true)
+        rig.speech.spoken.clear()
+        rig.announcer.processTelemetry(frame(maxSpeed = 95f, burnout = true))
         assertEquals(listOf("Burnout. Max speed 95 meters per second"), rig.speech.spoken)
     }
 
@@ -448,7 +430,7 @@ class FlightAnnouncerTest {
     @Test
     fun altitude_notCalledOutBeforeBurnout() {
         val rig = Rig()
-        // Powered flight: altitude present but burnout not yet confirmed.
+        // Powered flight: altitude present, the motor still burning.
         rig.now = 100_000
         rig.announcer.processTelemetry(frame(maxSpeed = 30f, palt = 150f, rate = 80f))
         assertEquals(0, rig.speech.spoken.size, "no altitude callouts during powered flight")
@@ -574,7 +556,7 @@ class FlightAnnouncerTest {
     fun disabled_tracksFramesSilently() {
         val rig = Rig(initialEnabled = false)
         rig.announcer.processTelemetry(frame(state = "PRELAUNCH"))
-        for (v in listOf(60f, 60f, 60f, 60f)) rig.announcer.processTelemetry(frame(maxSpeed = v))
+        for (out in listOf(false, true)) rig.announcer.processTelemetry(frame(maxSpeed = 60f, burnout = out))
         rig.announcer.processTelemetry(frame(apo = true, maxAlt = 400f))
         assertEquals(0, rig.speech.spoken.size)
     }
@@ -604,7 +586,8 @@ class FlightAnnouncerTest {
 
         // Next flight: PRELAUNCH resets, so all events fire again.
         rig.announcer.processTelemetry(frame(state = "PRELAUNCH"))
-        for (v in listOf(30f, 50f, 50f, 50f, 50f)) rig.announcer.processTelemetry(frame(maxSpeed = v))
+        rig.announcer.processTelemetry(frame(maxSpeed = 50f))
+        rig.announcer.processTelemetry(frame(maxSpeed = 50f, burnout = true))
         assertEquals(listOf("Liftoff", "Burnout. Max speed 50 meters per second"), rig.speech.spoken)
     }
 
@@ -645,7 +628,7 @@ class FlightAnnouncerTest {
             clock = { rig.now },
             unitSystem = { UnitSystem.IMPERIAL },
         )
-        for (v in listOf(40f, 60f, 60f, 60f, 60f)) announcer.processTelemetry(frame(maxSpeed = v))
+        for (out in listOf(false, true)) announcer.processTelemetry(frame(maxSpeed = 60f, burnout = out))
         assertEquals(listOf("Burnout. Max speed 197 feet per second"), speech.spoken)
         announcer.processTelemetry(frame(apo = true, maxAlt = 400f))
         assertEquals("Apogee. 1312 feet", speech.spoken[1])

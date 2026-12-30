@@ -258,7 +258,7 @@ fires, landing) and the launch its time counts from.
 
 ## What runs during a flight
 
-- **`FlightAnnouncer`** speaks liftoff, burnout speed, altitude, apogee, drogue and main
+- **`FlightAnnouncer`** speaks liftoff, burnout, top speed, altitude, apogee, drogue and main
   deployment, descent rate and distance, and landing with how far and which way from the
   pad, through `AVSpeechSynthesizer` — so
   you can watch the sky instead of the screen. The dispatch logic is behind a protocol so
@@ -267,6 +267,8 @@ fires, landing) and the launch its time counts from.
   be the active one. It hears a flight through the base station (`BLEFleet.voiceDevice`), since
   the rocket's own Bluetooth is out of range soon after launch. With no base station connected
   it holds the direct rocket instead (`calloutLink`), for simulated flights and nothing else.
+  "Burnout" is the board's own flag, which every radio frame carries; the top speed is in every
+  sixth frame, so by radio it is said by itself when it arrives, up to 4 s later.
 - **`DeploymentWatcher`** is what makes the deployment callouts possible: it reads drogue
   and main out of the descent-rate curve alone, because that is the only recovery signal
   carried on *both* the direct BLE link and the base-station relay. The flight computer

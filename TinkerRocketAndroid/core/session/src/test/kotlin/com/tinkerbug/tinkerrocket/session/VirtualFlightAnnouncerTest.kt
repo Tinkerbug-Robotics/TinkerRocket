@@ -91,7 +91,9 @@ class VirtualFlightAnnouncerTest {
 
             // Ascent altitude cadence between burnout and apogee, climbing.
             val apogeeIx = calls.indexOfFirst { it.startsWith("Apogee") }
-            val ascent = calls.subList(2, apogeeIx)
+            // The virtual rocket comes by radio, so its top speed follows burnout.
+            val (top, ascent) = calls.subList(2, apogeeIx).partition { it.startsWith("Max speed") }
+            assertEquals(listOf("Max speed 95 meters per second"), top, "flight $flight: $calls")
             assertTrue(ascent.isNotEmpty(), "flight $flight: $calls")
             assertTrue(ascent.all { "climbing" in it }, "flight $flight: $calls")
 

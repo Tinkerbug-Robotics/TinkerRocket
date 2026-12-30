@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 /**
  * Subset of [FlightAnnouncer] that [DeviceSession] calls during telemetry
@@ -98,8 +99,9 @@ public interface AnnouncerSpeech {
  *
  * Callout policy, in flight order (all matching iOS):
  *  - **Liftoff**: the first frame of a flight, straight after one on the pad.
- *  - **Burnout**: max_speed stops increasing for [BURNOUT_STABLE_THRESHOLD]
- *    consecutive frames (0.5 m/s jitter tolerance), above 10 m/s.
+ *  - **Burnout**: when the board says its motor is out, above 10 m/s. With the
+ *    top speed over Bluetooth; over the radio that follows by itself, because
+ *    only every sixth frame carries it.
  *  - **Altitude** every 5 s, only INFLIGHT pre-apogee and only after burnout —
  *    during powered flight the values change too fast to be useful.
  *  - **Apogee**: on the alt_apo rising edge, with max altitude.
@@ -174,21 +176,20 @@ public class FlightAnnouncer(
 
     /** When the last live frame was handed over, for [LIFTOFF_MAX_GAP_MS]. */
     private var lastLiveFrameMs: Long? = null
-    private var burnoutAnnounced = false
+    /** The motor is out: its callout is made, or came too late to make. */
+    private var pastBurnout = false
     private var apogeeAnnounced = false
     private var landedAnnounced = false
 
-    // Burnout detection: consecutive frames where max_speed didn't increase
-    // A burnout is a RISE followed by a PLATEAU, and both halves have to be
-    // observed. `maxSpeedMps` is a running maximum that never decreases, so
-    // "it stopped increasing" is true at every instant AFTER burnout —
-    // including minutes later under canopy. Keying on the plateau alone
-    // announces a long-past burnout to anyone who starts watching late (voice
-    // toggled on mid-flight, or a reconnect). `null` = no baseline sampled
-    // yet; `sawSpeedIncrease` = we watched it climb.
-    private var lastMaxSpeed: Float? = null
-    private var sawSpeedIncrease = false
-    private var maxSpeedStableCount: Int = 0
+    /** The top speed reported just before this flight: the last flight's, on a
+     *  board that had no fix to clear it with. */
+    private var topSpeedBefore: Float? = null
+
+    /** The fastest a frame of this flight has said it was going. */
+    private var fastestHeard = 0f
+
+    /** "Burnout" was said without the top speed: when, and what was reported then. */
+    private var topSpeedDue: Pair<Long, Float?>? = null
 
     /** Recovery-event detector (#813). Self-guards on apogee/landing. */
     private val deployment = DeploymentWatcher()
@@ -268,6 +269,7 @@ public class FlightAnnouncer(
             resetFlightState()
             captureLaunchLocation(telemetry)
         }
+        if (state == "INFLIGHT" && prev != null && prev.state != "INFLIGHT") topSpeedBefore = prev.maxSpeedMps
 
         // Late capture on the launch flag if PRELAUNCH had no fix yet.  On the
         // way up only, while it is still over the pad: a first fix in the
@@ -282,8 +284,11 @@ public class FlightAnnouncer(
 
         // INFLIGHT, pre-apogee.
         if (state == "INFLIGHT" && !telemetry.pastApogee) {
-            checkBurnout(telemetry)
-            if (burnoutAnnounced) checkPeriodicAltitude(telemetry)
+            checkBurnout(telemetry, prev, prevMs)
+            if (pastBurnout) {
+                checkTopSpeed(telemetry)
+                checkPeriodicAltitude(telemetry)
+            }
         }
 
         // Apogee rising edge.
@@ -385,11 +390,11 @@ public class FlightAnnouncer(
      *
      * The pad position carries over unless the baseline gives a fresh one:
      * rockets fly from one site, and a computer picked up mid-flight has no
-     * pad fix of its own. Picked up in flight, the burnout callout is skipped
-     * (its climb was not watched) but the altitude cadence it gates runs.
-     * Picked up past apogee or landed, those count as said: the live apogee
-     * votes toggle in descent (the V9's did on 2026-11-21), and each toggle
-     * would otherwise be a fresh "Apogee". Anything still playing finishes.
+     * pad fix of its own. Picked up after burnout, that is not called but the
+     * altitude cadence it gates runs. Picked up past apogee or landed, those
+     * count as said: the live apogee votes toggle in descent (the V9's did on
+     * 2026-11-21), and each toggle would otherwise be a fresh "Apogee".
+     * Anything still playing finishes.
      */
     override fun followStream(baseline: TelemetryData?) {
         val pad = launchLocation
@@ -402,7 +407,6 @@ public class FlightAnnouncer(
         lastLiveFrameMs = if (baseline == null) null else clock()
         val b = baseline ?: return
         if (!b.launchFlag && b.state != "INFLIGHT") captureLaunchLocation(b)
-        if (b.state == "INFLIGHT") burnoutAnnounced = true
         if (b.pastApogee) apogeeAnnounced = true
         if (b.landedFlag || b.state == "LANDED") landedAnnounced = true
     }
@@ -446,38 +450,59 @@ public class FlightAnnouncer(
         announceImmediate(withName(VoiceWords.LIFTOFF))
     }
 
-    private fun checkBurnout(telemetry: TelemetryData) {
-        if (burnoutAnnounced) return
-        val maxSpeed = telemetry.maxSpeedMps ?: return
-        if (maxSpeed <= BURNOUT_MIN_SPEED_MPS) return
+    /**
+     * The board says when its motor is out, in the frames that come twice a
+     * second. It used to be read from the top speed, which rises and then stays:
+     * over the radio that comes every 3 s, a short burn is over between two of
+     * them, and nothing was said until apogee.
+     */
+    private fun checkBurnout(telemetry: TelemetryData, prev: TelemetryData?, prevMs: Long?) {
+        val e = telemetry.velE
+        val n = telemetry.velN
+        val u = telemetry.velU
+        if (e != null && n != null && u != null) fastestHeard = maxOf(fastestHeard, sqrt(e * e + n * n + u * u))
+        if (pastBurnout || !telemetry.burnoutFlag) return
+        // A board that was lifted off the bench burned nothing.
+        val speed = maxOf(fastestHeard, telemetry.altitudeRate ?: 0f, topSpeed(telemetry) ?: 0f)
+        if (speed <= BURNOUT_MIN_SPEED_MPS) return
+        pastBurnout = true
+        // Joined later, or after a gap: the moment has gone by.
+        if (prev == null || prev.burnoutFlag || prevMs == null || clock() - prevMs > BURNOUT_MAX_GAP_MS) return
 
-        val last = lastMaxSpeed
-        if (last == null) {
-            // First sample we've seen. A running maximum reads identically
-            // during the burn and long after it, so one frame proves nothing.
-            // Adopt it as the baseline and wait for evidence either way.
-            lastMaxSpeed = maxSpeed
-            return
-        }
+        val relayed = (telemetry.sourceRocketId ?: 0) > 0
+        val top = if (relayed) null else topSpeed(telemetry)
+        announceImmediate(withName(if (top == null) "Burnout" else "Burnout. ${maxSpeedPhrase(top)}"))
+        if (relayed) topSpeedDue = clock() to telemetry.maxSpeedMps
+    }
 
-        if (maxSpeed > last + 0.5f) {
-            // Still accelerating — reset (0.5 m/s tolerance for jitter).
-            lastMaxSpeed = maxSpeed
-            sawSpeedIncrease = true
-            maxSpeedStableCount = 0
-            return
-        }
+    /** The top speed that was not in yet at burnout: said when the radio brings
+     *  a new one, or when it would have. */
+    private fun checkTopSpeed(telemetry: TelemetryData) {
+        val (sinceMs, reported) = topSpeedDue ?: return
+        val top = topSpeed(telemetry) ?: return
+        val isNew = reported == null || abs(top - reported) >= SAME_SPEED_MPS
+        if (speech.isBusy || (!isNew && clock() - sinceMs < TOP_SPEED_WAIT_MS)) return
+        topSpeedDue = null
+        announce(maxSpeedPhrase(top))
+        // An altitude that comes round while this is spoken would be dropped.
+        lastAltitudeAnnounceMs = maxOf(lastAltitudeAnnounceMs, clock() - ALTITUDE_INTERVAL_MS + 3_000)
+    }
 
-        // Plateau. Only means burnout if we actually watched the climb that
-        // came before it — otherwise we are just late to a flight already in
-        // progress, and the "max speed" we'd read out is minutes stale.
-        if (!sawSpeedIncrease) return
-        maxSpeedStableCount++
-        if (maxSpeedStableCount >= BURNOUT_STABLE_THRESHOLD) {
-            burnoutAnnounced = true
-            announceImmediate(withName("Burnout. Max speed " + SpokenUnits.speed(last.toDouble(), unitSystem())))
+    /** This flight's top speed, as far as the board has reported it: null while
+     *  it is the number from before the flight, or less than was already heard. */
+    private fun topSpeed(telemetry: TelemetryData): Float? {
+        val top = telemetry.maxSpeedMps ?: return null
+        val before = topSpeedBefore
+        return when {
+            top <= BURNOUT_MIN_SPEED_MPS -> null
+            before != null && abs(top - before) < SAME_SPEED_MPS -> null
+            top < fastestHeard - 1f -> null   // the radio rounds it to 1 m/s
+            else -> top
         }
     }
+
+    private fun maxSpeedPhrase(mps: Float): String =
+        "Max speed " + SpokenUnits.speed(mps.toDouble(), unitSystem())
 
     /**
      * Drogue and main deployment, detected from the descent-rate curve — the
@@ -648,12 +673,12 @@ public class FlightAnnouncer(
 
     private fun resetFlightState() {
         liftoffAnnounced = false
-        burnoutAnnounced = false
+        pastBurnout = false
         apogeeAnnounced = false
         landedAnnounced = false
-        lastMaxSpeed = null
-        sawSpeedIncrease = false
-        maxSpeedStableCount = 0
+        topSpeedBefore = null
+        fastestHeard = 0f
+        topSpeedDue = null
         lastAltitudeAnnounceMs = Long.MIN_VALUE / 2
         lastDescentAnnounceMs = Long.MIN_VALUE / 2
         launchLocation = null
@@ -685,7 +710,14 @@ public class FlightAnnouncer(
         private const val ALTITUDE_INTERVAL_MS: Long = 5_000
         private const val DESCENT_INTERVAL_MS: Long = 10_000
         private const val BURNOUT_MIN_SPEED_MPS: Float = 10f
-        private const val BURNOUT_STABLE_THRESHOLD: Int = 3
+
+        /** After a longer gap than this, burnout is no news. */
+        private const val BURNOUT_MAX_GAP_MS: Long = 5_000
+
+        /** The radio brings the top speed every 3 s; a second more covers a
+         *  frame that was held back. */
+        private const val TOP_SPEED_WAIT_MS: Long = 4_000
+        private const val SAME_SPEED_MPS: Float = 0.5f
 
         /**
          * Direction word for a SIGNED altitude rate, or null within the
