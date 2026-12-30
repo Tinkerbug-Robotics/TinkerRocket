@@ -264,7 +264,7 @@ TEST_F(KinematicChecksTest, Launch_APushKeptAliveByVibration_IsForgotten) {
 }
 
 // A stalled pass credits its one reading with 10 ms at most.  60 passes at
-// 2.5 g hold the 50 samples (0.9 m/s), then three passes 400 ms apart still
+// 2.5 g hold the 50 ms (0.9 m/s), then three passes 400 ms apart still
 // read 2.5 g: at the wall clock that is 18 m/s, at the cap 0.5 m/s.
 TEST_F(KinematicChecksTest, Launch_StalledPasses_AreNotCreditedWithTheStall) {
     int t = 0;
@@ -294,7 +294,7 @@ TEST_F(KinematicChecksTest, Launch_BriefSpike_NoTrigger) {
 // ── #258: accel-only launch fallback when the baro is invalid ──
 
 // Baro invalid (dead) -> d_alt_est_ never confirms a climb.  Sustained >3 g for
-// >250 samples (~250 ms at the 1 kHz flight-logic rate) must still latch launch
+// more than 250 ms must still latch launch
 // so recovery arms (a missed launch = no pyro arming = ballistic).  callFlight's
 // last arg is baro_healthy.
 // (1 ms a pass, the flight loop's rate: 3.6 g for 250 ms is 6.3 m/s, so the
@@ -311,7 +311,7 @@ TEST_F(KinematicChecksTest, Launch_DeadBaro_AccelOnlyFallbackFires) {
     EXPECT_FALSE(kc.launch_baro_healthy);   // the #258 case: the baro was dead
 }
 
-// Baro invalid but only ~150 samples of >3 g (< 250) -> fallback must NOT fire.
+// Baro invalid but only 150 ms of >3 g (< 250) -> fallback must NOT fire.
 TEST_F(KinematicChecksTest, Launch_DeadBaro_ShortHighG_NoLaunch) {
     for (int i = 0; i < 150; i++) {
         setMockMillis(i);
@@ -322,7 +322,7 @@ TEST_F(KinematicChecksTest, Launch_DeadBaro_ShortHighG_NoLaunch) {
 }
 
 // The fallback's threshold is UNINTERRUPTED: a single sample at or below the
-// 20 m/s2 reset floor zeroes both counters.  Since #2157 a single low sample
+// 20 m/s2 reset floor clears both holds.  Since #2157 a single low sample
 // does not end the push the primary counts speed over, so 3.6 g for seconds
 // with one-sample dips is a launch on speed (the next test); what never adds
 // up is an oscillating stimulus (hand motion, a bump), whose slack half lasts
@@ -357,20 +357,64 @@ TEST_F(KinematicChecksTest, Launch_DeadBaro_HighGWithOneSampleDips_LatchesOnSpee
     EXPECT_FALSE(kc.launch_baro_healthy);
 }
 
-// Boundary: 249 sustained samples is still short of the bar, 251 clears it.
+// Boundary: at 1 ms a pass, 248 ms is still short of the bar, 251 clears it.
 TEST_F(KinematicChecksTest, Launch_DeadBaro_FallbackBoundary) {
     for (int i = 0; i < 249; i++) {
         setMockMillis(i);
         callFlight(0.0f, 35.0f, 0.0f, 0.0f, 0.0f, false, 1.57f, false, false, 0.0f,
                    true, /*baro_healthy=*/false);
     }
-    EXPECT_FALSE(kc.launch_flag) << "249 samples must not latch";
+    EXPECT_FALSE(kc.launch_flag) << "248 ms must not latch";
     for (int i = 249; i < 252; i++) {
         setMockMillis(i);
         callFlight(0.0f, 35.0f, 0.0f, 0.0f, 0.0f, false, 1.57f, false, false, 0.0f,
                    true, /*baro_healthy=*/false);
     }
-    EXPECT_TRUE(kc.launch_flag) << "251 samples must latch";
+    EXPECT_TRUE(kc.launch_flag) << "251 ms must latch";
+}
+
+// The bars are time, whatever the flight loop's rate (PassHold.h).  A Beetle
+// V3's loop makes 420 to 500 passes a second with the navigation filter
+// running, where 250 passes were 500 to 590 ms.
+TEST_F(KinematicChecksTest, Launch_TheThreeGFallback_IsAQuarterSecond_WhateverTheLoopRate) {
+    for (uint32_t rate_hz : {1000u, 957u, 500u, 422u}) {
+        kc.reset();
+        const uint32_t boost_ms = 1000;
+        uint32_t latched_ms = 0;
+        for (uint32_t us = 0; us < 3000000 && latched_ms == 0; us += 1000000 / rate_hz) {
+            const uint32_t t = us / 1000;
+            setMockMillis(t);
+            callFlight(0.0f, t < boost_ms ? 9.81f : 35.0f, 0.0f, 0.0f, 0.0f, false, 1.57f, false, false, 0.0f,
+                       true, /*baro_healthy=*/false);
+            if (kc.launch_flag) latched_ms = t;
+        }
+        ASSERT_NE(latched_ms, 0u) << rate_hz;
+        EXPECT_EQ(kc.launch_path, TR_KinematicChecks::LaunchPath::AccelOnly) << rate_hz;
+        const uint32_t pass_ms = 1000 / rate_hz + 1;
+        EXPECT_GE(latched_ms - boost_ms, 251 - pass_ms) << rate_hz;
+        EXPECT_LE(latched_ms - boost_ms, 251 + pass_ms) << rate_hz;
+    }
+}
+
+// The primary's own bar: 2 g for 50 ms.  At 20 g the speed is there in 55 ms,
+// so the hold is what the latch waits for.
+TEST_F(KinematicChecksTest, Launch_HardThrust_LatchesAsSoonAtEveryLoopRate) {
+    for (uint32_t rate_hz : {1000u, 957u, 500u, 422u}) {
+        kc.reset();
+        const uint32_t boost_ms = 1000;
+        uint32_t latched_ms = 0;
+        for (uint32_t us = 0; us < 3000000 && latched_ms == 0; us += 1000000 / rate_hz) {
+            const uint32_t t = us / 1000;
+            setMockMillis(t);
+            callFlight(0.0f, t < boost_ms ? 9.81f : 300.0f, 0.0f);
+            if (kc.launch_flag) latched_ms = t;
+        }
+        ASSERT_NE(latched_ms, 0u) << rate_hz;
+        EXPECT_EQ(kc.launch_path, TR_KinematicChecks::LaunchPath::Speed) << rate_hz;
+        const uint32_t pass_ms = 1000 / rate_hz + 1;
+        EXPECT_GE(latched_ms - boost_ms, 51 - pass_ms) << rate_hz;
+        EXPECT_LE(latched_ms - boost_ms, 51 + pass_ms) << rate_hz;
+    }
 }
 
 // ── #1102: the fallback is NOT gated on baro health ──
@@ -386,7 +430,7 @@ TEST_F(KinematicChecksTest, Launch_HealthyFlatBaro_SustainedHighG_AccelOnlyLatch
         setMockMillis(i);
         callFlight(0.0f, 35.0f, 0.0f, 0.0f, 0.0f, false, 1.57f, false, false, 0.0f,
                    true, /*baro_healthy=*/true);
-        if (i == 249) EXPECT_FALSE(kc.launch_flag) << "bar is 250 samples, not fewer";
+        if (i == 249) EXPECT_FALSE(kc.launch_flag) << "bar is 250 ms, not less";
         if (i == 251) EXPECT_TRUE(kc.launch_flag)  << "must latch as soon as the bar is met";
     }
     EXPECT_TRUE(kc.launch_flag);
@@ -406,7 +450,7 @@ TEST_F(KinematicChecksTest, Launch_HealthyFlatBaro_ShortHighG_NoLaunch) {
 }
 
 // ...nor does an oscillating stimulus (the handling case), however long it
-// goes on: the reset floor still zeroes the fallback's counters, and the 30 ms
+// goes on: the reset floor still clears the fallback's hold, and the 30 ms
 // at rest ends each push at 5 m/s.
 TEST_F(KinematicChecksTest, Launch_HealthyFlatBaro_InterruptedHighG_NeverLatches) {
     for (int i = 0; i < 4000; i++) {
@@ -553,6 +597,24 @@ TEST_F(KinematicChecksTest, Launch_DeadIMU_SustainedClimb_BaroOnlyLatches) {
     EXPECT_LE(latched_at, 1200);
     EXPECT_EQ(kc.launch_path, TR_KinematicChecks::LaunchPath::BaroOnly);
     EXPECT_TRUE(kc.launch_baro_healthy);
+}
+
+// ...at the same time on a slow loop: the run is 250 ms, not 250 passes.
+TEST_F(KinematicChecksTest, Launch_DeadIMU_SustainedClimb_SameTimeAtEveryLoopRate) {
+    uint32_t at_1khz = 0;
+    for (uint32_t rate_hz : {1000u, 957u, 500u, 422u}) {
+        kc.reset();
+        uint32_t latched_ms = 0;
+        for (uint32_t us = 0; us < 3000000 && latched_ms == 0; us += 1000000 / rate_hz) {
+            setMockMillis(us / 1000);
+            DEAD_IMU_TICK(20.0f * us * 1e-6f);
+            if (kc.launch_flag) latched_ms = us / 1000;
+        }
+        ASSERT_NE(latched_ms, 0u) << rate_hz;
+        EXPECT_EQ(kc.launch_path, TR_KinematicChecks::LaunchPath::BaroOnly) << rate_hz;
+        if (rate_hz == 1000) at_1khz = latched_ms;
+        EXPECT_NEAR((double)latched_ms, (double)at_1khz, 25.0) << rate_hz;
+    }
 }
 
 // A lift, stairs or a car on a grade: 3 m/s for 20 s reaches 60 m and never
@@ -1734,7 +1796,7 @@ TEST_F(KinematicChecksTest, Landing_RollRate25dps_GyroNotQuiet) {
 // so each one states that precondition explicitly; the blocked-port tests
 // further down are the ones that leave it unmet.
 TEST_F(KinematicChecksTest, Landing_FastPath_ImpactTriggers) {
-    // apogee + has flown + low altitude + >15g for 5 consecutive samples -> landed
+    // apogee + has flown + low altitude + >15g for 5 ms unbroken -> landed
     kc.apogee_flag = true;
     kc.max_altitude = 100.0f;
     for (int i = 0; i < 10; i++) {
@@ -1742,6 +1804,28 @@ TEST_F(KinematicChecksTest, Landing_FastPath_ImpactTriggers) {
         callFlight(5.0f, 200.0f, -10.0f, 0.0f);  // ~20g, 5m alt
     }
     EXPECT_TRUE(kc.alt_landed_flag);
+}
+
+// A 10 ms impact is taken at every loop rate, and one reading over the bar at
+// none, though on a slow loop that one pass is a good part of the 5 ms.
+TEST_F(KinematicChecksTest, Landing_FastPath_NeedsMoreThanOneReading_AtEveryLoopRate) {
+    for (uint32_t rate_hz : {1000u, 957u, 500u, 422u, 150u}) {
+        for (bool one_reading : {false, true}) {
+            if (rate_hz == 150 && !one_reading) continue;   // 10 ms is one pass there
+            kc.reset();
+            kc.apogee_flag = true;
+            kc.max_altitude = 100.0f;
+            int over = 0;
+            for (uint32_t us = 1000000; us < 1300000; us += 1000000 / rate_hz) {
+                const uint32_t t = us / 1000;
+                setMockMillis(t);
+                const bool hit = t >= 1200 && (one_reading ? over == 0 : t < 1210);
+                over += hit;
+                callFlight(5.0f, hit ? 200.0f : 9.81f, -10.0f, 0.0f);
+            }
+            EXPECT_EQ(kc.impact_flag, !one_reading) << rate_hz << " passes a second, " << over << " over the bar";
+        }
+    }
 }
 
 TEST_F(KinematicChecksTest, Landing_FastPath_GatedOnApogee) {
@@ -1778,7 +1862,7 @@ TEST_F(KinematicChecksTest, Landing_FastPath_BelowG_NoTrigger) {
 
 TEST_F(KinematicChecksTest, Landing_FastPath_BriefSpike_CounterResets) {
     // Single high-g sample then back to quiet -> count resets, no trigger.
-    // Verifies the noise-rejection behavior of the consecutive-sample gate.
+    // Verifies the noise-rejection behavior of the unbroken-hold gate.
     kc.apogee_flag = true;
     kc.max_altitude = 100.0f;
     setMockMillis(1000);
