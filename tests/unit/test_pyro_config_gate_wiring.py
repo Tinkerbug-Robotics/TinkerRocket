@@ -266,10 +266,10 @@ def test_the_deployment_detector_waits_for_apogee_on_a_flight_with_an_ascent_cha
     # #1881; and on every other flight, for a quiet coast (#1733). tr::deploymentWatching is host-tested in
     # tests_cpp/test_deployment_detector.cpp.
     assert "const bool apogee_called = kinematics.apogee_flag || pyro_apogee_detected;" in FC
-    assert ("const bool deploy_watch = tr::deploymentWatching(deployment_state, kDeployCfg, burnout_detected, "
+    assert ("const bool deploy_watch = tr::deploymentWatching(deployment_state, kDeployCfg, t_since_launch, burnout_detected, "
             "apogee_called, pyroAnyAscentEnabled(), accel_norm);") in FC
     assert ("config::DEPLOY_LAUNCH_LOCKOUT_MS, config::DEPLOY_COAST_QUIET_MS2, "
-            "config::DEPLOY_COAST_QUIET_COUNT, };") in FC
+            "config::DEPLOY_COAST_QUIET_HOLD_MS, };") in FC
     assert FC.count("tr::deploymentDetectStep(") == 1
 
 

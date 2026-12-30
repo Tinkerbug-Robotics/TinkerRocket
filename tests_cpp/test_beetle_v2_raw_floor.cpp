@@ -40,8 +40,11 @@ TEST(BeetleV2RawFloor, ItsImageRunsTheCheck)
 
 TEST(BeetleV2RawFloor, TheStacksAndTheMargin)
 {
-    EXPECT_EQ(config::RAW_FILTER_STACK_B, 8192u);           // "Raw GNSS"
-    EXPECT_EQ(config::RAW_MEAS_STACK_B, 6144u);             // "GNSS meas"
+    EXPECT_EQ(config::RAW_FILTER_STACK_B, 10u * 1024u);     // "Raw GNSS": 8 KB left 220 B (2026-12-30)
+    EXPECT_EQ(config::RAW_MEAS_STACK_B, 4096u);             // "GNSS meas"
+    // together no more than the 14 KB a Beetle V3 started with: its largest
+    // block after them was 17,408 B, exactly what the flight task needs
+    EXPECT_LE(config::RAW_FILTER_STACK_B + config::RAW_MEAS_STACK_B, 14u * 1024u);
     EXPECT_EQ(config::FLIGHT_TASK_STACK_B, 16u * 1024u);    // "flight"
     EXPECT_EQ(config::RAW_INTERNAL_SLACK_B, 1024u);
     EXPECT_EQ(config::RAW_INTERNAL_MARGIN_B, 8u * 1024u);   // a stand-in until a Beetle V2 has booted

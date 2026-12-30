@@ -28,6 +28,9 @@ final class VoiceAlertCasesTests: XCTestCase {
                             "predictedLanding": VoiceWords.predictedLanding] {
             XCTAssertEqual(text, words[key] as? String, key)
         }
+        for one in try XCTUnwrap(words["ready"] as? [[Any]]) {
+            XCTAssertEqual(VoiceWords.ready(hasBaseStation: try XCTUnwrap(one[0] as? Bool)), one[1] as? String)
+        }
         let calling = try XCTUnwrap(words["nowCalling"] as? [String])
         XCTAssertEqual(VoiceWords.nowCalling(calling[0]), calling[1])
         for one in try XCTUnwrap(words["named"] as? [[Any]]) {
@@ -81,7 +84,7 @@ final class VoiceAlertCasesTests: XCTestCase {
         t.latitude = (o["lat"] as? NSNumber)?.doubleValue
         t.longitude = (o["lon"] as? NSNumber)?.doubleValue
         let bits = ["launch": 0x01, "apogee": 0x04 | TelemetryData.pastApogeeBit,
-                    "pastApogee": TelemetryData.pastApogeeBit, "landed": 0x08]
+                    "pastApogee": TelemetryData.pastApogeeBit, "landed": 0x08, "sim": 0x100]
         t.flight_status_bits = try (o["flags"] as? [String] ?? []).reduce(0) { $0 | (try XCTUnwrap(bits[$1])) }
         t.data_status = o["stale"] as? Bool == true ? .stale : .live
         return t
@@ -90,7 +93,7 @@ final class VoiceAlertCasesTests: XCTestCase {
     private func line(_ t: Double, _ text: String, cut: Bool) -> String { "\(t) \(cut ? "over" : "after"): \(text)" }
 
     func testWhatAFlightSays() throws {
-        for flight in try list("flights", atLeast: 19) {
+        for flight in try list("flights", atLeast: 24) {
             let name = try XCTUnwrap(flight["name"] as? String)
             let voice = Voice()
             var rocket: VoiceRocket?

@@ -10,7 +10,7 @@
   "- The app never counts down to a rocket's launch.",
   "",
   "flights: the flight's own callouts (FlightAnnouncer). Steps are in order; 't' is seconds on the announcer's clock.",
-  "  A step with 'st' is one telemetry frame: st, flags (launch, apogee, pastApogee, landed), alt and rate (m, m/s, by the",
+  "  A step with 'st' is one telemetry frame: st, flags (launch, apogee, pastApogee, landed, sim), alt and rate (m, m/s, by the",
   "  barometer). apogee is the live vote with the latch, pastApogee the latch alone, as near the ground, where the votes clear;",
   "  maxAlt, maxSpeed, lat, lon, and stale for a frame the base station re-sent of a rocket it no longer hears.",
   "  'rocket' sets which rocket the frames are of and whether the dashboard shows more than this one; null for not known.",
@@ -30,6 +30,7 @@
   "rocketLinkBack": "Rocket link back",
   "landed": "Landed",
   "predictedLanding": "Predicted landing",
+  "ready": [[true, "Voice ready"], [false, "Voice ready. Flight callouts need a base station."]],
   "nowCalling": ["Atlas", "Now calling Atlas"],
   "named": [["Atlas", "Liftoff", "Atlas. Liftoff"], [null, "Liftoff", "Liftoff"], ["", "Liftoff", "Liftoff"]]
  },
@@ -286,6 +287,77 @@
     {"t": 10, "text": "850 meters, climbing 20 meters per second", "cut": false},
     {"t": 11, "text": "Rocket link back", "cut": false},
     {"t": 12, "text": "Apogee. 900 meters", "cut": true}
+   ]},
+
+  {"name": "two simulated flights indoors, where no fix ever makes it PRELAUNCH: the second is called like the first", "units": "metric", "speaks": 2,
+   "steps": [
+    {"t": 0, "st": "READY"},
+    {"t": 1, "st": "READY", "flags": ["sim"]},
+    {"t": 6, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 5, "rate": 40},
+    {"t": 12, "st": "INFLIGHT", "flags": ["sim", "launch", "apogee"], "alt": 300, "rate": -1, "maxAlt": 300},
+    {"t": 24, "st": "LANDED", "flags": ["sim", "launch", "apogee", "landed"], "alt": 0, "rate": 0},
+    {"t": 30, "st": "READY"},
+    {"t": 40, "st": "READY", "flags": ["sim"]},
+    {"t": 46, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 5, "rate": 40},
+    {"t": 52, "st": "INFLIGHT", "flags": ["sim", "launch", "apogee"], "alt": 300, "rate": -1, "maxAlt": 300},
+    {"t": 64, "st": "LANDED", "flags": ["sim", "launch", "apogee", "landed"], "alt": 0, "rate": 0}
+   ],
+   "says": [
+    {"t": 6, "text": "Liftoff", "cut": true},
+    {"t": 12, "text": "Apogee. 300 meters", "cut": true},
+    {"t": 24, "text": "Landed.", "cut": true},
+    {"t": 46, "text": "Liftoff", "cut": true},
+    {"t": 52, "text": "Apogee. 300 meters", "cut": true},
+    {"t": 64, "text": "Landed.", "cut": true}
+   ]},
+
+  {"name": "a simulation started again, its Stop unheard over the radio: a new flight", "units": "metric",
+   "steps": [
+    {"t": 0, "follow": {"st": "LANDED", "flags": ["sim", "launch", "apogee", "landed"], "alt": 0, "rate": 0}},
+    {"t": 10, "st": "READY", "flags": ["sim"]},
+    {"t": 15, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 5, "rate": 40}
+   ],
+   "says": [
+    {"t": 15, "text": "Liftoff", "cut": true}
+   ]},
+
+  {"name": "a simulation stopped on the way down: no landing is called of it", "units": "metric",
+   "steps": [
+    {"t": 0, "follow": {"st": "INFLIGHT", "flags": ["sim", "launch", "apogee"], "alt": 210, "rate": -20}},
+    {"t": 1, "st": "INFLIGHT", "flags": ["sim", "launch", "apogee"], "alt": 190, "rate": -20},
+    {"t": 2, "st": "INFLIGHT", "flags": ["sim", "launch", "apogee"], "alt": 170, "rate": -20},
+    {"t": 3, "st": "INFLIGHT", "flags": ["sim", "launch", "apogee"], "alt": 150, "rate": -20},
+    {"t": 4, "st": "READY", "alt": 0, "rate": 0},
+    {"t": 60, "st": "READY", "alt": 0, "rate": 0, "stale": true}
+   ],
+   "says": [
+    {"t": 1, "text": "190 meters, descending 20 meters per second", "cut": false}
+   ]},
+
+  {"name": "the link lost instead: its landing is called from the prediction", "units": "metric",
+   "steps": [
+    {"t": 0, "follow": {"st": "INFLIGHT", "flags": ["sim", "launch", "apogee"], "alt": 210, "rate": -20}},
+    {"t": 1, "st": "INFLIGHT", "flags": ["sim", "launch", "apogee"], "alt": 190, "rate": -20},
+    {"t": 2, "st": "INFLIGHT", "flags": ["sim", "launch", "apogee"], "alt": 170, "rate": -20},
+    {"t": 3, "st": "INFLIGHT", "flags": ["sim", "launch", "apogee"], "alt": 150, "rate": -20},
+    {"t": 60, "st": "INFLIGHT", "flags": ["sim", "launch", "apogee"], "alt": 150, "rate": -20, "stale": true}
+   ],
+   "says": [
+    {"t": 1, "text": "190 meters, descending 20 meters per second", "cut": false},
+    {"t": 60, "text": "Predicted landing.", "cut": true}
+   ]},
+
+  {"name": "one frame in flight without the simulation's flag: the same flight goes on", "units": "metric",
+   "steps": [
+    {"t": 0, "st": "READY", "flags": ["sim"]},
+    {"t": 5, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 5, "rate": 40},
+    {"t": 11, "st": "INFLIGHT", "flags": ["sim", "launch", "apogee"], "alt": 300, "rate": -1, "maxAlt": 300},
+    {"t": 11.5, "st": "INFLIGHT", "flags": ["launch", "pastApogee"], "alt": 299, "rate": -2, "maxAlt": 300},
+    {"t": 12, "st": "INFLIGHT", "flags": ["sim", "launch", "apogee"], "alt": 298, "rate": -3, "maxAlt": 300}
+   ],
+   "says": [
+    {"t": 5, "text": "Liftoff", "cut": true},
+    {"t": 11, "text": "Apogee. 300 meters", "cut": true}
    ]}
  ],
 

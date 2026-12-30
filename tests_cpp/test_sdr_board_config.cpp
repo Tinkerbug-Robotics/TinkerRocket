@@ -50,6 +50,7 @@ TEST(SdrBoardConfig, TheOneFiltersSettingsAreTheMosaicImages)
     EXPECT_EQ(config::RAW_RESTORE_ATT_SIGMA_DEG, 15.0);
     EXPECT_EQ(config::RAW_HEADING_GATE, 1);
     EXPECT_EQ(config::RAW_INTERNAL_FLOOR_B, 56u * 1024u);
+    EXPECT_EQ(config::RAW_FILTER_STACK_B, 8192u);   // the Beetle's S3 alone has other stacks
     EXPECT_EQ(config::RAW_MEAS_STACK_B, 6144u);
     EXPECT_FALSE(config::RAW_VOTE_GUARD_ACTS);
 }

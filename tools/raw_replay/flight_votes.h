@@ -87,7 +87,7 @@ public:
         uint32_t loop_period_us = 1000;   // the flight loop's pass (config::FLIGHT_LOOP_UPDATE_RATE)
         // config.h
         float    mach_on_mps = 260.0f, mach_off_mps = 240.0f;   // BARO_MACH_LOCKOUT_ON/OFF
-        uint16_t burnout_neg_hysteresis = 50;                    // BURNOUT_NEG_HYSTERESIS
+        uint32_t burnout_neg_hold_ms = 50;                       // BURNOUT_NEG_HOLD_MS
         uint8_t  gnss_min_sats = 4;                              // GNSS_MIN_SATS
         uint8_t  gnss_min_sats_init = 5;                         // GNSS_MIN_SATS_INIT
         float    gnss_max_vel_init_mps = 2.0f;                   // GNSS_MAX_VEL_INIT_MPS
@@ -360,7 +360,7 @@ public:
         {
             // INFLIGHT: burnout (the next pass's vote reads it), then the landing's dwell
             if (imu_fresh &&
-                tr::burnoutDetectStep(burnout_, burnout_neg_, acc_x_, now_ms - launch_ms_, cfg_.burnout_neg_hysteresis))
+                tr::burnoutDetectStep(burnout_, burnout_neg_, acc_x_, now_ms - launch_ms_, cfg_.burnout_neg_hold_ms))
                 rep_.burnout_s = t;
             if (cfg_.state_from_quorum &&
                 landing_transition::step(landed_debounce_, kin_.alt_landed_flag, imu_fresh, roll_dps_, now_ms) ==
@@ -430,7 +430,7 @@ private:
         launch_ms_ = now_ms;
         rep_.launch_s = t;
         burnout_ = false;
-        burnout_neg_ = 0;
+        burnout_neg_ = {};
         GnssAscentGate::onLaunch(gate_, now_ms);
         RawVoteGuard::reset(guard_);
         if (have_ref_)
@@ -461,7 +461,7 @@ private:
     landing_transition::State landed_debounce_;
     uint32_t launch_ms_ = 0;
     bool burnout_ = false;
-    uint16_t burnout_neg_ = 0;
+    tr::PassHold burnout_neg_;
     bool pyro_apogee_ = false;
     bool mach_locked_ = false;
     // the barometer

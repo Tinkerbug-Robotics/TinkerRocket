@@ -458,7 +458,7 @@ ctest --test-dir tests_cpp/build --output-on-failure
 | Area | Suites |
 |------|--------|
 | Estimation and control | `test_ekf`, `test_pid`, `test_control_mixer`, `test_flight_stabilization`, `test_coordinates`, `test_orientation`, `test_geomag` |
-| Flight events | `test_kinematic_checks`, `test_burnout_detector`, `test_baro_gate_policy` |
+| Flight events | `test_kinematic_checks`, `test_burnout_detector`, `test_pass_hold`, `test_baro_gate_policy` |
 | Wire contract | `test_rocket_computer_types`, `test_lora_roundtrip`, `test_crc16_compat`, `test_uart_link_codec`, `test_ble_chunk_size` |
 | Storage and logging | `test_tr_flightlog_core`, `test_tr_flightlog_wire_format`, `test_nand_bitmap_store`, `test_mram_dirty_policy`, `test_bad_block_scan_policy` |
 | Base-station policies | `test_bs_*` — battery SoC, uplink queue/window/policy, log policy, download policy |

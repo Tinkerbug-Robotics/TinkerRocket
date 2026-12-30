@@ -386,7 +386,7 @@ FlightResult flyRestored(const FlightOpts& o)
     MainDeployGate::reset(mdg, kT0, /*after_reboot=*/true);
 
     bool     burnout = false, apogee = false, apogee_armed = false;
-    uint16_t neg = 0;
+    tr::PassHold neg;
     uint32_t apogee_ms = 0;
     FlightResult res;
 
