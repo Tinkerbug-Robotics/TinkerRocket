@@ -846,7 +846,7 @@ public data class TelemetryData(
             if (storageHealth != SensorHealth.NA) add(SensorHealthRow("Storage", storageHealth))
             add(SensorHealthRow("GNSS", gnssHealth))
             add(SensorHealthRow("Mag", magHealth))
-            add(SensorHealthRow("EKF", ekfHealth))
+            add(SensorHealthRow("Nav", ekfHealth))
             if (mountHealth != SensorHealth.NA) {     // "mo": absent on a manual code, off the pad, or from older firmware / BS
                 add(SensorHealthRow("Mounting", mountHealth, mountHealthDetail(mountHealth)))
             }
@@ -873,7 +873,7 @@ public data class TelemetryData(
                 // LiFePO4 is set, and the pack's voltage is too high for one.
                 CHECK_BATTERY_TYPE -> "Not ready: check battery type"
                 NOT_READY -> "Do not fly"
-                LANDED -> "Do not fly — LANDED: power-cycle to re-arm"
+                LANDED -> "Do not fly — LANDED: restart the flight computer to re-arm"
                 LANDED_SIM -> "Do not fly — the sim's LANDED: press Stop on the SIM banner to re-arm"
                 IN_FLIGHT -> "In flight"
             }
@@ -1337,13 +1337,13 @@ private val GNSS_IMU_WHY_LINES: Map<Int, String> = mapOf(
     3 /* NO_FIX */ to "The GNSS board's IMU starts aiding once the board has a fix.",
     4 /* SETTLING */ to "The GNSS board's IMU is getting ready to aid. Keep the rocket still.",
     5 /* NO_MOUNT */ to "The GNSS board doesn't know how it's mounted, so its IMU can't fully aid. Run Accelerometer Calibration in Settings.",
-    6 /* NO_ATT */ to "The GNSS board's IMU aids the vertical only until the flight computer's attitude and heading are ready. Check the EKF and Mag dots.",
+    6 /* NO_ATT */ to "The GNSS board's IMU aids the vertical only until the flight computer's attitude and heading are ready. Check the Nav and Mag dots.",
     7 /* MATCHING */ to "The GNSS board's IMU aids the vertical only while it checks the flight computer's attitude.",
     8 /* DISAGREE */ to "The GNSS board's mounting doesn't match the flight computer's attitude, so its IMU aids the vertical only. If the board moved, rerun Accelerometer Calibration.",
-    9 /* IMU_OFF */ to "The GNSS board's IMU is off or didn't start, so it won't aid. Power-cycle the rocket; if the dot stays red, check the GNSS board's settings.",
-    10 /* WATCH_ONLY */ to "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its at-rest check. Keep the rocket still and power-cycle it; if the dot stays red, check the GNSS board's settings.",
-    11 /* PAD_CHECK */ to "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still and power-cycle it; if the dot stays red, rerun Accelerometer Calibration before flying.",
-    12 /* DROPPED */ to "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red on the pad, power-cycle the rocket.",
+    9 /* IMU_OFF */ to "The GNSS board's IMU is off or didn't start, so it won't aid. Restart the flight computer; if the dot stays red, check the GNSS board's settings.",
+    10 /* WATCH_ONLY */ to "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its at-rest check. Keep the rocket still and restart the flight computer; if the dot stays red, check the GNSS board's settings.",
+    11 /* PAD_CHECK */ to "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still and restart the flight computer; if the dot stays red, rerun Accelerometer Calibration before flying.",
+    12 /* DROPPED */ to "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red on the pad, restart the flight computer.",
 )
 
 /**

@@ -349,8 +349,8 @@ struct SettingsLockedNotice: View {
             VStack(spacing: 12) {
                 Image(systemName: "power")
                     .font(.system(size: 40)).foregroundColor(.secondary)
-                Text("Rocket is off").font(.title3.bold())
-                Text("Most settings are on the flight computer, which is off. Power on the rocket to change them. The radio, network ID and firmware still work.")
+                Text("Flight computer is off").font(.title3.bold())
+                Text("Most settings are on it. Power it on to change them. The radio, network ID and firmware still work.")
                     .font(.subheadline).foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
             }

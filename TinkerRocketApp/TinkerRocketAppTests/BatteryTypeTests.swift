@@ -63,7 +63,7 @@ final class BatteryTypeTests: XCTestCase {
         for c in try cases("charge", atLeast: 20) {
             let t = try telemetry(c), expect = c["charge"] as? String
             XCTAssertEqual(BatteryText.charge(code: try code(c), volts: t.voltage, health: t.battHealth), expect, "\(c)")
-            if t.batteryCode != .percent { XCTAssertEqual(t.socDisplay, expect ?? "N/A", "\(c)") }
+            if t.batteryCode != .percent { XCTAssertEqual(t.socDisplay, expect ?? "—", "\(c)") }
         }
     }
 
@@ -102,7 +102,7 @@ final class BatteryTypeTests: XCTestCase {
         }
         let future = try JSONDecoder().decode(TelemetryData.self, from: Data(#"{"btp":9,"vol":6.6}"#.utf8))
         XCTAssertEqual(future.batteryCode, .percent)
-        XCTAssertEqual(future.socDisplay, "N/A", "a type this app does not know has no charge to show")
+        XCTAssertEqual(future.socDisplay, "—", "a type this app does not know has no charge to show")
         XCTAssertTrue(future.chargeUnknown)
     }
 

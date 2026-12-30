@@ -6,7 +6,7 @@
 //  in one place so the sheet and its tests agree.  Android twin:
 //  `settingsAccess()` in core/protocol SettingsAccess.kt.
 //
-//  The sheet used to have two separate gates.  "Rocket is off" swapped the
+//  The sheet used to have two separate gates.  "Flight computer is off" swapped the
 //  config sections out and kept Firmware.  INITIALIZATION laid a full-sheet
 //  "Initializing…" overlay over everything, Firmware included, and over the
 //  rocket-off view too (a rail-off FC reads INITIALIZATION as often as not).

@@ -68,7 +68,7 @@ public data class DotDetail(
             "Pyro" -> "Pyro Channels"
             "Storage" -> "Flight Log Storage"
             "Mag" -> "Magnetometer"
-            "EKF" -> "Navigation Filter"
+            "Nav" -> "Navigation Filter"
             "GNSS IMU" -> "GNSS Board's IMU"
             "Baro" -> "Barometer"
             else -> if (dot.startsWith("Pyro ")) "Pyro Channel ${dot.removePrefix("Pyro ")}" else dot
@@ -99,7 +99,7 @@ public data class DotDetail(
                     " orange, calibrate it in Settings › Calibration › Magnetometer, with the rocket assembled as it will fly."
             }
             row.name == "Mag" && row.state == SensorHealth.BAD -> "The magnetometer does not answer." to
-                "Power the rocket off and on. If the dot stays red, the board may have a fault."
+                "Restart the flight computer. If the dot stays red, the board may have a fault."
             row.name == "GNSS IMU" -> row.detail.orEmpty() to ""
             else -> "The board does not report it." to ""
         }
@@ -151,7 +151,7 @@ public data class DotDetail(
                         steering(
                             "Flight stabilization stays off for the whole flight, because it needs a heading it can trust.",
                         )
-                "EKF" ->
+                "Nav" ->
                     "Position, speed and tilt can be wrong in the app and the flight log. Launch is found without the" +
                         " navigation filter, and so is apogee, by the barometer, GNSS and the IMU." +
                         steering("Flight stabilization may stay off.")

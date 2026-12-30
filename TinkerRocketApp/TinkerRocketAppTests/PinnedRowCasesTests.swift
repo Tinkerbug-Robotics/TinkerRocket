@@ -138,7 +138,7 @@ final class PinnedRowCasesTests: XCTestCase {
         // Right after GNSS, and the other dots keep their word.
         let rows = try telemetry([:], base: fixture()).sensorHealthRows
         let all = LoraDot.neverHeard.among(rows)
-        XCTAssertEqual(all.map(\.name), ["Pyro 1", "Pyro 2", "Battery", "Storage", "GNSS", "LoRa", "Mag", "EKF", "IMU", "Baro"])
+        XCTAssertEqual(all.map(\.name), ["Pyro 1", "Pyro 2", "Battery", "Storage", "GNSS", "LoRa", "Mag", "Nav", "IMU", "Baro"])
         XCTAssertEqual(all.filter { $0.name != "LoRa" }.map(\.state), rows.map(\.state))
     }
 

@@ -9,20 +9,18 @@ final class GnssReadoutTests: XCTestCase {
         GnssReadout.receiverRows(t, receiver: receiver).map { "\($0.label): \($0.value)" }
     }
 
-    func testWithAFixShowsTheGdop() {
+    /// A number that only a receiver's maker reads (#2157, T07-S7).
+    func testTheGdopIsNotARow() {
         var t = TelemetryData()
         t.num_sats = 14
         t.gdop = 1.84
-        XCTAssertEqual(rows(t, receiver: "mosaic-G5"),
-                       ["Receiver: mosaic-G5", "GDOP: 1.8"])
+        XCTAssertEqual(rows(t, receiver: "mosaic-G5"), ["Receiver: mosaic-G5"])
     }
 
     func testBeforeTheFirstFixShowsWhatItTracks() {
         var t = TelemetryData()
         t.num_sats = 0
         t.gnss_track = (42 << 8) | 7
-        // The firmware zeroes GDOP without a fix: it is not shown.
-        t.gdop = 0
         XCTAssertEqual(rows(t, receiver: "PX1105R"),
                        ["Receiver: PX1105R", "Tracked: 7, strongest 42 dB-Hz"])
     }

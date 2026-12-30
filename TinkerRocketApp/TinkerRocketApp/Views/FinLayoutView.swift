@@ -214,7 +214,7 @@ struct FinLayoutView: View {
             }
             .buttonStyle(.bordered)
             .disabled(!canJog)
-            if let reason = canJog ? jogHold : "Connect and power on the rocket to jog the servos." {
+            if let reason = canJog ? jogHold : "Connect and power on the flight computer to jog the servos." {
                 Text(reason)
                     .font(.caption2).foregroundColor(.secondary)
             }

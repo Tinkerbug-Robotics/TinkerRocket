@@ -173,7 +173,7 @@ class PinnedRowCasesTest {
         val rows = telemetry(JsonObject(emptyMap())).sensorHealthRows
         val all = LoraDot.NeverHeard.among(rows)
         assertEquals(
-            listOf("Pyro 1", "Pyro 2", "Battery", "Storage", "GNSS", "LoRa", "Mag", "EKF", "IMU", "Baro"),
+            listOf("Pyro 1", "Pyro 2", "Battery", "Storage", "GNSS", "LoRa", "Mag", "Nav", "IMU", "Baro"),
             all.map { it.name },
         )
         assertEquals(rows, all.filter { it.name != "LoRa" })

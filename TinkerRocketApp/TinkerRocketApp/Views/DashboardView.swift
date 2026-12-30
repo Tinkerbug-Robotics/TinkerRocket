@@ -160,13 +160,25 @@ enum DashboardVisibility {
 /// Where the connected page scrolls to by itself.
 enum DashboardAnchor: Hashable { case top }
 
-/// Scrolls a page to its top when `value` changes.
+/// A simulated flight runs that this phone started: its banner and its Stop are
+/// at the top of the page, and the button that started it is far down.
+private struct SimStarted: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+/// Scrolls a page to its top when `value` changes, and when a simulated flight
+/// starts on it.
 private struct ScrollToTopOnChange<Value: Equatable>: ViewModifier {
     let value: Value
 
     func body(content: Content) -> some View {
         ScrollViewReader { page in
-            content.onChange(of: value) { _ in page.scrollTo(DashboardAnchor.top, anchor: .top) }
+            content
+                .onChange(of: value) { _ in page.scrollTo(DashboardAnchor.top, anchor: .top) }
+                .onPreferenceChange(SimStarted.self) { started in
+                    if started { withAnimation { page.scrollTo(DashboardAnchor.top, anchor: .top) } }
+                }
         }
     }
 }
@@ -642,7 +654,7 @@ struct LeftRocketLines: View {
     var body: some View {
         ForEach(lines, id: \.self) { line in
             Label(line, systemImage: "exclamationmark.triangle")
-                .font(.subheadline).foregroundColor(.orange)
+                .font(.subheadline).foregroundColor(TRColor.rowCaution)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -720,6 +732,7 @@ struct ConnectedDashboardView: View {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 VStack(spacing: 12) { cards(now: context.date) }
             }
+            .preference(key: SimStarted.self, value: device.simLaunched)
             .modifier(PowerOffQuestion(asked: $asksPowerOff))
         }
     }
@@ -775,7 +788,7 @@ struct ConnectedDashboardView: View {
         }
         signal(fix: device.lastValidRocketFix, now: Date())
         // Keep the base station's own battery: a live indicator.
-        BatteryView(rocket: nil, station: device)
+        BatteryView(rocket: nil, phase: .waiting, station: device)
         RecordingCard(device: device).greyed(lost != nil)
         TestingControlsView(device: device, activeSheet: $activeSheet).greyed(lost != nil)
     }
@@ -822,7 +835,7 @@ struct ConnectedDashboardView: View {
                 }
                 .opacity(fade)
             case .flight:
-                FlightCard(telemetry: telemetry, seen: seen, now: now).opacity(fade)
+                FlightCard(telemetry: telemetry, phase: phase, seen: seen, now: now).opacity(fade)
                     .overlay(alignment: .topTrailing) {
                         if gone {
                             Text("Last Values").font(.footnote.weight(.semibold)).foregroundColor(TRColor.rowCaution)
@@ -851,7 +864,7 @@ struct ConnectedDashboardView: View {
                                  receiver: relayed ? nil : device.fcGnss, fade: fade)
                 }
             case .battery:
-                BatteryView(rocket: telemetry, fade: fade, station: relayed ? device : fleet.foregroundBaseStation)
+                BatteryView(rocket: telemetry, phase: phase, fade: fade, station: relayed ? device : fleet.foregroundBaseStation)
                 // #850: rail currents sit with the rest of the live telemetry,
                 // not only on the pre-power-on screen — a stalling servo is a
                 // thing you watch WHILE it is running.
@@ -862,7 +875,7 @@ struct ConnectedDashboardView: View {
                 RecordingCard(device: device).greyed(gone)
             case .summary:
                 if DashboardVisibility.showValueViews(dataStatus) {
-                    FlightSummaryView(telemetry: telemetry, seen: seen, now: now).opacity(fade)
+                    FlightCard(telemetry: telemetry, phase: phase, seen: seen, now: now).opacity(fade)
                 }
             case .tools:
                 TestingControlsView(device: device, activeSheet: $activeSheet,
@@ -1056,7 +1069,7 @@ struct ConnectedDashboardView: View {
             // Nothing while none is waiting: a base station can only say what
             // was last confirmed over Bluetooth.
             NavigationLink(destination: RocketDetailView(rocketId: rocket)) {
-                row { Label(owed, systemImage: "clock").font(.caption).foregroundColor(.orange) }
+                row { Label(owed, systemImage: "clock").font(.caption).foregroundColor(TRColor.rowCaution) }
             }
             .buttonStyle(.plain)
         }
@@ -1172,7 +1185,7 @@ struct ConnectedDashboardView: View {
                     ForEach(greyed, id: \.self) { Text($0).foregroundColor(.secondary) }
                 } else if state == .refused {
                     Label(PowerOffPrompt.refused(telemetry, staleAgeSec: age), systemImage: "exclamationmark.triangle.fill")
-                        .foregroundColor(.orange)
+                        .foregroundColor(TRColor.rowCaution)
                 }
             }
             .font(.footnote)
@@ -1349,6 +1362,32 @@ func hopBadge(isBaseStation: Bool, hopModeOn: Bool,
     }
 }
 
+/// A health dot. Its shape says what its colour does, for an eye that does not
+/// tell them apart or a phone in the sun: a dot when all is well, a triangle for
+/// orange, a cross for red, and a ring for gray.
+struct HealthMark: View {
+    let state: TelemetryData.SensorHealth
+    let size: CGFloat
+
+    static func symbol(for state: TelemetryData.SensorHealth) -> String {
+        switch state {
+        case .ok:       return "circle.fill"
+        case .degraded: return "triangle.fill"
+        case .bad:      return "xmark"
+        case .na:       return "circle"
+        }
+    }
+
+    var body: some View {
+        Image(systemName: Self.symbol(for: state))
+            .resizable()
+            .scaledToFit()
+            .fontWeight(.black)
+            .foregroundColor(HealthDotRow.color(for: state))
+            .frame(width: size, height: size)
+    }
+}
+
 /// The Readiness card's compact row: one dot per subsystem, green, amber, red
 /// or gray, with its name under it.  A separate view so the render test can draw
 /// it directly.
@@ -1399,9 +1438,7 @@ struct HealthDotRow: View {
 
     private func dot(_ row: TelemetryData.SensorHealthRow, opens: Bool) -> some View {
         VStack(spacing: 3) {
-            Circle()
-                .fill(Self.color(for: row.state))
-                .frame(width: 12, height: 12)
+            HealthMark(state: row.state, size: 12)
             HStack(spacing: 2) {
                 Text(row.name)
                     .font(.caption2)
@@ -1440,7 +1477,9 @@ struct HealthDotRow: View {
                                 .accessibilityHint("Shows why, and what it means for the flight")
                         } else {
                             dot(row, opens: false)
-                                .accessibilityElement(children: .combine)
+                                .accessibilityElement(children: .ignore)
+                                .accessibilityLabel(row.name)
+                                .accessibilityValue(DotDetail.word(row.state))
                                 .accessibilityHint(row.detail ?? "")
                         }
                     }
@@ -1488,7 +1527,7 @@ struct SearchingBanner: View {
                 .foregroundColor(.blue)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Searching for rocket…").font(.headline)
-                Text("No telemetry yet. Power on the rocket and wait for the link.")
+                Text("Nothing heard yet. Power on the rocket's flight computer and wait for the radio link.")
                     .font(.caption).foregroundColor(.secondary)
             }
             Spacer()
@@ -1511,7 +1550,7 @@ struct SimModeBannerView: View {
             VStack(spacing: 4) {
                 Text("SIM MODE")
                     .font(.system(.largeTitle, design: .monospaced, weight: .bold))
-                    .foregroundColor(.orange)
+                    .foregroundColor(TRColor.rowCaution)
                 Text("Simulated flight. The rocket is not moving.")
                     .font(.caption)
                     .foregroundColor(.secondary)
@@ -1561,7 +1600,7 @@ struct GnssAbsentBannerView: View {
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            .foregroundColor(.orange)
+            .foregroundColor(TRColor.rowCaution)
             Text((reason.map { $0.text + ". " } ?? "")
                  + "No position, landing prediction or flight stabilization. "
                  + "Apogee, deployment and landing detection still work.")
@@ -1586,7 +1625,7 @@ struct UnsupportedBoardBannerView: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundColor(.orange)
+                .foregroundColor(TRColor.rowCaution)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Flight computer not supported")
                     .font(.subheadline.weight(.semibold))
@@ -1654,7 +1693,7 @@ struct StartRefusedBannerView: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundColor(.orange)
+                .foregroundColor(TRColor.rowCaution)
             Text(text)
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1674,17 +1713,20 @@ struct StartRefusedBannerView: View {
     }
 }
 
-/// Charge, voltage and current of the rocket on screen, and of the base station
+/// Voltage, charge and current of the rocket on screen, and of the base station
 /// that is connected, whichever link the rocket is on (user, 2026-12-28). Each
-/// row is its own board's word and has its own age.
+/// row is its own board's word and has its own age. Words: `BatteryReading`.
 struct BatteryView: View {
     /// Nil while the base station has yet to hear one (#95): its frame says
     /// nothing true of a rocket then.
     let rocket: TelemetryData?
+    let phase: DisplayPhase
     /// How much the rocket's values fade with age.
     var fade = 1.0
     /// Nil: none is connected.
     let station: BLEDevice?
+    /// The Details page: the charge as the board sends it, to a tenth.
+    var exact = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -1694,21 +1736,29 @@ struct BatteryView: View {
             // Column headers
             HStack(spacing: 0) {
                 Text("")
-                    .frame(width: 70, alignment: .leading)
-                ForEach(["Charge", "Voltage", "Current"], id: \.self) {
+                    .frame(width: BatteryRow.labelWidth, alignment: .leading)
+                ForEach(["Voltage", "Charge", "Current"], id: \.self) {
                     Text($0)
                         .font(.caption)
                         .foregroundColor(.secondary)
                         .frame(maxWidth: .infinity)
                 }
             }
+            .accessibilityHidden(true)
 
             if let rocket {
-                BatteryRow(label: "Rocket", charge: rocket.socDisplay, voltage: rocket.voltageDisplay,
-                           current: rocket.currentDisplay)
-                    .opacity(fade)
+                let reading = BatteryReading.rocket(rocket, phase: phase)
+                VStack(alignment: .leading, spacing: 6) {
+                    BatteryRow(label: "Rocket", reading: reading, charge: exact ? rocket.socDisplay : reading.charge,
+                               current: rocket.currentDisplay)
+                    if let note = reading.note {
+                        Text(note).font(.caption).foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .opacity(fade)
             }
-            if let station { BaseStationBatteryRow(station: station) }
+            if let station { BaseStationBatteryRow(station: station, exact: exact) }
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1720,13 +1770,15 @@ struct BatteryView: View {
 /// From the base station's own frames, which go on while it hears no rocket.
 private struct BaseStationBatteryRow: View {
     @ObservedObject var station: BLEDevice
+    let exact: Bool
 
     var body: some View {
         // 1 Hz: one that has gone quiet publishes nothing.
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             let telemetry = station.telemetry
+            let reading = BatteryReading.base(telemetry, level: station.baseBattery.level)
             VStack(alignment: .leading, spacing: 10) {
-                BatteryRow(label: "Base Stn", charge: telemetry.bsSocDisplay, voltage: telemetry.bsVoltageDisplay,
+                BatteryRow(label: "Base Stn", reading: reading, charge: exact ? telemetry.bsSocDisplay : reading.charge,
                            current: telemetry.bsCurrentDisplay)
                 // #714: the flight pack on the charger jack — one quiet line,
                 // never a recoloured row (Android draws the same string).
@@ -1864,7 +1916,7 @@ struct StorageBarView: View {
     private func blindLaunchAdvisory() -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
-                .foregroundColor(.orange)
+                .foregroundColor(TRColor.rowCaution)
             VStack(alignment: .leading, spacing: 2) {
                 Text("A launch was not recorded")
                     .font(.subheadline).fontWeight(.medium)
@@ -1890,7 +1942,7 @@ struct StorageBarView: View {
                 Text(title).font(.headline)
                 Spacer()
                 Text(subtitle).font(.caption)
-                    .foregroundColor(fallback || unmounted ? .orange : .secondary)
+                    .foregroundColor(fallback || unmounted ? TRColor.rowCaution : .secondary)
             }
             // The base station sets flags bit0 when its filesystem query
             // succeeded. It had been decoded and never once read, so an
@@ -1898,13 +1950,11 @@ struct StorageBarView: View {
             // total/used happened to be in the frame — numbers that mean
             // nothing. Nothing is being logged in this state.
             if unmounted {
-                warning("Storage not mounted, so nothing is logged. "
-                        + "Power-cycle the base station.")
+                warning(BaseStationLine.notMounted)
             } else if fallback {
                 // A reboot usually clears it, which is worth saying out loud
                 // because the alternative is deciding not to fly.
-                warning("External NAND not mounted. Logging to internal flash "
-                        + "(~2 MB, not 512 MB). Power-cycle the base station before flying.")
+                warning(BaseStationLine.fallback)
             }
             // #1083: an unmounted volume reports all zeros, so the bar renders
             // empty and the legend reads "Free 0 B" — a precise description of
@@ -1930,7 +1980,7 @@ struct StorageBarView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .font(.caption)
-                .foregroundColor(.orange)
+                .foregroundColor(TRColor.rowCaution)
             }
             if keepsNewest {
                 Text(FilesText.storageRule)
@@ -1948,7 +1998,7 @@ struct StorageBarView: View {
     private func warning(_ text: String) -> some View {
         Text(text)
             .font(.caption)
-            .foregroundColor(.orange)
+            .foregroundColor(TRColor.rowCaution)
             .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -1991,36 +2041,47 @@ struct StorageSegmentBar: View {
     }
 }
 
+/// The volts lead: they are what the flight computer judges by.
 struct BatteryRow: View {
     let label: String
+    let reading: BatteryReading
     let charge: String
-    let voltage: String
     let current: String
+
+    static let labelWidth: CGFloat = 70
 
     var body: some View {
         HStack(spacing: 0) {
             Text(label)
                 .font(.caption)
-                .frame(width: 70, alignment: .leading)
+                .frame(width: Self.labelWidth, alignment: .leading)
+            VStack(spacing: 1) {
+                Text(reading.volts.text)
+                    .font(.title3.weight(.bold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                if let word = reading.word { Text(word).font(.caption.weight(.semibold)) }
+            }
+            .foregroundColor(reading.volts.level.textColor)
+            .frame(maxWidth: .infinity)
             Text(charge)
-                .font(.system(.caption, design: .monospaced))
-                .frame(maxWidth: .infinity)
-            Text(voltage)
                 .font(.system(.caption, design: .monospaced))
                 .frame(maxWidth: .infinity)
             Text(current)
                 .font(.system(.caption, design: .monospaced))
                 .frame(maxWidth: .infinity)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue("Voltage \(reading.volts.text)\(reading.word.map { ", \($0)" } ?? ""), "
+            + "charge \(charge), current \(current)")
     }
 }
 
+/// The Details page: the lock in words, the last position and the receiver.
 struct GPSView: View {
     let telemetry: TelemetryData
-    var compact: Bool = false
-    /// The receiver the flight computer found ("u-blox", "mosaic-G5"), under
-    /// the title: a V9 finds its receiver at boot, and this is how the pad
-    /// sees which. nil shows nothing.
+    /// The receiver the flight computer found ("u-blox", "mosaic-G5"), beside
+    /// the lock: a V9 finds its receiver at boot, and this is how the pad sees
+    /// which. nil shows nothing.
     var receiver: String? = nil
     /// The last position, which stands while the newest packet has none.
     var fix: LastValidRocketFix?
@@ -2032,101 +2093,22 @@ struct GPSView: View {
     }
 
     var body: some View {
-        if compact {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text("GPS")
-                            .font(.headline)
-                        if let receiver {
-                            Text(receiver)
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                    Text(coordinates)
-                        .font(.system(.caption, design: .monospaced))
-                    Spacer()
-                    Text("\(telemetry.num_sats) sats")
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundColor(.secondary)
-                }
-                // Before the first fix "0 sats" is the satellites in the fix,
-                // not what the receiver hears: where the rocket says what it
-                // tracks ("gt"), one line under the row says so.
-                if let line = telemetry.gnssTrackingLine {
-                    Text(line)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding()
-            .frame(maxWidth: .infinity)
-            .background(Color(.systemGray6))
-            .cornerRadius(10)
-        } else {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("GPS")
-                    .font(.headline)
-
-                DataItem(label: "Coordinates", value: coordinates)
-                if let fix { LastFixAge(telemetry: telemetry, fix: fix, now: now) }
-
-                HStack(spacing: 20) {
-                    DataItem(label: "Satellites", value: "\(telemetry.num_sats)")
-                    DataItem(label: "GDOP", value: telemetry.gdop.map { String(format: "%.1f", $0) } ?? "N/A")
-                    if let receiver {
-                        DataItem(label: "Receiver", value: receiver)
-                    }
-                }
-                if let line = telemetry.gnssTrackingLine {
-                    Text(line)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(.systemGray6))
-            .cornerRadius(10)
-        }
-    }
-}
-
-struct PerformanceView: View {
-    let telemetry: TelemetryData
-
-    var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Performance")
+            Text("GNSS")
                 .font(.headline)
 
-            HStack(spacing: 20) {
-                DataItem(label: "Max Altitude", value: telemetry.maxAltDisplay)
-                DataItem(label: "Max Speed", value: telemetry.maxSpeedDisplay)
+            GnssLockLine(telemetry: telemetry, hadFix: fix != nil, receiver: receiver)
+            // Before the first fix "0 sats" is the satellites in the fix, not
+            // what the receiver hears: where the rocket says what it tracks
+            // ("gt"), one line says so.
+            if let line = telemetry.gnssTrackingLine {
+                Text(line)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-        }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.systemGray6))
-        .cornerRadius(10)
-    }
-}
-
-struct AltitudeView: View {
-    let telemetry: TelemetryData
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Altitude")
-                .font(.headline)
-
-            HStack(spacing: 20) {
-                DataItem(label: "Pressure Alt", value: telemetry.pressureAltDisplay)
-                DataItem(label: "Vert Rate", value: telemetry.altitudeRateDisplay)
-            }
+            DataItem(label: "Coordinates", value: coordinates)
+            if let fix { LastFixAge(telemetry: telemetry, fix: fix, now: now) }
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2153,7 +2135,7 @@ struct IMUView: View {
                 if !orientationName.isEmpty {
                     Text("Nose: \(orientationName) (\(orientationMode.label))")
                         .font(.caption)
-                        .foregroundColor(orientationMode == .autoExact ? .orange : .secondary)
+                        .foregroundColor(orientationMode == .autoExact ? TRColor.rowCaution : .secondary)
                 }
             }
 
@@ -2488,99 +2470,31 @@ struct BLESignalIndicator: View {
     }
 }
 
-struct FlightSummaryView: View {
+/// The Details page: the Flight card's four numbers, and which way the rocket
+/// points.
+struct MotionView: View {
     let telemetry: TelemetryData
-    /// Roll, pitch and yaw are on the Details page.
-    var showsAttitude = false
-    var seen: FlightSeen?
-    var now = Date()
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     var body: some View {
+        let all = FlightReading.all(telemetry, units: unitSystem)
         VStack(alignment: .leading, spacing: 10) {
-            FlightTitle(seen: seen, now: now)
-            // Column headers
-            HStack(spacing: 0) {
-                Text("")
-                    .frame(width: 70, alignment: .leading)
-                Text("Current")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity)
-                Text("Max")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity)
-            }
-
-            HStack(spacing: 0) {
-                Text("Altitude")
-                    .font(.caption)
-                    .frame(width: 70, alignment: .leading)
-                Text(telemetry.pressureAltDisplay)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(maxWidth: .infinity)
-                Text(telemetry.maxAltDisplay)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(maxWidth: .infinity)
-            }
-
-            HStack(spacing: 0) {
-                Text("Speed")
-                    .font(.caption)
-                    .frame(width: 70, alignment: .leading)
-                Text(telemetry.altitudeRateDisplay)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(maxWidth: .infinity)
-                Text(telemetry.maxSpeedDisplay)
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(maxWidth: .infinity)
-            }
-
-            if showsAttitude {
-                Divider()
-
-                // Attitude header row
-                HStack(spacing: 0) {
-                    Text("")
-                        .frame(width: 70, alignment: .leading)
-                    Text("Roll")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity)
-                    Text("Pitch")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity)
-                    Text("Yaw")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity)
-                }
-
-                // Attitude values row
-                HStack(spacing: 0) {
-                    Text("Attitude")
-                        .font(.caption)
-                        .frame(width: 70, alignment: .leading)
-                    Text(telemetry.rollDisplay)
-                        .font(.system(.caption, design: .monospaced))
-                        .frame(maxWidth: .infinity)
-                    Text(telemetry.pitchDisplay)
-                        .font(.system(.caption, design: .monospaced))
-                        .frame(maxWidth: .infinity)
-                    Text(telemetry.yawDisplay)
-                        .font(.system(.caption, design: .monospaced))
-                        .frame(maxWidth: .infinity)
-                }
-            } else {
-                FlightEventFlagsView(telemetry: telemetry)
-                FlightSeenLines(seen: seen, now: now)
-            }
+            Text("Flight").font(.headline)
+            FlightFigureRow(figures: Array(all[0...1]))
+            FlightFigureRow(figures: Array(all[2...3]))
+            Divider()
+            row("", ["Roll", "Pitch", "Yaw"], .caption).foregroundColor(.secondary)
+            row("Attitude", [telemetry.rollDisplay, telemetry.pitchDisplay, telemetry.yawDisplay],
+                .system(.caption, design: .monospaced))
         }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.systemGray6))
-        .cornerRadius(10)
+        .dashboardCard()
+    }
+
+    private func row(_ label: String, _ values: [String], _ font: Font) -> some View {
+        HStack(spacing: 0) {
+            Text(label).font(.caption).frame(width: 70, alignment: .leading)
+            ForEach(Array(values.enumerated()), id: \.offset) { Text($0.element).font(font).frame(maxWidth: .infinity) }
+        }
     }
 }
 
@@ -2619,22 +2533,24 @@ struct DataItem: View {
     }
 }
 
+/// What a recording does, in words: its colour only repeats them.
 struct StatusBadge: View {
     let label: String
     let active: Bool
+    var on = "On"
 
     var body: some View {
-        HStack {
-            Circle()
-                .fill(active ? Color.green : Color.gray)
-                .frame(width: 8, height: 8)
+        VStack(alignment: .leading, spacing: 1) {
             Text(label)
                 .font(.caption)
+                .foregroundColor(.secondary)
+            Text(active ? on : "Off")
+                .font(.subheadline.weight(.semibold))
+                .foregroundColor(active ? TRColor.rowOk : .primary)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
-        .background(active ? Color.green.opacity(0.2) : Color(.systemGray5))
-        .cornerRadius(8)
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .accessibilityElement(children: .combine)
     }
 }
 
@@ -2711,7 +2627,7 @@ struct PyroChannelsView: View {
                 Button(action: test) {
                     Text(PyroTestText.button)
                         .font(.body.weight(.semibold))
-                        .foregroundColor(block == nil ? .orange : .secondary)
+                        .foregroundColor(block == nil ? TRColor.rowCaution : .secondary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                         .background(Color(.systemGray5))
@@ -2829,7 +2745,8 @@ struct RecordingCard: View {
                 if device.features.camera {
                     StatusBadge(
                         label: "Camera",
-                        active: telemetry.camera_recording
+                        active: telemetry.camera_recording,
+                        on: "Recording"
                     )
                 }
                 StatusBadge(
@@ -2864,7 +2781,7 @@ struct RecordingCard: View {
                telemetry.bs_logging_active,
                let remaining = telemetry.bs_log_silence_remaining_s {
                 let secs = Int(remaining)
-                let color: Color = secs > 60 ? .green : (secs > 10 ? .orange : .red)
+                let color = secs > 60 ? TRColor.rowOk : (secs > 10 ? TRColor.rowCaution : TRColor.rowStop)
                 HStack(spacing: 6) {
                     Image(systemName: "timer")
                         .foregroundColor(color)
@@ -3080,7 +2997,7 @@ struct TestingControlsView: View {
                             .scaleEffect(0.8)
                         Text("Waiting for a GPS fix (\(device.telemetry.satsNoFixText)). Ground test needs it for attitude.")
                             .font(.caption)
-                            .foregroundColor(.orange)
+                            .foregroundColor(TRColor.rowCaution)
                     }
                     .padding(.horizontal, 8)
                 }
@@ -3108,7 +3025,7 @@ struct TestingControlsView: View {
                 if let refusal = device.startRefusal {
                     Text(refusal.text)
                         .font(.caption)
-                        .foregroundColor(.orange)
+                        .foregroundColor(TRColor.rowCaution)
                 }
 
                 // #150: Frequency Scan (the #390 detail screen it briefly moved
@@ -3258,105 +3175,10 @@ struct SignalStrengthView: View {
             Text("Signal")
                 .font(.headline)
 
-            HStack(spacing: 30) {
-                // Direction arrow (with a base station). Uses the latched
-                // lastValidRocketFix (same source as MapView) rather than
-                // telemetry.latitude — relay frames frequently arrive with
-                // lat/lon = nil (#140), so reading the live frame left the
-                // arrow blank on almost every render.
-                if let locMgr = locationManager,
-                   let fix = rocketFix,
-                   let phoneLoc = locMgr.userLocation {
-
-                    let away = PinnedRow.Away(from: phoneLoc, to: fix.coordinate)
-                    let arrowAngle = away.bearingDeg - locMgr.heading
-                    let age = max(0, now.timeIntervalSince(fix.fixDate))
-
-                    VStack(spacing: 6) {
-                        Image(systemName: "location.north.fill")
-                            .font(.system(size: 48))
-                            .foregroundColor(.blue)
-                            .rotationEffect(.degrees(arrowAngle))
-                            .animation(.easeOut(duration: 0.3), value: arrowAngle)
-
-                        let height = ArrowText.height(rocketM: fix.altitude?.aboveEllipsoidM, phone: locMgr.userHeight,
-                                                      system: unitSystem)
-                        Group {
-                            if saysTheWay {
-                                Text("\(UnitFormatter.distance(away.distanceM, system: unitSystem)) Away")
-                                Text(ArrowText.bearing(away.bearingDeg))
-                            }
-                            if let height {
-                                // Breaks before "Above", if at all.
-                                Text(height.replacingOccurrences(of: " You", with: "\u{a0}You"))
-                                    .multilineTextAlignment(.center)
-                                    .frame(maxWidth: 84)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundColor(.primary)
-
-                        // Old, in the colours that the row's age has.
-                        if saysTheWay, age > oldAfter {
-                            Text(ArrowText.lastFix(ageS: age))
-                                .font(.caption2.weight(.semibold))
-                                .foregroundColor(age > RocketFreshness.lostAfter ? TRColor.rowStop : TRColor.rowCaution)
-                        } else if saysTheWay || height == nil {
-                            Text("Rocket")
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                } else if let locMgr = locationManager {
-                    // Say why the arrow is hidden instead of showing nothing.
-                    // "phone" = app hasn't received a phone location yet (NOT a
-                    // signal-quality problem); "rocket" = no GNSS fix latched yet.
-                    VStack(spacing: 6) {
-                        Image(systemName: "location.slash")
-                            .font(.system(size: 44))
-                            .foregroundColor(.secondary)
-                        Text(locMgr.userLocation == nil ? "Getting phone\nlocation…" : "Waiting for\nrocket GNSS")
-                            .font(.caption2)
-                            .multilineTextAlignment(.center)
-                            .foregroundColor(.secondary)
-                    }
-                }
-
-                Group {
-                    // LoRa RSSI (with a base station — continuous RX from rocket)
-                    if locationManager != nil {
-                        ThermometerIndicator(
-                            fillFraction: loraFill,
-                            fillColor: loraColor,
-                            label: "LoRa",
-                            valueText: loraText,
-                            minWidthText: Self.loraMinWidthText(hopping: radio?.hop_channel != nil)
-                        )
-                    }
-
-                    // GNSS Satellites: on a direct link, a tap opens the GNSS page
-                    if let gnssDetail {
-                        NavigationLink {
-                            GnssStatusView(device: gnssDetail)
-                        } label: {
-                            gnssIndicator(opensDetail: true)
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Opens the GNSS page")
-                    } else {
-                        gnssIndicator(opensDetail: false)
-                    }
-
-                    // BLE RSSI
-                    ThermometerIndicator(
-                        fillFraction: bleFill,
-                        fillColor: bleColor,
-                        label: "BLE",
-                        valueText: bleText
-                    )
-                }
-                .opacity(isLost ? 0.5 : 1)
+            // All four side by side, closer together where the phone is narrow.
+            ViewThatFits(in: .horizontal) {
+                bars(spacing: 28)
+                bars(spacing: 10)
             }
 
             // #150: network-id mismatch drops — the failure that used to be
@@ -3378,7 +3200,7 @@ struct SignalStrengthView: View {
                 if line.warn {
                     Label(line.text, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
-                        .foregroundColor(.orange)
+                        .foregroundColor(TRColor.rowCaution)
                 } else {
                     Label(line.text, systemImage: "info.circle")
                         .font(.caption)
@@ -3396,7 +3218,7 @@ struct SignalStrengthView: View {
                 Label(FirmwareStamp.unreadPacketsLine(drops),
                       systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
-                    .foregroundColor(.orange)
+                    .foregroundColor(TRColor.rowCaution)
             }
         }
         .padding(.horizontal, 16)
@@ -3406,33 +3228,111 @@ struct SignalStrengthView: View {
         .cornerRadius(10)
     }
 
-    // MARK: - LoRa RSSI mapping (-130 to -30 dBm)
+    private func bars(spacing: CGFloat) -> some View {
+        HStack(spacing: spacing) {
+            // Direction arrow (with a base station). Uses the latched
+            // lastValidRocketFix (same source as MapView) rather than
+            // telemetry.latitude — relay frames frequently arrive with
+            // lat/lon = nil (#140), so reading the live frame left the
+            // arrow blank on almost every render.
+            if let locMgr = locationManager,
+               let fix = rocketFix,
+               let phoneLoc = locMgr.userLocation {
 
-    private var loraText: String {
-        Self.loraValueText(rssi: radio?.rssi, hopChannel: radio?.hop_channel)
-    }
+                let away = PinnedRow.Away(from: phoneLoc, to: fix.coordinate)
+                let arrowAngle = away.bearingDeg - locMgr.heading
+                let age = max(0, now.timeIntervalSince(fix.fixDate))
 
-    static func loraValueText(rssi: Float?, hopChannel: Int?) -> String {
-        guard let rssi else { return "--" }
-        // #150: while hopping, show the live channel index next to the
-        // signal so the operator can see both ends walking the schedule.
-        if let hopChannel {
-            return String(format: "%.0f ch%d", rssi, hopChannel)
+                VStack(spacing: 6) {
+                    Image(systemName: "location.north.fill")
+                        .font(.system(size: 48))
+                        .foregroundColor(.blue)
+                        .rotationEffect(.degrees(arrowAngle))
+                        .animation(.easeOut(duration: 0.3), value: arrowAngle)
+
+                    let height = ArrowText.height(rocketM: fix.altitude?.aboveEllipsoidM, phone: locMgr.userHeight,
+                                                  system: unitSystem)
+                    Group {
+                        if saysTheWay {
+                            Text("\(UnitFormatter.distance(away.distanceM, system: unitSystem)) Away")
+                            Text(ArrowText.bearing(away.bearingDeg))
+                        }
+                        if let height {
+                            // Breaks before "Above", if at all.
+                            Text(height.replacingOccurrences(of: " You", with: "\u{a0}You"))
+                                .multilineTextAlignment(.center)
+                                .frame(maxWidth: 84)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundColor(.primary)
+
+                    // Old, in the colours that the row's age has.
+                    if saysTheWay, age > oldAfter {
+                        Text(ArrowText.lastFix(ageS: age))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundColor(age > RocketFreshness.lostAfter ? TRColor.rowStop : TRColor.rowCaution)
+                    } else if saysTheWay || height == nil {
+                        Text("Rocket")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            } else if let locMgr = locationManager {
+                // Say why the arrow is hidden instead of showing nothing.
+                // "phone" = app hasn't received a phone location yet (NOT a
+                // signal-quality problem); "rocket" = no GNSS fix latched yet.
+                VStack(spacing: 6) {
+                    Image(systemName: "location.slash")
+                        .font(.system(size: 44))
+                        .foregroundColor(.secondary)
+                    Text(locMgr.userLocation == nil ? "Getting phone\nlocation…" : "Waiting for\nrocket GNSS")
+                        .font(.caption2)
+                        .multilineTextAlignment(.center)
+                        .foregroundColor(.secondary)
+                }
+            }
+
+            Group {
+                // LoRa RSSI (with a base station — continuous RX from rocket)
+                if locationManager != nil {
+                    ThermometerIndicator(
+                        fillFraction: loraFill,
+                        fillColor: loraColor,
+                        label: "LoRa",
+                        valueText: StrengthReading.text(radio?.rssi),
+                        minWidthText: StrengthReading.minWidth
+                    )
+                }
+
+                // GNSS Satellites: on a direct link, a tap opens the GNSS page
+                if let gnssDetail {
+                    NavigationLink {
+                        GnssStatusView(device: gnssDetail)
+                    } label: {
+                        gnssIndicator(opensDetail: true)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the GNSS page")
+                } else {
+                    gnssIndicator(opensDetail: false)
+                }
+
+                // BLE RSSI
+                ThermometerIndicator(
+                    fillFraction: bleFill,
+                    fillColor: bleColor,
+                    label: "Bluetooth",
+                    valueText: StrengthReading.text(bleRSSI.map(Float.init)),
+                    minWidthText: StrengthReading.minWidth
+                )
+            }
+            .opacity(isLost ? 0.5 : 1)
         }
-        return String(format: "%.0f", rssi)
     }
 
-    /// The narrowest the LoRa value may be drawn: a four-character RSSI
-    /// ("-100") and, while hopping, a two-digit channel.  The channel changes
-    /// with every hop and crosses 9 to 10 all the time, and the card's row is
-    /// centred, so each extra digit shifted every bar sideways.  Held to this
-    /// width, neither a channel going from 9 to 10 nor a reading going from
-    /// -99 to -100 dBm moves anything.  Only a three-digit channel (past 99,
-    /// at 125 kHz) heard at -100 dBm or below is wider, and widens it.  Android
-    /// twin: loraMinWidthText in DashboardScreen.kt.
-    static func loraMinWidthText(hopping: Bool) -> String {
-        hopping ? "-888 ch88" : "-888"
-    }
+    // MARK: - LoRa RSSI mapping (-130 to -30 dBm)
 
     private var loraFill: Double {
         guard let rssi = radio?.rssi else { return 0 }
@@ -3452,15 +3352,13 @@ struct SignalStrengthView: View {
     private func gnssIndicator(opensDetail: Bool) -> some View {
         ThermometerIndicator(
             fillFraction: gnssFill,
-            fillColor: gnssColor,
+            // As good as the lock is, not as many as they are: the dot's colour.
+            fillColor: HealthDotRow.color(for: telemetry.gnssHealth),
             label: "GNSS",
-            valueText: gnssText,
+            valueText: GnssReading.bar(telemetry),
+            minWidthText: GnssReading.barMinWidth,
             opensDetail: opensDetail
         )
-    }
-
-    private var gnssText: String {
-        return "\(telemetry.num_sats)"
     }
 
     private var gnssFill: Double {
@@ -3468,20 +3366,7 @@ struct SignalStrengthView: View {
         return max(0, min(1, sats / 30.0))
     }
 
-    private var gnssColor: Color {
-        let sats = telemetry.num_sats
-        if sats > 15 { return .blue }
-        if sats >= 11 { return .green }
-        if sats >= 6 { return .yellow }
-        return .red
-    }
-
     // MARK: - BLE RSSI mapping (-100 to -30 dBm)
-
-    private var bleText: String {
-        guard let rssi = bleRSSI else { return "--" }
-        return "\(rssi)"
-    }
 
     private var bleFill: Double {
         guard let rssi = bleRSSI else { return 0 }
@@ -3543,6 +3428,7 @@ struct ThermometerIndicator: View {
                 Text(valueText)
                     .foregroundColor(.primary)
             }
+            .lineLimit(1)
             .font(.system(.caption, design: .monospaced))
 
             // Label

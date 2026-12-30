@@ -167,7 +167,7 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
                 if let line = telemetry.gnssImuReasonLine {
                     Text(line)
                         .font(.caption)
-                        .foregroundColor(telemetry.gnssImuHealth == .bad ? .red : .orange)
+                        .foregroundColor(telemetry.gnssImuHealth == .bad ? TRColor.rowStop : TRColor.rowCaution)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 // It matters under a green verdict. Until then there are
@@ -214,7 +214,7 @@ struct DotDetailSheet: View {
             VStack(alignment: .leading, spacing: 18) {
                 HStack(spacing: 10) {
                     HStack(spacing: 10) {
-                        Circle().fill(HealthDotRow.color(for: state)).frame(width: 16, height: 16)
+                        HealthMark(state: state, size: 16)
                         Text(detail.title).font(.title3.weight(.bold))
                     }
                     .accessibilityElement(children: .ignore)
@@ -291,47 +291,55 @@ struct FlightSeenLines: View {
     }
 }
 
-/// Boost and coast: the two numbers that matter, large, with their highest.
+/// The Flight card (`FlightReading`): two numbers large enough to read at arm's
+/// length, and under them the rest.
 struct FlightCard: View {
     let telemetry: TelemetryData
+    let phase: DisplayPhase
     var seen: FlightSeen?
     var now = Date()
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
-    /// "548 ft/s, Mach 0.49", by the speed of sound at sea level.
-    static func topSpeedText(_ mps: Float?) -> String {
-        guard let mps else { return "—" }
-        return UnitFormatter.speed(Double(mps), decimals: 0) + String(format: ", Mach %.2f", Double(mps) / 340.3)
-    }
-
     var body: some View {
+        let reading = FlightReading.of(telemetry, phase: phase, units: unitSystem)
         VStack(alignment: .leading, spacing: 10) {
             FlightTitle(seen: seen, now: now)
-            HStack(alignment: .top) {
-                number("Altitude AGL", PinnedRow.Headline.altitudeText(telemetry.pressure_alt.map(Double.init)),
-                       "Max \(PinnedRow.Headline.altitudeText(telemetry.max_alt_m.map(Double.init)))")
-                Spacer(minLength: 8)
-                number("Vertical speed", rate, "Max \(Self.topSpeedText(telemetry.max_speed_mps))")
-            }
+            if !reading.large.isEmpty { FlightFigureRow(figures: reading.large, large: true) }
+            FlightFigureRow(figures: reading.small)
             FlightEventFlagsView(telemetry: telemetry)
             FlightSeenLines(seen: seen, now: now)
         }
         .dashboardCard()
     }
+}
 
-    private var rate: String {
-        guard let mps = telemetry.altitude_rate else { return "—" }
-        return (mps < 0 ? "−" : "+") + PinnedRow.Headline.rateText(Double(mps))
-    }
+/// Two numbers side by side, each under its name.
+struct FlightFigureRow: View {
+    let figures: [FlightReading.Figure]
+    var large = false
+    @Environment(\.dynamicTypeSize) private var textSize
 
-    private func number(_ label: String, _ value: String, _ most: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption).foregroundColor(.secondary)
-            Text(value).font(.title.weight(.bold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-            Text(most).font(.caption).foregroundColor(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+    var body: some View {
+        let layout = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        layout {
+            ForEach(figures, id: \.label) { figure in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(figure.label).font(.caption).foregroundColor(.secondary)
+                    Text(figure.text)
+                        .font(large ? .system(size: Self.largeSize, weight: .bold) : .callout.weight(.semibold))
+                        .monospacedDigit().lineLimit(1).minimumScaleFactor(0.5)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+            }
         }
-        .accessibilityElement(children: .combine)
     }
+
+    /// Fixed: it is read at arm's length at every text size, and larger still
+    /// "12,840 ft" would not fit half a phone.
+    static let largeSize: CGFloat = 36
 }
 
 // MARK: - Where it is
@@ -418,6 +426,23 @@ struct LastFixAge: View {
     }
 }
 
+/// How good the satellite lock is, in the colour of the GNSS dot, then how
+/// close, and by which receiver.
+struct GnssLockLine: View {
+    let telemetry: TelemetryData
+    let hadFix: Bool
+    var receiver: String?
+
+    var body: some View {
+        let lock = GnssReading.line(telemetry, hadFix: hadFix)
+        let more = [telemetry.gnss_h_acc_m.map { "±\(UnitFormatter.distance(Double($0)))" }, receiver]
+            .compactMap { $0 }.map { " · " + $0 }.joined()
+        (Text(lock.text).fontWeight(.semibold).foregroundColor(lock.level.textColor) + Text(more))
+            .font(.footnote)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// The receiver's own word on its fix, and the last position.
 struct PositionCard: View {
     let telemetry: TelemetryData
@@ -430,18 +455,10 @@ struct PositionCard: View {
     /// not: it is still the one to walk to.
     var fade = 1.0
 
-    private var status: String {
-        let slot = PinnedRow.gnssSlot(telemetry, phase: .onPad).text
-        let fixText = slot.hasPrefix("3D") ? "3D Fix · \(telemetry.num_sats) Satellites"
-            : slot == "No Fix" && fix == nil ? ArrowText.noFixYet : slot
-        return [fixText, telemetry.gnss_h_acc_m.map { "±\(UnitFormatter.distance(Double($0)))" }, receiver]
-            .compactMap { $0 }.joined(separator: " · ")
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Position").font(.headline)
-            Text(status).font(.footnote).opacity(fade)
+            GnssLockLine(telemetry: telemetry, hadFix: fix != nil, receiver: receiver).opacity(fade)
             // Before the first fix: what the receiver hears ("gt").
             if let line = telemetry.gnssTrackingLine {
                 Text(line).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -473,7 +490,7 @@ struct RocketDetailsView: View {
             VStack(spacing: 16) {
                 if !relayed { ActiveRocketHeader(device: device) }
                 TimelineView(.periodic(from: .now, by: 1)) { context in link(now: context.date) }
-                FlightSummaryView(telemetry: telemetry, showsAttitude: true)
+                MotionView(telemetry: telemetry)
                 IMUView(telemetry: telemetry, isBaseStation: relayed,
                         orientationName: relayed ? telemetry.relayedOrientationName : device.imuOrientationName,
                         orientationMode: relayed ? telemetry.relayedOrientationMode : device.imuOrientationMode)
@@ -483,7 +500,8 @@ struct RocketDetailsView: View {
                             fix: subject?.key.flatMap { fleet.lastValidRocketFixes[$0] } ?? device.lastValidRocketFix,
                             now: context.date)
                 }
-                BatteryView(rocket: telemetry, station: relayed ? device : fleet.foregroundBaseStation)
+                BatteryView(rocket: telemetry, phase: DisplayPhase.of(telemetry, relayed: relayed),
+                            station: relayed ? device : fleet.foregroundBaseStation, exact: true)
                 // #1096: a climbing Frames Dropped means the link between the
                 // two computers is losing sensor data.
                 if !relayed { DataRatesView(telemetry: telemetry) }
@@ -510,7 +528,7 @@ struct RocketDetailsView: View {
             }
             if record != nil { Text("Settings as last confirmed over Bluetooth") }
             Text("Firmware state: \(telemetry.state)")
-            if let hop { Text(hop.text) }
+            if let hop { Text(hop.line(channel: telemetry.hop_channel)) }
             ForEach(versions, id: \.self) { Text($0).foregroundColor(.secondary) }
         }
         .font(.footnote)
@@ -525,6 +543,12 @@ extension HopBadge {
         case .engaging: return "Hopping — engaging…"
         case .waiting:  return "Hopping not started — starts when the checks finish"
         }
+    }
+
+    /// The channel the last frame came on: it says that both ends walk the
+    /// same schedule (#150).
+    func line(channel: Int?) -> String {
+        self == .active ? text + (channel.map { " · Channel \($0)" } ?? "") : text
     }
 }
 
@@ -571,7 +595,7 @@ struct BootProgressLine: View {
         // design), but neither is any more a healthy boot than a stalled one.
         return (boot.isRescue || boot.isNoFlightLoop || boot.isStalled(dwell: dwell) ||
                 !boot.degradedSubsystems.isEmpty)
-            ? .orange : .secondary
+            ? TRColor.rowCaution : .secondary
     }
 
     private var dwell: TimeInterval {

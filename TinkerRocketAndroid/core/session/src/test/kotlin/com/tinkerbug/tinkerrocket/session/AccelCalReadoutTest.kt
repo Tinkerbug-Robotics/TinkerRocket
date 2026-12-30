@@ -252,7 +252,7 @@ class AccelCalReadoutTest {
                 Access.OFF to "Connect to the board and power it on to calibrate it.",
                 Access.STARTING to "Wait for the flight computer to finish starting.",
                 Access.FLYING to "Not while the rocket is flying.",
-                Access.LANDED to "Locked after a flight. Power the rocket off and on to calibrate.",
+                Access.LANDED to "The rocket has landed. Restart the flight computer to calibrate.",
                 Access.MAG_CAL to "Not while a magnetometer calibration is running.",
                 Access.SIMULATING to "Not while a simulation is running.",
             ),

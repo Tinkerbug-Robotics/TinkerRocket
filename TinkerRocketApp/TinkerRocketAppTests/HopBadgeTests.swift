@@ -43,6 +43,10 @@ final class HopBadgeTests: XCTestCase {
     /// "Armed" is the pyro state's word alone (docs/glossary.md, #2157).
     func testNoLineOfItSaysArmed() {
         XCTAssertEqual(HopBadge.waiting.text, "Hopping not started — starts when the checks finish")
+        // The Details page names the channel, while it hops.
+        XCTAssertEqual(HopBadge.active.line(channel: 12), "Frequency Hopping · Channel 12")
+        XCTAssertEqual(HopBadge.active.line(channel: nil), "Frequency Hopping")
+        XCTAssertEqual(HopBadge.waiting.line(channel: 12), HopBadge.waiting.text)
         for badge in [HopBadge.waiting, .engaging, .active] {
             XCTAssertFalse(badge.text.localizedCaseInsensitiveContains("armed"), badge.text)
         }

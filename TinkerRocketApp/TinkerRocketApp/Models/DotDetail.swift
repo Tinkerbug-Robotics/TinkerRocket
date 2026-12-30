@@ -69,7 +69,7 @@ struct DotDetail: Equatable {
         case "Pyro":     return "Pyro Channels"
         case "Storage":  return "Flight Log Storage"
         case "Mag":      return "Magnetometer"
-        case "EKF":      return "Navigation Filter"
+        case "Nav":      return "Navigation Filter"
         case "GNSS IMU": return "GNSS Board's IMU"
         case "Baro":     return "Barometer"
         default:         return dot.hasPrefix("Pyro ") ? "Pyro Channel " + dot.dropFirst(5) : dot
@@ -108,7 +108,7 @@ struct DotDetail: Equatable {
             }
         case ("Mag", .bad):
             return ("The magnetometer does not answer.",
-                    "Power the rocket off and on. If the dot stays red, the board may have a fault.")
+                    "Restart the flight computer. If the dot stays red, the board may have a fault.")
         case ("GNSS IMU", _):
             return (row.detail ?? "", "")
         default:
@@ -170,7 +170,7 @@ struct DotDetail: Equatable {
             return "You can fly like this: launch, apogee and the channels do not use the magnetometer. The direction the"
                 + " rocket points can be wrong in the app and the flight log."
                 + steering("Flight stabilization stays off for the whole flight, because it needs a heading it can trust.")
-        case "EKF":
+        case "Nav":
             return "Position, speed and tilt can be wrong in the app and the flight log. Launch is found without the"
                 + " navigation filter, and so is apogee, by the barometer, GNSS and the IMU."
                 + steering("Flight stabilization may stay off.")

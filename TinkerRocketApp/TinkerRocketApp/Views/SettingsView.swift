@@ -1901,7 +1901,7 @@ private struct BoardCalibrationRows: View {
         // in, and that screen's Stored Offset says whether it is in use.
 
         if !canCalibrate {
-            Label("Power on the board to run calibrations.", systemImage: "bolt.slash")
+            Label("Power on the flight computer to run calibrations.", systemImage: "bolt.slash")
                 .font(.caption).foregroundColor(.orange)
         }
     }
@@ -1992,10 +1992,10 @@ struct FlightComputerNotRunningSection: View {
             return "The flight computer hasn't reported yet. Its settings unlock once it's running. The radio, network ID and firmware still work."
         }
         if boot.isNoFlightLoop {
-            return "Its flight loop didn't start: this firmware leaves it too little memory. A power cycle won't help, and the app's update can't reach it. Flash a different image over USB. The radio and network ID still work."
+            return "Its flight loop didn't start: this firmware leaves it too little memory. A restart won't help, and the app's update can't reach it. Flash a different image over USB. The radio and network ID still work."
         }
         if boot.isRescue {
-            return "Its last boots failed, so it started only what a firmware update needs. Update the flight computer from Firmware in Settings, or power-cycle the rocket to try a normal boot."
+            return "Its last boots failed, so it started only what a firmware update needs. Update the flight computer from Firmware in Settings, or restart it to try a normal start."
         }
         return "Its settings unlock once it finishes starting. The radio, network ID and firmware still work. If it's stuck, try a flight computer update; it shows whether the flight computer answered."
     }

@@ -561,7 +561,7 @@ class AccelCalScreenTest {
         powered(fc, state = "LANDED")
         open(session)
         compose.onNodeWithText(
-            "Locked after a flight. Power the rocket off and on to calibrate.",
+            "The rocket has landed. Restart the flight computer to calibrate.",
         ).assertExists()
         compose.onNodeWithText("Measure This Face").assertIsNotEnabled()
         assertEquals(emptyList<Int>(), fc.accelCommands)

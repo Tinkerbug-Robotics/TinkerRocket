@@ -1344,9 +1344,9 @@ private fun AccessNotice(access: SettingsAccess, bootNotice: FcBootNotice) = whe
         warn = true,
     )
     SettingsAccess.ROCKET_OFF -> GateNotice(
-        "Rocket is off",
-        "Most settings are on the flight computer, which is off. Power on the " +
-            "rocket to change them. The radio, network ID and firmware still work.",
+        "Flight computer is off",
+        "Most settings are on it. Power it on to change them. The radio, network ID and " +
+            "firmware still work.",
     )
     SettingsAccess.FLIGHT_COMPUTER_NOT_RUNNING -> {
         val halted = bootNotice.rescue || bootNotice.noFlightLoop

@@ -467,25 +467,25 @@ struct TelemetryData: Codable {
             + " Run Accelerometer Calibration in Settings.",
         // NO_ATT: the vertical only; no valid attitude sent to the board within 1 s.
         6: "The GNSS board's IMU aids the vertical only until the flight computer's attitude"
-            + " and heading are ready. Check the EKF and Mag dots.",
+            + " and heading are ready. Check the Nav and Mag dots.",
         // MATCHING: the vertical only; attitude sent, mounting whole, not agreed yet.
         7: "The GNSS board's IMU aids the vertical only while it checks the flight computer's attitude.",
         // DISAGREE: the vertical only; the attitude disagrees through the mounting.
         8: "The GNSS board's mounting doesn't match the flight computer's attitude, so its IMU"
             + " aids the vertical only. If the board moved, rerun Accelerometer Calibration.",
         // IMU_OFF (red): its IMU off or never started.
-        9: "The GNSS board's IMU is off or didn't start, so it won't aid. Power-cycle the rocket;"
+        9: "The GNSS board's IMU is off or didn't start, so it won't aid. Restart the flight computer;"
             + " if the dot stays red, check the GNSS board's settings.",
         // WATCH_ONLY (amber its first 10 s, then red): its IMU watched only.
         10: "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its"
-            + " at-rest check. Keep the rocket still and power-cycle it; if the dot stays red,"
+            + " at-rest check. Keep the rocket still and restart the flight computer; if the dot stays red,"
             + " check the GNSS board's settings.",
         // PAD_CHECK (red): refused by its at-rest (pad) check.
         11: "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still"
-            + " and power-cycle it; if the dot stays red, rerun Accelerometer Calibration before flying.",
+            + " and restart the flight computer; if the dot stays red, rerun Accelerometer Calibration before flying.",
         // DROPPED (red): given, then dropped (samples stopped, a gap, attitude lapsed).
         12: "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red"
-            + " on the pad, power-cycle the rocket.",
+            + " on the pad, restart the flight computer.",
     ]
     /// The line under the health dots while the GNSS IMU dot is amber or red,
     /// else nil: the dot's hint, word for word.  Android twin:
@@ -683,7 +683,7 @@ struct TelemetryData: Codable {
         }
         rows += [SensorHealthRow(name: "GNSS", state: gnssHealth),
                  SensorHealthRow(name: "Mag",  state: magHealth),
-                 SensorHealthRow(name: "EKF",  state: ekfHealth)]
+                 SensorHealthRow(name: "Nav",  state: ekfHealth)]
         if mountHealth != .na {     // "mo": absent on a manual code, off the pad, or from older firmware / BS
             rows.append(SensorHealthRow(name: "Mounting", state: mountHealth,
                                         detail: Self.mountHealthDetail(mountHealth)))
@@ -725,7 +725,7 @@ struct TelemetryData: Codable {
                           // LiFePO4 is set, and the pack's voltage is too high for one.
                           case .checkBatteryType: return "Not ready: check battery type"
                           case .notReady:  return "Do not fly"
-                          case .landed:    return "Do not fly — LANDED: power-cycle to re-arm"
+                          case .landed:    return "Do not fly — LANDED: restart the flight computer to re-arm"
                           case .landedSim: return "Do not fly — the sim's LANDED: press Stop on the SIM banner to re-arm"
                           case .inFlight:  return "In flight" }
         }
@@ -1134,7 +1134,7 @@ struct TelemetryData: Codable {
             // IEEE way to drop the sign.
             return String(format: "%.1f%%", min(100, max(0, soc)) + 0)
         }
-        return lifepo4Charge ?? "N/A"
+        return lifepo4Charge ?? "—"
     }
 
     /// The Charge reading of a LiFePO4 pack, which has no percentage.
@@ -1163,51 +1163,16 @@ struct TelemetryData: Codable {
     var camCurrentDisplay: String { Self.railAmpsDisplay(cam_current) }
     var servoCurrentDisplay: String { Self.railAmpsDisplay(servo_current) }
 
-    var voltageDisplay: String {
-        if let voltage = voltage {
-            return String(format: "%.2f V", voltage)
-        }
-        return "N/A"
-    }
-
     var currentDisplay: String {
         if let current = current {
             return String(format: "%.0f mA", current)
         }
-        return "N/A"
+        return "—"
     }
 
     var coordinatesDisplay: String {
         if let lat = latitude, let lon = longitude {
             return String(format: "%.6f, %.6f", lat, lon)
-        }
-        return "N/A"
-    }
-
-    var maxAltDisplay: String {
-        if let max_alt_m = max_alt_m {
-            return UnitFormatter.altitude(Double(max_alt_m))
-        }
-        return "N/A"
-    }
-
-    var maxSpeedDisplay: String {
-        if let max_speed_mps = max_speed_mps {
-            return UnitFormatter.speed(Double(max_speed_mps))
-        }
-        return "N/A"
-    }
-
-    var pressureAltDisplay: String {
-        if let alt = pressure_alt {
-            return UnitFormatter.altitude(Double(alt))
-        }
-        return "N/A"
-    }
-
-    var altitudeRateDisplay: String {
-        if let rate = altitude_rate {
-            return UnitFormatter.speed(Double(rate))
         }
         return "N/A"
     }
@@ -1305,21 +1270,14 @@ struct TelemetryData: Codable {
         if let soc = bs_soc {
             return String(format: "%.1f%%", min(100, max(0, soc)) + 0)
         }
-        return "N/A"
-    }
-
-    var bsVoltageDisplay: String {
-        if let voltage = bs_voltage {
-            return String(format: "%.2f V", voltage)
-        }
-        return "N/A"
+        return "—"
     }
 
     var bsCurrentDisplay: String {
         if let current = bs_current {
             return String(format: "%.0f mA", current)
         }
-        return "N/A"
+        return "—"
     }
 
     /// Whether the rocket itself is currently writing its onboard flight

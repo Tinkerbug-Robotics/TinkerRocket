@@ -87,7 +87,7 @@ struct AccelCalibrationView: View {
         case "INFLIGHT":
             return "Not while the rocket is flying."
         case "LANDED":
-            return "Locked after a flight. Power the rocket off and on to calibrate."
+            return "The rocket has landed. Restart the flight computer to calibrate."
         case "MAG_CAL":
             return "Not while a magnetometer calibration is running."
         default:

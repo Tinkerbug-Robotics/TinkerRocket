@@ -191,7 +191,7 @@ fun SensorCalScreen(
                 when {
                     !connected -> Text("Not connected.", style = MaterialTheme.typography.bodySmall, color = tr.statusWarn)
                     !telemetry.pwrPinOn -> Text(
-                        "Power on the board to calibrate it.",
+                        "Power on the flight computer to calibrate.",
                         style = MaterialTheme.typography.bodySmall, color = tr.statusWarn,
                     )
                     refusedState -> Text(

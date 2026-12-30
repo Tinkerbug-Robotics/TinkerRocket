@@ -233,6 +233,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// bsStorage on a base-station link (0xCD). Each is shown by its own bar.
     @Published var rocketStorage: RocketStorageStats?
     @Published var bsStorage: BaseStationStorageStats?
+    /// A base station's own battery, from each of its frames, whichever rocket
+    /// the frame is about.
+    @Published private(set) var baseBattery = BaseBatteryWatch()
 
     /// Latest test fire (cmd 36) the board refused (0xCE on file_ops), for
     /// example because the FC power rail is off — a held pyro command would
@@ -756,6 +759,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // connect. The OC re-sends within ~3 s of any live link.
         rocketStorage = nil
         bsStorage = nil
+        baseBattery = BaseBatteryWatch()
         // Power state is unknown again until the next session's first frame
         // (#377). Reconnects build a new BLEDevice anyway; this covers the
         // state-restoration path that reuses one.
@@ -3753,6 +3757,12 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 self.hasReceivedTelemetry = true
             }
             self.lastTelemetryAt = self.nowProvider()
+            if self.isBaseStation {
+                var watch = self.baseBattery
+                watch.note(soc: newTelemetry.bs_soc, currentMa: newTelemetry.bs_current,
+                           trimmed: newTelemetry.fields_trimmed)
+                if watch != self.baseBattery { self.baseBattery = watch }
+            }
             if self.sendsFile {
                 self.framesSincePiece += 1
                 if self.framesSincePiece == 2 { self.setSendsFile(false) }

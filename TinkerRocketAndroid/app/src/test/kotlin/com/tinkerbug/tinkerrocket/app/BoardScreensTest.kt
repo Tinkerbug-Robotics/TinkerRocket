@@ -631,7 +631,7 @@ class BoardScreensTest : BoardTestBench() {
             assertEquals(listOf(1, 1), listOf(count(WHICH_ROCKET), count(NO_ROCKET)))
             assertEquals(listOf("Network", "Radio Link", "Calibration", "Firmware"), SECTIONS.filter { count(it) > 0 })
             open(RocketSettingsGroup.CALIBRATION)
-            assertEquals(if (on) 0 else 1, count("Power on the board to run calibrations."))
+            assertEquals(if (on) 0 else 1, count("Power on the flight computer to run calibrations."))
             toFirstPage()
         }
 
@@ -1373,7 +1373,7 @@ class BoardScreensTest : BoardTestBench() {
         compose.onNodeWithText(SEND_ALL).performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(store.ownedBy(atlas), store.owedTo("BOARD1"))
-        assertEquals(1, count("Power on the rocket to send: ", substring = true))
+        assertEquals(1, count("Power on the flight computer to send: ", substring = true))
     }
 
     /** The line about the write names Send All, so it is there for a board that reports everything, too. */

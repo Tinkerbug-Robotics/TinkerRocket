@@ -125,7 +125,7 @@ struct FlightStabilizationStateLine: View {
             Label(line, systemImage: check.isMismatch
                   ? "exclamationmark.octagon.fill" : "questionmark.circle")
                 .font(.caption)
-                .foregroundColor(check.isMismatch ? .red : .orange)
+                .foregroundColor(check.isMismatch ? TRColor.rowStop : TRColor.rowCaution)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }

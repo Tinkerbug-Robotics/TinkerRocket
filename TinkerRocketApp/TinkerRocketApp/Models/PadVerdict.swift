@@ -218,14 +218,14 @@ struct PadVerdict: Equatable {
             return plain(.caution, "Do not fly — sim landed",
                          "Do not fly — the sim's LANDED: press Stop on the SIM banner to re-arm")
         }
-        let lock = "Do not fly — LANDED: power-cycle to re-arm"
+        let lock = "Do not fly — LANDED: restart the flight computer to re-arm"
         let unfired = unfiredChannels(t, relayed: relayed)
         guard let live = unfired.first else { return plain(.caution, "Do not fly — LANDED", lock) }
         let names = unfired.map { "CH\($0)" }.joined(separator: ", ")
         return PadVerdict(level: .stop, headline: "Do not fly — CH\(live) not fired", detail: lock, reasons: [
             Reason(level: .stop, short: "CH\(live) not fired",
                    why: "\(names) did not fire: the charge may still be live.",
-                   fix: "Keep clear of it, and power the rocket off before you touch it."),
+                   fix: "Keep clear of it, and power off the flight computer before you touch it."),
         ])
     }
 
@@ -395,9 +395,9 @@ struct PadVerdict: Equatable {
         case .ok:
             break
         case .degraded:
-            wait("EKF", "nav settling", "The navigation filter is still settling.", "Keep the rocket still.")
+            wait("Nav", "nav settling", "The navigation filter is still settling.", "Keep the rocket still.")
         case .bad, .na:
-            wait("EKF", "nav starting", "The navigation filter has not started. It needs a GNSS fix first.")
+            wait("Nav", "nav starting", "The navigation filter has not started. It needs a GNSS fix first.")
         }
         if t.mountHealth != .na && t.mountHealth != .ok {
             wait("Mounting", "mounting not confirmed", TelemetryData.mountHealthDetail(t.mountHealth) ?? "")
@@ -408,10 +408,10 @@ struct PadVerdict: Equatable {
         where health != .ok {
             if health == .bad {
                 stop(dot, "\(name) failed", "The \(name) is not reporting.",
-                     "Power the rocket off and on. Do not fly if it stays red.")
+                     "Restart the flight computer. Do not fly if it stays red.")
             } else {
                 wait(dot, "\(name) not ready", "The \(name) is not ready yet.",
-                     "If this stays, power the rocket off and on.")
+                     "If this stays, restart the flight computer.")
             }
         }
         // What it waits for is mostly a reason of its own, a fix above all.

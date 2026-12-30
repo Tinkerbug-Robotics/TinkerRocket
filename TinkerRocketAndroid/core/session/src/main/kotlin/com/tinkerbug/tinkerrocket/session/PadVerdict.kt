@@ -245,7 +245,7 @@ public data class PadVerdict(
                     "Do not fly — the sim's LANDED: press Stop on the SIM banner to re-arm",
                 )
             }
-            val lock = "Do not fly — LANDED: power-cycle to re-arm"
+            val lock = "Do not fly — LANDED: restart the flight computer to re-arm"
             val unfired = unfiredChannels(t, relayed)
             val live = unfired.firstOrNull() ?: return plain(StatusLevel.CAUTION, "Do not fly — LANDED", lock)
             val names = unfired.joinToString(", ") { "CH$it" }
@@ -255,7 +255,7 @@ public data class PadVerdict(
                     Reason(
                         StatusLevel.STOP, "CH$live not fired",
                         "$names did not fire: the charge may still be live.",
-                        "Keep clear of it, and power the rocket off before you touch it.",
+                        "Keep clear of it, and power off the flight computer before you touch it.",
                     ),
                 ),
             )
@@ -468,9 +468,9 @@ public data class PadVerdict(
             when (t.ekfHealth) {
                 SensorHealth.OK -> {}
                 SensorHealth.DEGRADED ->
-                    wait("EKF", "nav settling", "The navigation filter is still settling.", "Keep the rocket still.")
+                    wait("Nav", "nav settling", "The navigation filter is still settling.", "Keep the rocket still.")
                 SensorHealth.BAD, SensorHealth.NA ->
-                    wait("EKF", "nav starting", "The navigation filter has not started. It needs a GNSS fix first.")
+                    wait("Nav", "nav starting", "The navigation filter has not started. It needs a GNSS fix first.")
             }
             if (t.mountHealth != SensorHealth.NA && t.mountHealth != SensorHealth.OK) {
                 wait("Mounting", "mounting not confirmed", mountHealthDetail(t.mountHealth).orEmpty())
@@ -483,12 +483,12 @@ public data class PadVerdict(
                 if (health == SensorHealth.BAD) {
                     stop(
                         dot, "$name failed", "The $name is not reporting.",
-                        "Power the rocket off and on. Do not fly if it stays red.",
+                        "Restart the flight computer. Do not fly if it stays red.",
                     )
                 } else if (health != SensorHealth.OK) {
                     wait(
                         dot, "$name not ready", "The $name is not ready yet.",
-                        "If this stays, power the rocket off and on.",
+                        "If this stays, restart the flight computer.",
                     )
                 }
             }

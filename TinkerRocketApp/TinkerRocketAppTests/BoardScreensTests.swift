@@ -826,7 +826,7 @@ final class BoardScreensTests: XCTestCase {
                           "\(root.labels)")
             XCTAssertEqual(root.groups, [.calibration], "\(root.labels)")
             try await root.open(.calibration)
-            XCTAssertEqual(root.labels.contains("Power on the board to run calibrations."), power == .off,
+            XCTAssertEqual(root.labels.contains("Power on the flight computer to run calibrations."), power == .off,
                            "\(root.labels)")
             try await root.goBack()
         }

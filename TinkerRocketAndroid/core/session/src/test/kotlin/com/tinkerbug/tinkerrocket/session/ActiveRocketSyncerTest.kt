@@ -2251,8 +2251,8 @@ class ActiveRocketSyncerTest {
             SyncState.OtherBoard("Bench 2").text,
         )
         assertEquals("Not in a rocket. Choose the rocket this board flies in", SyncState.NeedsRocket().text)
-        assertEquals("Power on the rocket to check its settings.", SyncState.WaitingForPower(emptySet()).text)
-        assertEquals("Power on the rocket to send: IMU mounting, Pyro.", SyncState.WaitingForPower(two).text)
+        assertEquals("Power on the flight computer to check its settings.", SyncState.WaitingForPower(emptySet()).text)
+        assertEquals("Power on the flight computer to send: IMU mounting, Pyro.", SyncState.WaitingForPower(two).text)
         assertEquals("Not sent in flight: IMU mounting, Pyro.", SyncState.WaitingInFlight(two).text)
         assertEquals("Not sent during a file download: IMU mounting, Pyro.", SyncState.WaitingForDownload(two).text)
         assertEquals("Sending the rocket's settings to this board: IMU mounting, Pyro...", SyncState.Sending(two).text)

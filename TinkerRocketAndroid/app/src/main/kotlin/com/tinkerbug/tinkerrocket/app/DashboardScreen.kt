@@ -87,6 +87,7 @@ import com.tinkerbug.tinkerrocket.session.AccelSixFace
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.ArrowText
+import com.tinkerbug.tinkerrocket.session.BaseStationLine
 import com.tinkerbug.tinkerrocket.session.BoardPage
 import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.DashboardCard
@@ -577,7 +578,7 @@ private fun WaitingForTelemetry() = Column(
 /** While a base station hears no rocket. */
 @Composable
 private fun SearchingBanner() = CalmBanner(
-    "Searching for rocket…", "No telemetry yet. Power on the rocket and wait for the link.",
+    "Searching for rocket…", "Nothing heard yet. Power on the rocket's flight computer and wait for the radio link.",
 )
 
 /** What is running, or was refused, before the cards. */
@@ -1537,15 +1538,13 @@ internal fun StorageCard(
             }
             if (bsUnmounted) {
                 Text(
-                    "Storage not mounted, so nothing is logged. " +
-                        "Power-cycle the base station.",
+                    BaseStationLine.NOT_MOUNTED,
                     style = MaterialTheme.typography.bodySmall,
                     color = tr.orientWarn,
                 )
             } else if (bsOnFallbackFlash) {
                 Text(
-                    "External NAND not mounted. Logging to internal flash " +
-                        "(~2 MB, not 512 MB). Power-cycle the base station before flying.",
+                    BaseStationLine.FALLBACK,
                     style = MaterialTheme.typography.bodySmall,
                     color = tr.orientWarn,
                 )

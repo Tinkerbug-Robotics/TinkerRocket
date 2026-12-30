@@ -594,21 +594,35 @@ struct BaseLineView: View {
 
     static let icon = "antenna.radiowaves.left.and.right"
 
+    private var line: BaseStationLine {
+        .of(bs.baseBattery, logs: bs.telemetry.bs_logging_active,
+            closesInSec: bs.telemetry.bs_log_silence_remaining_s.map(Int.init), storage: bs.bsStorage)
+    }
+
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 8) {
-                name
-                says
-                Spacer(minLength: 0)
-                buttons
-            }
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
                     name
+                    says
                     Spacer(minLength: 0)
                     buttons
                 }
-                HStack(spacing: 10) { says }.minimumScaleFactor(0.7).padding(.bottom, 6)
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 10) {
+                        name
+                        Spacer(minLength: 0)
+                        buttons
+                    }
+                    HStack(spacing: 10) { says }.minimumScaleFactor(0.7).padding(.bottom, 6)
+                }
+            }
+            // What is wrong with the base station itself. It holds no rocket back.
+            ForEach(line.notes, id: \.text) { note in
+                Label(note.text, systemImage: note.level.icon)
+                    .foregroundColor(note.level.textColor)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 6)
             }
         }
         .baseLine()
@@ -665,14 +679,22 @@ struct BaseLineView: View {
 
     @ViewBuilder
     private var says: some View {
-        Text(bs.telemetry.bs_soc.map(PadVerdict.percentText) ?? "N/A").lineLimit(1)
-        Text(bs.telemetry.bs_logging_active ? "Log On" : "Log Off").lineLimit(1)
+        slot(line.battery).accessibilityLabel("Battery \(line.battery.text)")
+        slot(line.log)
         // 1 Hz: a rocket it no longer hears publishes nothing.
         TimelineView(.periodic(from: .now, by: 1)) { context in
             if let heard = fleet.shownRocket?.heardSlot(by: bs, now: context.date) {
-                Text(heard.text).fontWeight(.semibold).foregroundColor(heard.level.textColor).lineLimit(1)
+                slot(heard)
             }
         }
+    }
+
+    /// Plain while there is nothing to say about it.
+    private func slot(_ slot: PinnedRow.Slot) -> some View {
+        Text(slot.text)
+            .fontWeight(slot.level == .neutral ? .regular : .semibold)
+            .foregroundColor(slot.level == .neutral ? .secondary : slot.level.textColor)
+            .lineLimit(1)
     }
 }
 
