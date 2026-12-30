@@ -410,7 +410,7 @@ private data class RangeText(val start: String, val stop: String, val step: Stri
             packed.split("|").takeIf { it.size == 4 }?.let { (a, b, c, d) -> RangeText(a, b, c, d) }
 
         fun of(r: ScanRange): RangeText {
-            fun plain(v: Double) = if (v == Math.floor(v)) "%.0f".format(Locale.ROOT, v) else v.toString()
+            fun plain(v: Double) = if (v == Math.floor(v)) String.format(Locale.ROOT, "%.0f", v) else v.toString()
             return RangeText(ScanRange.mhz(r.startMHz), ScanRange.mhz(r.stopMHz), plain(r.stepKHz), plain(r.dwellMs))
         }
     }
