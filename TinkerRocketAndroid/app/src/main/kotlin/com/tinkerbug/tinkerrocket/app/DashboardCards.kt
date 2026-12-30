@@ -74,12 +74,14 @@ import com.tinkerbug.tinkerrocket.session.FleetDashboard
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.FlightSeen
+import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
 import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.PadNotes
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
 import com.tinkerbug.tinkerrocket.session.PyroLadder
+import com.tinkerbug.tinkerrocket.session.RelayOrder
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RocketPlateText
@@ -149,7 +151,7 @@ private val PadNotes.Kind.icon: ImageVector
         PadNotes.Kind.BATTERY, PadNotes.Kind.HOLDUP -> Icons.Filled.BatteryAlert
         PadNotes.Kind.TRIMMED -> Icons.Filled.SignalCellularAlt
         PadNotes.Kind.PACING -> Icons.Filled.Timer
-        PadNotes.Kind.PYRO_FAULT, PadNotes.Kind.TWO_BOARDS, PadNotes.Kind.PYRO_OVERLAP,
+        PadNotes.Kind.PYRO_FAULT, PadNotes.Kind.SELF_POWERED, PadNotes.Kind.TWO_BOARDS, PadNotes.Kind.PYRO_OVERLAP,
         PadNotes.Kind.NOT_CALIBRATED, PadNotes.Kind.FIRMWARE_DIFFERS,
         -> Icons.Filled.Warning
     }
@@ -221,7 +223,7 @@ internal fun ReadinessCard(
             HealthDots(telemetry, relayed, known, lora)
             // It matters under a green verdict. Until then there are reasons to
             // see to first.
-            if (relayed && verdict.reasons.isEmpty()) QuietText(PadVerdict.NOT_OVER_RADIO)
+            if (relayed && verdict.reasons.isEmpty()) QuietText(PadVerdict.notOverRadio(telemetry))
         }
         if (pacing != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -553,6 +555,7 @@ internal fun PositionCard(
 internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, section: DashboardSection?) =
     RocketCard("Recording") {
         val tr = TrTheme.colors
+        val vibrate = rememberHaptics()
         val relayed = session.isBaseStation
         // A relayed rocket names no board, so on a base station link the
         // edition decides (AppFeatures with a null board).
@@ -571,6 +574,7 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
         val log = telemetry.rocketLoggingActive
         val baseLog = telemetry.bsLoggingActive
         val canSend = send != null && !LocalLinkDropped.current
+        val orders by session.relayOrders.collectAsState()
 
         FlowRow(Modifier.greyedByDrop(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
             if (showsCamera) StatusBadge("Camera", camera)
@@ -595,29 +599,50 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
         // Boards with a camera port only (AppFeatures.camera).
         if (showsCamera) {
             Button(
-                onClick = { send?.invoke(Commands.cameraToggleWithState(!camera)) },
+                onClick = {
+                    vibrate(HapticTap.CAMERA)
+                    send?.invoke(Commands.cameraToggleWithState(!camera))
+                    session.noteRelayOrder(RelayOrder.Kind.CAMERA, on = !camera)
+                },
                 enabled = canSend,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (camera) "Stop camera" else "Start camera") }
+            RelayOrderLine(orders[RelayOrder.Kind.CAMERA])
         }
         Button(
-            onClick = { send?.invoke(Commands.toggleLoggingWithState(!log)) },
+            onClick = {
+                vibrate(HapticTap.LOGGING)
+                send?.invoke(Commands.toggleLoggingWithState(!log))
+                session.noteRelayOrder(RelayOrder.Kind.ROCKET_LOG, on = !log)
+            },
             enabled = canSend,
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = tr.logging),
             // Which of the two, also where the base station's has no button here
             // (user, 2026-12-28).
         ) { Text(if (log) "Stop rocket log" else "Start rocket log") }
+        RelayOrderLine(orders[RelayOrder.Kind.ROCKET_LOG])
         // Beside a rocket on its own link it is in the menu of the base
         // station's line (BaseStationName).
         if (relayed) {
             Button(
-                onClick = { session.sendCommandFrame(Commands.bsLogging(!baseLog)) },
+                onClick = { vibrate(HapticTap.LOGGING); session.sendCommandFrame(Commands.bsLogging(!baseLog)) },
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !LocalLinkDropped.current,
             ) { Text(if (baseLog) "Stop base stn log" else "Start base stn log") }
         }
     }
+
+/**
+ * Under a button whose command goes through a base station: that the rocket has
+ * yet to be seen doing it, or that it did not ([RelayOrder]).  Nothing once done.
+ */
+@Composable
+private fun RelayOrderLine(order: RelayOrder.Open?) {
+    val line = order?.line ?: return
+    if (line.level != StatusLevel.CAUTION) return QuietText(line.text)
+    Text(line.text, style = MaterialTheme.typography.bodySmall, color = TrTheme.colors.statusWarn)
+}
 
 /** iOS StatusBadge: label + filled/hollow state dot. */
 @Composable

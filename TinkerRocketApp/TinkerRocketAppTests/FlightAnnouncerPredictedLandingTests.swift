@@ -106,7 +106,7 @@ final class FlightAnnouncerPredictedLandingTests: XCTestCase {
         wait(until: 0.9)
         XCTAssertTrue(spokenLandingCalls.isEmpty, "not before 1.5 s of silence")
         wait(until: 1.1)
-        XCTAssertEqual(spokenLandingCalls, ["Predicted landing. 111 meters away"])
+        XCTAssertEqual(spokenLandingCalls, ["Predicted landing. 111 meters north of the pad"])
         XCTAssertTrue(spy.spoken.last!.interrupt, "a landing call interrupts, like the real one")
     }
 
@@ -117,7 +117,7 @@ final class FlightAnnouncerPredictedLandingTests: XCTestCase {
         flyRollCtrl03(a)
         clock.t = touchdownAt.addingTimeInterval(1.5)
         a.processTelemetry(frame(palt: 2, rate: -7, fs: APO_VOTE_CLEARED, stale: true))
-        XCTAssertEqual(spokenLandingCalls, ["Predicted landing. "])
+        XCTAssertEqual(spokenLandingCalls, ["Predicted landing."])
     }
 
     /// The landed frame that arrives minutes later, when someone walks into
@@ -128,7 +128,7 @@ final class FlightAnnouncerPredictedLandingTests: XCTestCase {
         wait(until: 3)
         clock.t = touchdownAt.addingTimeInterval(140)
         a.processTelemetry(frame(state: "LANDED", palt: 0, rate: 0, fs: APO_VOTE_CLEARED | LANDED_F))
-        XCTAssertEqual(spokenLandingCalls, ["Predicted landing. "])
+        XCTAssertEqual(spokenLandingCalls, ["Predicted landing."])
     }
 
     /// While the link holds, the real landed frame makes the call and the
@@ -141,7 +141,7 @@ final class FlightAnnouncerPredictedLandingTests: XCTestCase {
         clock.t = touchdownAt.addingTimeInterval(0.5)
         a.processTelemetry(frame(palt: 0, rate: 0, fs: APO_VOTE_CLEARED | LANDED_F))
         wait(until: 10)
-        XCTAssertEqual(spokenLandingCalls, ["Landed. "])
+        XCTAssertEqual(spokenLandingCalls, ["Landed."])
         XCTAssertEqual(scheduler.liveCount, 0, "the landed frame cancels the pending call")
     }
 
@@ -159,7 +159,7 @@ final class FlightAnnouncerPredictedLandingTests: XCTestCase {
         }
         touchdownAt = clock.t
         wait(until: 8)
-        XCTAssertEqual(spokenLandingCalls, ["Predicted landing. "])
+        XCTAssertEqual(spokenLandingCalls, ["Predicted landing."])
 
         // The link is back, still flying: 60 m and down at 5 m/s.
         for alt in stride(from: Float(60), through: 0, by: -2.5) {
@@ -168,7 +168,7 @@ final class FlightAnnouncerPredictedLandingTests: XCTestCase {
             scheduler.fire(upTo: clock.t)
         }
         a.processTelemetry(frame(palt: 0, rate: 0, fs: APO_VOTE_CLEARED | LANDED_F))
-        XCTAssertEqual(spokenLandingCalls, ["Predicted landing. ", "Landed. "])
+        XCTAssertEqual(spokenLandingCalls, ["Predicted landing.", "Landed."])
     }
 
     func testVoiceOff_noPredictedCall() {
@@ -206,6 +206,6 @@ final class FlightAnnouncerPredictedLandingTests: XCTestCase {
         wait(until: expected - 0.5, step: 0.25)
         XCTAssertTrue(spokenLandingCalls.isEmpty)
         wait(until: expected + 0.5, step: 0.25)
-        XCTAssertEqual(spokenLandingCalls, ["Predicted landing. "])
+        XCTAssertEqual(spokenLandingCalls, ["Predicted landing."])
     }
 }

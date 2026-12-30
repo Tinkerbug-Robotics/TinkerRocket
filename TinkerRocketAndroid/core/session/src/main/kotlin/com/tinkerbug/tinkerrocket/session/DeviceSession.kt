@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -314,9 +315,38 @@ public class DeviceSession(
         _asked.update { it + question }
     }
 
-    /** What [question] asked for is done since: should it come up anew, it is asked again. */
-    public fun forgetAsked(question: BoardQuestion) {
-        _asked.update { it - question }
+    private val _choosingRocket = MutableStateFlow(false)
+
+    /**
+     * Somebody tapped to say which rocket this board is in, and the question is
+     * up.  It never opens by itself (user, 2026-12-30).
+     */
+    public val choosingRocket: StateFlow<Boolean> = _choosingRocket.asStateFlow()
+
+    public fun openRocketChoice() {
+        _choosingRocket.value = true
+    }
+
+    /** Answered, put off, or the board is in a rocket. */
+    public fun closeRocketChoice() {
+        _choosingRocket.value = false
+    }
+
+    private val _choosingPyro = MutableStateFlow(false)
+
+    /**
+     * Somebody tapped "Choose Pyro Settings", and the question which of them
+     * stay ([ActiveRocketSyncer.pyroQuestion]) is up.  It never opens by itself.
+     */
+    public val choosingPyro: StateFlow<Boolean> = _choosingPyro.asStateFlow()
+
+    public fun openPyroChoice() {
+        _choosingPyro.value = true
+    }
+
+    /** Answered, put off, or there is nothing left to choose. */
+    public fun closePyroChoice() {
+        _choosingPyro.value = false
     }
 
     public val isBaseStation: Boolean
@@ -1252,7 +1282,10 @@ public class DeviceSession(
             // advanced — the banner it drives could never clear itself, which
             // is why the latch's one consumer was hidden on BS links rather
             // than shown. Run it on the focused rocket's frames here.
-            if (rid == _focusRocketId.value) advanceSimLatch(data)
+            if (rid == _focusRocketId.value) {
+                advanceSimLatch(data)
+                refreshRelayOrders()
+            }
             recomputeEffective()
             return
         }
@@ -1431,6 +1464,8 @@ public class DeviceSession(
             is FileOpsMessage.BsStorage -> _bsStorage.value = msg.stats
             is FileOpsMessage.PyroRefusal -> foldPyroRefusal(msg.cmd, msg.channel, msg.reason)
             is FileOpsMessage.StartRefused -> foldStartRefusal(msg.cmd, msg.reason)
+            is FileOpsMessage.RestoredFlightAnswer ->
+                _restoredFlightAnswer.value = RestoredFlight.Answer.Board(msg.result).takeIf { msg.result != 3 }
             is FileOpsMessage.Owner -> onOwnerHello(msg.hello)
             is FileOpsMessage.Ota -> _otaStatus.value = msg.status
             is FileOpsMessage.FileList -> {
@@ -1750,6 +1785,7 @@ public class DeviceSession(
                 // #390: piggyback the focused-rocket staleness overlay on the
                 // same tick so it advances even when no frames arrive.
                 refreshFocusedRelayFreshness()
+                refreshRelayOrders()
                 recomputeEffective()
                 // #1060: and the direct-link continuity verdict, for the same
                 // reason. Nothing in pyroContinuityFlow's other inputs changes
@@ -1882,6 +1918,7 @@ public class DeviceSession(
         _lastValidRocketFix.value =
             fixLookup?.invoke(RocketKey(_identity.value.networkId ?: 0, rocketId))
         refreshFocusedRelayFreshness()
+        refreshRelayOrders()
         recomputeEffective()
         // #1040: the fleet's sticky map first, then the wire — iOS order.
         onUserFocus?.invoke(rocketId)
@@ -2554,8 +2591,7 @@ public class DeviceSession(
     }
 
     /**
-     * Rocket logging around a test fire (iOS `setRocketLoggingForTest`):
-     * the desired-state cmd 23, relayed to the focused rocket on a
+     * Rocket logging around a test fire (iOS `setRocketLog`): the desired-state cmd 23, relayed to the focused rocket on a
      * base-station link. Never the bare toggle, which flips whatever the
      * rocket is doing, so a stop could start a fresh log (#1089).
      */
@@ -2565,6 +2601,7 @@ public class DeviceSession(
             if (isBaseStation) {
                 val rid = _focusRocketId.value ?: return@launch
                 writeCommand(Commands.relayToRocket(rid, inner))
+                noteRelayOrderNow(RelayOrder.Kind.ROCKET_LOG, on)
             } else {
                 writeCommand(inner)
             }
@@ -2579,6 +2616,21 @@ public class DeviceSession(
         if (!isBaseStation) return false
         val focus = _focusRocketId.value ?: return false
         return isDuplicateIdSuspected(focus, nowMs)
+    }
+
+    /**
+     * The rocket this base station follows is a board that this phone's My
+     * Devices does not have (iOS `followsUnknownBoard`).
+     */
+    public fun followsUnknownBoardFlow(): Flow<Boolean> {
+        if (!isBaseStation || knownDevices == null) return flowOf(false)
+        return combine(_focusRocketId, _remoteRockets, knownDevices.devices) { focus, rockets, mine ->
+            val remote = rockets.firstOrNull { it.rocketId == focus }
+            remote != null && PyroTestText.isUnknown(
+                remote.relayedUnitId, known = mine.any { it.unitID == remote.relayedUnitId },
+                shared = isDuplicateIdSuspected(remote.rocketId),
+            )
+        }.distinctUntilChanged()
     }
 
     /**
@@ -2761,6 +2813,7 @@ public class DeviceSession(
             delay(gapMs)
             markSimLaunchedNow()
             writeCommand(wrap(Commands.bare(BleCommandId.SIM_START)))
+            if (relay && focus == _focusRocketId.value) noteRelayOrderNow(RelayOrder.Kind.SIMULATION, on = true)
         }
 
     /**
@@ -2780,7 +2833,74 @@ public class DeviceSession(
             }
             writeCommand(frame)
             clearSimBannerNow()
+            noteRelayOrderNow(RelayOrder.Kind.SIMULATION, on = false)
         }
+    }
+
+    private val _relayOrders = MutableStateFlow<Map<RelayOrder.Kind, RelayOrder.Open>>(emptyMap())
+
+    private val _restoredFlightAnswer = MutableStateFlow<RestoredFlight.Answer?>(null)
+
+    /**
+     * What came of [endRestoredFlight]; null when it was not asked, or once the
+     * flight has ended.
+     */
+    public val restoredFlightAnswer: StateFlow<RestoredFlight.Answer?> = _restoredFlightAnswer.asStateFlow()
+    private var restoredFlightWait: Job? = null
+
+    /**
+     * End a flight that the board took up again after a restart (cmd 69).  The
+     * flight computer decides, and refuses unless the rocket lies still.
+     */
+    public fun endRestoredFlight() {
+        restoredFlightWait?.cancel()
+        restoredFlightWait = sessionScope.launch {
+            // Before the write: the board's first answer can come during it.
+            _restoredFlightAnswer.value = RestoredFlight.Answer.Asked
+            writeCommand(Commands.bare(BleCommandId.END_RESTORED_FLIGHT))
+            delay(RestoredFlight.WAIT_MS)
+            if (_restoredFlightAnswer.value?.isOpen == true) _restoredFlightAnswer.value = RestoredFlight.Answer.Silent
+        }
+    }
+
+    /** What was asked of a rocket through this base station and is not done ([RelayOrder], #2157 T11-S5). */
+    public val relayOrders: StateFlow<Map<RelayOrder.Kind, RelayOrder.Open>> = _relayOrders.asStateFlow()
+
+    /** From now on the rocket's frames are watched for what was just asked of it. */
+    public fun noteRelayOrder(kind: RelayOrder.Kind, on: Boolean) {
+        sessionScope.launch { noteRelayOrderNow(kind, on) }
+    }
+
+    private fun noteRelayOrderNow(kind: RelayOrder.Kind, on: Boolean) {
+        val focus = _focusRocketId.value
+        if (!isBaseStation || focus == null) return
+        _relayOrders.value += kind to RelayOrder.Open(RelayOrder(kind, on, focus, clock(), focusedPadGapMs))
+        refreshRelayOrders()
+    }
+
+    public fun forgetRelayOrder(kind: RelayOrder.Kind) {
+        sessionScope.launch { _relayOrders.value -= kind }
+    }
+
+    /**
+     * With every frame of the followed rocket, and every 2 s so that a rocket
+     * that is not heard runs out of time too.
+     */
+    private fun refreshRelayOrders() {
+        if (_relayOrders.value.isEmpty()) return
+        val now = clock()
+        val open = mutableMapOf<RelayOrder.Kind, RelayOrder.Open>()
+        for ((kind, one) in _relayOrders.value) {
+            // Another rocket is on screen: the answer would stand under its buttons.
+            if (!isBaseStation || one.order.rocketId != _focusRocketId.value) continue
+            val remote = remoteMap[one.order.rocketId] ?: continue
+            val outcome = one.order.outcome(RelayOrder.says(kind, remote.telemetry), remote.lastSeenMs, now)
+            if (outcome != RelayOrder.Outcome.DONE) open[kind] = one.copy(outcome = outcome)
+            // No simulation: its banner would stay up for good.
+            val failed = outcome == RelayOrder.Outcome.NO_ANSWER || outcome == RelayOrder.Outcome.NOT_DONE
+            if (failed && kind == RelayOrder.Kind.SIMULATION && one.order.on) clearSimBannerNow()
+        }
+        _relayOrders.value = open
     }
 
     /**
@@ -3193,15 +3313,6 @@ public class DeviceSession(
 public enum class BoardQuestion {
     /** To set it up: its name, its IDs and its rocket. */
     SET_UP,
-
-    /** Which rocket it is in, when it is in none. */
-    WHICH_ROCKET,
-
-    /**
-     * Which pyro settings stay, when it holds others than the phone left on it
-     * and its rocket has a change waiting ([ActiveRocketSyncer.pyroQuestion]).
-     */
-    WHICH_PYRO,
 }
 
 /** Identity readback mirror (iOS: the @Published identity fields). */

@@ -54,6 +54,7 @@ import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.OwnerCodeStore
 import com.tinkerbug.tinkerrocket.session.OwnerCopy
 import com.tinkerbug.tinkerrocket.session.OwnerMode
+import com.tinkerbug.tinkerrocket.session.OwnerLine
 import com.tinkerbug.tinkerrocket.session.OwnerNotice
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 
@@ -179,7 +180,51 @@ internal fun ShareAccessDialog(
     owner: FleetOwner, known: KnownDeviceStore, rockets: RocketProfileStore, networkName: String, onClose: () -> Unit,
 ) = FullPage(onClose) { ShareAccessPage(owner, known, rockets, networkName, onBack = onClose) }
 
-/** What the app says or asks about owner codes, over whatever is on screen. */
+/**
+ * What there is to say or ask about owner codes that nobody tapped for: lines at
+ * the top of the page.  What they open, [OwnerNotices] shows.
+ */
+@Composable
+internal fun OwnerLines(owner: FleetOwner) {
+    val needed by owner.codeNeeded.collectAsState()
+    needed?.let { request ->
+        PageLine(
+            if (request.changed) OwnerCopy.changedIntro(request.name) else OwnerCopy.enterIntro(request.name),
+            buttons = listOf(OwnerCopy.ENTER_CODE to { owner.ask(request) }, OwnerCopy.NOT_NOW to owner::closeCodeNeeded),
+        )
+    }
+    val line by owner.line.collectAsState()
+    when (val said = line) {
+        null -> Unit
+        OwnerLine.AskToProtect -> PageLine(
+            OwnerCopy.PROTECT_TITLE, OwnerCopy.PROTECT_MESSAGE,
+            listOf(
+                OwnerCopy.PROTECT to { owner.protectBoards() }, OwnerCopy.NOT_NOW to { owner.doNotProtectBoards() },
+            ),
+        )
+        OwnerLine.NewCode ->
+            PageLine(OwnerCopy.NEW_CODE_LINE, buttons = listOf(OwnerCopy.SHOW_CODE to owner::showNewCode))
+        OwnerLine.NotSaved -> PageLine(OwnerCopy.NOT_SAVED, buttons = listOf("OK" to owner::closeLine))
+        is OwnerLine.Damaged -> PageLine(
+            OwnerCopy.DAMAGED_TITLE, OwnerCopy.damaged(said.board, said.givenAgain), listOf("OK" to owner::closeLine),
+        )
+    }
+}
+
+@Composable
+private fun PageLine(title: String, message: String? = null, buttons: List<Pair<String, () -> Any>>) = Card {
+    Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 10.dp)) {
+        Text(title, style = MaterialTheme.typography.labelLarge)
+        message?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((label, action) in buttons) TextButton(onClick = { action() }) { Text(label) }
+        }
+    }
+}
+
+/** What a tap about owner codes opens, over whatever is on screen. */
 @Composable
 internal fun OwnerNotices(
     owner: FleetOwner,
@@ -195,17 +240,9 @@ internal fun OwnerNotices(
     }
     val notice by owner.notice.collectAsState()
     if (isHeld) return
-    when (val said = notice) {
+    when (notice) {
         null -> Unit
-        // Answered, not closed: it is asked once.
-        OwnerNotice.AskToProtect -> AlertDialog(
-            onDismissRequest = {},
-            title = { Text(OwnerCopy.PROTECT_TITLE) },
-            text = { Text(OwnerCopy.PROTECT_MESSAGE) },
-            confirmButton = { TextButton(onClick = { owner.protectBoards() }) { Text(OwnerCopy.PROTECT) } },
-            dismissButton = { TextButton(onClick = { owner.doNotProtectBoards() }) { Text(OwnerCopy.NOT_NOW) } },
-        )
-        OwnerNotice.NewCode -> {
+        OwnerNotice.NEW_CODE -> {
             val codes by owner.owners.codes.collectAsState()
             codes.firstOrNull { it.isOwn }?.let { own ->
                 AlertDialog(
@@ -226,9 +263,7 @@ internal fun OwnerNotices(
                 )
             }
         }
-        OwnerNotice.NotSaved -> Said(null, OwnerCopy.NOT_SAVED) { owner.closeNotice() }
-        is OwnerNotice.Damaged ->
-            Said(OwnerCopy.DAMAGED_TITLE, OwnerCopy.damaged(said.board, said.givenAgain)) { owner.closeNotice() }
+        OwnerNotice.NOT_SAVED -> Said(null, OwnerCopy.NOT_SAVED) { owner.closeNotice() }
     }
 }
 

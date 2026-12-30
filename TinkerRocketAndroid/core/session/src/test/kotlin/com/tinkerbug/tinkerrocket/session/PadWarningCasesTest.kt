@@ -92,6 +92,7 @@ class PadWarningCasesTest {
             mapOf("vol" to JsonPrimitive(12.4)),
             mapOf("vol" to JsonPrimitive(6.8), "slp" to JsonPrimitive(1)),
             mapOf("btp" to JsonPrimitive(2)),
+            mapOf("fs" to JsonPrimitive(8208)),
             mapOf("btp" to JsonPrimitive(1), "vol" to JsonPrimitive(8.3)),
             mapOf(
                 "pft" to JsonPrimitive(2), "slp" to JsonPrimitive(1), "vol" to JsonPrimitive(12.4),
@@ -184,6 +185,37 @@ class PadWarningCasesTest {
                 null -> fail("$name: no status")
             }
             assertEquals(want, got.take(want.size), name)
+        }
+    }
+
+    // ── A flight taken up again ──────────────────────────────────────────
+
+    @Test
+    fun theRestoredFlightOfTheSharedFile() {
+        val cases = file.getValue("restored").jsonArray.map { it.jsonObject }
+        if (cases.size < 5) fail("the file lost its cases")
+        for (one in cases) {
+            assertEquals(one.text("card"), RestoredFlight.cardText(telemetry(one), one.flag("relayed")), one.text("name"))
+        }
+        assertEquals(
+            file.getValue("restoredWords").jsonObject.mapValues { it.value.jsonPrimitive.content },
+            mapOf(
+                "button" to RestoredFlight.BUTTON, "askTitle" to RestoredFlight.ASK_TITLE,
+                "askText" to RestoredFlight.ASK_TEXT, "confirm" to RestoredFlight.CONFIRM,
+            ),
+        )
+        val answers = file.getValue("restoredAnswers").jsonArray.map { it.jsonArray }
+        if (answers.size < 8) fail("the file lost its answers")
+        for (one in answers) {
+            val answer = when (val said = one[0].jsonPrimitive.content) {
+                "asked" -> RestoredFlight.Answer.Asked
+                "silent" -> RestoredFlight.Answer.Silent
+                else -> RestoredFlight.Answer.Board(said.toInt())
+            }
+            val line = RestoredFlight.line(answer)
+            assertEquals(one[1].jsonPrimitive.contentOrNull, line?.text, "$one")
+            if (line != null) assertEquals(one[2].jsonPrimitive.content, line.level.name.lowercase(), "$one")
+            assertEquals(line?.level == StatusLevel.NEUTRAL, answer.isOpen, "$one")
         }
     }
 

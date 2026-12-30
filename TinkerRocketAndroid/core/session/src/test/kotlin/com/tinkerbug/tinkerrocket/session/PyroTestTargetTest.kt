@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
+import com.tinkerbug.tinkerrocket.protocol.RadioPyroReport
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
@@ -96,6 +97,39 @@ class PyroTestTargetTest {
         assertEquals(PyroDirectResult.entries.toSet(), seen, "the file lost its cases")
     }
 
+    /** Through a base station: by the rocket's own word where it sends one. */
+    @Test
+    fun aRelayedResultGoesByTheRocketsWord() {
+        val cases = cases("relayed")
+        assertEquals(9, cases.size, "the file lost its cases")
+        for (one in cases) {
+            fun reading(key: String) = when (one.text(key)) {
+                "present" -> PyroContinuity.PRESENT
+                "open" -> PyroContinuity.OPEN
+                else -> PyroContinuity.NO_DATA
+            }
+            val result = PyroDirectResult.relayed(
+                1, one.getValue("was").jsonPrimitive.boolean, one.getValue("pr").jsonPrimitive.intOrNull?.let(::RadioPyroReport),
+                reading("before"), reading("after"),
+            )
+            assertEquals(one.text("text"), result?.text(1), "$one")
+            assertEquals(one["good"] != null, result == PyroDirectResult.FIRED, "$one")
+        }
+    }
+
+    @Test
+    fun aBoardThatIsNotInMyDevicesIsNamedOnlyWhereItsIdIsKnown() {
+        val cases = cases("unknownBoard")
+        assertEquals(5, cases.size, "the file lost its cases")
+        for (one in cases) {
+            val said = PyroTestText.isUnknown(
+                one.getValue("id").jsonPrimitive.contentOrNull, known = one.getValue("known").jsonPrimitive.boolean,
+                shared = one["shared"] != null,
+            )
+            assertEquals(one.getValue("said").jsonPrimitive.boolean, said, "$one")
+        }
+    }
+
     /** Green takes a channel that went from CONT to OPEN, and the rocket's own word. */
     @Test
     fun everyOtherResultSaysToTreatTheChargeAsLive() {
@@ -115,7 +149,7 @@ class PyroTestTargetTest {
             mapOf(
                 "button" to PyroTestText.BUTTON, "title" to PyroTestText.TITLE, "standBack" to PyroTestText.STAND_BACK,
                 "tooLongAgo" to PyroTestText.TOO_LONG_AGO, "toChange" to PyroTestText.TO_CHANGE,
-                "covered" to PyroTestText.COVERED,
+                "covered" to PyroTestText.COVERED, "unknownBoard" to PyroTestText.UNKNOWN_BOARD,
                 "heading" to PyroRocket("Big Blue", boardId = 1, channels = null).target(1, UnitSystem.IMPERIAL).heading,
             ),
         )

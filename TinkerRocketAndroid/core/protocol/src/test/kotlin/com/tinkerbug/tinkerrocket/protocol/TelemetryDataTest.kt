@@ -1423,6 +1423,30 @@ class TelemetryDataTest {
         assertNull(decodeOk("""{"pft":0}""").pyroFaultAdvisoryText)
     }
 
+    /** What a base station last heard of the charges ("pr", #2157). */
+    @Test
+    fun radioPyroReport() {
+        // Nothing heard is not "nothing fired", and 0 is a report.
+        assertNull(decodeOk("""{"soc":85.0}""").radioPyro)
+        val silent = decodeOk("""{"pr":0}""").radioPyro!!
+        assertFalse(silent.isCurrent || silent.faultTrip || silent.isFinal)
+        // Fired bits without the flight computer's word mean nothing; the trip holds.
+        val old = decodeOk("""{"pr":303}""").radioPyro!!
+        assertFalse(old.isCurrent || old.isFinal || (1..4).any(old::fired))
+        assertTrue(old.faultTrip)
+        // As a float: the flexInt tolerance.
+        val landed = decodeOk("""{"pr":281.0}""").radioPyro!!
+        assertEquals(listOf(false, true, false, false, true, false), (0..5).map(landed::fired))
+        assertTrue(landed.isFinal && !landed.faultTrip)
+        assertFalse(decodeOk("""{"pr":25}""").radioPyro!!.isFinal)
+        assertEquals(
+            "Pyro fault-current trip." +
+                " A shorted e-match or harness likely kept that channel from firing. Inspect before flying.",
+            decodeOk("""{"pr":48}""").pyroFaultAdvisoryText,
+        )
+        assertNull(decodeOk("""{"pr":16}""").pyroFaultAdvisoryText)
+    }
+
     @Test
     fun pyroFault_overlapAdvisoryOnlyAboveTwo() {
         assertEquals(

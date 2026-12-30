@@ -10,6 +10,10 @@
     "boards: the line that says which board fires. `followed` is the ID the base station follows, `own` the ID of the board on this link.",
     "results: what the test screen says after a fire on the rocket's own link, for CH1. `was`: the channel showed FIRED during the",
     "countdown; `now`: it does after the fire; `before` and `after`: its continuity. `good`: green. All others say to treat it as live.",
+    "relayed: the same through a base station, by the rocket's last word over the radio (`pr`, as in pyro_card.json), null for none; `text`",
+    "null: nothing came of it, and the continuity alone judges (PyroFireVerdict, PyroTestFire.Verdict).",
+    "unknownBoard: whether the test says that the board is not in My Devices. `id`: the hardware ID the base station relays, \"\" for not",
+    "known now and null for not sent; `known`: My Devices has it; `shared`: the board ID looks shared by two boards.",
     "texts: the words of the button, the pages and the test screen, for CH1 of Big Blue."
   ],
   "blocks": [
@@ -71,7 +75,26 @@
     {"name": "the last frame is no word on it once the link is gone", "was": false, "now": true, "before": "present", "after": "none", "text": "No data from the board, so the app cannot tell if CH1 fired. Treat the charge as live."},
     {"was": false, "now": false, "before": "present", "after": "none", "text": "No data from the board, so the app cannot tell if CH1 fired. Treat the charge as live."}
   ],
+  "relayed": [
+    {"name": "older firmware, or nothing heard", "was": false, "pr": null, "before": "present", "after": "open", "text": null},
+    {"name": "the flight computer's word is not current", "was": false, "pr": 33, "before": "present", "after": "open", "text": null},
+    {"was": false, "pr": 17, "before": "present", "after": "open", "good": true, "text": "CH1 fired and now reads OPEN."},
+    {"was": false, "pr": 17, "before": "present", "after": "present", "text": "CH1 fired but still reads CONT. The charge may not have burned: treat it as live."},
+    {"name": "the command did not arrive", "was": false, "pr": 16, "before": "present", "after": "present", "text": "The flight computer did not report CH1 as fired. Treat the charge as live."},
+    {"name": "a lead that came off is no fire", "was": false, "pr": 16, "before": "present", "after": "open", "text": "The flight computer did not report CH1 as fired. Treat the charge as live."},
+    {"name": "another channel's pulse", "was": false, "pr": 18, "before": "present", "after": "present", "text": "The flight computer did not report CH1 as fired. Treat the charge as live."},
+    {"name": "it already showed FIRED", "was": true, "pr": 17, "before": "present", "after": "present", "text": "CH1 was already FIRED before this test, so the app cannot tell if it fired again. Treat the charge as live."},
+    {"name": "the second reading was refused", "was": false, "pr": 17, "before": "present", "after": "none", "text": "CH1 fired, but there is no continuity reading after it. Treat the charge as live."}
+  ],
+  "unknownBoard": [
+    {"name": "one of mine", "id": "a1", "known": true, "said": false},
+    {"name": "somebody else's", "id": "a1", "known": false, "said": true},
+    {"name": "the base station does not know yet", "id": "", "known": false, "said": false},
+    {"name": "an older base station", "id": null, "known": false, "said": false},
+    {"name": "two on one ID: that is said, and blocks the test", "id": "a1", "known": false, "shared": true, "said": false}
+  ],
   "texts": {
+    "unknownBoard": "This board is not in My Devices on this phone. Check that it is your rocket.",
     "button": "Test Pyro Channel…",
     "title": "Test Pyro Channel",
     "standBack": "Works over the radio: stand back.",

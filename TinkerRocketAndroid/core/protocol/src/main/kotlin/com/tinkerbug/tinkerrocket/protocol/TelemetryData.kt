@@ -189,6 +189,10 @@ public data class TelemetryData(
     val pyroFaultTrips: Int? = null,          // "pft"  trips this boot
     val pyroFaultPeakA: Float? = null,        // "pfa"  last trip's peak A
     val pyroOverlap: Int? = null,             // "pfo"  max simultaneous channels
+    // "pr" (#2157): what a base station last heard this rocket say of its
+    // charges, see [radioPyro].  null: nothing, so nobody may read "not fired"
+    // out of it.  Never on the rocket's own link, which has "ps".
+    val pyroRadioReport: Int? = null,
     // #412: the LoRa daughterboard's own firmware version and the OC's verdict
     // on it. Direct link only — a protocol mismatch disables the radio, so the
     // fault cannot announce itself over LoRa.
@@ -694,6 +698,18 @@ public data class TelemetryData(
             return NoGnssReason.entries.firstOrNull { it.raw == raw }
         }
 
+    /**
+     * The board switched its flight computer on by itself, from a flight that
+     * never ended cleanly.  A direct link only, like the next (#2157 T03-S8).
+     */
+    public val selfPowered: Boolean get() = (flightStatusBits and 0x2000) != 0
+
+    /**
+     * It took a flight up again after a restart, and that flight goes on: the
+     * one command 69 can end.
+     */
+    public val restoredFlight: Boolean get() = (flightStatusBits and 0x4000) != 0
+
     // ── Pyro status bitfield ("ps") ───────────────────────────────────────
     public val pyroArmed: Boolean get() = (pyroStatusBits and 0x001) != 0
     public val pyro1Cont: Boolean get() = (pyroStatusBits and 0x002) != 0
@@ -788,8 +804,17 @@ public data class TelemetryData(
         return if (batterySlept) listOfNotNull(BatteryText.SLEPT, now).joinToString(" ") else now
     }
 
-    /** #1553: see [pyroFaultAdvisoryText]. */
-    public val pyroFaultAdvisoryText: String? get() = pyroFaultAdvisoryText(pyroFaultTrips, pyroFaultPeakA)
+    /** What a base station last heard this rocket say of its charges, or null. */
+    public val radioPyro: RadioPyroReport? get() = pyroRadioReport?.let(::RadioPyroReport)
+
+    /**
+     * #1553: see the function of the same name.  Over the radio only that there
+     * was a trip is known, not how many or the current (#2157).
+     */
+    public val pyroFaultAdvisoryText: String?
+        get() = pyroFaultAdvisoryText(
+            pyroFaultTrips ?: if (radioPyro?.faultTrip == true) 1 else null, pyroFaultPeakA,
+        )
 
     /** #1553: see [pyroOverlapAdvisoryText]. */
     public val pyroOverlapAdvisoryText: String? get() = pyroOverlapAdvisoryText(pyroOverlap)
@@ -1178,6 +1203,7 @@ public data class TelemetryData(
             pyroFaultTrips = flexInt(json, "pft"),       // #1553
             pyroFaultPeakA = strictFloat(json, "pfa"),   // #1553
             pyroOverlap = flexInt(json, "pfo"),          // #1553
+            pyroRadioReport = flexInt(json, "pr"),       // #2157: absent stays null, and 0 is a report
             modemFirmware = strictString(json, "mfw"),   // #412
             modemState = flexInt(json, "mst"),           // #412
             voltage = strictFloat(json, "vol"),

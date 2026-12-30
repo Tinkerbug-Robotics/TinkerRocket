@@ -153,7 +153,9 @@ base stations together. The SLOW frame's lengths are 22, 23, 24 and 27 bytes for
   report from before the landing does not name the channel.
 - The newest report always wins, also one that takes a FIRED back. A link that goes quiet keeps the
   last one. A launch or a restart ends it, because it then speaks of another flight's charges.
-- No app shows it yet. The base station prints every change on its console (`pyro report 0x...`).
+- Both apps show it on the pyro tiles and card, in the rocket's row and, for a fault trip, among the
+  reasons not to fly (`RadioPyroReport`, cases in `pyro_card.json` and `pinned_rows.json`). The base
+  station prints every change on its console (`pyro report 0x...`).
 
 **The flight ID rides in the last two bytes of the SLOW frame (#2210).** One flight leaves two logs:
 the rocket's own, and the base station's log of what it heard. The flight ID is the same number in
@@ -307,6 +309,30 @@ rocket is in flight (#2157). Both apps read it: the scan page stops waiting and 
 base station did not start the scan (`ScanStart.refused`). They also keep Start Scan off while a
 rocket the base station hears is in flight (`HeardFlight`), so the frame answers only what the app
 could not see, such as a rocket that restarted in flight.
+
+**The app hears that the board switched itself on, and can end the flight it took up again
+(#2157).** When a flight never ended cleanly, the Out Computer raises the Flight Computer's rail
+at the next battery connect (#1176). Two bits of the Bluetooth key `fs` say so, on a direct link
+only:
+
+| Bit of `fs` | Meaning | Until |
+|---|---|---|
+| 13 (0x2000) | the board switched the Flight Computer on by itself, from the flight token | Power Off, or the Out Computer's next restart |
+| 14 (0x4000) | a restored flight is in progress: `INFLIGHT` with `NSF2_REBOOT_RECOVERY` in a fresh frame | the flight ends |
+
+Command 69 ends a restored flight and no other. It is taken over Bluetooth only, and the Flight
+Computer decides: it refuses unless it has lain still for 5 s and has seen no sign of a flight
+(`RecoveryArmGate::overrideAllowed`). The answers come on file ops as `[0xCF][69][result]`
+(`TR_BLE_To_APP::sendRecoveryEndResult`): first whether it was passed on, then, within 5 s, what
+came of it.
+
+| Result | Meaning |
+|---|---|
+| 0 | passed on to the Flight Computer; 3 or 4 follows |
+| 1 | not passed on: no fresh frame from the Flight Computer |
+| 2 | not passed on: no restored flight is in progress |
+| 3 | the Flight Computer ended the flight (`LANDED`) |
+| 4 | not ended within 5 s: it refused, or the command did not reach it |
 
 **A pyro test is never run late.** Commands 35 and 36 mean "now", but every stop on their way
 can hold one back. The worst was a file download: the Out Computer's loop takes no command

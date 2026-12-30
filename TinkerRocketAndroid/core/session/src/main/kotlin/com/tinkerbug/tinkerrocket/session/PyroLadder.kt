@@ -13,6 +13,10 @@ import com.tinkerbug.tinkerrocket.protocol.TelemetryData
  * computer off, and never while a Power On is on its way.  Everything else
  * that cannot be told reads NOT KNOWN.
  *
+ * Through a base station the charges are the rocket's own report
+ * ([com.tinkerbug.tinkerrocket.protocol.RadioPyroReport]).  Nothing may read as
+ * "not fired" for want of one: that takes a report from after the landing.
+ *
  * iOS twin: PyroLadder.swift.  Both apps run the cases in
  * tests_cpp/fixtures/app_behavior/pyro_card.json, words included.
  */
@@ -44,8 +48,8 @@ public data class PyroLadder(
         /** Enabled, and the flight ended without its pulse: its charge is live. */
         NOT_FIRED("Not Fired"),
 
-        /** The radio does not carry whether it fired. */
-        NOT_SENT("Not Sent"),
+        /** Through a base station: the rocket has not said whether it fired. */
+        NOT_REPORTED("Not Reported"),
 
         /** A simulated flight ran its pulse dry: nothing was sent to the charge. */
         SIM("Sim"),
@@ -73,8 +77,12 @@ public data class PyroLadder(
 
         public const val RADIO_NO_POWER_OFF: String =
             "The radio does not carry Power Off. It needs Bluetooth at the rocket."
-        public const val RADIO_NO_FIRED: String =
-            "The radio does not carry which charges fired, or Power Off. Both need Bluetooth at the rocket."
+
+        /**
+         * From launch on.  The rocket is found through the base station, so
+         * nothing here sends anybody to Bluetooth (owner, 2026-12-28).
+         */
+        public const val RADIO_NO_POWER_OFF_FLOWN: String = "The radio does not carry Power Off."
 
         /**
          * @param freshness how old [t] is on the link it came by
@@ -94,8 +102,9 @@ public data class PyroLadder(
         ): PyroLadder {
             val phase = if (powerOffSent) DisplayPhase.POWER_OFF_SENT else DisplayPhase.of(t, relayed)
             val live = !linkDown && freshness.staleAgeSec(nowMs) == null
-            val state = state(t, phase, relayed, live, lost = freshness is RocketFreshness.Lost, poweringOn)
-            val charges = if (t.state == "LANDED") chargeLines(t, relayed) else emptyList()
+            val lost = freshness is RocketFreshness.Lost
+            val state = state(t, phase, relayed, live, lost, poweringOn)
+            val charges = if (t.state == "LANDED") chargeLines(t, relayed, lost) else emptyList()
             return PyroLadder(
                 state = state,
                 // What to keep clear of comes first: red, then orange, then the rest as it stands.
@@ -107,8 +116,12 @@ public data class PyroLadder(
                     }
                 },
                 // Nobody has seen the board since Power Off: its card has no tiles.
-                marks = (1..4).map { if (powerOffSent) null else mark(t, it, phase, relayed) },
-                footer = if (relayed) footer(t, phase) else null,
+                marks = if (powerOffSent) List(4) { null } else marks(t, phase, relayed, lost),
+                footer = when {
+                    !relayed -> null
+                    phase.inFlight || phase == DisplayPhase.LANDED -> RADIO_NO_POWER_OFF_FLOWN
+                    else -> RADIO_NO_POWER_OFF
+                },
             )
         }
 
@@ -157,42 +170,54 @@ public data class PyroLadder(
          * with it (docs/glossary.md).  Red only for a charge that is known to
          * be live, orange where nobody can tell.
          */
-        private fun chargeLines(t: TelemetryData, relayed: Boolean): List<Line> {
+        private fun chargeLines(t: TelemetryData, relayed: Boolean, lost: Boolean): List<Line> {
             if (t.simActive) return listOf(Line(SIM_FIRES_NOTHING))
-            if (PadVerdict.firedUnknown(t, relayed)) return listOf(Line(FIRED_UNKNOWN, StatusLevel.CAUTION))
-            if (relayed) return listOf(Line(NONE_ENABLED))
-            val fired = (1..4).filter(t::pyroFired)
-            val unfired = PadVerdict.unfiredChannels(t, relayed = false)
+            val fired = PadVerdict.firedChannels(t, relayed)
+            val unfired = PadVerdict.unfiredChannels(t, relayed)
+            val unknown = PadVerdict.firedUnknown(t, relayed, lost)
+            // It fired and its circuit is still closed: the charge may not have burned.
+            val closed = if (PadVerdict.noFlightBattery(t)) emptyList()
+            else fired.filter { t.pyroMeasuredContinuity(it) == TelemetryData.SensorHealth.OK }
             return buildList {
                 if (unfired.isNotEmpty()) {
-                    val (were, charges) = if (unfired.size == 1) "was" to "its charge" else "were" to "their charges"
-                    add(Line("${list(unfired)} $were not fired. Treat $charges as live.", StatusLevel.STOP))
+                    val were = if (unfired.size == 1) "was" else "were"
+                    add(Line("${list(unfired)} $were not fired. ${treat(unfired)}.", StatusLevel.STOP))
+                }
+                if (unknown.isNotEmpty()) {
+                    val text = if (fired.isEmpty()) FIRED_UNKNOWN
+                    else "Cannot tell whether ${list(unknown)} fired. ${treat(unknown)}."
+                    add(Line(text, StatusLevel.CAUTION))
+                }
+                if (closed.isNotEmpty()) {
+                    val read = if (closed.size == 1) "reads" else "read"
+                    add(Line("${list(closed)} FIRED but still $read CONT. ${treat(closed)}.", StatusLevel.CAUTION))
                 }
                 if (fired.isNotEmpty()) {
                     add(Line("${list(fired)} FIRED."))
                     add(Line(FIRED_MEANS))
-                } else if (unfired.isEmpty() && t.hasSensorHealth) {
+                } else if (unfired.isEmpty() && unknown.isEmpty() && t.hasSensorHealth) {
                     add(Line(NONE_ENABLED))
                 }
             }
         }
 
-        private fun mark(t: TelemetryData, channel: Int, phase: DisplayPhase, relayed: Boolean): Mark? {
-            val flown = phase.inFlight || phase == DisplayPhase.LANDED
-            if (relayed) {
-                // Without a health word nobody knows which channels are enabled.
-                val enabled = !t.hasSensorHealth || channel in PadVerdict.enabledChannels(t)
-                return if (flown && enabled && !t.simActive) Mark.NOT_SENT else null
-            }
-            if (phase == DisplayPhase.OFF || phase == DisplayPhase.WAITING) return null
-            if (t.pyroFired(channel)) return if (t.simActive && flown) Mark.SIM else Mark.FIRED
-            return if (channel in PadVerdict.unfiredChannels(t, relayed = false)) Mark.NOT_FIRED else null
-        }
+        private fun treat(channels: List<Int>): String =
+            "Treat ${if (channels.size == 1) "its charge" else "their charges"} as live"
 
-        /** Power Off is never sent over the radio; which charges fired matters once it has launched. */
-        private fun footer(t: TelemetryData, phase: DisplayPhase): String {
+        private fun marks(t: TelemetryData, phase: DisplayPhase, relayed: Boolean, lost: Boolean): List<Mark?> {
+            if (phase == DisplayPhase.OFF || phase == DisplayPhase.WAITING) return List(4) { null }
             val flown = phase.inFlight || phase == DisplayPhase.LANDED
-            return if (flown && PadVerdict.firedUnknown(t, relayed = true)) RADIO_NO_FIRED else RADIO_NO_POWER_OFF
+            val fired = PadVerdict.firedChannels(t, relayed)
+            val unfired = PadVerdict.unfiredChannels(t, relayed)
+            val unknown = if (flown) PadVerdict.firedUnknown(t, relayed, lost) else emptyList()
+            return (1..4).map {
+                when (it) {
+                    in fired -> if (t.simActive && flown) Mark.SIM else Mark.FIRED
+                    in unfired -> Mark.NOT_FIRED
+                    in unknown -> Mark.NOT_REPORTED
+                    else -> null
+                }
+            }
         }
 
         /** "CH1", "CH1 and CH2", "CH1, CH2 and CH3", as Power Off's question has them. */

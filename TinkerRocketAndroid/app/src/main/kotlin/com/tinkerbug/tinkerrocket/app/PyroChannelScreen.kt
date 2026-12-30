@@ -59,6 +59,7 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.PyroChannelDraft
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
@@ -194,6 +195,7 @@ private fun PyroChannelScreen(
     LaunchedEffect(units) { page.typed = page.typed?.let { (id, typed) -> id to typed.showIn(units) } }
 
     val focus = LocalFocusManager.current
+    val vibrate = rememberHaptics()
     // Whatever was typed in under the page.
     LaunchedEffect(Unit) { focus.clearFocus() }
     var asking by remember { mutableStateOf(false) }
@@ -206,6 +208,7 @@ private fun PyroChannelScreen(
     fun save() {
         val (rocket, edits) = page.typed ?: return
         val edited = edits.takeIf { rocket == rocketId && it.canSave }?.channel ?: return
+        vibrate(HapticTap.PYRO_SAVE)
         // Saving states all four channels, so they become the rocket's own.
         fleetScope.launch {
             store.edit(rocket, own = setOf(ConfigGroup.PYRO)) { s ->
@@ -537,7 +540,17 @@ internal fun PyroTestPicker(session: DeviceSession, rocket: PyroRocket, onBack: 
                 }
             }
         }
+        UnknownBoardNote(session)
         PyroTestNote(block, relayed = session.isBaseStation)
+    }
+}
+
+/** Beside a test through a base station: a board that My Devices does not have. */
+@Composable
+private fun UnknownBoardNote(session: DeviceSession) {
+    val unknown by remember(session) { session.followsUnknownBoardFlow() }.collectAsState(initial = false)
+    if (unknown) {
+        Text(PyroTestText.UNKNOWN_BOARD, style = MaterialTheme.typography.bodySmall, color = TrTheme.colors.statusWarn)
     }
 }
 
@@ -604,5 +617,6 @@ private fun PyroTestControls(session: DeviceSession, rocket: PyroRocket, channel
     TextButton(enabled = block == null, onClick = { onTest(PyroTestRun(session, rocket.target(channel, units))) }) {
         Text(PyroChannelText.TEST, color = if (block == null) TrTheme.colors.statusWarn else Color.Unspecified)
     }
+    UnknownBoardNote(session)
     PyroTestNote(block, relayed = session.isBaseStation)
 }

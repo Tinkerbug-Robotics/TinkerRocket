@@ -44,8 +44,10 @@ class PinnedRowCasesTest {
     @Test
     fun everyCaseOfTheSharedFile() {
         val cases = file.getValue("cases").jsonArray.map { it.jsonObject }
-        if (cases.size < 105) fail("the file lost its cases")
-        assertEquals(file.text("notOverRadio"), PadVerdict.NOT_OVER_RADIO)
+        if (cases.size < 116) fail("the file lost its cases")
+        val notOverRadio = file.getValue("notOverRadio").jsonObject
+        assertEquals(notOverRadio.text("notReported"), PadVerdict.notOverRadio(TelemetryData()))
+        assertEquals(notOverRadio.text("reported"), PadVerdict.notOverRadio(TelemetryData(pyroRadioReport = 0)))
         val noGnss = file.getValue("noGnss").jsonObject
         assertEquals(listOf("noAnswer", "noFix", "leftOut").map { noGnss.text(it) }, TelemetryData.NoGnssReason.entries.map { it.text })
         val failures = mutableListOf<String>()
@@ -250,9 +252,6 @@ class PinnedRowCasesTest {
             "looking" to LinkLoss.LOOKING, "reconnect" to LinkLoss.RECONNECT, "stop" to LinkLoss.STOP,
             "notSeenOff" to LinkLoss.NOT_SEEN_OFF, "treatAsArmed" to LinkLoss.TREAT_AS_ARMED, "safe" to LinkLoss.SAFE,
         )) assertEquals(words.text(key), text, key)
-        assertEquals(
-            plain(words.getValue("spoken")), listOf(LinkLoss.BASE_STATION_LOST_SPOKEN, LinkLoss.BASE_STATION_BACK_SPOKEN),
-        )
     }
 
     /**

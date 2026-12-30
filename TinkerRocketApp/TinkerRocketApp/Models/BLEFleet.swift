@@ -57,9 +57,14 @@ class BLEFleet: NSObject, ObservableObject {
 
     /// The owner codes on this phone (BLEFleetOwner.swift).
     let owners: OwnerCodeStore
-    /// A board that was connected, or tried, wants a code.
+    /// The board whose code is being entered.
     @Published var codeRequest: OwnerCodeRequest?
     @Published var ownerNotice: OwnerNotice?
+    /// What there is to say or ask about owner codes that nobody tapped for: on
+    /// the page, never over it (user, 2026-12-30).
+    @Published var ownerLine: OwnerLine?
+    /// So is a board that turned this phone away.
+    @Published var codeNeeded: OwnerCodeRequest?
     /// The link "Make It Mine" was tapped for, until its board has a new owner.
     @Published var takingBack: UUID?
     /// It was connected after its two minutes were over.
@@ -140,6 +145,10 @@ class BLEFleet: NSObject, ObservableObject {
         return recovery(ofBoard: rid, on: bs)
     }
 
+    /// What the app says of its rockets with no screen asking: a rocket that
+    /// turned red on the pad, and the radio link (`FleetAlerts`).
+    private(set) lazy var alerts = FleetAlerts(fleet: self)
+
     func flightSeen(of key: RocketKey?) -> FlightSeen? {
         key.flatMap { flightWatches[watchKey(of: $0)] }?.seen
     }
@@ -166,6 +175,7 @@ class BLEFleet: NSObject, ObservableObject {
     func noteRocketFrame(_ telemetry: TelemetryData, key: RocketKey, from device: BLEDevice) {
         noteFlightProgress(telemetry, key: key)
         watchFlight(telemetry, key: key, from: device)
+        alerts.noteFrame(telemetry, key: key, from: device)
         if device.peripheralID != VirtualRocketDriver.peripheralID {
             landingLog.noteFrame(telemetry, key: key)
         }
@@ -446,7 +456,13 @@ class BLEFleet: NSObject, ObservableObject {
 
     // MARK: - Private state
 
-    private var centralManager: CBCentralManager!
+    /// nil until the phone may be asked about Bluetooth: making it asks.
+    private var centralManager: CBCentralManager?
+    /// Scan or Add was tapped before that, and goes on once Bluetooth is
+    /// allowed: whether it was Add (`userInitiatedScan`).
+    private var scanOnceAllowed: Bool?
+    /// Bluetooth was just allowed, after that tap.
+    var onBluetoothAllowed: (() -> Void)?
     private let serviceUUID = CBUUID(string: "4fafc201-1fb5-459e-8fcc-c5c9c331914b")
 
     // Reconnection state
@@ -582,6 +598,7 @@ class BLEFleet: NSObject, ObservableObject {
     var flightAnnouncer: (any TelemetryAnnouncer)? {
         didSet {
             flightAnnouncer?.recovery = { [weak self] in self?.voiceRecovery }
+            flightAnnouncer?.voiceRocket = { [weak self] in self?.alerts.voiceRocket() }
             routeDeviceBindings()
         }
     }
@@ -783,8 +800,10 @@ class BLEFleet: NSObject, ObservableObject {
     /// registry (UserDefaults.standard); the app uses the default.  So is
     /// `landingLog`: without one a fleet keeps its saved landings in memory,
     /// and only the app's (`init()`) writes the file in Application Support.
-    /// So are the owner codes, which the app keeps in the Keychain.
-    init(knownDevices: KnownDeviceStore, landingLog: LandingLog? = nil, owners: OwnerCodeStore? = nil) {
+    /// So are the owner codes, which the app keeps in the Keychain, and whether
+    /// the phone was ever asked about Bluetooth.
+    init(knownDevices: KnownDeviceStore, landingLog: LandingLog? = nil, owners: OwnerCodeStore? = nil,
+         isBluetoothAsked: Bool = CBCentralManager.authorization != .notDetermined) {
         self.knownDevices = knownDevices
         self.owners = owners ?? OwnerCodeStore(storage: MemoryOwnerCodes())
         self.landingLog = landingLog ?? LandingLog(fileURL: nil)
@@ -811,18 +830,23 @@ class BLEFleet: NSObject, ObservableObject {
             // Retained as any other connect (#173).
             self.connectingPeripherals[peripheral.identifier] = peripheral
             // Off: asked again once it is on (centralManagerDidUpdateState).
-            if self.centralManager.state == .poweredOn { self.centralManager.connect(peripheral, options: nil) }
+            if self.centralManager?.state == .poweredOn { self.centralManager?.connect(peripheral, options: nil) }
         }
         cancelLink = { [weak self] device in
-            guard let self, let peripheral = device.peripheral, self.centralManager.state == .poweredOn else { return }
-            self.centralManager.cancelPeripheralConnection(peripheral)
+            guard let self, let peripheral = device.peripheral, self.centralManager?.state == .poweredOn else { return }
+            self.centralManager?.cancelPeripheralConnection(peripheral)
         }
+        // At once when it was: iOS hands back the links it kept.
+        if isBluetoothAsked { startBluetooth() } else { bluetoothAvailability = .notAsked }
+        startBindingRouting()
+    }
+
+    private func startBluetooth() {
         centralManager = CBCentralManager(
             delegate: self,
             queue: nil,
             options: [CBCentralManagerOptionRestoreIdentifierKey: "TinkerRocketBLE"]
         )
-        startBindingRouting()
     }
 
     override convenience init() {
@@ -943,6 +967,11 @@ class BLEFleet: NSObject, ObservableObject {
     // MARK: - Scanning
 
     func startScanning(userInitiated: Bool = false) {
+        guard let centralManager else {
+            // The first one: the phone asks about Bluetooth.
+            scanOnceAllowed = userInitiated
+            return startBluetooth()
+        }
         guard centralManager.state == .poweredOn else {
             // #1413: say which way it is not ready. The callers that gate on
             // bluetoothAvailability.canScan never reach this, but the
@@ -974,7 +1003,7 @@ class BLEFleet: NSObject, ObservableObject {
     }
 
     func stopScanning() {
-        centralManager.stopScan()
+        centralManager?.stopScan()
         // Stopped before it found anything: the status line must not go on
         // saying that it scans.
         if isScanning, discoveredDevices.isEmpty, devices.isEmpty { statusMessage = "Not connected" }
@@ -990,7 +1019,7 @@ class BLEFleet: NSObject, ObservableObject {
     /// knows its peripheral: it was in a scan.
     func connect(link id: UUID, name: String) {
         guard let peripheral = discoveredDevices.first(where: { $0.id == id })?.peripheral
-                ?? centralManager.retrievePeripherals(withIdentifiers: [id]).first else {
+                ?? centralManager?.retrievePeripherals(withIdentifiers: [id]).first else {
             statusMessage = "Connection failed"
             takeBackEnded(id)
             return
@@ -1009,7 +1038,7 @@ class BLEFleet: NSObject, ObservableObject {
             endLookTimer(peripheral.identifier)
             lostLinks[i].looking = .untilFound
         }
-        centralManager.connect(peripheral, options: nil)
+        centralManager?.connect(peripheral, options: nil)
     }
 
     /// What one board broadcasts, for as long as it is asked: whether it can be
@@ -1018,8 +1047,8 @@ class BLEFleet: NSObject, ObservableObject {
         stopScanning()
         watchedLink = id
         watched = nil
-        guard centralManager.state == .poweredOn else { return }
-        centralManager.scanForPeripherals(withServices: [serviceUUID],
+        guard centralManager?.state == .poweredOn else { return }
+        centralManager?.scanForPeripherals(withServices: [serviceUUID],
                                           options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
     }
 
@@ -1027,7 +1056,7 @@ class BLEFleet: NSObject, ObservableObject {
         guard watchedLink != nil else { return }
         watchedLink = nil
         watched = nil
-        if !isScanning { centralManager.stopScan() }
+        if !isScanning { centralManager?.stopScan() }
     }
 
     func disconnect(_ device: BLEDevice) {
@@ -1046,7 +1075,7 @@ class BLEFleet: NSObject, ObservableObject {
         }
         if let peripheral = device.peripheral {
             userInitiatedDisconnects.mark(peripheral.identifier)
-            centralManager.cancelPeripheralConnection(peripheral)
+            centralManager?.cancelPeripheralConnection(peripheral)
         }
     }
 
@@ -1065,7 +1094,7 @@ class BLEFleet: NSObject, ObservableObject {
         for device in devices {
             if let peripheral = device.peripheral {
                 userInitiatedDisconnects.mark(peripheral.identifier)
-                centralManager.cancelPeripheralConnection(peripheral)
+                centralManager?.cancelPeripheralConnection(peripheral)
             }
         }
     }
@@ -1179,6 +1208,10 @@ extension BLEFleet: CBCentralManagerDelegate {
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         bluetoothAvailability = BluetoothAvailability(central.state)
+        if scanOnceAllowed != nil, CBCentralManager.authorization == .allowedAlways {
+            onBluetoothAllowed?()
+            onBluetoothAllowed = nil
+        }
         switch central.state {
         case .poweredOn:
             statusMessage = "Bluetooth ready"
@@ -1229,7 +1262,10 @@ extension BLEFleet: CBCentralManagerDelegate {
             // fills the list; connecting is the user's tap. (When every
             // restored link resumed, behave as before — no scan while
             // connected.)
-            if !showsDashboard || anyNotConnected {
+            if let userInitiated = scanOnceAllowed {
+                scanOnceAllowed = nil
+                startScanning(userInitiated: userInitiated)
+            } else if !showsDashboard || anyNotConnected {
                 startScanning()
             }
         default:
@@ -1387,7 +1423,6 @@ extension BLEFleet {
         }
 
         statusMessage = "Connected to \(name)"
-        if lost != nil, device === voiceDevice { flightAnnouncer?.baseStation(isConnected: true) }
     }
 
     /// A link ended. A board that dropped stays disconnected until the user
@@ -1453,11 +1488,11 @@ extension BLEFleet {
         statusMessage = "Disconnected from \(name)"
         keep(dropped, link: id, at: now, wasOnScreen: wasOnScreen, wasBaseOfPage: wasBaseOfPage,
              wasPoweringOff: wasPoweringOff)
-        if wasVoice {
-            // Another base station speaks from here on, of another flight.
-            if voiceDevice != nil { flightAnnouncer?.reset() }
-            flightAnnouncer?.baseStation(isConnected: false)
-        }
+        // Another base station speaks from here on, of another flight. With
+        // none, the flight's own state stays: the callouts go on where they
+        // were once the link is back. The drop itself is on the screen and is
+        // never spoken (owner, 2026-12-29: a Bluetooth link is not called out).
+        if wasVoice, voiceDevice != nil { flightAnnouncer?.reset() }
     }
 
     /// A connect attempt failed. Only a running reboot reconnect tries again;
@@ -1517,7 +1552,7 @@ extension BLEFleet {
             }
             // Retain across the reconnect attempt too (#173).
             self.connectingPeripherals[id] = peripheral
-            self.centralManager.connect(peripheral, options: nil)
+            self.centralManager?.connect(peripheral, options: nil)
             self.armConnectWatchdog(peripheral)
         }
     }
@@ -1531,7 +1566,7 @@ extension BLEFleet {
             guard let self = self else { return }
             self.reconnectWatchdogs.removeValue(forKey: id)
             guard self.device(for: peripheral) == nil else { return }
-            self.centralManager.cancelPeripheralConnection(peripheral)
+            self.centralManager?.cancelPeripheralConnection(peripheral)
             self.connectingPeripherals[id] = nil
             self.scheduleReconnect(peripheral)
         }

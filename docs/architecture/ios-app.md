@@ -240,8 +240,9 @@ fires, landing) and the launch its time counts from.
 
 ## What runs during a flight
 
-- **`FlightAnnouncer`** speaks burnout speed, altitude, apogee, drogue and main
-  deployment, descent rate and distance, and landing through `AVSpeechSynthesizer` — so
+- **`FlightAnnouncer`** speaks liftoff, burnout speed, altitude, apogee, drogue and main
+  deployment, descent rate and distance, and landing with how far and which way from the
+  pad, through `AVSpeechSynthesizer` — so
   you can watch the sky instead of the screen. The dispatch logic is behind a protocol so
   tests can substitute a spy without instantiating an audio session. It grades a parachute by
   the recovery settings of the rocket it calls out (`BLEFleet.voiceRecovery`), which need not
@@ -257,6 +258,11 @@ fires, landing) and the launch its time counts from.
   and the announcer says "Predicted landing" once that time has passed and the link has
   been quiet for 1.5 s. Scored against the flight logs by
   `Data_Analysis/touchdown_call_eval.py`.
+- **`FleetAlerts`** is what the app says of a rocket with no screen asking. Every
+  second it hands the dashboard's rows to `RocketCallouts`, which has two things to say: a
+  rocket that was Ready to fly and turned red, and the radio link to a rocket lost or back.
+  A Bluetooth link is never called out. The words are in `VoiceWords`, and both apps play
+  the cases in `tests_cpp/fixtures/app_behavior/voice_alerts.json`.
 - **`FlightWatch`** puts on the Flight card what the voice says of a flight: the clock from
   launch, the parachutes, the touchdown. The fleet holds one for each rocket and feeds it
   every frame, with the voice off too. It runs its own `DeploymentWatcher` and

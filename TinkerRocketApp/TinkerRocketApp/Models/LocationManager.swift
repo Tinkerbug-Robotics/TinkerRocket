@@ -22,6 +22,23 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var userAccuracy: Double?  // Horizontal accuracy in meters; nil when invalid
     @Published var heading: Double = 0    // True north compass heading in degrees
 
+    /// What the user said when the phone asked about location.
+    enum Access {
+        case notAsked, denied, allowed
+
+        init(_ status: CLAuthorizationStatus) {
+            switch status {
+            case .authorizedWhenInUse, .authorizedAlways: self = .allowed
+            case .notDetermined: self = .notAsked
+            default: self = .denied
+            }
+        }
+    }
+
+    @Published private(set) var access: Access = .notAsked
+    /// `access` is a test's, not the phone's.
+    private let isAccessGiven: Bool
+
     private let manager = CLLocationManager()
     private var isRunning = false
 
@@ -39,19 +56,30 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// repositioning the base station should reach the log promptly.
     private let fixForceDistance: CLLocationDistance = 25
 
-    override init() {
+    override convenience init() { self.init(access: nil) }
+
+    /// `access` is a seam for tests: the phone's own answer can't be set there.
+    init(access: Access?) {
+        isAccessGiven = access != nil
         super.init()
+        self.access = access ?? Access(manager.authorizationStatus)
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBest
         manager.distanceFilter = 5       // Update every 5 m
         manager.headingFilter = 2        // Update every 2° (was 1°, reduced to halve heading-driven redraws)
-        manager.requestWhenInUseAuthorization()
+        // Nor is the phone asked here, as the app opens (`ask`).
         // Don't start updates until explicitly requested.
         // Previously started in init(), which caused continuous
         // @Published heading/location updates (and full DashboardView
         // re-renders) even when the data wasn't being used — a major
         // source of steady memory growth.
     }
+
+    /// The phone asks about location, unless it did before. After a tap that
+    /// needs it: the first Scan (a base station with no region yet does not
+    /// transmit, and gets its region from the phone), a map or a drift page, or
+    /// the line under the signal bars.
+    func ask() { manager.requestWhenInUseAuthorization() }
 
     /// Start GPS + compass updates.  Call when the data is actually needed
     /// (e.g. connected to a base station that shows direction to rocket).
@@ -192,9 +220,16 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// #2026: location allowed after the screen opened: take one fix now, so
     /// the phone's region goes out without reopening the screen.
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if !isAccessGiven { access = Access(manager.authorizationStatus) }
         switch manager.authorizationStatus {
         case .authorizedWhenInUse, .authorizedAlways:
-            if !isRunning { manager.requestLocation() }
+            if isRunning {
+                // Begun before it was allowed.
+                manager.startUpdatingLocation()
+                manager.startUpdatingHeading()
+            } else {
+                manager.requestLocation()
+            }
         default:
             break
         }

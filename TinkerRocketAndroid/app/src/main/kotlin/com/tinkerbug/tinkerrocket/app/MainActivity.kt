@@ -1,16 +1,10 @@
 package com.tinkerbug.tinkerrocket.app
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
-import android.provider.Settings
-import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
@@ -28,7 +22,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
-import androidx.core.content.ContextCompat
 import com.tinkerbug.tinkerrocket.app.theme.TinkerRocketTheme
 import com.tinkerbug.tinkerrocket.session.BoardPage
 import com.tinkerbug.tinkerrocket.session.DeviceSession
@@ -46,58 +39,12 @@ import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
-    private val blePermissions = buildList {
-        add(Manifest.permission.BLUETOOTH_SCAN)
-        add(Manifest.permission.BLUETOOTH_CONNECT)
-        // Location rides the same prompt (direction-to-rocket arrow, map
-        // phone dot) but never GATES the app — BLE does.  #1616: FINE and
-        // COARSE together; FINE alone is ignored on some Android 12 builds.
-        addAll(PhoneLocationManager.PERMISSIONS)
-        if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
-    }.toTypedArray()
+    private val nearbyRefusal = NearbyDevicesRefusal()
 
-    private val permissionsGranted = mutableStateOf(false)
-
-    // #1413: whether the system will still show a prompt. Android silently
-    // auto-denies a permanently-denied permission, so after the second refusal
-    // the Grant button did nothing at all and said nothing about why. When this
-    // is true the screen sends the user to Settings instead.
-    private val permissionPermanentlyDenied = mutableStateOf(false)
-
-    private fun refreshPermissionState() {
-        permissionsGranted.value = bleGranted()
-        permissionPermanentlyDenied.value = !permissionsGranted.value &&
-            !shouldShowRequestPermissionRationale(Manifest.permission.BLUETOOTH_SCAN)
-    }
-
-    /** This app's own page in Settings, where its permissions live. */
-    private fun openAppSettings() {
-        startActivity(
-            Intent(
-                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.fromParts("package", packageName, null),
-            ),
-        )
-    }
-
-    private fun bleGranted(): Boolean =
-        listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
-            .all { ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED }
-
-    private val requestPermissions =
-        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            // shouldShowRequestPermissionRationale is only meaningful AFTER a
-            // refusal, so this is the moment to read it (#1413).
-            refreshPermissionState()
-        }
-
-    // #1413: granting in Settings and coming back used to leave the user
-    // stranded on the permission screen — permissionsGranted was only ever read
-    // in onCreate and in the launcher callback, and neither runs on that
-    // return. Re-read it on every resume so the app recovers without a relaunch.
+    // Location may have been allowed meanwhile, in Settings or by a question.
     override fun onResume() {
         super.onResume()
-        refreshPermissionState()
+        (application as TinkerRocketApp).container.phoneLocation.restartIfHeld()
     }
 
     // What the phone had no room for is tried again: storage is freed outside
@@ -168,15 +115,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val container = (application as TinkerRocketApp).container
 
-        permissionsGranted.value = bleGranted()
+        // The app asks for no permission as it opens (user, 2026-12-30): the
+        // first Scan does ([rememberPageBluetooth]).
+        //
         // No cold-start resume: the #633 one reconnected the last device on
         // every start AND every time the activity was built anew (as a turned
         // phone did then), bringing a dropped board back on its own. Owner's
         // rule, 2026-12-04: a board that dropped stays down until the user
         // connects.
-        if (!permissionsGranted.value) {
-            requestPermissions.launch(blePermissions)
-        }
 
         // Update check: once per app start, one network hit per day, silent on
         // every failure (no signal at a launch site is normal). Fleet scope so
@@ -200,6 +146,7 @@ class MainActivity : ComponentActivity() {
                     LocalOfflineTileCache provides container.tileCache,   // #1092 item 1
                     LocalPyroChannelPage provides container.pyroChannelPage,
                     LocalFleetOwner provides container.fleetOwner,
+                    LocalNearbyDevicesRefusal provides nearbyRefusal,
                 ) {
                 var demoFleet by remember {
                     mutableStateOf<FleetManager<DeviceSession>?>(null)
@@ -223,7 +170,6 @@ class MainActivity : ComponentActivity() {
                         OnboardingScreen(onContinue = { container.networkStore.setNetwork(it) })
                         return@Surface
                     }
-                    val granted by permissionsGranted
                     val devices by fleet.devices.collectAsState()
                     val active by fleet.activeDeviceId.collectAsState()
                     val connectedDevice = active?.let { devices[it] }
@@ -320,11 +266,6 @@ class MainActivity : ComponentActivity() {
                     val dashboardChecklist = remember { DashboardChecklist() }
 
                     when {
-                        !granted -> PermissionScreen(
-                            permanentlyDenied = permissionPermanentlyDenied.value,
-                            onRequest = { requestPermissions.launch(blePermissions) },
-                            onOpenSettings = { openAppSettings() },
-                        )
                         // Simple 2-screen state nav; NavHost lands with the
                         // next batch of destinations (plan §4).  The dashboard
                         // and what it opens over itself (DashboardToolHost.kt):
@@ -419,7 +360,7 @@ class MainActivity : ComponentActivity() {
                             // not open.
                             var asking by remember { mutableStateOf(false) }
                             var adding by remember { mutableStateOf(false) }
-                            val bluetooth = rememberBluetoothAvailability()
+                            val bluetooth = rememberPageBluetooth(fleet)
                             fun openStations(page: BoardPage) {
                                 fleet.foregroundStation()?.let { openTab(page.tab, it.deviceId, line = true) }
                             }
@@ -434,8 +375,8 @@ class MainActivity : ComponentActivity() {
                                 }
                                 RadioOnlyQuestion(
                                     prompt,
-                                    canConnect = bluetooth.canScan,
-                                    onConnect = { fleet.scan(userInitiated = true); adding = true },
+                                    canConnect = bluetooth.availability.canScan,
+                                    onConnect = { bluetooth.scan(); adding = true },
                                     onBaseStation = { openStations(BoardPage.FILES) },
                                     onClose = { asking = false },
                                 )

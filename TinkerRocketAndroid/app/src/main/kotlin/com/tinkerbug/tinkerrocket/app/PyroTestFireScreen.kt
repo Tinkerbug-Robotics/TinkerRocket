@@ -67,6 +67,7 @@ import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.PyroDirectResult
 import com.tinkerbug.tinkerrocket.session.PyroTestBlock
 import com.tinkerbug.tinkerrocket.session.PyroTestFire
@@ -199,6 +200,8 @@ internal fun PyroTestFireScreen(session: DeviceSession, target: PyroTestTarget, 
     val identity by session.identity.collectAsState()
     val verdict = test.verdict(testing, connected, dataStatus, focus, continuity)
     val direct = test.directResult(telemetry.pyroFired(channel), continuity)
+        ?: test.relayedResult(verdict, telemetry.radioPyro, continuity)
+    val unknownBoard by remember(session) { session.followsUnknownBoardFlow() }.collectAsState(initial = false)
 
     Box(
         Modifier
@@ -227,6 +230,12 @@ internal fun PyroTestFireScreen(session: DeviceSession, target: PyroTestTarget, 
                         )
                         PyroTestText.board(relay, followed = target.boardId, own = identity.rocketId)?.let {
                             Text(it, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (unknownBoard && focus == target.boardId) {
+                            Text(
+                                PyroTestText.UNKNOWN_BOARD, color = tr.statusWarn,
+                                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                            )
                         }
                         Text(target.setting, color = Color.White, style = MaterialTheme.typography.bodyMedium)
                         FlowRow(
@@ -414,14 +423,15 @@ private fun CenterDisplay(
                     fontWeight = FontWeight.Bold,
                 )
                 state.error?.let { ErrorLine(it) }
-                // On its own link the rocket says itself whether it fired.
+                // The rocket's own word whether it fired, on either link.
                 direct?.let {
                     VerdictLine(it.text(channel), if (it == PyroDirectResult.FIRED) tr.statusOk else tr.statusWarn)
                 }
                 // The stand-back answer, LoRa path only. Green needs positive
                 // evidence: present before the fire, open after it. Everything
-                // else says to treat the charge as live.
-                if (relay && state.fired) {
+                // else says to treat the charge as live. Where the rocket says
+                // itself that it fired, the line above has both.
+                if (relay && state.fired && direct == null) {
                     when (verdict) {
                         Verdict.RETESTING -> Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -530,6 +540,7 @@ private fun VerdictLine(text: String, color: Color, bold: Boolean = true) {
 @Composable
 private fun BottomControls(test: PyroTestFire, state: PyroTestFire.State, block: PyroTestBlock?, below: Dp) {
     val tr = TrTheme.colors
+    val vibrate = rememberHaptics()
     Column(
         Modifier.fillMaxWidth().padding(bottom = below),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -542,7 +553,7 @@ private fun BottomControls(test: PyroTestFire, state: PyroTestFire.State, block:
                     "FIRE",
                     if (canFire) tr.statusBad else tr.statusIdle,
                     enabled = canFire,
-                    onClick = { test.fire() },
+                    onClick = { vibrate(HapticTap.FIRE); test.fire() },
                 )
                 if (block != null) {
                     Text(
@@ -553,7 +564,9 @@ private fun BottomControls(test: PyroTestFire, state: PyroTestFire.State, block:
                     )
                 }
             }
-            Phase.COUNTDOWN -> BigRoundButton("STOP", tr.statusOk, enabled = true, onClick = { test.safe() })
+            Phase.COUNTDOWN -> BigRoundButton(
+                "STOP", tr.statusOk, enabled = true, onClick = { vibrate(HapticTap.STOP_FIRE); test.safe() },
+            )
             Phase.AFTER_FIRE -> Text(
                 "Waiting for the charge…",
                 color = Color.White.copy(alpha = 0.7f),

@@ -205,6 +205,7 @@ struct DashboardView: View {
                         .loraRegionSync(fleet)
                     } else {
                         // --- Not connected ---
+                        OwnerLines(fleet: fleet)
                         LeftRocketLines(devices: fleet.knownDevices)
 
                         // Rockets: every rocket and its settings, editable
@@ -350,6 +351,9 @@ struct DashboardView: View {
         .environmentObject(fleet)
         .onAppear {
             attachActiveDevice()
+            // After the first tap on Scan, right behind the question about
+            // Bluetooth.
+            fleet.onBluetoothAllowed = { [locationManager] in locationManager.ask() }
         }
         .onChange(of: fleet.isConnected) { connected in
             attachActiveDevice()
@@ -361,7 +365,8 @@ struct DashboardView: View {
         // The front page looks for boards by itself. Not after a drop: the
         // dashboard is still there, with what the board said last.
         .onChange(of: fleet.showsDashboard) { shows in
-            if !shows && !fleet.isScanning { fleet.startScanning() }
+            // Not before the phone was asked about Bluetooth: Scan does that.
+            if !shows && !fleet.isScanning && fleet.bluetoothAvailability != .notAsked { fleet.startScanning() }
         }
         // #375: the syncer/announcer used to attach only on the fleet's 0→1
         // connection edge, but the real lifecycle is per-BLEDevice — every
@@ -496,6 +501,12 @@ struct DashboardView: View {
         // descent rates, by the callouts and on the Flight card, and the
         // landing prediction is made with them.
         fleet.settingsOf = { [weak profileStore] in profileStore?.profile(boundToUnitID: $0) }
+        // #2157: what is said of a rocket goes by the row the dashboard shows
+        // of it, whether or not the dashboard is on screen.
+        fleet.alerts.rows = { [weak fleet, profileStore, syncer] now in
+            fleet?.namedRows(store: profileStore, syncer: syncer, phone: nil, now: now) ?? []
+        }
+        fleet.alerts.start()
 
         // Settings only go over a direct rocket link; the base station is a
         // read-only display and never receives any.
@@ -530,6 +541,7 @@ struct DisconnectQuestion: ViewModifier {
         content.alert(prompt.title, isPresented: $isAsking) {
             ForEach(Array(zip(boards, prompt.buttons)), id: \.0.id) { board, label in
                 Button(label, role: .destructive) {
+                    Haptics.play(.disconnect)
                     // The last one: the page closes, so nothing goes on looking
                     // for a board that dropped, either.
                     if boards.count == 1 { fleet.forgetLostLinks() }
@@ -540,7 +552,10 @@ struct DisconnectQuestion: ViewModifier {
                 }
             }
             if let all = prompt.all {
-                Button(all, role: .destructive) { fleet.disconnectAll() }
+                Button(all, role: .destructive) {
+                    Haptics.play(.disconnect)
+                    fleet.disconnectAll()
+                }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -564,6 +579,7 @@ struct PowerOffQuestion: ViewModifier {
         content.alert(asked?.prompt.title ?? "", isPresented: Binding { asked?.isUp ?? false } set: { asked?.isUp = $0 },
                       presenting: asked) { asked in
             Button("Power Off", role: .destructive) {
+                Haptics.play(.powerOff)
                 asked.device.beginPowerOff()
             }
             Button("Cancel", role: .cancel) {}
@@ -596,6 +612,7 @@ struct ConnectedFleetView: View {
             PairSwitcherView(fleet: fleet)
         }
 
+        OwnerLines(fleet: fleet)
         AttentionCard(notes: warnings)
 
         if let shown = fleet.shownRocket {
@@ -906,26 +923,31 @@ struct ConnectedDashboardView: View {
             UnsupportedBoardBannerView()
         }
 
+        // It decides whether anyone may go near the rocket, so before the rest.
+        if let text = RestoredFlight.cardText(telemetry, relayed: relayed) {
+            RestoredFlightCard(text: text, answer: device.restoredFlightAnswer, connected: device.isConnected) {
+                Haptics.play(.endRestoredFlight)
+                device.endRestoredFlight()
+            }
+        }
+
         // #393: gate on the rocket's REPORTED sim state (fs bit 8) OR the
         // local launch latch.  The latch alone dies on BLE reconnect
         // (BLEDevice is recreated), which made the Stop-sim control vanish
         // mid-sim; telemetry keeps the banner up as long as the sim runs.
         if SimBanner.isShown(phase: phase, started: device.simLaunched, telemetry) {
-            SimModeBannerView(finished: SimBanner.isFinished(telemetry)) {
-                // #390: stop the sim on the focused rocket only when the
-                // link is a BS relay (broadcast stop would also hit a
-                // neighboring rocket mid-sim).
-                if relayed, let rid = device.focusRocketID {
-                    device.sendRelayCommand(targetRocketID: rid, innerCommand: 7)
-                } else {
-                    device.sendCommand(7)
-                }
-                device.clearSimBanner()
+            SimModeBannerView(finished: SimBanner.isFinished(telemetry), order: device.relayOrders[.simulation]) {
+                Haptics.play(.simStop)
+                device.stopSimulation()
             }
+        } else if let line = device.relayOrders[.simulation]?.line {
+            // Through a base station: the rocket did not take the start.
+            StartRefusedBannerView(text: line.text) { device.forgetRelayOrder(.simulation) }
         }
 
         if device.groundTestActive {
             GroundTestBannerView {
+                Haptics.play(.groundTest)
                 device.sendCommand(16)
                 device.groundTestActive = false
             }
@@ -1073,6 +1095,7 @@ struct ConnectedDashboardView: View {
         if phase == .off {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
+                    Haptics.play(.powerOn)
                     device.beginPowerOn()
                 } label: {
                     HStack {
@@ -1458,9 +1481,26 @@ struct SearchingBanner: View {
     }
 }
 
+/// Under a button whose command goes through a base station: that the rocket has
+/// yet to be seen doing it, or that it did not (`RelayOrder`). Nothing once done.
+struct RelayOrderLine: View {
+    let order: RelayOrder.Open?
+
+    var body: some View {
+        if let line = order?.line {
+            Text(line.text)
+                .font(.caption)
+                .foregroundColor(line.level == .caution ? .orange : .secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct SimModeBannerView: View {
     /// The simulated flight has landed, and Stop is what ends it.
     var finished = false
+    /// A start or a stop through a base station, not seen done yet.
+    var order: RelayOrder.Open?
     var onStop: () -> Void
     @Environment(\.dynamicTypeSize) private var textSize
 
@@ -1469,11 +1509,11 @@ struct SimModeBannerView: View {
         let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout())
         layout {
             VStack(spacing: 4) {
-                Text(SimBanner.title(finished: finished))
+                Text(SimBanner.title(finished: finished, order: order))
                     .font(.system(.largeTitle, design: .monospaced, weight: .bold))
                     .foregroundColor(.orange)
                     .minimumScaleFactor(0.6)
-                Text(SimBanner.detail(finished: finished))
+                Text(SimBanner.detail(finished: finished, order: order))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -2614,8 +2654,8 @@ struct PyroChannelsView: View {
     /// The test fire, from the button under the tiles.
     let test: () -> Void
 
-    /// The LoRa downlink carries no pyro_status, so the pulse and fired bits do
-    /// not exist on this path.
+    /// The pulse bits do not exist on this path, and which channels fired is
+    /// what the rocket last reported (RadioPyroReport).
     private var relayMode: Bool { device.isBaseStation }
 
     /// The charges have had their chance: coming down, or on the ground.
@@ -2839,24 +2879,8 @@ struct RecordingCard: View {
             // Boards with a camera port only (AppFeatures.camera).
             if device.features.camera {
                 Button(action: {
-                    // #390: on a BS link, target the focused rocket explicitly
-                    // (cmd 50 relay) with the desired state computed from ITS
-                    // telemetry — the legacy BS camera toggle broadcast to every
-                    // rocket in range and keyed its on/off decision off whichever
-                    // rocket was heard last.
-                    if relayed, let rid = device.focusRocketID {
-                        let desired: UInt8 = telemetry.camera_recording ? 0 : 1
-                        device.sendRelayCommand(targetRocketID: rid,
-                                                innerCommand: 1,
-                                                innerPayload: Data([desired]))
-                    } else {
-                        // Direct link: send the desired state too.  A bare toggle
-                        // inverts whenever the app and the OC disagree about the
-                        // current state (a "start" tap stopping the camera —
-                        // bench 2026-08-16); firmware still accepts the bare form.
-                        let desired: UInt8 = telemetry.camera_recording ? 0 : 1
-                        device.sendRawCommand(1, payload: Data([desired]))
-                    }
+                    Haptics.play(.camera)
+                    device.setCamera(on: !telemetry.camera_recording)
                 }) {
                     HStack {
                         Image(systemName: telemetry.camera_recording ? "video.fill" : "video")
@@ -2874,6 +2898,7 @@ struct RecordingCard: View {
                 // same guard the rocket-log button below already carries. Android
                 // greys both.
                 .disabled(relayed && device.focusRocketID == nil)
+                RelayOrderLine(order: device.relayOrders[.camera])
             }
 
             // Rocket flash recording and the BS CSV are separate controls
@@ -2881,18 +2906,8 @@ struct RecordingCard: View {
             // auto-starts on first contact, so the old coupled cmd-23
             // toggle was always fighting one side's state.
             Button(action: {
-                if relayed, let rid = device.focusRocketID {
-                    // Same targeted-relay pattern as the camera button.
-                    let desired: UInt8 = telemetry.rocketLoggingActive ? 0 : 1
-                    device.sendRelayCommand(targetRocketID: rid,
-                                            innerCommand: 23,
-                                            innerPayload: Data([desired]))
-                } else {
-                    // Direct link: desired state, same reason as the camera
-                    // button above.
-                    let desired: UInt8 = telemetry.rocketLoggingActive ? 0 : 1
-                    device.sendRawCommand(23, payload: Data([desired]))
-                }
+                Haptics.play(.logging)
+                device.setRocketLog(on: !telemetry.rocketLoggingActive)
             }) {
                 let active = telemetry.rocketLoggingActive
                 HStack {
@@ -2908,12 +2923,14 @@ struct RecordingCard: View {
                 .cornerRadius(10)
             }
             .disabled(relayed && device.focusRocketID == nil)
+            RelayOrderLine(order: device.relayOrders[.rocketLog])
 
             // BS-only CSV logging (cmd 46) — never uplinks to the rocket.
             // Beside a rocket on its own link it is in the menu of the base
             // station's line (BaseLineView).
             if relayed {
                 Button(action: {
+                    Haptics.play(.logging)
                     device.sendSetBSLogging(!telemetry.bs_logging_active)
                 }) {
                     let active = telemetry.bs_logging_active
@@ -3119,6 +3136,7 @@ struct TestingControlsView: View {
               let thrustN = Float(thrustNewtons),
               let burnS = Float(burnTimeSeconds),
               let descentR = Float(descentRateMps) else { return }
+        Haptics.play(.simLaunch)
 
         var payload = Data()
         var m = massG, t = thrustN, b = burnS, d = descentR
@@ -3127,27 +3145,11 @@ struct TestingControlsView: View {
         payload.append(Data(bytes: &b, count: 4))
         payload.append(Data(bytes: &d, count: 4))
 
-        device.sendTimeSync()  // Fresh phone time for unique sim filenames
-        // #390: on a BS link, target the focused rocket (cmd 50) instead of
-        // the legacy broadcast — a second powered rocket must not launch a
-        // sim because its neighbor did.
-        if device.isBaseStation, let rid = device.focusRocketID {
-            device.sendRelayCommand(targetRocketID: rid, innerCommand: 5,
-                                    innerPayload: payload)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                device.markSimLaunched()
-                device.sendRelayCommand(targetRocketID: rid, innerCommand: 6)
-            }
-        } else {
-            device.sendRawCommand(5, payload: payload)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                device.markSimLaunched()
-                device.sendCommand(6)
-            }
-        }
+        device.startSimulation(settings: payload)
     }
 
     private func toggleGroundTest() {
+        Haptics.play(.groundTest)
         if device.groundTestActive {
             device.sendCommand(16)
             device.groundTestActive = false
@@ -3182,6 +3184,36 @@ extension View {
 }
 
 // MARK: - Signal Strength Tile
+
+/// Why there is no arrow, and the way to it (Android: `LocationAsk`).
+struct LocationAskLine: View {
+    let locationManager: LocationManager
+    @Environment(\.openURL) private var openURL
+
+    static let text = "Allow location to show direction and distance to the rocket."
+    static let allow = "Allow Location"
+    static let settings = "Open Settings"
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text(Self.text)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            // iOS asks once. After a no, its own settings are the way.
+            Button(locationManager.access == .notAsked ? Self.allow : Self.settings) {
+                if locationManager.access == .notAsked {
+                    locationManager.ask()
+                } else if let url = URL(string: UIApplication.openSettingsURLString) {
+                    openURL(url)
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.bordered)
+        }
+    }
+}
 
 struct SignalStrengthView: View {
     let telemetry: TelemetryData
@@ -3270,7 +3302,7 @@ struct SignalStrengthView: View {
                                 .foregroundColor(.secondary)
                         }
                     }
-                } else if let locMgr = locationManager {
+                } else if let locMgr = locationManager, locMgr.access == .allowed {
                     // Say why the arrow is hidden instead of showing nothing.
                     // "phone" = app hasn't received a phone location yet (NOT a
                     // signal-quality problem); "rocket" = no GNSS fix latched yet.
@@ -3319,6 +3351,10 @@ struct SignalStrengthView: View {
                     )
                 }
                 .opacity(isLost ? 0.5 : 1)
+            }
+
+            if let locationManager, locationManager.access != .allowed {
+                LocationAskLine(locationManager: locationManager)
             }
 
             // #150: network-id mismatch drops — the failure that used to be

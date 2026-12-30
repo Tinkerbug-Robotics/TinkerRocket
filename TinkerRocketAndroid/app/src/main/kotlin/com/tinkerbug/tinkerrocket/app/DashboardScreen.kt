@@ -99,6 +99,7 @@ import com.tinkerbug.tinkerrocket.session.FirmwareStamp
 import com.tinkerbug.tinkerrocket.session.FleetDashboard
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.HeadingMath
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
@@ -119,6 +120,8 @@ import com.tinkerbug.tinkerrocket.session.PyroLadder
 import com.tinkerbug.tinkerrocket.session.PyroReading
 import com.tinkerbug.tinkerrocket.session.PyroRocket
 import com.tinkerbug.tinkerrocket.session.PyroTestText
+import com.tinkerbug.tinkerrocket.session.RelayOrder
+import com.tinkerbug.tinkerrocket.session.RestoredFlight
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
 import com.tinkerbug.tinkerrocket.session.RocketPlateText
@@ -276,6 +279,7 @@ fun DashboardScreen(
         rockets = profileStore,
         activeDevice = device,
         phoneLocation = phoneLocation,
+        owner = LocalFleetOwner.current.takeUnless { demo },
         voiceOn = voiceOn,
         checklists = checklists,
         syncer = syncer,
@@ -594,9 +598,11 @@ private fun AttentionBanners(
     phase: DisplayPhase,
     features: AppFeatures,
 ) {
+    val vibrate = rememberHaptics()
     val simLaunched by session.simLaunched.collectAsState()
     val groundTestActive by session.groundTestActive.collectAsState()
     val startRefusal by session.startRefusal.collectAsState()
+    val relayOrders by session.relayOrders.collectAsState()
 
     // A base station scanning for noise hears no rocket until the scan ends.
     if (session.isBaseStation) BaseScanCopy.detail(telemetry.bsScanS)?.let { BaseScanBanner(it) }
@@ -610,32 +616,45 @@ private fun AttentionBanners(
             "This app supports the Beetle only. Settings and tools for this flight computer are hidden.",
         )
     }
+    // It decides whether anyone may go near the rocket, so before the rest.
+    RestoredFlight.cardText(telemetry, relayed = session.isBaseStation)?.let {
+        val answer by session.restoredFlightAnswer.collectAsState()
+        RestoredFlightCard(it, answer) { vibrate(HapticTap.END_RESTORED_FLIGHT); session.endRestoredFlight() }
+    }
     // #1061: the rocket's REPORTED sim bit OR the local launch latch.  The
     // latch alone dies on a BLE reconnect (a new DeviceSession per reconnect),
     // which would make the Stop control vanish mid-sim; telemetry keeps the
     // banner up as long as the sim actually runs.  Same rule as iOS (#393).
+    val simOrder = relayOrders[RelayOrder.Kind.SIMULATION]
     if (SimBanner.isShown(phase, simLaunched, telemetry)) {
-        SimModeBanner(finished = SimBanner.isFinished(telemetry), onStop = session::stopSimulation)
+        SimModeBanner(
+            SimBanner.isFinished(telemetry), simOrder,
+            onStop = { vibrate(HapticTap.SIM_STOP); session.stopSimulation() },
+        )
+    } else {
+        // Through a base station: the rocket did not take the start.
+        simOrder?.line?.let { StartRefusedBanner(it.text) { session.forgetRelayOrder(RelayOrder.Kind.SIMULATION) } }
     }
     // #1084: Ground Test runs the FC's closed-loop bench mix and has NO idle
     // or link-loss timeout — its only failsafe is launch detection — so the
     // banner carrying Stop is part of the feature, not decoration.
     if (groundTestActive) {
         WarningCard("GROUND TEST", "Fins move with live sensors. Keep clear.", "Stop test") {
+            vibrate(HapticTap.GROUND_TEST)
             session.setGroundTestActive(false)
         }
     }
-    startRefusal?.let { StartRefusedBanner(it, onClose = session::clearStartRefusal) }
+    startRefusal?.let { StartRefusedBanner(it.text, onClose = session::clearStartRefusal) }
 }
 
 /**
  * A simulated flight, said so that nobody takes it for a real one: the
  * iPhone's size, before every card, and the one control that ends it (#2157
  * T07-S2).  [finished]: it has landed, and Stop is what makes the rocket ready
- * again.
+ * again.  [order]: a start or a stop through a base station, not seen done yet.
  */
 @Composable
-internal fun SimModeBanner(finished: Boolean, onStop: () -> Unit) {
+internal fun SimModeBanner(finished: Boolean, order: RelayOrder.Open?, onStop: () -> Unit) {
     val warn = TrTheme.colors.statusWarn
     Row(
         Modifier
@@ -651,11 +670,11 @@ internal fun SimModeBanner(finished: Boolean, onStop: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                SimBanner.title(finished), color = warn, fontSize = 36.sp, lineHeight = 40.sp,
+                SimBanner.title(finished, order), color = warn, fontSize = 36.sp, lineHeight = 40.sp,
                 fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, textAlign = TextAlign.Center,
             )
             Text(
-                SimBanner.detail(finished), style = MaterialTheme.typography.bodySmall,
+                SimBanner.detail(finished, order), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
             )
         }
@@ -808,16 +827,19 @@ private fun PowerButton(
     name: () -> String,
 ) {
     val tr = TrTheme.colors
+    val vibrate = rememberHaptics()
     val poweringOn by session.poweringOn.collectAsState()
     // The board it was asked of, whatever is on screen by the time of the answer.
     var asked by remember { mutableStateOf<Pair<DeviceSession, PowerOffPrompt>?>(null) }
     asked?.let { (board, prompt) ->
-        PowerOffQuestion(prompt, onPowerOff = { board.beginPowerOff() }, onClose = { asked = null })
+        PowerOffQuestion(
+            prompt, onPowerOff = { vibrate(HapticTap.POWER_OFF); board.beginPowerOff() }, onClose = { asked = null },
+        )
     }
     if (phase == DisplayPhase.OFF) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Button(
-                onClick = { session.beginPowerOn() }, Modifier.fillMaxWidth(),
+                onClick = { vibrate(HapticTap.POWER_ON); session.beginPowerOn() }, Modifier.fillMaxWidth(),
                 enabled = !poweringOn && !LocalLinkDropped.current,
                 colors = ButtonDefaults.buttonColors(containerColor = tr.verdictOk, contentColor = Color.White),
             ) { Text(if (poweringOn) "Powering on…" else "Power on") }
@@ -1042,6 +1064,7 @@ private fun ToolsCard(
     onTool: (String?) -> Unit,
 ) = RocketCard("Tools") {
     val tr = TrTheme.colors
+    val vibrate = rememberHaptics()
     val connected by session.isConnected.collectAsState()
     val simLaunched by session.simLaunched.collectAsState()
     val groundTestActive by session.groundTestActive.collectAsState()
@@ -1081,7 +1104,7 @@ private fun ToolsCard(
                 TrCompactButton(
                     if (groundTestActive) "Stop test" else "Ground test",
                     if (groundTestActive) tr.statusWarn else tr.servoTest,
-                    { session.setGroundTestActive(!groundTestActive) },
+                    { vibrate(HapticTap.GROUND_TEST); session.setGroundTestActive(!groundTestActive) },
                     enabled = groundTestActive || (onPad && !simLaunched),
                 )
             }
@@ -1131,8 +1154,9 @@ private fun ToolsCard(
 
 /**
  * The top of a flight computer's dashboard (iOS `ActiveRocketHeader`): the
- * [rocket] it flies in, which opens the Rockets screen to change it, then the
- * board itself, and how its settings stand (docs/plans/rockets-and-devices.md).
+ * [rocket] it flies in, which opens the Rockets screen to change it, or asks
+ * which one it is when it is in none ([BoardQuestions]), then the board itself,
+ * and how its settings stand (docs/plans/rockets-and-devices.md).
  */
 @Composable
 private fun BoardHeader(
@@ -1152,7 +1176,9 @@ private fun BoardHeader(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clickable(enabled = !dropped, onClick = onOpenRocket)
+                .clickable(enabled = !dropped) {
+                    if (identified && rocket == null) session.openRocketChoice() else onOpenRocket()
+                }
                 .heightIn(min = 48.dp),
             verticalArrangement = Arrangement.Center,
         ) {
@@ -1195,6 +1221,15 @@ private class LocationAsk(val text: String, val button: String, val ask: () -> U
 private fun rememberLocationAsk(phoneLocation: PhoneLocationManager): LocationAsk? {
     var permission by remember { mutableStateOf(phoneLocation.hasPermission()) }
     var approximateOnly by remember { mutableStateOf(phoneLocation.hasApproximateOnly()) }
+    // Android refuses without asking: Settings is the only way left.
+    var refusedForGood by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val activity = androidx.activity.compose.LocalActivity.current
+    fun reread() {
+        permission = phoneLocation.hasPermission()
+        approximateOnly = phoneLocation.hasApproximateOnly()
+        if (permission) phoneLocation.restartIfHeld()
+    }
     // FINE and COARSE go as one request, so this takes the multiple-permission
     // contract.  Its result is re-read from the manager rather than from the
     // map: an Approximate answer grants COARSE only, which still leaves the
@@ -1202,18 +1237,30 @@ private fun rememberLocationAsk(phoneLocation: PhoneLocationManager): LocationAs
     val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
     ) {
-        permission = phoneLocation.hasPermission()
-        approximateOnly = phoneLocation.hasApproximateOnly()
-        if (permission) phoneLocation.restartIfHeld()
+        val was = approximateOnly
+        reread()
+        // Approximate, just now, is an answer: precise can be asked for next.
+        refusedForGood = !permission && approximateOnly == was &&
+            activity?.shouldShowRequestPermissionRationale(android.Manifest.permission.ACCESS_FINE_LOCATION) != true
     }
-    val ask = { launcher.launch(PhoneLocationManager.PERMISSIONS) }
+    // Allowed in Settings, or by another page's question.
+    androidx.lifecycle.compose.LifecycleResumeEffect(phoneLocation) {
+        reread()
+        onPauseOrDispose {}
+    }
+    val ask = {
+        if (refusedForGood) context.openAppSettings() else launcher.launch(PhoneLocationManager.PERMISSIONS)
+    }
+    val settings = "Open Settings".takeIf { refusedForGood }
     return when {
         permission -> null
         approximateOnly -> LocationAsk(
             "Precise location is off. Approximate location can be ~1 km out, too far to find the rocket.",
-            "Use precise location", ask,
+            settings ?: "Use precise location", ask,
         )
-        else -> LocationAsk("Allow location to show direction and distance to the rocket.", "Grant location", ask)
+        else -> LocationAsk(
+            "Allow location to show direction and distance to the rocket.", settings ?: "Grant location", ask,
+        )
     }
 }
 
@@ -1442,7 +1489,7 @@ private fun PyroTile(
                 val fill = when (mark) {
                     PyroLadder.Mark.FIRED -> tr.pyroFired
                     PyroLadder.Mark.NOT_FIRED -> tr.statusBad
-                    PyroLadder.Mark.NOT_SENT, PyroLadder.Mark.SIM, null -> null
+                    PyroLadder.Mark.NOT_REPORTED, PyroLadder.Mark.SIM, null -> null
                 }
                 if (mark != null) {
                     Text(
@@ -1716,7 +1763,7 @@ private fun GnssAbsentBanner(reason: TelemetryData.NoGnssReason?) {
  * StartRefusedBannerView.
  */
 @Composable
-internal fun StartRefusedBanner(refusal: StartRefusal, onClose: () -> Unit) {
+internal fun StartRefusedBanner(text: String, onClose: () -> Unit) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     Row(
         Modifier
@@ -1727,7 +1774,7 @@ internal fun StartRefusedBanner(refusal: StartRefusal, onClose: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Filled.Warning, contentDescription = null, tint = tr.statusWarn)
-        Text(refusal.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         IconButton(onClick = onClose) {
             Icon(Icons.Filled.Close, "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }

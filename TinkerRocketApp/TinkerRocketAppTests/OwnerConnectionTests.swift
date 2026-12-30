@@ -132,6 +132,7 @@ final class OwnerConnectionTests: XCTestCase {
             XCTAssertEqual(board.taken.last, 20)
             XCTAssertTrue(Set(board.taken).isDisjoint(with: 89...92), "\(board.taken)")
             XCTAssertNil(fleet.ownerNotice)
+            XCTAssertNil(fleet.ownerLine)
             XCTAssertEqual(owners.boards["a1"]?.state, isOld ? .oldFirmware : .noOwner)
             drop(board)
         }
@@ -146,7 +147,7 @@ final class OwnerConnectionTests: XCTestCase {
         XCTAssertEqual(board.taken, [89, 9], "the proof, and the time after it")
         XCTAssertTrue(board.ignored.isEmpty)
         board.identify()
-        XCTAssertNil(fleet.codeRequest)
+        XCTAssertNil(fleet.codeNeeded)
         XCTAssertEqual(owners.boardState("a1"), "Has the Code")
     }
 
@@ -173,17 +174,42 @@ final class OwnerConnectionTests: XCTestCase {
         XCTAssertNil(board.device.settingsLink.leftOpen)
     }
 
-    func testSomebodyElsesBoardIsLeft_andTheAppAsksForItsCode() {
+    /// The page says so. The one to enter it opens for a tap on that.
+    func testSomebodyElsesBoardIsLeft_andTheAppAsksForItsCode() throws {
         let board = Board("a1", owner: theirs)
         see(board)
         board.connect(fleet)
         XCTAssertEqual(left, [board.link])
         XCTAssertEqual(board.taken, [])
-        XCTAssertEqual(fleet.codeRequest, OwnerCodeRequest(id: board.link, name: "TR-R-a1", isBaseStation: false,
-                                                           label: theirs.scanLabel.hex))
+        XCTAssertNil(fleet.codeRequest)
+        let needed = try XCTUnwrap(fleet.codeNeeded)
+        XCTAssertEqual(needed, OwnerCodeRequest(id: board.link, name: "TR-R-a1", isBaseStation: false,
+                                                label: theirs.scanLabel.hex))
         drop(board)
         XCTAssertTrue(fleet.lostLinks.isEmpty, "it is not looked for")
         XCTAssertFalse(fleet.showsDashboard)
+        fleet.askForCode(needed)
+        XCTAssertEqual(fleet.codeRequest, needed)
+        XCTAssertNil(fleet.codeNeeded)
+    }
+
+    /// The line that a board needs its code goes once the board lets the phone
+    /// in, and another board's stays.
+    func testABoardThatIsOpenNeedsNoCode() throws {
+        let board = Board("a1", owner: theirs), other = Board("a2", owner: OwnerKey(code: "BBBB0000"))
+        for one in [board, other] {
+            see(one)
+            one.connect(fleet)
+            drop(one)
+        }
+        XCTAssertEqual(fleet.codeNeeded?.id, other.link)
+        owners.add("AAAA0000", use: .always, from: nil)
+        board.connect(fleet)
+        XCTAssertEqual(board.state, "open")
+        XCTAssertEqual(fleet.codeNeeded?.id, other.link)
+        owners.add("BBBB0000", use: .always, from: nil)
+        other.connect(fleet)
+        XCTAssertNil(fleet.codeNeeded)
     }
 
     func testASharedCodeOpensIt_andNothingOfItsOwnerChanges() {
@@ -205,8 +231,8 @@ final class OwnerConnectionTests: XCTestCase {
         board.connect(fleet)
         XCTAssertTrue(board.dropped)
         drop(board)
-        XCTAssertEqual(fleet.codeRequest?.changed, true)
-        XCTAssertNil(fleet.codeRequest?.label)
+        XCTAssertEqual(fleet.codeNeeded?.changed, true)
+        XCTAssertNil(fleet.codeNeeded?.label)
         XCTAssertTrue(fleet.lostLinks.isEmpty)
         XCTAssertEqual(owners.own, own)
     }
@@ -219,11 +245,11 @@ final class OwnerConnectionTests: XCTestCase {
         owners.noteLink(base.link, label: own.label)
         base.connect(fleet)
         drop(base)
-        XCTAssertNil(fleet.codeRequest)
+        XCTAssertNil(fleet.codeNeeded)
         XCTAssertEqual(fleet.lostLinks.map(\.isLooking), [true])
         base.connect(fleet)
         drop(base)
-        XCTAssertEqual(fleet.codeRequest?.changed, true)
+        XCTAssertEqual(fleet.codeNeeded?.changed, true)
         XCTAssertTrue(fleet.lostLinks.isEmpty)
     }
 
@@ -252,17 +278,20 @@ final class OwnerConnectionTests: XCTestCase {
         fleet.boardWasSetUp(board.device)
         let own = try XCTUnwrap(owners.own)
         XCTAssertEqual(board.owner, own.key)
-        XCTAssertEqual(fleet.ownerNotice, .newCode)
+        XCTAssertEqual(fleet.ownerLine, .newCode)
+        XCTAssertNil(fleet.ownerNotice, "it opens for a tap on the line")
         XCTAssertEqual(owners.boardState("a1"), "Has the Code")
-        // The next one gets the same, and nothing is shown.
-        fleet.ownerNotice = nil
+        // The next one gets the same, and nothing is said.
+        fleet.showNewOwnerCode()
+        XCTAssertEqual(fleet.ownerNotice, .newCode)
+        XCTAssertNil(fleet.ownerLine)
         let next = Board("a2")
         next.connect(fleet)
         next.identify()
         known.markProvisioned("a2")
         fleet.boardWasSetUp(next.device)
         XCTAssertEqual(next.owner, own.key)
-        XCTAssertNil(fleet.ownerNotice)
+        XCTAssertNil(fleet.ownerLine)
         XCTAssertEqual(owners.codes, [own])
     }
 
@@ -280,7 +309,9 @@ final class OwnerConnectionTests: XCTestCase {
         known.markProvisioned("a1")
         fleet.boardWasSetUp(board.device)
         XCTAssertEqual(board.owner, try XCTUnwrap(owners.own).key)
-        XCTAssertEqual(fleet.ownerNotice, .newCode)
+        XCTAssertEqual(fleet.ownerLine, .newCode)
+        fleet.removeOwner()
+        XCTAssertNil(fleet.ownerLine, "there is none to show")
     }
 
     func testBoardsFromBeforeAreAskedAboutOnce() throws {
@@ -292,8 +323,10 @@ final class OwnerConnectionTests: XCTestCase {
             one.identify()
             XCTAssertNil(one.owner)
         }
-        XCTAssertEqual(fleet.ownerNotice, .askToProtect)
+        XCTAssertEqual(fleet.ownerLine, .askToProtect)
+        XCTAssertNil(fleet.ownerNotice)
         fleet.protectBoards()
+        XCTAssertNil(fleet.ownerLine)
         let own = try XCTUnwrap(owners.own)
         XCTAssertEqual([board.owner, base.owner], [own.key, own.key], "both are connected")
         XCTAssertEqual(fleet.ownerNotice, .newCode)
@@ -308,7 +341,7 @@ final class OwnerConnectionTests: XCTestCase {
         drop(board)
         board.connect(fleet)
         board.identify()
-        XCTAssertNil(fleet.ownerNotice)
+        XCTAssertNil(fleet.ownerLine)
         XCTAssertNil(board.owner)
         XCTAssertEqual(owners.codes, [])
     }
@@ -321,7 +354,7 @@ final class OwnerConnectionTests: XCTestCase {
         known.markProvisioned("a1")
         fleet.boardWasSetUp(board.device)
         XCTAssertNil(board.owner)
-        XCTAssertEqual(fleet.ownerNotice, .notSaved)
+        XCTAssertEqual(fleet.ownerLine, .notSaved)
     }
 
     func testANewCodeReachesABoardWhenItConnects() throws {
@@ -492,7 +525,7 @@ final class OwnerConnectionTests: XCTestCase {
         see(other)
         other.connect(fleet)
         XCTAssertEqual(other.owner, theirs)
-        XCTAssertEqual(fleet.codeRequest?.id, other.link)
+        XCTAssertEqual(fleet.codeNeeded?.id, other.link)
     }
 
     /// It is tapped again: no later connection takes the board by itself.
@@ -510,7 +543,7 @@ final class OwnerConnectionTests: XCTestCase {
         board.takeBackSeconds = 100
         board.connect(fleet)
         XCTAssertEqual(board.owner, theirs)
-        XCTAssertEqual(fleet.codeRequest?.id, board.link)
+        XCTAssertEqual(fleet.codeNeeded?.id, board.link)
     }
 
     func testADamagedCodeIsSaidOnce() throws {
@@ -520,9 +553,9 @@ final class OwnerConnectionTests: XCTestCase {
         board.connect(fleet)
         board.device.handleFileOpsFrame(Data([0xD7, 1, 4, 0]) + Data(count: 16))
         board.identify()
-        XCTAssertEqual(fleet.ownerNotice, .damaged(board: "a1", givenAgain: false))
-        fleet.ownerNotice = nil
+        XCTAssertEqual(fleet.ownerLine, .damaged(board: "a1", givenAgain: false))
+        fleet.ownerLine = nil
         board.identify()
-        XCTAssertNil(fleet.ownerNotice)
+        XCTAssertNil(fleet.ownerLine)
     }
 }

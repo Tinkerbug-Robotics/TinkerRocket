@@ -57,7 +57,7 @@ class LostLinkTest {
 
         /** Every attempt: the board, whether it was the kind that waits, and when. */
         val asked = mutableListOf<Triple<String, Boolean, Long>>()
-        val said = mutableListOf<Boolean>()
+        var voiceDrops = 0
         var restartsForUpdate = false
         val fleet: FleetManager<DeviceSession>
 
@@ -108,7 +108,7 @@ class LostLinkTest {
                 takeOver = FleetManager<DeviceSession>::baseStationTakingOver,
                 onScreen = FleetManager<DeviceSession>::pageDeviceId,
                 hasRow = FleetManager<DeviceSession>::hasLostRow,
-                onVoiceLink = { said += it },
+                onVoiceLinkDropped = { voiceDrops++ },
             )
             fleet = made
             test.backgroundScope.launch { fleet.linkActive.collect { active += it } }
@@ -226,7 +226,7 @@ class LostLinkTest {
         assertFalse(fleet.linkActive.value)
         assertTrue(fleet.pageIsFromLostLink())
         assertNull(subject(1).commandLink(), "nothing can be sent to it")
-        assertTrue(said.isEmpty(), "a rocket's link drops at every launch")
+        assertEquals(0, voiceDrops, "a rocket's link drops at every launch")
     }
 
     /** A direct attempt first, then the kind that waits for as long as it takes. */
@@ -252,7 +252,7 @@ class LostLinkTest {
         after(1100)
         assertTrue(fleet.lostLinks.value.isEmpty())
         assertEquals("BOARD1", fleet.shownRocket()?.direct?.deviceId)
-        assertTrue(said.isEmpty())
+        assertEquals(0, voiceDrops)
     }
 
     /** As at every launch: the base station hears it, and has the page. */
@@ -417,7 +417,7 @@ class LostLinkTest {
         assertEquals("BASE", fleet.foregroundStation()?.deviceId)
         assertTrue(fleet.lostLinks.value.isEmpty())
         assertEquals(1, session("BASE").focusRocketId.value, "it goes on with the same rocket")
-        assertEquals(listOf(false, true), said)
+        assertEquals(1, voiceDrops)
         assertEquals(listOf(false, true), attempts)
         assertTrue(active.isEmpty(), "the foreground service saw no gap: $active")
     }
@@ -434,7 +434,7 @@ class LostLinkTest {
         after(60_000)
         assertTrue(fleet.devices.value.isEmpty())
         assertTrue(asked.isEmpty())
-        assertEquals(listOf(false), said)
+        assertEquals(1, voiceDrops)
     }
 
     @Test
@@ -460,7 +460,7 @@ class LostLinkTest {
         asked.clear()
         drop("OTHER")
         assertTrue(asked.isEmpty())
-        assertTrue(said.isEmpty())
+        assertEquals(0, voiceDrops)
         assertEquals(listOf("OTHER"), lost, "its pair is still there to look at")
         fleet.showPair("OTHER")
         assertEquals("OTHER", fleet.shownStation()?.deviceId)
@@ -553,26 +553,6 @@ class LostLinkTest {
         assertEquals(1, voice.resets)
     }
 
-    @Test
-    fun theBaseStation_isAnnounced() {
-        val spoken = mutableListOf<String>()
-        val announcer = FlightAnnouncer(
-            speech = object : AnnouncerSpeech {
-                override val isBusy = false
-                override fun speak(text: String, interrupt: Boolean) { spoken += text }
-                override fun stop() {}
-            },
-            clock = { 0 },
-        )
-        announcer.setEnabled(true)
-        spoken.clear()
-        announcer.baseStation(isConnected = false)
-        announcer.baseStation(isConnected = true)
-        announcer.setEnabled(false)
-        announcer.baseStation(isConnected = false)
-        assertEquals(listOf("Base station disconnected", "Base station connected"), spoken)
-    }
-
     // ── What is not a drop ───────────────────────────────────────────────
 
     @Test
@@ -582,7 +562,7 @@ class LostLinkTest {
         drop("BASE")
         assertTrue(fleet.lostLinks.value.isEmpty())
         assertTrue(fleet.isReconnecting.value)
-        assertTrue(said.isEmpty())
+        assertEquals(0, voiceDrops)
     }
 
     @Test
@@ -596,7 +576,7 @@ class LostLinkTest {
         after(60_000)
         assertTrue(fleet.lostLinks.value.isEmpty())
         assertTrue(asked.isEmpty())
-        assertTrue(said.isEmpty())
+        assertEquals(0, voiceDrops)
     }
 
     /** The ✕ with every link gone closes the page, and nothing looks on. */

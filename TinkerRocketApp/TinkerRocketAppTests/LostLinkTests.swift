@@ -12,13 +12,13 @@ import XCTest
 final class LostLinkTests: XCTestCase {
 
     private final class SpyAnnouncer: TelemetryAnnouncer {
-        var said: [Bool] = []
+        var said: [String] = []
         var resets = 0, handovers = 0
         var streamRocketID: UInt8?
         func processTelemetry(_ telemetry: TelemetryData) {}
         func reset() { resets += 1 }
         func followStream(baseline: TelemetryData?) { handovers += 1 }
-        func baseStation(isConnected: Bool) { said.append(isConnected) }
+        func say(_ text: String) { said.append(text) }
     }
 
     private var suiteName: String!
@@ -313,7 +313,7 @@ final class LostLinkTests: XCTestCase {
         let back = station(base)
         XCTAssertTrue(fleet.foregroundBaseStation === back)
         XCTAssertTrue(fleet.lostLinks.isEmpty)
-        XCTAssertEqual(voice.said, [false, true])
+        XCTAssertTrue(voice.said.isEmpty, "a Bluetooth link is never called out, lost or back")
     }
 
     /// A disconnect of the user's ends the flight for the callouts; a drop does
@@ -344,7 +344,7 @@ final class LostLinkTests: XCTestCase {
         fleet.userInitiatedDisconnects.mark(base)
         drop(base)
         XCTAssertEqual(voice.resets, 1, "the user's own")
-        XCTAssertEqual(voice.said, [false, true, false, true], "which says nothing")
+        XCTAssertTrue(voice.said.isEmpty, "and none of it is spoken")
     }
 
     /// iOS holds the pending connect while the app sleeps, and wakes it with
@@ -359,7 +359,7 @@ final class LostLinkTests: XCTestCase {
         XCTAssertFalse(fleet.isConnected)
         XCTAssertEqual(fleet.lostLinks.map(\.looking), [.ended])
         XCTAssertTrue(cancelled.last === bs)
-        XCTAssertEqual(voice.said, [false])
+        XCTAssertTrue(voice.said.isEmpty)
     }
 
     func testTheThirdDropInFiveMinutesEndsIt() {
@@ -385,7 +385,7 @@ final class LostLinkTests: XCTestCase {
         drop(base)
         let back = connect(base, "Field Base")
         XCTAssertTrue(back.isBaseStation)
-        XCTAssertEqual(voice.said, [false, true])
+        XCTAssertTrue(voice.said.isEmpty)
     }
 
     func testABaseStationThatIsNotOnThePageIsNotLookedFor() {

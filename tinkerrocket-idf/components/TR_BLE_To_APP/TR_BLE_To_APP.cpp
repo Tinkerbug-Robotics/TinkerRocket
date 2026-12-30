@@ -2500,10 +2500,12 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     //       (pastApogeeBit, #968), and one that reads it set takes the flight
     //       for past apogee
     //   b11-12 no_gnss_why, a 2-bit code
+    //   b13 self_powered          b14 restored_flight
     // no_gnss_why sits here and not in a key of its own because the frame it is
     // for has no room: a V10's with a log open and no fix is 2 B short of
     // trimming (test_telemetry_json_packer), and two more digits are what this
-    // costs.
+    // costs.  b13 and b14 are a fifth digit, sent only in a session the user
+    // did not begin, and with it that frame is full to the byte.
     {
         uint16_t fs = (data.launch_flag        ? 0x001 : 0)
                     | (data.vel_u_apogee_flag  ? 0x002 : 0)
@@ -2515,7 +2517,9 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
                     | (data.bs_logging_active  ? 0x080 : 0)
                     | (data.sim_active         ? 0x100 : 0)
                     | (data.burnout_flag       ? 0x200 : 0)
-                    | ((data.no_gnss_why & 0x3u) << 11);
+                    | ((data.no_gnss_why & 0x3u) << 11)
+                    | (data.self_powered       ? 0x2000 : 0)
+                    | (data.restored_flight    ? 0x4000 : 0);
         addInt("fs", fs);
     }
 

@@ -187,6 +187,7 @@ struct SimulationView: View {
               let descentR = Float(descentRateMps) else {
             return
         }
+        Haptics.play(.simLaunch)
 
         // Pack 4 floats as little-endian bytes: [mass_g:4][thrust_n:4][burn_s:4][descent_rate_mps:4]
         // Wire mass is GRAMS: the OC relay divides by 1000 into SimConfigData.mass_kg
@@ -201,18 +202,8 @@ struct SimulationView: View {
         payload.append(Data(bytes: &b, count: 4))
         payload.append(Data(bytes: &d, count: 4))
 
-        // Send config (command 5), then start (command 6) after a delay.
-        // Use 1s when relaying via base station LoRa (uplink retries take ~300ms)
-        // vs 0.3s for direct BLE to rocket.
-        let delay: Double = device.isBaseStation ? 1.0 : 0.3
-        device.sendTimeSync()  // Fresh phone time for unique sim filenames
-        device.sendRawCommand(5, payload: payload)
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            device.markSimLaunched()
-            device.sendCommand(6)
-            dismiss()  // Return to dashboard — countdown tile will appear
-        }
+        device.startSimulation(settings: payload)
+        dismiss()  // To the dashboard: its SIM banner comes with the start
     }
 
     // MARK: - Estimated Performance (local preview)

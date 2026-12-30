@@ -476,7 +476,7 @@ class FlightAnnouncerTest {
             frame(apo = true, landed = true, lat = 40.0, lon = -73.999),
         )
         val expected = DriftCast.haversineM(40.0, -74.0, 40.0, -73.999).roundToLong()
-        assertEquals(listOf("Landed. $expected meters away"), rig.speech.spoken)
+        assertEquals(listOf("Landed. $expected meters east of the pad"), rig.speech.spoken)
         // Edge is one-shot even with the flag held.
         rig.announcer.processTelemetry(
             frame(apo = true, landed = true, lat = 40.0, lon = -73.999),
@@ -542,7 +542,7 @@ class FlightAnnouncerTest {
         // Next flight: PRELAUNCH resets, so all events fire again.
         rig.announcer.processTelemetry(frame(state = "PRELAUNCH"))
         for (v in listOf(30f, 50f, 50f, 50f, 50f)) rig.announcer.processTelemetry(frame(maxSpeed = v))
-        assertEquals(listOf("Burnout. Max speed 50 meters per second"), rig.speech.spoken)
+        assertEquals(listOf("Liftoff", "Burnout. Max speed 50 meters per second"), rig.speech.spoken)
     }
 
     @Test

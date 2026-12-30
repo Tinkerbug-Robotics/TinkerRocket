@@ -960,7 +960,29 @@ TEST(TelemetryJsonPacker, V10FramesWithNoFixCarryWhyWhole)
         EXPECT_FALSE(pk.dropped());
         EXPECT_FALSE(has(s, "\"tr\"")) << s;
         EXPECT_TRUE(has(s, af ? ",\"fs\":4176," : ",\"fs\":4112,")) << s;
-        EXPECT_EQ(n, af ? 501u : 489u) << s;   // 501: the widest the window takes whole
+        EXPECT_EQ(n, af ? 501u : 489u) << s;   // 501: one byte short of what the window takes whole
+    }
+}
+
+// "fs" bits 13 and 14, a board that switched itself on after a flight that never
+// ended cleanly, are a fifth digit: both frames still go in whole, the one with
+// a log open with no byte left.
+TEST(TelemetryJsonPacker, ASelfPoweredV10FrameWithNoFixFitsWhole)
+{
+    for (const char* af : {(const char*)nullptr, "/flight_001.bin"})
+    {
+        V10Frame f = kPx100NoFix;
+        f.af = af;
+        f.fs = 16 | (af ? 0x40 : 0) | kNoFixReason | 0x2000 | 0x4000;
+        char buf[640];
+        TelemetryJsonPacker pk(buf, sizeof(buf), 512 - 3);
+        packV10(pk, f);
+        const size_t n = pk.finish();
+        const std::string s(buf);
+        EXPECT_FALSE(pk.dropped()) << s;
+        EXPECT_FALSE(has(s, "\"tr\"")) << s;
+        EXPECT_TRUE(has(s, af ? ",\"fs\":28752," : ",\"fs\":28688,")) << s;
+        EXPECT_EQ(n, af ? 502u : 479u) << s;   // 502: the widest the window takes whole
     }
 }
 
