@@ -441,6 +441,7 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
     val config by session.rocketConfig.collectAsState()
     val connected by session.isConnected.collectAsState()
     val rockets by session.remoteRockets.collectAsState()
+    val telemetry by session.telemetry.collectAsState()
 
     var startMHz by remember { mutableStateOf(prefs.getString("startMHz", "902.0")!!) }
     var stopMHz by remember { mutableStateOf(prefs.getString("stopMHz", "928.0")!!) }
@@ -482,7 +483,6 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
     val dwell = dwellMs.toDoubleOrNull() ?: 0.0
     val channels = if (step > 0 && stop > start) ((stop - start) * 1000.0 / step).toInt() + 1 else 0
     val paramsValid = stop > start && step > 0 && dwell > 0 && channels in 1..128
-    val durationMs = channels * (dwell + 2.0)
 
     // #150: hopping is readback truth; null (no readback) is not hopping.
     val hopping = config?.loraHopDisabled == false
@@ -516,10 +516,7 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
                     SimField("Dwell ms", dwellMs, Modifier.weight(1f)) { dwellMs = it; persist() }
                 }
                 EstRow("Channels", if (channels in 1..128) "$channels" else "$channels (max 128)")
-                EstRow(
-                    "Est. Duration",
-                    if (durationMs < 1000) String.format(Locale.ROOT, "%.0f ms", durationMs) else String.format(Locale.ROOT, "%.1f s", durationMs / 1000),
-                )
+                EstRow("Est. Duration", ScanStart.duration(channels, dwell) ?: "—")
             }
         }
 
@@ -539,7 +536,7 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
         ) {
             if (scanning) {
                 CircularProgressIndicator(Modifier.height(18.dp))
-                Text("  Scanning…")
+                Text("  " + ScanStart.running(telemetry.bsScanS))
             } else {
                 Text("Start Scan")
             }

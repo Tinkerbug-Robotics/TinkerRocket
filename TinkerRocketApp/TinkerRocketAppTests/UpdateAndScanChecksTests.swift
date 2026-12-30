@@ -20,6 +20,8 @@ final class UpdateAndScanChecksTests: XCTestCase {
         let scanStart: [Scan]
         let scanTexts: ScanTexts
         let scanRefused: [ScanRefused]
+        let scanDuration: [ScanDuration]
+        let scanRunning: [ScanRunning]
     }
     private struct Heard: Decodable {
         struct Rocket: Decodable { let state: String; let ageS: Double }
@@ -52,6 +54,8 @@ final class UpdateAndScanChecksTests: XCTestCase {
         let deaf, noResult: String
     }
     private struct ScanRefused: Decodable { let reason: UInt8; let expect: String }
+    private struct ScanDuration: Decodable { let name: String; let channels: Int; let dwellMs: Double; let expect: String? }
+    private struct ScanRunning: Decodable { let secondsLeft: Int?; let expect: String }
 
     private func file() throws -> File {
         var url = URL(fileURLWithPath: #filePath)
@@ -124,6 +128,17 @@ final class UpdateAndScanChecksTests: XCTestCase {
         for c in f.scanRefused {
             XCTAssertEqual(ScanStart.refused(reason: c.reason), c.expect, "reason \(c.reason)")
         }
+    }
+
+    /// GAP-U20: it said 1.7 s for a scan of about nine.
+    func testHowLongAScanTakes() throws {
+        let f = try file()
+        XCTAssertGreaterThanOrEqual(f.scanDuration.count, 5, "the file lost its cases")
+        for c in f.scanDuration {
+            XCTAssertEqual(ScanStart.duration(channels: c.channels, dwellMs: c.dwellMs), c.expect, c.name)
+        }
+        XCTAssertGreaterThanOrEqual(f.scanRunning.count, 3, "the file lost its cases")
+        for c in f.scanRunning { XCTAssertEqual(ScanStart.running(secondsLeft: c.secondsLeft), c.expect) }
     }
 
     // MARK: - A board's own frames
@@ -206,6 +221,9 @@ final class UpdateAndScanChecksTests: XCTestCase {
         XCTAssertFalse(root.labels.contains(ScanStartRefusal.heardInFlight.message), "\(root.labels)")
         try await root.tap("Start Scan")
         XCTAssertTrue(station.isScanning)
+        station.receive(#"{"bscn":6}"#)
+        await settle()
+        XCTAssertTrue(root.buttons.contains("Scanning… About 6 s left"), "\(root.buttons)")
 
         // The base station refuses it after all: the page says so at once.
         station.handleFileOpsFrame(Data([0xD6, 60, 2]))

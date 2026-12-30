@@ -145,6 +145,8 @@ final class BoardTextCasesTests: XCTestCase {
             return .text(BoardText.lastIn(rocket: try XCTUnwrap(i.rocket)))
         case "erased":
             return .text(BoardText.erased(rocket: i.rocket))
+        case "scanListNote":
+            return .text(BoardText.scanListNote)
         case "leftRocket":
             return .text(BoardText.leftRocket(board: try XCTUnwrap(i.board), rocket: try XCTUnwrap(i.rocket)))
         case "rocketCaption":

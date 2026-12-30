@@ -101,7 +101,7 @@ struct FrequencyScanView: View {
                 HStack {
                     Text("Est. Duration")
                     Spacer()
-                    Text(estimatedDurationLabel)
+                    Text(ScanStart.duration(channels: estimatedChannels, dwellMs: dwellMs) ?? "—")
                         .foregroundColor(.secondary)
                         .font(.system(.body, design: .monospaced))
                 }
@@ -120,7 +120,7 @@ struct FrequencyScanView: View {
                         Spacer()
                         if device.isScanning {
                             ProgressView().padding(.trailing, 6)
-                            Text("Scanning…")
+                            Text(ScanStart.running(secondsLeft: device.telemetry.bs_scan_s))
                         } else {
                             Image(systemName: "waveform.badge.magnifyingglass")
                             Text("Start Scan")
@@ -316,14 +316,6 @@ struct FrequencyScanView: View {
         guard stepKHz > 0, stopMHz > startMHz else { return 0 }
         let span = (stopMHz - startMHz) * 1000.0
         return Int(span / stepKHz) + 1
-    }
-
-    private var estimatedDurationLabel: String {
-        let totalMs = Double(estimatedChannels) * (dwellMs + 2.0)   // ~2 ms overhead per step
-        if totalMs < 1000 {
-            return String(format: "%.0f ms", totalMs)
-        }
-        return String(format: "%.1f s", totalMs / 1000.0)
     }
 
     private var quietestSample: FrequencyScanSample? {

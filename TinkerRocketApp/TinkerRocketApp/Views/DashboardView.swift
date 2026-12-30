@@ -2369,6 +2369,14 @@ struct DevicePickerView: View {
                 .disabled(alreadyConnected)
             }
 
+            // Not while it searches: a board can still turn up then.
+            if !fleet.isScanning, fleet.bluetoothAvailability.canScan {
+                Text(BoardText.scanListNote)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             // Virtual Rocket (2026-07-30): the no-hardware world, matching
             // Android's secondary-row placement in the design language.  A
             // scripted fleet through the real stack — READY idle, one flight

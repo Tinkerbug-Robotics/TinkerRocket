@@ -71,6 +71,28 @@ nonisolated enum ScanStart {
     /// Always on the scan page: what a scan costs.
     static let deafNote = "The base station hears no rocket while it scans."
 
+    /// The base station goes over the channels this often, and is on each for
+    /// the dwell time and about 2 ms more. It takes a dwell of 5 to 500 ms.
+    static let passes = 5
+    static func seconds(channels: Int, dwellMs: Double) -> Double {
+        Double(passes * channels) * (min(max(dwellMs, 5), 500) + 2) / 1000
+    }
+
+    /// How long a scan takes, as it stands in a row: "about 9 s". Nil without
+    /// a channel to scan.
+    static func duration(channels: Int, dwellMs: Double) -> String? {
+        guard channels > 0 else { return nil }
+        let s = seconds(channels: channels, dwellMs: dwellMs)
+        return s < 120 ? "about \(Int(s.rounded(.up))) s" : "about \(Int((s / 60).rounded(.up))) min"
+    }
+
+    /// In the place of Start Scan while one runs. `secondsLeft` is the base
+    /// station's own count ("bscn").
+    static func running(secondsLeft: Int?) -> String {
+        guard let s = secondsLeft, s > 0 else { return "Scanning…" }
+        return "Scanning… About \(s) s left"
+    }
+
     /// The wait for a result ran out. The base station sends nothing when it
     /// drops a scan for another reason than a flight (busy, a range it does
     /// not take).

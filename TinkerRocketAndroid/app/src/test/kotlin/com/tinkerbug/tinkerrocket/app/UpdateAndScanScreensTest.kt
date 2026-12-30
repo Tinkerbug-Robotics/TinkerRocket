@@ -213,6 +213,7 @@ class UpdateAndScanScreensTest : BoardTestBench() {
         show { FreqScanScreen(station.session, onBack = {}) }
         val reason = ScanStartRefusal.HEARD_IN_FLIGHT.message
         assertEquals(1, count(ScanStart.DEAF_NOTE))
+        assertEquals("GAP-U20: all five passes", 1, count("about 9 s"))
         assertEquals(0, count(reason))
         compose.onNodeWithText("Start Scan").assertIsEnabled()
 
@@ -227,6 +228,9 @@ class UpdateAndScanScreensTest : BoardTestBench() {
         tap("Start Scan")
         assertTrue(station.session.isScanning.value)
         assertEquals(1, station.sent(BleCommandId.FREQ_SCAN_BS).size)
+        station.says("""{"bscn":6}""")
+        compose.waitForIdle()
+        compose.onNodeWithText("Scanning… About 6 s left", substring = true).assertExists()
 
         // The base station refuses it after all: the page says so at once.
         station.didNotStart(BleCommandId.FREQ_SCAN_BS, reason = 2)

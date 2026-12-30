@@ -135,6 +135,10 @@ internal object NetworkCopy {
     /** The row that opens the page. */
     const val CHANGE_NETWORK: String = "Change Network"
 
+    /** Settings' rows for the connected boards themselves. */
+    const val NAME_AND_BOARD_ID: String = "Name and Board ID"
+    const val BASE_STATION_NAME: String = "Base Station Name"
+
     /** What to do about another flyer's network with the same ID, wherever the row that opens the page is. */
     const val COLLISION_HINT: String =
         "If another flyer at the field uses the same ID, pick another under $CHANGE_NETWORK."
@@ -241,14 +245,11 @@ fun DeviceManagerScreen(
         KnownDeviceDetail(
             unitID = unit,
             store = store,
-            networkName = networkName,
-            networkId = networkId,
             fleetScope = fleetScope,
             pusher = ::pusher,
             onBack = { onDetail(null) },
             rockets = rockets,
-            syncer = syncer,
-            onOpenRocket = onOpenRocket,
+            inMyDevices = MyDevicesPart(networkName, networkId, syncer, onOpenRocket),
         )
         return
     }
@@ -558,18 +559,39 @@ internal fun BoardIcon(modifier: Modifier = Modifier) {
 
 // ── Detail ──────────────────────────────────────────────────────────────
 
+/** What a board's page shows in My Devices only: its rocket, its network, and Forget. */
+private class MyDevicesPart(
+    val networkName: String,
+    val networkId: Int,
+    val syncer: ActiveRocketSyncer,
+    val onOpenRocket: (UUID) -> Unit,
+)
+
+/**
+ * A connected board's name and Board ID over Settings, which has its rocket and
+ * its network itself.  No Forget: the board is connected, and would be set up
+ * as new at once.
+ */
+@Composable
+internal fun BoardNamePageDialog(
+    unitID: String,
+    store: KnownDeviceStore,
+    rockets: RocketProfileStore,
+    fleetScope: CoroutineScope,
+    pusher: (String) -> DeviceSession?,
+    onClose: () -> Unit,
+) = FullPage(onClose) { KnownDeviceDetail(unitID, store, fleetScope, pusher, onClose, rockets, inMyDevices = null) }
+
 @Composable
 private fun KnownDeviceDetail(
     unitID: String,
     store: KnownDeviceStore,
-    networkName: String,
-    networkId: Int,
     fleetScope: CoroutineScope,
     pusher: (String) -> DeviceSession?,
     onBack: () -> Unit,
     rockets: RocketProfileStore,
-    syncer: ActiveRocketSyncer,
-    onOpenRocket: (UUID) -> Unit,
+    /** Null when it is opened from Settings. */
+    inMyDevices: MyDevicesPart?,
 ) {
     androidx.activity.compose.BackHandler(onBack = onBack)
     val link = pusher(unitID)
@@ -586,7 +608,7 @@ private fun KnownDeviceDetail(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("← Devices") }
+            TextButton(onClick = onBack) { Text(if (inMyDevices != null) "← Devices" else "← Back") }
             Text(rec?.let { deviceName(it) } ?: "Device", style = MaterialTheme.typography.titleLarge)
         }
         if (rec == null) {
@@ -594,7 +616,6 @@ private fun KnownDeviceDetail(
             Text("Device removed.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             return
         }
-        val mismatch = networkId > 0 && rec.isOffNetwork(networkId)
 
         Card {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -654,53 +675,22 @@ private fun KnownDeviceDetail(
             }
         }
 
-        if (rec.deviceType == BleDeviceType.ROCKET) {
+        if (rec.deviceType == BleDeviceType.ROCKET && inMyDevices != null) {
             CurrentRocketCard(
                 board = BoardToMove(
-                    unitID, rec.effectiveName, rec.boardFamily, connected, rememberCanTakeSettings(syncer, link),
+                    unitID, rec.effectiveName, rec.boardFamily, connected, rememberCanTakeSettings(inMyDevices.syncer, link),
                 ),
                 rockets = rockets,
                 fleetScope = fleetScope,
-                onOpenRocket = onOpenRocket,
+                onOpenRocket = inMyDevices.onOpenRocket,
                 // The user has just said which one: none.
                 onUnassign = { link?.noteAsked(BoardQuestion.WHICH_ROCKET) },
             )
         }
 
-        Card {
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Network", style = MaterialTheme.typography.titleMedium)
-                InfoRow(
-                    NetworkCopy.YOUR_NETWORK,
-                    "${networkName.ifEmpty { NetworkCopy.NOT_SET }}  ID: $networkId",
-                    FontFamily.Monospace,
-                )
-                InfoRow(
-                    NetworkCopy.THIS_DEVICE,
-                    (if (mismatch) "⚠ " else "") +
-                        "ID: ${rec.effectiveNetworkID}" +
-                        if (rec.pendingNetworkID != null) "  (queued)" else "",
-                    FontFamily.Monospace,
-                    if (mismatch) tr.statusWarn else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (mismatch && networkId > 0) {
-                    OutlinedButton(onClick = {
-                        fleetScope.launch { store.setNetworkId(networkId, unitID, pusher(unitID)) }
-                    }) { Text("Set to “$networkName” (ID $networkId)") }
-                }
-                Text(
-                    if (mismatch) {
-                        DEVICE_MISMATCH_WARNING + if (connected) {
-                            " Tap to sync it now."
-                        } else {
-                            " Syncing applies at its next connect."
-                        }
-                    } else {
-                        SAME_NETWORK_EXPLAINER
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+        if (inMyDevices != null) {
+            BoardNetworkCard(rec, connected, inMyDevices.networkName, inMyDevices.networkId) {
+                fleetScope.launch { store.setNetworkId(inMyDevices.networkId, unitID, pusher(unitID)) }
             }
         }
 
@@ -731,17 +721,19 @@ private fun KnownDeviceDetail(
             }
         }
 
-        Card {
-            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                TextButton(onClick = { showForget = true }) {
-                    Text("Forget This Device", color = MaterialTheme.colorScheme.error)
+        if (inMyDevices != null) {
+            Card {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = { showForget = true }) {
+                        Text("Forget This Device", color = MaterialTheme.colorScheme.error)
+                    }
+                    Text(
+                        "Removes it from this app only. The device keeps its name and IDs and is " +
+                            "set up as new at its next connect.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                Text(
-                    "Removes it from this app only. The device keeps its name and IDs and is " +
-                        "set up as new at its next connect.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
         }
     }
@@ -812,6 +804,49 @@ private fun KnownDeviceDetail(
             },
             dismissButton = { TextButton(onClick = { showForget = false }) { Text("Cancel") } },
         )
+    }
+}
+
+/** The board's network ID against the app's, and the button that puts it there. */
+@Composable
+private fun BoardNetworkCard(
+    rec: KnownDevice, connected: Boolean, networkName: String, networkId: Int, onMove: () -> Unit,
+) {
+    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    val mismatch = networkId > 0 && rec.isOffNetwork(networkId)
+    Card {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Network", style = MaterialTheme.typography.titleMedium)
+            InfoRow(
+                NetworkCopy.YOUR_NETWORK,
+                "${networkName.ifEmpty { NetworkCopy.NOT_SET }}  ID: $networkId",
+                FontFamily.Monospace,
+            )
+            InfoRow(
+                NetworkCopy.THIS_DEVICE,
+                (if (mismatch) "⚠ " else "") +
+                    "ID: ${rec.effectiveNetworkID}" +
+                    if (rec.pendingNetworkID != null) "  (queued)" else "",
+                FontFamily.Monospace,
+                if (mismatch) tr.statusWarn else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (mismatch && networkId > 0) {
+                OutlinedButton(onClick = onMove) { Text("Set to “$networkName” (ID $networkId)") }
+            }
+            Text(
+                if (mismatch) {
+                    DEVICE_MISMATCH_WARNING + if (connected) {
+                        " Tap to sync it now."
+                    } else {
+                        " Syncing applies at its next connect."
+                    }
+                } else {
+                    SAME_NETWORK_EXPLAINER
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }
 

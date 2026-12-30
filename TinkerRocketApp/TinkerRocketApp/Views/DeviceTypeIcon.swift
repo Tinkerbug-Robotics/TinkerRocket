@@ -151,6 +151,11 @@ enum NetworkCopy {
 
     /// The row that opens the page.
     static let changeNetwork = "Change Network"
+
+    /// Settings' rows for the connected boards themselves.
+    static let nameAndBoardID = "Name and Board ID"
+    static let baseStationName = "Base Station Name"
+
     static let pageTitle = "Network"
     static let rowName = "Name"
     static let rowID = "ID"

@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
+import kotlin.math.ceil
 
 /*
  * Whether a base station hears a rocket in flight, and what that means for a
@@ -56,6 +57,31 @@ public object ScanStart {
 
     /** Always on the scan page: what a scan costs. */
     public const val DEAF_NOTE: String = "The base station hears no rocket while it scans."
+
+    /**
+     * The base station goes over the channels this often, and is on each for the
+     * dwell time and about 2 ms more.  It takes a dwell of 5 to 500 ms.
+     */
+    public const val PASSES: Int = 5
+    public fun seconds(channels: Int, dwellMs: Double): Double =
+        PASSES * channels * (dwellMs.coerceIn(5.0, 500.0) + 2) / 1000
+
+    /**
+     * How long a scan takes, as it stands in a row: "about 9 s".  Null without a
+     * channel to scan.
+     */
+    public fun duration(channels: Int, dwellMs: Double): String? {
+        if (channels <= 0) return null
+        val s = seconds(channels, dwellMs)
+        return if (s < 120) "about ${ceil(s).toInt()} s" else "about ${ceil(s / 60).toInt()} min"
+    }
+
+    /**
+     * In the place of Start Scan while one runs.  [secondsLeft] is the base
+     * station's own count ("bscn").
+     */
+    public fun running(secondsLeft: Int?): String =
+        if (secondsLeft == null || secondsLeft <= 0) "Scanning…" else "Scanning… About $secondsLeft s left"
 
     /**
      * The wait for a result ran out. The base station sends nothing when it

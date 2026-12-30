@@ -74,6 +74,7 @@
 {"name": "why a board is in no rocket: it was in one", "fn": "lastIn", "in": {"rocket": "Atlas"}, "out": "Last in Atlas. Put it back to use Atlas's settings, or in a new rocket to keep the ones on the board."},
 {"name": "why a board is in no rocket: erased", "fn": "erased", "in": {"rocket": "Atlas"}, "out": "This board's flight computer has no stored settings: it was erased or replaced. Put it back in Atlas to send it Atlas's settings."},
 {"name": "why a board is in no rocket: erased, and its rocket is gone", "fn": "erased", "in": {"rocket": null}, "out": "This board's flight computer has no stored settings: it was erased or replaced."},
+{"name": "under the boards a scan found", "fn": "scanListNote", "in": {}, "out": "A board connected to another phone does not appear."},
 {"name": "front page: a board that left its rocket at the update", "fn": "leftRocket", "in": {"board": "Bench 2", "rocket": "Atlas"}, "out": "Bench 2 is no longer in Atlas: a rocket now has one set of settings, and this board's were different. Pick its rocket in My Devices."},
 {"name": "board page caption, in a rocket", "fn": "rocketCaption", "in": {"rocket": "Atlas"}, "out": "The rocket this board flies in now. Its settings come from the rocket and are edited on the rocket's page."},
 {"name": "board page caption, in none", "fn": "rocketCaption", "in": {"rocket": null}, "out": "Pick the rocket this board flies in. Until then it keeps the settings it has now."},

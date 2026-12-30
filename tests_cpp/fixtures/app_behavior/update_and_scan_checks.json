@@ -26,7 +26,9 @@
     "word in its ota_status frame. null: the app has no sentence, and shows the word.",
     "",
     "scanStart: why Start Scan is off, or 'ok'. scanRefused: the sentence for",
-    "[0xD6][60][reason] from the base station."
+    "[0xD6][60][reason] from the base station. scanDuration: the five passes",
+    "over all channels, as the page estimates them. scanRunning: the words while",
+    "one runs, with the seconds left that the base station reports (bscn)."
   ],
   "heardInFlight": [
     {"name": "no rocket heard",                           "rockets": [], "expect": false},
@@ -161,5 +163,17 @@
     {"reason": 2, "expect": "The base station did not start the scan: a rocket it heard in flight has not reported landing. Scan after the rocket has landed."},
     {"reason": 4, "expect": "The base station did not start the scan: the command waited too long. Start the scan again."},
     {"reason": 9, "expect": "The base station did not start the scan (reason 9). Start the scan again."}
+  ],
+  "scanDuration": [
+    {"name": "the band of the United States", "channels": 53, "dwellMs": 30, "expect": "about 9 s"},
+    {"name": "a short one", "channels": 3, "dwellMs": 10, "expect": "about 1 s"},
+    {"name": "the base station takes 5 ms at least", "channels": 100, "dwellMs": 1, "expect": "about 4 s"},
+    {"name": "and 500 ms at most", "channels": 128, "dwellMs": 9000, "expect": "about 6 min"},
+    {"name": "no channels", "channels": 0, "dwellMs": 30, "expect": null}
+  ],
+  "scanRunning": [
+    {"secondsLeft": 6, "expect": "Scanning… About 6 s left"},
+    {"secondsLeft": 0, "expect": "Scanning…"},
+    {"secondsLeft": null, "expect": "Scanning…"}
   ]
 }
