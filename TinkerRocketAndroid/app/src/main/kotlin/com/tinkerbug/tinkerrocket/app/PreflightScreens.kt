@@ -56,6 +56,7 @@ import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.AppFeatures
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
+import com.tinkerbug.tinkerrocket.session.BoardFirmware
 import com.tinkerbug.tinkerrocket.session.BoardRecord
 import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.ChecklistId
@@ -1263,6 +1264,7 @@ private fun preflightContext(
     // just moved is in it a moment before the syncer gets to it.
     val syncState = syncer?.let { rememberSyncState(it, session, flown.rocketId, knownDevices) } ?: SyncState.Idle
     val rocketConfig by session.rocketConfig.collectAsState()
+    val identity by session.identity.collectAsState()
     val direct = !session.isBaseStation
     // What the rocket's board has (a camera port, fins).  On its own link
     // the board says; through a base station it is the board's family as it
@@ -1293,6 +1295,11 @@ private fun preflightContext(
         isRelay = !direct,
         telemetry = frame,
         syncState = syncState,
+        // Which firmware each computer runs is only known on its own link.
+        firmware = if (!direct) null else BoardFirmware.of(
+            held = syncer?.settingsHold?.invoke(session) == true,
+            runningOc = identity.firmwareVersion, runningFc = identity.fcFirmwareVersion,
+        ),
         profile = flown.settings,
         pyroNotStored = direct && rocketConfig?.pyroStoredOnFlightComputer == false,
         // Flight stabilization and the camera only where the board has them (AppEdition.kt).

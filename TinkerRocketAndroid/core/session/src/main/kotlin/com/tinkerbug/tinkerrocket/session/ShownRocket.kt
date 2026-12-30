@@ -307,7 +307,7 @@ public data class NamedRow(
                     known = PadVerdict.Known(
                         store.pyroSettings(units[i], frame, rocket.direct?.let { syncer?.stateOf(it.session) }),
                         sharesId = FleetDashboard.sharesId(rocket, nowMs),
-                        updateUnfinished = rocket.direct?.let { syncer?.settingsHold?.invoke(it.session) } == true,
+                        firmware = rocket.direct?.let { BoardFirmware.of(it.session, syncer) },
                         family = rocket.direct?.session?.boardFamily
                             ?: known.firstOrNull { it.unitID == units[i] }?.boardFamily,
                     ),
