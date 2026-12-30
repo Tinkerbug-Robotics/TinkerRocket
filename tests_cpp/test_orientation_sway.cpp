@@ -450,7 +450,7 @@ uint32_t flyBurnout(Frame fr, const FlyOpts& o = FlyOpts())
     float up[3];
     upInFrame(fr, up);
     bool detected = false;
-    uint16_t neg = 0;
+    tr::PassHold neg;
     for (uint32_t t = 1; t <= 10000; t++)
     {
         float f[3];
@@ -637,7 +637,7 @@ TEST(BurnoutAxis, ARebootInTheBoostKeepsTheDisprovedAxis)
     {
         const bool disproved = with_verdict && ThrustAxisPolicy::restoredVerdict(snap, axis);
         bool detected = false;
-        uint16_t neg = 0;
+        tr::PassHold neg;
         uint32_t at = 0;
         for (uint32_t t = 1500; t <= 10000 && !at; t++)
         {

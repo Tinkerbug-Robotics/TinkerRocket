@@ -33,9 +33,10 @@ def cpp_constant(name):
 
 
 def test_the_numbers_are_the_firmwares():
-    for name in ("LAUNCH_ACCEL_MS2", "LAUNCH_ACCEL_COUNT", "LAUNCH_SPEED_MPS", "LAUNCH_PUSH_MS2",
+    for name in ("LAUNCH_ACCEL_MS2", "LAUNCH_ACCEL_HOLD_MS", "LAUNCH_SPEED_MPS", "LAUNCH_PUSH_MS2",
                  "LAUNCH_PUSH_GAP_MS", "LAUNCH_PUSH_MAX_MS", "LAUNCH_SPEED_DT_MAX_MS",
-                 "LAUNCH_ACCEL_FALLBACK_MS2", "LAUNCH_ACCEL_FALLBACK_COUNT",
+                 "LAUNCH_ACCEL_FALLBACK_MS2", "LAUNCH_ACCEL_FALLBACK_HOLD_MS",
+                 "LANDING_IMPACT_HOLD_MS", "LANDING_IMPACT_MIN_PASSES",
                  "APOGEE_FLOWN_ALT_M", "APOGEE_FLOWN_BARO_MS", "G_MS2"):
         assert getattr(sim, name) == cpp_constant(name), name
 

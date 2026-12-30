@@ -23,8 +23,8 @@ known flights before porting any change back to C++ source.
 
 Copied from the C++ as it stands, not an experiment (#2157):
   - Launch is called on speed gained: a push that begins above 2 g, has
-    held 2 g for 50 consecutive samples, and has added 10 m/s by the
-    accelerometer.  The barometer has no part in it.  The 3 g / 250-sample
+    held 2 g for 50 ms unbroken, and has added 10 m/s by the
+    accelerometer.  The barometer has no part in it.  The 3 g / 250 ms
     fallback is copied too.  The barometer-only path for a dead IMU is not:
     this copy has no IMU-health input.
   - The pitch and GNSS apogee tests wait for evidence of flight
@@ -44,7 +44,8 @@ from dataclasses import dataclass, field
 # TRKC.cpp:10-13 (anonymous namespace constants for landing fast path)
 LANDING_IMPACT_G       = 15.0
 LANDING_IMPACT_ALT_M   = 20.0
-LANDING_IMPACT_COUNT   = 5
+LANDING_IMPACT_HOLD_MS = 5
+LANDING_IMPACT_MIN_PASSES = 2
 G_MS2                  = 9.80665
 
 # Launch detection (#2157; the same names and values as TR_KinematicChecks.cpp).
@@ -52,16 +53,16 @@ G_MS2                  = 9.80665
 # the accelerometer stays above LAUNCH_PUSH_MS2, dips of LAUNCH_PUSH_GAP_MS or
 # less forgiven.  It is a launch when the speed it has added, the sum of
 # (|a| - g) dt, passes LAUNCH_SPEED_MPS in a push that also held
-# LAUNCH_ACCEL_MS2 for LAUNCH_ACCEL_COUNT consecutive samples.
+# LAUNCH_ACCEL_MS2 for LAUNCH_ACCEL_HOLD_MS without a break.
 LAUNCH_ACCEL_MS2            = 20.0     # ~2 g
-LAUNCH_ACCEL_COUNT          = 50
+LAUNCH_ACCEL_HOLD_MS        = 50
 LAUNCH_SPEED_MPS            = 10.0
 LAUNCH_PUSH_MS2             = 12.0     # ~1.2 g
 LAUNCH_PUSH_GAP_MS          = 20
 LAUNCH_PUSH_MAX_MS          = 3000     # a push older than this is forgotten
 LAUNCH_SPEED_DT_MAX_MS      = 10       # the most time one sample is credited with
 LAUNCH_ACCEL_FALLBACK_MS2   = 30.0     # ~3 g
-LAUNCH_ACCEL_FALLBACK_COUNT = 250
+LAUNCH_ACCEL_FALLBACK_HOLD_MS = 250
 # LaunchPath (TR_KinematicChecks.h).  1 was the barometric climb, retired in
 # #2157; 3 is the barometer-only path, which this copy does not have.
 LAUNCH_PATH_NONE       = 0
@@ -149,6 +150,32 @@ def _constrain(x: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, x))
 
 
+# PassHold::kMaxPassMs (PassHold.h): the most time one pass adds to a hold.
+PASS_HOLD_MAX_PASS_MS = 10
+
+
+@dataclass
+class PassHold:
+    """tr::PassHold (PassHold.h): how long a condition has held without a break.
+
+    Each pass on which it is met adds the time since the pass before, met or
+    not, up to PASS_HOLD_MAX_PASS_MS.  A pass on which it is not clears it.
+    """
+    ms: float = 0
+    passes: int = 0
+    _last_ms: float | None = field(default=None, repr=False)
+
+    def step(self, met: bool, now_ms: float) -> None:
+        dt = 0 if self._last_ms is None else min(max(now_ms - self._last_ms, 0), PASS_HOLD_MAX_PASS_MS)
+        self._last_ms = now_ms
+        if not met:
+            self.ms = 0
+            self.passes = 0
+            return
+        self.ms += dt
+        self.passes += 1
+
+
 @dataclass
 class KinematicChecks:
     """Mirror of TR_KinematicChecks (public + private fields)."""
@@ -177,10 +204,10 @@ class KinematicChecks:
     d_alt_est_: float = 0.0
 
     # ── Private state ─────────────────────────────────────────────────
-    launch_count: int = 0
-    launch_count_hi: int = 0
+    launch_hold_2g_: PassHold = field(default_factory=PassHold)
+    launch_hold_3g_: PassHold = field(default_factory=PassHold)
     launch_run_: bool = False          # a push is running
-    launch_run_ok_: bool = False       # ...and has held 2 g for 50 samples
+    launch_run_ok_: bool = False       # ...and has held 2 g for 50 ms
     launch_run_ms_: int = 0
     launch_gap_ms_: int = 0
     launch_last_ms_: int = 0
@@ -192,7 +219,7 @@ class KinematicChecks:
     landing_check_dt: int = 1000
     apogee_count: int = 0             # Baro test counter (now leaky)
     landing_checks: int = 0
-    impact_seen_count: int = 0
+    impact_hold_: PassHold = field(default_factory=PassHold)
 
     # CHANGED (4): new per-detector counters for un-latching hysteresis.
     vel_apogee_count_: int = 0
@@ -247,8 +274,8 @@ class KinematicChecks:
         self.pitch_apogee_flag = False
         self.apogee_flag = False
         self.launch_path = LAUNCH_PATH_NONE
-        self.launch_count = 0
-        self.launch_count_hi = 0
+        self.launch_hold_2g_ = PassHold()
+        self.launch_hold_3g_ = PassHold()
         self.launch_speed = 0.0
         self.launch_run_ = False
         self.launch_run_ok_ = False
@@ -265,7 +292,7 @@ class KinematicChecks:
         self.landing_look_back_alt = 0.0
         self.apogee_count = 0
         self.landing_checks = 0
-        self.impact_seen_count = 0
+        self.impact_hold_ = PassHold()
         self.vel_apogee_count_ = 0
         self.pitch_apogee_count_ = 0
         self.impact_flag = False
@@ -384,23 +411,16 @@ class KinematicChecks:
             if self.launch_run_:
                 self.launch_speed += (acc_mag - G_MS2) * (dt_ms * 0.001)
 
-            if acc_mag > LAUNCH_ACCEL_MS2:
-                self.launch_count += 1
-                if self.launch_count > LAUNCH_ACCEL_COUNT:
-                    self.launch_run_ok_ = True
-                if acc_mag > LAUNCH_ACCEL_FALLBACK_MS2:
-                    self.launch_count_hi += 1
-                else:
-                    self.launch_count_hi = 0
-            else:
-                self.launch_count = 0
-                self.launch_count_hi = 0
+            self.launch_hold_2g_.step(acc_mag > LAUNCH_ACCEL_MS2, now_ms)
+            if self.launch_hold_2g_.ms > LAUNCH_ACCEL_HOLD_MS:
+                self.launch_run_ok_ = True
+            self.launch_hold_3g_.step(acc_mag > LAUNCH_ACCEL_FALLBACK_MS2, now_ms)
 
             if (self.launch_run_ and self.launch_run_ok_
                     and self.launch_speed > LAUNCH_SPEED_MPS):
                 self.launch_flag = True
                 self.launch_path = LAUNCH_PATH_SPEED
-            elif self.launch_count_hi > LAUNCH_ACCEL_FALLBACK_COUNT:
+            elif self.launch_hold_3g_.ms > LAUNCH_ACCEL_FALLBACK_HOLD_MS:
                 self.launch_flag = True
                 self.launch_path = LAUNCH_PATH_ACCEL_ONLY
             # Not copied: the barometer-only path for a dead IMU (no
@@ -433,15 +453,14 @@ class KinematicChecks:
         # One-shot latch — once a real impact is detected, the flag stays
         # true so it can participate in voting alongside slower detectors.
         # Defensive ``palt > -10`` lower bound mirrors the rate-gate intent.
-        if (self.apogee_flag
-                and pressure_altitude > -10.0
-                and pressure_altitude < LANDING_IMPACT_ALT_M
-                and acc_mag > LANDING_IMPACT_G * G_MS2):
-            self.impact_seen_count += 1
-            if self.impact_seen_count >= LANDING_IMPACT_COUNT:
-                self.impact_flag = True
-        else:
-            self.impact_seen_count = 0
+        self.impact_hold_.step(
+            self.apogee_flag
+            and pressure_altitude > -10.0
+            and pressure_altitude < LANDING_IMPACT_ALT_M
+            and acc_mag > LANDING_IMPACT_G * G_MS2, now_ms)
+        if (self.impact_hold_.passes >= LANDING_IMPACT_MIN_PASSES
+                and self.impact_hold_.ms >= LANDING_IMPACT_HOLD_MS):
+            self.impact_flag = True
 
         # Slow detectors evaluated at 1 Hz inside the existing time-gate.
         # Each is a leaky-counter sub-flag like the apogee tests.
