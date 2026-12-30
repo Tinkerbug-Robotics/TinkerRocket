@@ -1033,7 +1033,7 @@ static uint32_t burnout_time_ms = 0;
 // Consecutive-sample hysteresis for burnout detection (#197). Prevents
 // single-sample noise / vibration / wind dips from latching the flag
 // prematurely; require N consecutive negative body_ax samples first.
-static uint16_t burnout_neg_count = 0;
+static tr::PassHold burnout_neg_hold;
 
 // --- Recovery deployment detection + dynamic logging rate ---
 // The user's logging-rate SETTING (BLE cmd 67, persisted in NVS "imu"/"rate").
@@ -6537,9 +6537,9 @@ static void startRawShadow()
         return;
     }
 #if TR_RAW_NAV_P4
-    // 6 KB: SBF decoding and a 128-entry store's eviction (512 B of it) on
-    // top of the Beetle's 2 KB peak (the gnss-sdr-dev image's RTCM3
-    // ephemerides into the same store: the same)
+    // 6 KB: SBF decoding and a 128-entry store's eviction (512 B of it, or the
+    // gnss-sdr-dev image's RTCM3 ephemerides into the same store) on top of
+    // the Beetle's 2.4 KB peak; the Beetle's own is 4 KB (config.h)
     if (xTaskCreatePinnedToCore(rawGnssMeasTask, "GNSS meas", config::RAW_MEAS_STACK_B, nullptr,
                                 SensorCorePrio::kRawMeas, &raw_meas_task, config::SENSOR_CORE) != pdPASS)
 #else
@@ -11238,7 +11238,7 @@ static void resetFlightStateForSim(const char* edge)
     servo_control.resetPID();   // the sim flew it: see enterInflight
     burnout_detected = false;
     burnout_time_ms = 0;
-    burnout_neg_count = 0;
+    burnout_neg_hold = {};
     // Deployment is a per-flight latch like burnout. Clearing it also puts a
     // dynamic logging rate back to the boost rate for the new flight — without
     // this, a second flight in one boot would log its whole boost at the
@@ -11574,7 +11574,7 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     servo_control.resetPID();
     burnout_detected = false;
     burnout_time_ms = 0;
-    burnout_neg_count = 0;
+    burnout_neg_hold = {};
     // Deployment is a per-flight latch like burnout. Clearing it also puts a
     // dynamic logging rate back to the boost rate for the new flight — without
     // this, a second flight in one boot would log its whole boost at the
@@ -15030,7 +15030,7 @@ static void loop_fc()
                     }
                     kinematics.reset();
                     burnout_detected = false;
-                    burnout_neg_count = 0;
+                    burnout_neg_hold = {};
                     tr::deploymentReset(deployment_state);
                     deployment_detected = false;
                     deployment_time_ms  = 0;
@@ -16997,7 +16997,7 @@ static void loop_fc()
             // clears — so a frozen IMU re-presents the same accel every tick.
             // For the #258 accel-only launch fallback that is the difference
             // between "250 ms of sustained >3 g" and "ONE sample above 3 g,
-            // then a freeze": launch_count_hi would run to the threshold with no
+            // then a freeze": its 3 g hold would run to the threshold with no
             // further physical stimulus and latch launch_flag.  That path is now
             // load-bearing (it is the only live launch detector with a dead baro,
             // and it promotes straight out of INITIALIZATION), so gate it on the
@@ -17006,7 +17006,7 @@ static void loop_fc()
             // Gate the ARGUMENT, not accel_norm itself: accel_norm also feeds
             // deploymentDetectStep() and the telemetry/log field, which must keep
             // reporting the last known value rather than a synthetic zero.
-            // 0.0f fails the >20 m/s2 test and takes the counter-zeroing branch,
+            // 0.0f fails the >20 m/s2 test and clears the detector's holds,
             // i.e. exactly "no launch evidence from a stale IMU".
             constexpr uint32_t IMU_STALE_TIMEOUT_US = 100000u;  // 0.1 s (~1 kHz IMU)
             const bool ism6_fresh_kc = have_ism6_si &&
@@ -17548,15 +17548,15 @@ static void loop_fc()
             {
                 static constexpr tr::DeploymentConfig kDeployCfg = {
                     config::DEPLOY_SHOCK_MS2,
-                    config::DEPLOY_SHOCK_COUNT,
+                    config::DEPLOY_SHOCK_HOLD_MS,
                     config::DEPLOY_BARO_STEP_M,
                     config::DEPLOY_COINCIDENCE_MS,
                     config::DEPLOY_BALLISTIC_MPS,
                     config::DEPLOY_CANOPY_MPS,
-                    config::DEPLOY_CANOPY_COUNT,
+                    config::DEPLOY_CANOPY_HOLD_MS,
                     config::DEPLOY_LAUNCH_LOCKOUT_MS,
                     config::DEPLOY_COAST_QUIET_MS2,
-                    config::DEPLOY_COAST_QUIET_COUNT,
+                    config::DEPLOY_COAST_QUIET_HOLD_MS,
                 };
                 const uint32_t t_since_launch = now_ms - launch_time_millis;
                 // #1733: before apogee the detector watches only once the
@@ -17573,7 +17573,7 @@ static void loop_fc()
                 // arm it in the coast.
                 const bool apogee_called = kinematics.apogee_flag || pyro_apogee_detected;
                 const bool deploy_watch = tr::deploymentWatching(
-                    deployment_state, kDeployCfg, burnout_detected, apogee_called,
+                    deployment_state, kDeployCfg, t_since_launch, burnout_detected, apogee_called,
                     pyroAnyAscentEnabled(), accel_norm);
                 if (tr::deploymentDetectStep(deployment_state, kDeployCfg,
                                              t_since_launch, accel_norm,
@@ -18140,8 +18140,8 @@ static void loop_fc()
                 // disabled.  Hoisted above the servo block (and ahead of the
                 // roll-delay branch, so a non-zero ROLL_CONTROL_DELAY_MS can't
                 // suppress it either).  Body-X accel (forward axis in FRD) goes
-                // negative after motor burnout; the 200 ms lockout + N-sample
-                // hysteresis (#197) reject boost vibration.  Logic is shared
+                // negative after motor burnout; the 200 ms lockout + 50 ms
+                // hold (#197) reject boost vibration.  Logic is shared
                 // with the host unit test via BurnoutDetector.h.
                 const uint32_t t_since_launch_ms = now_ms - launch_time_millis;
 
@@ -18171,10 +18171,10 @@ static void loop_fc()
                                               orient_thrust_check.running(), t_since_launch_ms),
                                           orient_frame_disproved ? orient_burnout_axis : nullptr,
                                           burnout_axial) &&
-                    tr::burnoutDetectStep(burnout_detected, burnout_neg_count,
+                    tr::burnoutDetectStep(burnout_detected, burnout_neg_hold,
                                           burnout_axial,
                                           t_since_launch_ms,
-                                          config::BURNOUT_NEG_HYSTERESIS))
+                                          config::BURNOUT_NEG_HOLD_MS))
                 {
                     burnout_time_ms = now_ms;
                     ESP_LOGI(TAG, "[GUID] Burnout detected at T+%lu ms",

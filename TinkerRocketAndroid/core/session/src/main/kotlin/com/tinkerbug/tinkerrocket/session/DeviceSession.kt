@@ -195,8 +195,9 @@ public class DeviceSession(
      * frames — conflation would eat exactly the frames it counts. Relay path
      * feeds one rocket (#390 — two interleaved flights' callouts are noise):
      * the one on screen, usually the focused one ([voiceRocketId]). The app
-     * attaches/detaches this on the fleet dispatcher, on the foreground base
-     * station only ([FleetManager.voiceDevice]).
+     * attaches/detaches this on the fleet dispatcher, on one link only: the
+     * foreground base station ([FleetManager.voiceDevice]), or without any the
+     * direct rocket, for its simulated flights ([callOutSimulatedFlight]).
      */
     public var telemetryAnnouncer: TelemetryAnnouncer? = null
         set(value) {
@@ -214,9 +215,9 @@ public class DeviceSession(
     internal var onOwnTelemetry: (() -> Unit)? = null
 
     /**
-     * The relayed rocket whose frames the announcer was last handed (iOS
-     * `voiceStreamRocketID`). A change is a hand-over
-     * ([TelemetryAnnouncer.followStream]).
+     * The rocket whose frames the announcer was last handed: a relayed one, or
+     * the board itself in a simulated flight (iOS `voiceStreamRocketID`). A
+     * change is a hand-over ([TelemetryAnnouncer.followStream]).
      */
     public var voiceStreamRocketId: Int? = null
         private set
@@ -1085,7 +1086,9 @@ public class DeviceSession(
         // Stop mid-utterance speech + clear one-shot flags (iOS onDisconnect
         // does the same).  The previous-frame snapshot survives inside the
         // announcer, so edges that already fired don't replay on reconnect.
-        telemetryAnnouncer?.reset()
+        // Not by a direct rocket that was never called out: the announcer still
+        // has the flight of a base station that may come back.
+        if (isBaseStation || voiceStreamRocketId != null) telemetryAnnouncer?.reset()
         // Fail any in-flight download (the transport can't deliver more
         // chunks; the suspended caller must not hang forever).
         downloadStallJob?.cancel()
@@ -1203,7 +1206,8 @@ public class DeviceSession(
         // consumer downstream sees one consistent answer.
         val data = pastApogeeLatch.apply(raw)
         // #377: the flags are now confirmed — flips exactly once per session.
-        if (!_hasReceivedTelemetry.value) _hasReceivedTelemetry.value = true
+        val isFirstFrame = !_hasReceivedTelemetry.value
+        if (isFirstFrame) _hasReceivedTelemetry.value = true
         if (_sendsFile.value && ++framesSincePiece == 2) setSendsFile(false)
         lastTelemetryAtMs = clock()
         if (data.tier1Trimmed) lastTier1TrimmedAtMs = lastTelemetryAtMs   // #1085
@@ -1322,6 +1326,7 @@ public class DeviceSession(
         }
 
         advanceSimLatch(data)
+        val before = if (isFirstFrame) null else _telemetry.value
         _telemetry.value = data
         // #159: the rocket finished flushing and powered on — drop the busy
         // state (guarded inside clearPoweringOn via StateFlow dedup).
@@ -1345,13 +1350,32 @@ public class DeviceSession(
                 ?.let { _lastValidRocketFix.value = it }
         }
         // BS-self frames dispatch to voice from here (iOS parseTelemetryData's
-        // fall-through path). Direct-rocket frames never do: voice is
-        // base-station only, because a direct link leaves range at launch.
-        // The fleet never routes the announcer to a rocket link; this guard
-        // keeps one that holds it anyway from speaking.
-        if (isBaseStation) telemetryAnnouncer?.processTelemetry(data)
+        // fall-through path).
+        if (isBaseStation) telemetryAnnouncer?.processTelemetry(data) else callOutSimulatedFlight(data, before)
         recomputeEffective()
         onOwnTelemetry?.invoke()
+    }
+
+    /**
+     * Over a rocket's own link only a simulated flight is called out: it never
+     * leaves the bench, where a real one leaves Bluetooth range at launch
+     * ([FleetManager.voiceDevice]). Every other frame is kept from the
+     * announcer, which may still be in the middle of a flight that a base
+     * station hears.
+     *
+     * [before] is this link's frame before, null on the first. The first frame
+     * after the simulation goes too: it ends what was still to be said.
+     */
+    private fun callOutSimulatedFlight(frame: TelemetryData, before: TelemetryData?) {
+        val announcer = telemetryAnnouncer ?: return
+        val wasSimulated = before?.simActive == true
+        if (!frame.simActive && !wasSimulated) return
+        val rid = _identity.value.rocketId ?: 0
+        val goesOn = before == null || wasSimulated
+        if (!goesOn || (voiceStreamRocketId ?: announcer.streamRocketId) != rid) announcer.followStream(before)
+        voiceStreamRocketId = rid
+        announcer.streamRocketId = rid
+        announcer.processTelemetry(frame)
     }
 
     private fun onConfigIdentity(msg: ConfigIdentityMsg) {

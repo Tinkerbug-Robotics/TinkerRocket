@@ -2,6 +2,7 @@
 #define TRKINEMATICCHECKS_H
 
 #include <compat.h>
+#include "PassHold.h"
 
 class TR_KinematicChecks
 {
@@ -14,14 +15,14 @@ public:
     void reset();
 
     // #1730: a launch detector is part way through its run (a push the
-    // accelerometer is counting speed over, or the baro-only climb count) and
+    // accelerometer is counting speed over, or the baro-only climb's hold) and
     // launch has not latched.  The FC holds its Out Computer poll while this
     // is true, so no app command stalls the pass that would confirm launch.
     // A push starts on the first sample above 2 g and outlasts it by up to
     // LAUNCH_PUSH_GAP_MS (#2157), so a bump holds the poll that much longer.
     bool launchCounting() const
     {
-        return !launch_flag && (launch_run_ || launch_count_baro > 0);
+        return !launch_flag && (launch_run_ || launch_hold_baro_.passes > 0);
     }
 
     // The apogee vote by sensor (owner's design, 2026-11-19).  The vote
@@ -118,7 +119,7 @@ public:
     // #1102: which detector latched launch_flag, and what the barometer claimed
     // on that tick -- read at INFLIGHT entry for the log.  Stays None when the
     // caller sets launch_flag directly (reboot-recovery restore).
-    //   Speed     (#2157) the primary: a push that held 2 g for 50 samples and
+    //   Speed     (#2157) the primary: a push that held 2 g for 50 ms and
     //             has gained LAUNCH_SPEED_MPS, by the accelerometer alone.
     //   AccelOnly (#258/#1102) a quarter second of uninterrupted 3 g.
     //   BaroOnly  (#1108) the IMU-stale path: a sustained barometric climb.
@@ -165,11 +166,12 @@ public:
 
 private:
 
-    uint16_t launch_count;
-    uint16_t launch_count_hi;   // #258 sustained-high-G counter for the accel-only launch fallback
+    // Holds in wall-clock time, not loop passes (PassHold.h).
+    tr::PassHold launch_hold_2g_;    // over 2 g: the primary's 50 ms
+    tr::PassHold launch_hold_3g_;    // #258 over 3 g: the accel-only launch fallback
     // #2157: the push the primary launch test counts speed over.
     bool     launch_run_;        // a push is in progress: it began above 2 g and has not ended
-    bool     launch_run_ok_;     // ...and it has held 2 g for the 50 samples
+    bool     launch_run_ok_;     // ...and it has held 2 g for the 50 ms
     uint16_t launch_gap_ms_;     // how long the acceleration has been at or under the push bar
     uint16_t launch_run_ms_;     // how long this push has lasted
     bool     launch_clock_ok_;   // launch_last_ms_ holds the previous pass
@@ -177,7 +179,7 @@ private:
     // #2157: the barometer's part of the flight evidence (flown_flag).
     bool     flown_baro_above_;     // the filtered altitude is above the bar...
     uint32_t flown_baro_since_ms_;  // ...and has been since this millis()
-    uint16_t launch_count_baro; // #1108 sustained-climb counter for the baro-only launch fallback
+    tr::PassHold launch_hold_baro_;   // #1108 sustained climb: the baro-only launch fallback
     float    launch_baro_start_alt_;  // rate-gated raw altitude when the current baro-only run began
     uint32_t landing_check_time;
     float landing_look_back_alt;
@@ -188,7 +190,7 @@ private:
     uint8_t backstop_descent_count_; // #257 Layer-2 descent backstop leaky counter
     uint8_t single_accel_count_;     // the vote by sensor: the accelerometer's clear descent
     uint8_t single_gps_count_;       // the vote by sensor: GNSS's clear descent
-    uint16_t impact_seen_count;
+    tr::PassHold impact_hold_;       // over the landing-impact bar
     // Landing sub-detector leaky counters (#166).
     uint8_t baro_stable_count_;
     uint8_t gyro_quiet_count_;

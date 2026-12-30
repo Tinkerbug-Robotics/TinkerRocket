@@ -74,7 +74,7 @@ def test_burnout_is_set_true_only_by_the_snapshot_the_live_detector_and_the_rule
     contexts = [src[max(0, i - 400):i] for i in sets]
     assert any("if (snap.burnout_detected)" in c for c in contexts)
     assert any("RestoredBurnout::Evidence::None" in c for c in contexts)
-    assert "tr::burnoutDetectStep(burnout_detected, burnout_neg_count," in src
+    assert "tr::burnoutDetectStep(burnout_detected, burnout_neg_hold," in src
 
 
 def test_a_restore_starts_the_rule_fresh_with_the_gate():

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include "PassHold.h"
 
 // Single source of truth for the recovery-DEPLOYMENT detector: the moment the
 // ejection charge fires and the recovery device (drogue on a dual-deploy, main
@@ -80,7 +81,7 @@ struct DeploymentConfig
 {
     // FAST path
     float    shock_ms2;         // |specific force| at or above this = shock
-    uint16_t shock_count;       // consecutive loop iterations required
+    uint32_t shock_hold_ms;     // for this long, and kShockMinPasses passes
     float    baro_step_m;       // |Δ indicated altitude| between consecutive
                                 // baro samples that flight cannot produce
     uint32_t coincidence_ms;    // shock and baro step must both be this recent
@@ -88,15 +89,20 @@ struct DeploymentConfig
     // SLOW path
     float    ballistic_mps;     // descent rate that arms the collapse test
     float    canopy_mps;        // descent rate that counts as "under canopy"
-    uint16_t canopy_count;      // consecutive loop iterations required
+    uint32_t canopy_hold_ms;    // for this long
 
     // Both paths
     uint32_t launch_lockout_ms; // no detection this soon after launch
 
     // When the caller watches before apogee (deploymentWatching, #1733)
     float    coast_quiet_ms2;   // |specific force| under this = a quiet coast
-    uint16_t coast_quiet_count; // consecutive loop iterations required
+    uint32_t coast_quiet_hold_ms; // for this long
 };
+
+// The shock is over in milliseconds and its hold is as short, there to throw
+// out a single reading.  On a slow loop one pass can last that long, so it also
+// takes this many passes in a row.
+inline constexpr uint32_t kShockMinPasses = 2;
 
 // Caller-owned state; persists across calls for one flight.  Reset it for a
 // new flight (deploymentReset) — the latch is per-flight, like burnout.
@@ -107,7 +113,7 @@ struct DeploymentState
     uint8_t  reason      = 0;    // kDeployReason* bitmask
 
     // FAST path
-    uint16_t shock_count  = 0;
+    PassHold shock_hold;
     bool     shock_seen   = false;
     uint32_t shock_ms     = 0;
     bool     baro_step_seen = false;
@@ -120,11 +126,11 @@ struct DeploymentState
 
     // SLOW path
     bool     ballistic    = false;
-    uint16_t canopy_count = 0;
+    PassHold canopy_hold;
 
     // deploymentWatching's latch (#1733): the coast has gone quiet
-    bool     coast_quiet       = false;
-    uint16_t coast_quiet_count = 0;
+    bool     coast_quiet  = false;
+    PassHold quiet_hold;
 };
 
 inline void deploymentReset(DeploymentState& st) { st = DeploymentState{}; }
@@ -142,7 +148,7 @@ inline void deploymentReset(DeploymentState& st) { st = DeploymentState{}; }
 // coast, apogee and ejection, and NSF2_DEPLOYED set for the whole flight.
 //
 // So the watch opens once the specific force has stayed under
-// coast_quiet_ms2 (2 g) for coast_quiet_count passes, latched for the flight.
+// coast_quiet_ms2 (2 g) for coast_quiet_hold_ms, latched for the flight.
 // Drag and port noise both scale with dynamic pressure: under 2 g of drag the
 // noise is an eighth of burnout's on that boost, well under the baro bar, and
 // nothing but a real event reaches the 8 g shock bar.  A coast that starts
@@ -155,23 +161,19 @@ inline void deploymentReset(DeploymentState& st) { st = DeploymentState{}; }
 // baro step, or a sustainer's thrust after the first burnout, would read as a
 // deployment in a quiet coast, so there the watch opens at apogee.
 inline bool deploymentWatching(DeploymentState& st, const DeploymentConfig& cfg,
+                               uint32_t t_since_launch_ms,
                                bool burnout_detected, bool apogee_called,
                                bool ascent_channel, float acc_mag_ms2)
 {
+    // Stepped on every pass, so its clock runs through the boost too.
+    st.quiet_hold.step(burnout_detected && !apogee_called && !ascent_channel &&
+                           acc_mag_ms2 < cfg.coast_quiet_ms2,
+                       t_since_launch_ms);
     if (!burnout_detected) return false;
     if (apogee_called) return true;
     if (ascent_channel) return false;
-    if (!st.coast_quiet)
-    {
-        if (acc_mag_ms2 < cfg.coast_quiet_ms2)
-        {
-            if (++st.coast_quiet_count >= cfg.coast_quiet_count) st.coast_quiet = true;
-        }
-        else
-        {
-            st.coast_quiet_count = 0;
-        }
-    }
+    if (st.quiet_hold.passes > 0 && st.quiet_hold.ms >= cfg.coast_quiet_hold_ms)
+        st.coast_quiet = true;
     return st.coast_quiet;
 }
 
@@ -195,9 +197,9 @@ inline bool deploymentWatching(DeploymentState& st, const DeploymentConfig& cfg,
 //   apogee_called     : the FC has called apogee (latched for the flight).
 //                       The SLOW path arms only once it is set (#1896).
 //
-// Counts are in flight-loop iterations (~1 kHz), not IMU samples, matching
-// LANDING_IMPACT_COUNT in TR_KinematicChecks — the loop calls this once per
-// pass no matter what ODR the IMU is running.
+// The holds are in milliseconds (PassHold.h), so they last as long on a loop of
+// 420 passes a second as on one of 1,000.  The loop calls this once per pass no
+// matter what ODR the IMU is running.
 //
 // Returns true exactly once, on the rising edge that latches deployment, so
 // the caller can stamp the time and act.  A no-op returning false thereafter.
@@ -227,24 +229,19 @@ inline bool deploymentDetectStep(DeploymentState& st, const DeploymentConfig& cf
 
     if (!burnout_detected || t_since_launch_ms <= cfg.launch_lockout_ms)
     {
-        // Under thrust / just off the pad: hold the transient counters at zero
-        // so boost vibration cannot carry a partial count into the live window.
-        st.shock_count = 0;
+        // Under thrust / just off the pad: keep the holds empty so boost
+        // vibration cannot carry a partial one into the live window.
+        st.shock_hold.step(false, t_since_launch_ms);
+        st.canopy_hold.step(false, t_since_launch_ms);
         return false;
     }
 
     // --- FAST path feature 1: structural shock ---
-    if (acc_mag_ms2 >= cfg.shock_ms2)
+    st.shock_hold.step(acc_mag_ms2 >= cfg.shock_ms2, t_since_launch_ms);
+    if (st.shock_hold.passes >= kShockMinPasses && st.shock_hold.ms >= cfg.shock_hold_ms)
     {
-        if (++st.shock_count >= cfg.shock_count)
-        {
-            st.shock_seen = true;
-            st.shock_ms   = t_since_launch_ms;
-        }
-    }
-    else
-    {
-        st.shock_count = 0;
+        st.shock_seen = true;
+        st.shock_ms   = t_since_launch_ms;
     }
 
     // --- FAST path feature 2: baro step ---
@@ -264,17 +261,7 @@ inline bool deploymentDetectStep(DeploymentState& st, const DeploymentConfig& cf
     {
         st.ballistic = true;
     }
-    if (st.ballistic)
-    {
-        if (palt_rate_mps > -cfg.canopy_mps)
-        {
-            if (st.canopy_count < 0xFFFFu) st.canopy_count++;
-        }
-        else
-        {
-            st.canopy_count = 0;
-        }
-    }
+    st.canopy_hold.step(st.ballistic && palt_rate_mps > -cfg.canopy_mps, t_since_launch_ms);
 
     uint8_t reason = 0;
     if (st.shock_seen && st.baro_step_seen &&
@@ -283,10 +270,10 @@ inline bool deploymentDetectStep(DeploymentState& st, const DeploymentConfig& cf
     {
         reason |= kDeployReasonShockBaro;
     }
-    // canopy_count > 0 is required independently of the configured threshold:
-    // a threshold of 0 must still mean "one slow sample", never "fires the
+    // One pass under the canopy rate is required whatever the configured hold:
+    // a hold of 0 must still mean "one slow sample", never "fires the
     // instant the ballistic flag arms, while still falling at full speed".
-    if (st.ballistic && st.canopy_count > 0 && st.canopy_count >= cfg.canopy_count)
+    if (st.ballistic && st.canopy_hold.passes > 0 && st.canopy_hold.ms >= cfg.canopy_hold_ms)
     {
         reason |= kDeployReasonDescentCollapse;
     }

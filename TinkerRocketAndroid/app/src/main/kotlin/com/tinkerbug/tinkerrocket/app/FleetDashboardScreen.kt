@@ -117,10 +117,13 @@ internal fun FleetDashboardContent(
     val away = (scoped - displayed.toSet()).mapNotNull { it.key }
     // The rocket the callouts follow: the computer on screen, usually the
     // followed one (VoiceRocketPolicy). Voice speaks from the foreground
-    // base station only (FleetManager.voiceDevice).
+    // base station (FleetManager.voiceDevice).
     val voiceRid = foreground?.session?.voiceRocketId?.collectAsState()?.value
     val voiceNid = foreground?.session?.identity?.collectAsState()?.value?.networkId ?: 0
-    val voiceKey = voiceRid?.takeIf { voiceOn }?.let { RocketKey(voiceNid, it) }
+    // With none connected, a simulated flight on the rocket's own link.
+    val ownLink = if (foreground == null) shown?.direct?.session else null
+    val ownSim = ownLink?.telemetry?.collectAsState()?.value?.simActive == true
+    val voiceKey = (voiceRid?.let { RocketKey(voiceNid, it) } ?: shown?.key?.takeIf { ownSim })?.takeIf { voiceOn }
 
     // The phone IS the base station's position — the BS has no GNSS — so push
     // it down and let the BS write it into its CSV.  Without this the range
