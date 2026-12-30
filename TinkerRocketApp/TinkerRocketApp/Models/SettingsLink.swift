@@ -174,6 +174,10 @@ struct SettingsLink {
     }
     /// The write of the pyro config the board was last asked about.
     var askedAbout: Int?
+    /// Pyro settings were written on this connection. What the flight computer
+    /// reports from then on is this connection's own doing, and is not asked
+    /// about (`RocketConfig.pyroSend`).
+    private(set) var wrotePyro = false
 
     /// The board's calibrations were pushed, or asked for, on this connection.
     var calibrationsSynced = false
@@ -235,6 +239,15 @@ struct SettingsLink {
     mutating func noteSent(_ group: ConfigGroup, from settings: RocketProfile) {
         if let last = sent[group] { sentBefore[group, default: []].append(last) }
         sent[group] = Sent(settings: settings, write: writes, place: writes)
+        failed[group] = nil
+        if group == .pyro { wrotePyro = true }
+    }
+
+    /// Nothing was sent of `group`, as far as this connection goes: the board's
+    /// report counts.
+    mutating func forget(_ group: ConfigGroup) {
+        sent[group] = nil
+        sentBefore[group] = nil
         failed[group] = nil
     }
 

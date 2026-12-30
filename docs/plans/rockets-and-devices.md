@@ -94,6 +94,7 @@ One small record per flight computer, keyed by hardware ID (`unitID`):
 | `lastRocketId` | The rocket it was last in, for an Unassigned board. Shown, never used to send anything. |
 | `owed` | Raw names of the config groups the board is not known to hold yet. Only owned groups of its current rocket. |
 | `tooOldFor` | Raw names of the groups it was sent whose newest settings its firmware does not have (*Firmware updates*). Left out when there are none. |
+| `pyroOver` | What the board may be sent the rocket's pyro settings over without a question (*Pyro settings the phone has not seen*): `any` (a person said to send them), or `held`, up to eight sets of four channels the board can hold as far as this phone knows. Left out when the board is owed no pyro settings and has been read since it was put in its rocket. |
 | `magCal`, `sensorCal` | The board's saved calibrations (tagged with its hardware ID, as before). `magCal` also keeps `rocketId`, the rocket the board was in when it was calibrated (missing: not known). |
 
 All records are in **one file**, a JSON object keyed by hardware ID, written atomically (one write per change): iOS
@@ -103,6 +104,9 @@ A record is made the first time something has to be kept for the board, and Forg
 calibrations.
 
 On load: a board naming a rocket that does not exist is Unassigned, and `owed` is cut to groups its rocket owns.
+`pyroOver` goes with a board that is in no rocket. A board that is owed `PYRO` and has none (its record is from a build
+before 2026-12-29) gets `any`: that change is sent once more as the build that kept it would have sent it. Of a board
+that is owed no `PYRO`, only `any` is kept.
 
 ### Config groups
 
@@ -237,7 +241,9 @@ iOS names; Android's in the same style. Group sets are `Set<ConfigGroup>`.
   in this order: **add `owe` to `owed` of every board in the rocket but `except`, one write; then the rocket's values
   and owned groups, one write.** The order matters: killed in between, the app owes a board something it already
   has, which is harmless; the other way round an edit would be undone by the board's next report. A newly owned
-  group is owed even where the values already match: the other boards were never known to hold it. When the first
+  group is owed even where the values already match: the other boards were never known to hold it. A board that is
+  newly owed `PYRO` notes the rocket's pyro settings from before the change in `pyroOver.held`: until then they were
+  what it held. When the first
   write fails (a full disk), the second is not made: the change stays in memory, and both are tried again at the next
   one, when a board connects, and when the app goes to the background or comes back. At the last two, Android writes the
   list of My Devices again, too: a board that is missing in it leaves its rocket at the next start (*Stores from an
@@ -252,12 +258,19 @@ iOS names; Android's in the same style. Group sets are `Set<ConfigGroup>`.
   edit that changes nothing (and owns nothing new) does nothing.
 - `take(values, changed, vouched, from: unitID)`: the syncer's read: the same write, `except` that board.
 - `moveBoard(unitID, to: rocketId)`: nothing if it is already there. Otherwise one write: `rocketId`, `lastRocketId`
-  nil, `owed` = every group the rocket owns (the board holds other settings, whether or not it was here before).
-- `unassignBoard(unitID, reason)`: `rocketId` nil, `lastRocketId` = the rocket it left, `owed` empty. The reason
+  nil, `owed` = every group the rocket owns (the board holds other settings, whether or not it was here before),
+  `pyroOver` = `any` (the question before the move said what the board is sent).
+- `unassignBoard(unitID, reason)`: `rocketId` nil, `lastRocketId` = the rocket it left, `owed` empty, no `pyroOver`. The reason
   (`erased`, `differed`, none) is kept in memory only, for the prompt.
-- `delivered(groups, to: unitID, tooOldFor: groups)`, `owe(groups, to: unitID)`: the syncer's; `tooOldFor` is kept with
-  the board until the group is delivered again, or the board leaves the rocket. `sendAll(to: unitID)`: owns every group
-  in `A` as in *Owned groups* and owes the board every owned group in `A`.
+- `delivered(groups, to: unitID, tooOldFor: groups)`, `owe(groups, to: unitID, pyroHeld:)`: the syncer's; `tooOldFor`
+  is kept with the board until the group is delivered again, or the board leaves the rocket. A delivered `PYRO` drops
+  `pyroOver`; `pyroHeld` is what the board is known to hold when `PYRO` is newly owed. `sendAll(to: unitID)`: owns
+  every group in `A` as in *Owned groups* and owes the board every owned group in `A`, with `pyroOver` = `any` when
+  `PYRO` is among them.
+- **Pyro settings the phone has not seen** (below): `pyroOver(of: unitID)`; `pyroHeld(settings, on: unitID)` adds to
+  `held`, only while `PYRO` is owed and `any` is not set (the same settings are kept once, and the oldest go past
+  eight); `pyroAgreed(unitID)`: the board was read while it is owed no `PYRO`, so `pyroOver` goes;
+  `keepPyro(ofBoard: unitID)`: `PYRO` is no longer owed, and `pyroOver` goes.
 - `saveMagCal(cal, for: unitID)`, `saveSensorCal(cal, for: unitID)`: works for an Unassigned board too. A calibration
   with a number that is not finite is not stored (it could not be written, and nothing in the boards file with it).
 - **The active rocket:** `activeId` is a rocket's id: the rocket of the board whose settings are synced, or were last
@@ -416,7 +429,7 @@ drops it. Nothing is ever given up: a wait only changes what is known.
 | Wait | While | How long | Then |
 |---|---|---|---|
 | for the answer | the board can take settings and has not answered | 3 s | An old flight computer behind a newer out computer never answers. Owed groups may be sent, but nothing is vouched for. |
-| for the limits | the board can take settings, the flight computer reports a channel that fires on the way up, no `config_pyro_lim` with `src` `fc` has come on this connection, and `PYRO` is not owed or its channels are confirmed | 3 s | The channels are enough. The rocket keeps the limits it has. |
+| for the limits | the board can take settings, the flight computer reports a channel that fires on the way up, no `config_pyro_lim` with `src` `fc` has come on this connection, and `PYRO` is not owed, its channels are confirmed, or the pyro question waits for them (*Pyro settings the phone has not seen*) | 3 s | The channels are enough. The rocket keeps the limits it has. |
 | for a write to be taken | the board can take settings, and a write is acknowledged and not taken | 1.25 s each | `taken` goes up by one. |
 | for a late pyro config | the same as for asking again, and since the write was taken the flight computer has itself reported a config that is not the one sent | 30 s | It never got there (the out computer has room for 18 commands, and acknowledges and drops the next one): `PYRO` is written again. |
 | to ask again | `PYRO` is owed, written on this connection, taken and not failed, still the rocket's value, the flight computer has answered, and the board can take settings | 5 s, over and over | The app asks for the readback (command 20). The first time is at once when the write is taken. |
@@ -456,6 +469,7 @@ the active rocket is R;  A = the groups that apply to b
         vouched, and the last write of g failed: owe it to b, also when the values are equal
         parts b does not report keep R's.  The same on the wire: keep R's own value, no change
      take(values, changed, vouched, from b)               -- owe first, then this
+     b is matched and not owed PYRO: pyroAgreed(b)        -- it and R agree on the pyro settings
      for g in PID, SERVO, ROLL_CONTROL, IMU_RATE and GNSS_LOG (only the out computer's copy is ever reported),
      owned: a value the flight computer would refuse was never taken: owe it to b
 
@@ -465,6 +479,8 @@ the active rocket is R;  A = the groups that apply to b
         PYRO confirmed by the flight computer's report (above): delivered; next
         the rocket would refuse it: stays owed, the reason is the state; next
         written on this connection, with the same value: confirmed? delivered.  Otherwise wait; next
+        g is PYRO, and b holds pyro settings this phone has not seen (below): not written; next
+        g is PYRO: pyroHeld(what b reports as stored, and R's)
         write g; note the value and the write's number; not confirmed, not failed
 
 4. The waits begin or are dropped.  PYRO is due for asking, and this write was not asked about: ask (command 20)
@@ -480,7 +496,8 @@ other. It does not matter how the firmware was updated: by the app, with a cable
 comes later has to join the list in both apps: `hasAllOf` on Android, `hasAll(of:in:)` on iOS.
 
 A group whose confirmed value is the rocket's is `delivered`. **An owed `PYRO` is always written**, also when the
-board already reports the rocket's channels: a report in hand can be older than a write still on its way. A write that
+board already reports the rocket's channels: a report in hand can be older than a write still on its way. The one
+thing that holds it back is a board with pyro settings this phone has not seen (below). A write that
 fails is not sent again on this connection until its value changes or Send All is pressed; it stays owed, and the
 state says so.
 
@@ -526,6 +543,52 @@ it a board or a rocket ended up with wrong settings:
 - *A test of a pyro channel goes first,* and *what a simulated flight cut off is written again:* without the first a
   setting is counted while it still waits, without the second one that was refused is counted as taken.
 
+### Pyro settings the phone has not seen (2026-12-29, #2157 `GAP-B3`)
+
+Each phone keeps its own rockets. A pyro change made on one phone waits there for the board (`owed`), and by the rule
+above it would be written at the next connect whatever the board holds by then: also over channels that a second phone
+set in between, with no question and nothing to compare. So before an owed `PYRO` is written, the syncer decides whether
+it may go out over what the board holds. It **sends** when one of these holds, tried in this order:
+
+1. Pyro settings were already written on this connection (a question, if there was one, is answered).
+2. A person said to send them, whatever the board holds (`pyroOver.any`): the board was put in the rocket (the question
+   before the move named the channels), Send All, a board that came into its rocket from an older build's files, or a
+   change that waited when a build from before this rule was last run.
+3. The flight computer reports no pyro settings of its own that are stored (`src` is not `fc`, or `fnv` is false):
+   there is nothing to replace, or nothing to go by.
+4. Its report is the rocket's pyro settings, the same on the wire.
+5. Its report is one of the settings the board can hold as far as this phone knows (`pyroOver.held`).
+
+`held` is, oldest first: the rocket's pyro settings from before the change that made `PYRO` owed (kept whether or not
+the rocket owned them: a board is read at every connect, so until the change they were the board's too); what the board
+reported as stored each time a write of the rocket's went out, and each value written; what the board is known to hold
+when the syncer itself owes it `PYRO` again (newer firmware, or a send that was not confirmed); and the settings a person
+was shown and said to send over. Limits the flight computer does not report are no difference.
+
+It **waits** while the report has a channel that fires on the way up, that report's limits have not come, and the 3 s
+for them are not over (*The waits*): the limits are part of what the board holds. The state is `reading` meanwhile.
+
+Otherwise it **asks**. Nothing of `PYRO` is written, the state is `asksPyro`, and the syncer publishes the question
+(`pyroQuestion`: the rocket, the four channels the board reports, and the rocket's four). Every other owed group is sent
+as usual. `answerPyro(keepBoards:)`:
+
+- **Send the rocket's.** The settings that were shown join `held`, so the next run sends. Should the board report yet
+  other settings by the time it is written (at the next connect, say, after a link that dropped), it is asked about
+  again.
+- **Keep the board's.** `keepPyro(ofBoard:)`, and the link forgets what it sent of `PYRO`. The board is no longer owed
+  `PYRO`, so the next run reads its pyro settings into the rocket like any change made elsewhere (step 2), and the
+  rocket's other boards are owed them. The change that waited is gone.
+
+With no answer nothing of `PYRO` is sent, on this connection or the next, and the state stays. Changing the rocket's
+pyro settings to the board's, on any screen, ends the question by point 4.
+
+`pyroOver` goes when `PYRO` is delivered, when the board leaves its rocket, when a person keeps the board's, and when
+the board is read while it is matched and owed no `PYRO` (`pyroAgreed`): it and the rocket agree then, and a move made
+long ago no longer says to send.
+
+Nothing is decided before the board is matched and can take settings, nor while the boards could not be saved. A `PYRO`
+the rocket would refuse is not asked about: its state says why it is not sent.
+
 ### States
 
 One state at a time: **the first row that applies, from the top.** `O` is what the board is owed in `A`.
@@ -544,6 +607,8 @@ One state at a time: **the first row that applies, from the top.** `O` is what t
 | `waiting(flight, O)` | in flight, and `O` is not empty | "Not sent in flight: <groups>." |
 | `waiting(download, O)` | a file is being downloaded or still being sent, and `O` is not empty | "Not sent during a file download: <groups>." |
 | `reading` | not answered, and the wait for the answer is not used up | as above |
+| `reading` | `PYRO` is owed, and the limits of the pyro settings the board holds are still to come (*Pyro settings the phone has not seen*) | as above |
+| `asksPyro` | `PYRO` is owed, and the board holds pyro settings this phone has not seen | "Pyro settings not sent: this board has other pyro settings than its rocket. Choose which to keep." |
 | `failed(reason)` | a write of a group in `O` failed on this connection | the reason, below |
 | `confirming` | `O` is only `PYRO`, its write is acknowledged, and the firmware names its sources | "Waiting for the flight computer to confirm: Pyro." |
 | `sending(O)` | `O` is not empty | "Sending the rocket's settings to this board: <groups>..." |
@@ -566,7 +631,8 @@ and confirmed ("Sent the rocket's settings to this board: <groups>.", without a 
 state says of it that it is not sent), and the settings the board does not report ("This board doesn't report them:
 <names>", with "Send All Settings to Board"). That button also stands beside a failed write, and only once the board is
 matched. Pre-flight's settings step goes by the state of the checklist's own board (*Board settings
-confirmed*, below). The old names `noProfile`, `adopted`, `awaitingSync` and `syncing` go.
+confirmed*, below). While the state is `asksPyro` the board counts as not having its rocket's pyro settings wherever
+that is shown: the dashboard's verdict (red), the pyro editor's line, and pre-flight's settings step. The old names `noProfile`, `adopted`, `awaitingSync` and `syncing` go.
 
 A board is **matched** once it is in a rocket and has answered or used up the wait for the answer. Until then its live
 settings screen shows no flight computer settings, only "Reading this board's settings..." (with the flight computer
@@ -688,6 +754,20 @@ that can't take settings in every text below that says when they are sent, and i
   to send it <rocket>'s settings." Neither it nor the setup sheet offers Unassigned. **Each is asked once per
   connection:** Skip, Not Now or closing it holds until that board disconnects, or until it is put in a rocket: a
   board that was given a rocket and loses it again (the rocket is deleted) is asked about again.
+- **"<Board> has other pyro settings"** (the question of *Pyro settings the phone has not seen*; a sheet on iOS, a
+  dialog on Android; the words are `BoardText`'s on both). Under the title: "This phone did not send them or read them,
+  so another phone may have set them. <Rocket> has a pyro change waiting for this board. Nothing is sent until you
+  choose." Then CH1 to CH4, each with "On the board" and the rocket's name beside what that side has: "Off", or the
+  trigger as the pyro tiles say it, and for a channel that fires on the way up its limits too ("1.25s after burnout,
+  max tilt 25° (45° since launch), min height 49ft, min climb 49ft/s, delay until tilt 12° or 15.5s"). A channel
+  that is the same on both takes one quiet line ("CH3  Off on both"), so the ones that differ stand out and the buttons
+  stay in sight. When no channel reads differently, the difference is in what those words leave out: then a
+  channel that is off shows its trigger ("Off (1.0s after apogee)"), and heights and rates have one decimal. Buttons:
+  "Send <Rocket>'s", "Keep the Board's" and "Not Now", over the note "Keeping the board's puts them in <Rocket>, and
+  drops the change that was waiting." It comes up over whatever screen is open, for the attached board, after the setup
+  sheet and "Which rocket", once per connection: put off, it stays away until the board disconnects, and "Choose Pyro
+  Settings" under the sync line brings it back (iOS: the dashboard's rocket card and the board's rocket page; Android:
+  the dashboard, the board's details and its settings).
 - **Rockets:** list of rockets (name; the boards flying in it now, or "No boards"). Add, rename, duplicate, delete.
   Footer: "Each rocket keeps its settings, recovery numbers and checklists." Delete asks with: "Deletes its settings and
   its checklists. Its boards become unassigned; nothing on them changes. This can't be undone." With a board connected
@@ -806,6 +886,13 @@ that can't take settings in every text below that says when they are sent, and i
 - The GNSS log and the activation speed are among what only the out computer reports. Sent while the out computer is
   already updated and the flight computer not yet, they count as held and never reach the flight computer; the app sends
   nothing while it is updating a board, so this takes a connect between two updates made one at a time. Send All helps.
+- **Only pyro settings are asked about.** A change of any other group that waited on one phone is still sent over what
+  another phone set since, with no question. One phone at a time is still the safe way to change a board's settings.
+- The pyro question goes by what this phone knows the board to have held. Another phone that set the board back to
+  settings this phone left on it earlier is not noticed, and a change that waited is sent over them. Firmware that names
+  no source for its pyro settings, and a flight computer with none stored, give nothing to go by: the change is sent. So
+  is a change that waited when a build from before 2026-12-29 was last run, once. A board that is put in a rocket, and
+  Send All, send whatever the board holds: they say so before.
 - A flight computer erased while it is connected is noticed at the next connect. One that restarts by itself while
   connected is counted as taking settings for up to 5 s more, until its telemetry says otherwise.
 - A board with no pyro settings stored, whose other settings another phone set back to the factory's, looks like one
@@ -860,7 +947,9 @@ one is whole, `owed` cut to owned groups); `moveBoard` (owes every owned group, 
 before; the same rocket: nothing); `unassignBoard` and `deleteRocket` hold across a reload; `duplicateRocket`;
 calibrations follow the board through moves, and the newest wins; `suspendActive` / `restoreActive`, and the saved
 choice across a reload; `sendAll` leaves out an unowned `PYRO` with every channel off; `applies`; `vouches` case by
-case; both group comparisons cover every field; what a move does.
+case; both group comparisons cover every field; what a move does; `pyroOver` (what a pyro change notes for each board,
+the latest eight, keeping the board's, Send All, a record from an older build, its round trip under the same field
+names on both, and settings that cannot be read).
 
 Older stores: one read record (its non-default groups owned, nothing owed); its queue kept; a queued factory default
 is owned; two boards with the same settings (roll profiles with different waypoint ids included) both stay; different
@@ -920,6 +1009,12 @@ Syncer (each with the flight computer's answer, telemetry, acknowledgements and 
     staging channel's limits, and the tilt limits of a flight computer that was updated behind the same connection; no
     sign of an erased one. A part that is not reported is not read as 0 (the activation speed).
 17. States and their texts, one by one; pre-flight's settings step only in `synced`.
+18. Pyro settings the phone has not seen (shared cases only): a change that waited and a board another phone set since
+    (asked, nothing sent before the answer, also after 5 s; sent after "send", read into the rocket after "keep", and
+    then owed to the rocket's other board, which is sent them without a question); two changes while away, and a send
+    that was never confirmed followed by another change (no question); the answer holds across a dropped link and a
+    restart; other settings again by the next connect (asked again); a staging channel on the board (waits for its
+    limits, or 3 s without them, and the rocket takes them with the channel); Send All; firmware that names no source.
 
 Screens: board label and family of a registry record (base stations excluded); the My Devices row text; every form of
 the move message; the scan row's label and current-rocket line; the dashboard card for an assigned, an unassigned and an
@@ -934,17 +1029,18 @@ Tests that set `lastUsedUnitID`, `pendingGroups`, `boardReadAt` or starting sett
 What they assert about frames and texts stays unless this page says otherwise: a test that changes meaning says so
 in its comment.
 
-**Shared cases.** `tests_cpp/fixtures/app_behavior/rocket_settings_sync.json` holds 93 named situations as steps
+**Shared cases.** `tests_cpp/fixtures/app_behavior/rocket_settings_sync.json` holds 104 named situations as steps
 (connect, a report or a telemetry frame arrives, an edit, another command, a write acknowledged or failed, time passes,
-a move, a restart, an older build's files) with what each step must send, ask for, own, owe and show; its `_comment`
+a move, a restart, an older build's files, an answer to the pyro question) with what each step must send, ask for, own, owe and show; its `_comment`
 describes the format. Both apps play it against their real store, syncer and Bluetooth device, so the twins cannot drift
 apart. The expected results were worked out by the simulation the rules were tested in, not by either app; those of the
-last five, about older firmware, by hand from the rule (*Firmware updates*). The same harness runs any other file in
+five about older firmware and the last eleven, about the pyro question, by hand from their rules (*Firmware updates*,
+*Pyro settings the phone has not seen*). The same harness runs any other file in
 that format (environment variable `ROCKET_SETTINGS_CASES`), which is how the long random runs are done.
 
-`tests_cpp/fixtures/app_behavior/board_and_rocket_texts.json` holds 95 cases of the words both apps put together from
+`tests_cpp/fixtures/app_behavior/board_and_rocket_texts.json` holds 103 cases of the words both apps put together from
 a board, a rocket and its settings (`BoardText`: the label, the row, the move message, the scan row, the dashboard
-card, the notes on Rocket Settings). Both apps must build each one letter by letter.
+card, the notes on Rocket Settings, the pyro question). Both apps must build each one letter by letter.
 
 ### Bench checks (none run yet)
 
@@ -970,6 +1066,15 @@ that still has rockets from an older build, and **no charges on the pyro channel
    out when it is over.
 9. **Beside a base station.** With the base station connected first, connect the flight computer too: it is read and
    sent as usual. Disconnect the flight computer: the base station's strip still says its current rocket.
+10. **Two phones** (2026-12-29, #2157 `GAP-B3`). Both phones have the board in a rocket and in step. On phone A, with
+    nothing connected, change channel 1 to 2 s after apogee. On phone B connect, set channel 1 to 3 s and channel 2 to
+    150 m on descent, wait for "This board has the rocket's settings", and disconnect. Connect phone A: "<Board> has
+    other pyro settings" shows 3 s against 2 s and 150 m against Off, and the serial log shows no pyro setting arriving.
+    Not Now: the sync line says "Pyro settings not sent: …", the verdict is red, and "Choose Pyro Settings" brings the
+    question back. Disconnect and connect: asked again. Keep the Board's: the rocket's page on phone A shows 3 s and
+    150 m, and nothing is sent. Repeat with Send <Rocket>'s: the board takes 2 s and Off, then "This board has the
+    rocket's settings". Last, with one phone only: change a channel with nothing connected, connect, and it is sent
+    without a question.
 
 ## Pre-flight checklists: the Step Menu (user, 2026-11-27; one screen, runs and headings 2026-12-23; a list per board 2026-12-25)
 

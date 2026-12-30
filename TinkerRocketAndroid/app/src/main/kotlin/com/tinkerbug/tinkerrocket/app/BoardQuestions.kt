@@ -11,12 +11,14 @@ import androidx.compose.runtime.setValue
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
 import com.tinkerbug.tinkerrocket.session.BoardQuestion
+import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetOwner
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 
 /**
  * What the app asks about a connected board, over whatever screen is up: to
@@ -24,7 +26,9 @@ import kotlinx.coroutines.CoroutineScope
  * in, when it is in none.  Each once per connection: put off, it stays away
  * until the board disconnects ([DeviceSession.asked]), or loses a rocket that
  * it was given since.  And what there is to say about its owner code
- * ([OwnerNotices]), once those are answered.
+ * ([OwnerNotices]), once those are answered.  And which pyro settings stay,
+ * when the board holds others than this phone left on it and its rocket has a
+ * change waiting ([PyroQuestionDialog]).
  *
  * The board the syncer is attached to is asked about before the [active]
  * device: with a base station active that is the flight computer connected
@@ -136,5 +140,27 @@ internal fun BoardQuestions(
         )
     }
 
-    owner?.let { OwnerNotices(it, networkName, isHeld = toSetUp != null || waiting != null) }
+    // Its pyro settings are not the ones this phone left on it, and its rocket
+    // has a change waiting: nothing is sent until a person says which stay.
+    // Put off, the question stays on the board's settings line.
+    val pyroQuestion by syncer.pyroQuestion.collectAsState()
+    val rocketList by rockets.rockets.collectAsState()
+    val withOtherPyro = askedAbout.firstOrNull { (device, _, asked) ->
+        device.session === attachedTo && pyroQuestion != null && BoardQuestion.WHICH_PYRO !in asked
+    }
+    val question = pyroQuestion
+    if (withOtherPyro != null && question != null && toSetUp == null && waiting == null) {
+        val (device, identity) = withOtherPyro
+        PyroQuestionDialog(
+            question = question,
+            board = BoardText.boardName(identity.unitName, identity.unitId),
+            rocket = rocketList.firstOrNull { it.id == question.rocketId }?.name ?: BoardText.NEW_ROCKET,
+            onAnswer = { keep -> fleetScope.launch { syncer.answerPyro(keep) } },
+            onNotNow = { device.session.noteAsked(BoardQuestion.WHICH_PYRO) },
+        )
+    }
+
+    owner?.let {
+        OwnerNotices(it, networkName, isHeld = toSetUp != null || waiting != null || withOtherPyro != null)
+    }
 }
