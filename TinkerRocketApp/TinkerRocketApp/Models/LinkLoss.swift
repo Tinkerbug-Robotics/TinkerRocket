@@ -54,9 +54,6 @@ enum LinkLoss {
     static let treatAsArmed = "Treat as armed."
     /// Under "Pyro SAFE", from live Bluetooth data only.
     static let safe = "The flight computer is off, so no channel can fire. The battery is still connected."
-
-    static let baseStationLostSpoken = "Base station disconnected"
-    static let baseStationBackSpoken = "Base station connected"
 }
 
 /// A board whose link dropped by itself. The dashboard keeps what it said last,
