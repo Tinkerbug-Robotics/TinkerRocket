@@ -588,12 +588,13 @@ final class DashboardTests: XCTestCase {
             station.receive(#"{"rid":1,"run":"Board A","st":"PRELAUNCH","vol":8.1,"nsat":12,"h":\#(0x100555)\#(more)}"#)
         }
         func said(_ text: String) -> Bool { root.labels.contains { $0.contains(text) } }
+        let notOverRadio = PadVerdict.notOverRadio(TelemetryData())
         hears()
-        for _ in 0..<100 where !said(PadVerdict.notOverRadio) { hears(); await settle(0.05) }
-        XCTAssertTrue(said("Ready to fly") && said(PadVerdict.notOverRadio), "\(root.labels)")
+        for _ in 0..<100 where !said(notOverRadio) { hears(); await settle(0.05) }
+        XCTAssertTrue(said("Ready to fly") && said(notOverRadio), "\(root.labels)")
         for _ in 0..<100 where !said("two boards, one ID") { hears(#","dup":1"#); await settle(0.05) }
         XCTAssertTrue(said("two boards, one ID"), "\(root.labels)")
-        XCTAssertFalse(said(PadVerdict.notOverRadio), "\(root.labels)")
+        XCTAssertFalse(said(notOverRadio), "\(root.labels)")
     }
 
     /// Power Off sends nothing until the question is answered, and the question
@@ -655,7 +656,7 @@ final class DashboardTests: XCTestCase {
         func marks() -> [String?] {
             (1...2).map { ch in
                 let tile = labels.first { $0.hasPrefix("CH \(ch)") } ?? ""
-                return ["FIRED", "Not Fired", "Not Sent", "Sim"].first { tile.hasPrefix("CH \(ch), \($0)") }
+                return ["FIRED", "Not Fired", "Not Reported", "Sim"].first { tile.hasPrefix("CH \(ch), \($0)") }
             }
         }
         let twoCharges = 5 << 12

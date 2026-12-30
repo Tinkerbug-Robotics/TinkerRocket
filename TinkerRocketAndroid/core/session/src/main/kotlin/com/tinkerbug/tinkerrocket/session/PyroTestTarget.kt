@@ -7,6 +7,7 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import com.tinkerbug.tinkerrocket.protocol.RadioPyroReport
 
 /**
  * Why no channel can be test fired now.  The button stays then, gray, with the
@@ -135,13 +136,14 @@ public data class PyroTestTarget(
 }
 
 /**
- * What the test screen says after a fire on the rocket's own link: whether the
- * flight computer fired the channel.  It refuses a fire without a word, and the
+ * What the test screen says after a fire: whether the flight computer says that
+ * it fired the channel.  It refuses a fire without a word, and the
  * screen then said only that the command was sent.
  *
  * FIRED means that the pulse went out, not that the charge burned, so it takes
  * the continuity to say more.  Only [FIRED] is green; all others say to treat
- * the charge as live.  Through a base station: [PyroTestFire.Verdict].
+ * the charge as live.  A base station whose rocket reports nothing of its
+ * charges: [PyroTestFire.Verdict].
  */
 public enum class PyroDirectResult {
     /** CONT right before the fire, OPEN after it. */
@@ -192,6 +194,18 @@ public enum class PyroDirectResult {
             after == PyroContinuity.OPEN -> NOT_CONT_BEFORE
             else -> NO_READING
         }
+
+        /**
+         * The same through a base station, by the rocket's last word over the
+         * radio ([report]); null when it said nothing, where continuity alone
+         * must judge.  Ask only while that rocket's frames arrive.
+         */
+        public fun relayed(
+            channel: Int, was: Boolean, report: RadioPyroReport?, before: PyroContinuity, after: PyroContinuity,
+        ): PyroDirectResult? {
+            if (report?.isCurrent != true) return null
+            return of(was, report.fired(channel), before, if (after == PyroContinuity.NO_DATA) PyroContinuity.UNTESTED else after)
+        }
     }
 }
 
@@ -221,6 +235,22 @@ public object PyroTestText {
      */
     public fun board(relayed: Boolean, followed: Int?, own: Int?): String? =
         (if (relayed) followed else own)?.takeIf { it > 0 }?.let { "Board ID $it" }
+
+    /**
+     * Beside the board that fires, through a base station.  No block: a team
+     * shares its rockets, and the owner code keeps strangers out (#2157 T10-S1).
+     */
+    public const val UNKNOWN_BOARD: String =
+        "This board is not in My Devices on this phone. Check that it is your rocket."
+
+    /**
+     * @param relayedId the hardware ID the base station has for it, "" while it
+     *   does not know, null from an older one: then nothing is said.
+     * @param known whether My Devices has a board with that ID.
+     * @param shared two boards may be on its board ID, which says so itself.
+     */
+    public fun isUnknown(relayedId: String?, known: Boolean, shared: Boolean): Boolean =
+        !relayedId.isNullOrEmpty() && !known && !shared
 
     /** As on its tile. */
     public fun trigger(c: PyroChannelConfig?, units: UnitSystem): String = when {

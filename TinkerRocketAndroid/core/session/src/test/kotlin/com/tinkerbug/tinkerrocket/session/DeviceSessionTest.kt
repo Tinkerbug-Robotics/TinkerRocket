@@ -1167,6 +1167,102 @@ class DeviceSessionTest {
         assertContentEquals(Commands.bare(BleCommandId.SIM_STOP), h.fw.commandFrames.last())
     }
 
+    // ── Whether a relayed order was taken (#2157 T11-S5) ──────────────────
+
+    private fun Harness.hears(fs: Int, rid: Int = 1) =
+        fw.emitTelemetryJson("""{"rid":$rid,"run":"Board A","st":"PRELAUNCH","fs":$fs}""")
+
+    private fun Harness.order(kind: RelayOrder.Kind) = session.relayOrders.value[kind]?.outcome
+
+    @Test
+    fun aRelayedOrder_isAnsweredByTheRocketsNextFrame() = runTest {
+        val h = startedSession(type = BleDeviceType.BASE_STATION) { configIdentityJson = null }
+        runCurrent()
+        h.hears(fs = 16)
+        runCurrent()
+        h.session.noteRelayOrder(RelayOrder.Kind.ROCKET_LOG, on = true)
+        runCurrent()
+        h.hears(fs = 16)
+        runCurrent()
+        assertEquals(RelayOrder.Outcome.WAITING, h.order(RelayOrder.Kind.ROCKET_LOG), "a frame from before the order")
+        h.hears(fs = 16 or 64)
+        runCurrent()
+        assertTrue(h.session.relayOrders.value.isEmpty())
+
+        // Silence, until the rocket is heard again: still recording, then not.
+        h.session.noteRelayOrder(RelayOrder.Kind.ROCKET_LOG, on = false)
+        advanceTimeBy(11_000)
+        runCurrent()
+        assertEquals(RelayOrder.Outcome.NO_ANSWER, h.order(RelayOrder.Kind.ROCKET_LOG))
+        h.hears(fs = 16 or 64)
+        runCurrent()
+        assertEquals(RelayOrder.Outcome.NOT_DONE, h.order(RelayOrder.Kind.ROCKET_LOG))
+        h.hears(fs = 16)
+        runCurrent()
+        assertTrue(h.session.relayOrders.value.isEmpty(), "late is still done")
+    }
+
+    /** The banner of a simulation the rocket never started must not stay up. */
+    @Test
+    fun aSimulationTheRocketDidNotTake_isNotSaidToRun() = runTest {
+        val h = startedSession(type = BleDeviceType.BASE_STATION) { configIdentityJson = null }
+        runCurrent()
+        h.hears(fs = 16)
+        advanceTimeBy(1000)
+        runCurrent()
+        val cfg = Commands.simConfig(massGrams = 500f, thrustN = 40f, burnTimeS = 1.5f, descentRateMps = 5f)
+        h.session.startSimulation(cfg, gapMs = 0)
+        runCurrent()
+        assertTrue(h.session.simLaunched.value)
+        assertEquals(RelayOrder.Outcome.WAITING, h.order(RelayOrder.Kind.SIMULATION))
+        advanceTimeBy(11_000)
+        runCurrent()
+        assertFalse(h.session.simLaunched.value)
+        assertEquals(RelayOrder.Outcome.NO_ANSWER, h.order(RelayOrder.Kind.SIMULATION))
+        h.hears(fs = 16 or 256)
+        runCurrent()
+        assertTrue(h.session.relayOrders.value.isEmpty(), "it did start, only late")
+
+        h.session.stopSimulation()
+        advanceTimeBy(11_000)
+        runCurrent()
+        assertEquals(
+            "No answer from the rocket. Press Stop again.",
+            h.session.relayOrders.value[RelayOrder.Kind.SIMULATION]?.line?.text,
+        )
+        h.session.forgetRelayOrder(RelayOrder.Kind.SIMULATION)
+        runCurrent()
+        assertTrue(h.session.relayOrders.value.isEmpty())
+    }
+
+    /** The answer would stand under another rocket's buttons. */
+    @Test
+    fun anotherRocketOnScreen_dropsTheOrder() = runTest {
+        val h = startedSession(type = BleDeviceType.BASE_STATION) { configIdentityJson = null }
+        runCurrent()
+        h.hears(fs = 16)
+        h.hears(fs = 16, rid = 2)
+        runCurrent()
+        h.session.noteRelayOrder(RelayOrder.Kind.CAMERA, on = true)
+        runCurrent()
+        assertEquals(1, h.session.relayOrders.value.size)
+        h.session.setFocusRocket(2)
+        runCurrent()
+        assertTrue(h.session.relayOrders.value.isEmpty())
+    }
+
+    /** On its own link the frames answer at once, and nothing waits. */
+    @Test
+    fun nothingIsWatchedOnADirectLink() = runTest {
+        val h = startedSession()
+        advanceTimeBy(1000)
+        runCurrent()
+        h.session.stopSimulation()
+        h.session.noteRelayOrder(RelayOrder.Kind.ROCKET_LOG, on = true)
+        runCurrent()
+        assertTrue(h.session.relayOrders.value.isEmpty())
+    }
+
     @Test
     fun simLatch_advancesOnRelayedFramesToo() = runTest {
         // #1061: the latch sat below the relayed-path return, so on a BS link

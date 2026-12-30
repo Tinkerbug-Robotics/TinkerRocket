@@ -98,6 +98,84 @@ final class PadWarningScreenTests: XCTestCase {
         XCTAssertFalse(root.labels.contains("SIM MODE"), "\(root.labels)")
     }
 
+    // MARK: - An order through a base station
+
+    /// The radio brings no answer, so the buttons say what the rocket reports
+    /// afterwards (#2157 T11-S5).
+    func testOverTheRadioTheLogButtonAndTheSimBannerSayWhetherTheRocketTookIt() async throws {
+        let station = connect("TR-B-Test")
+        station.commandTap = { _, _ in }
+        func hears(_ fs: Int) -> String { #"{"rid":1,"run":"Board A","st":"READY","fs":\#(fs),\#(Self.good)}"# }
+        station.receive(hears(0))
+        let root = await host()
+        let sent = "Sent. Waiting for the rocket."
+        try await says(station, hears(0), on: root) { root.buttons.contains("Start Rocket Log") }
+        XCTAssertFalse(root.labels.contains(sent), "\(root.labels)")
+        try await root.tap("Start Rocket Log")
+        try await says(station, hears(0), on: root) { root.labels.contains(sent) }
+        try await says(station, hears(64), on: root) { root.buttons.contains("Stop Rocket Log") }
+        XCTAssertFalse(root.labels.contains(sent), "done: \(root.labels)")
+
+        station.markSimLaunched()
+        station.noteRelayOrder(.simulation, on: true)
+        try await says(station, hears(64), on: root) { root.labels.contains(RelayOrder.simSent) }
+        XCTAssertTrue(root.labels.contains(sent), "\(root.labels)")
+        try await says(station, hears(320), on: root) { root.labels.contains("SIM MODE") }
+        XCTAssertFalse(root.labels.contains(RelayOrder.simSent) || root.labels.contains(sent), "\(root.labels)")
+    }
+
+    /// Nothing is blocked: the phone says that it does not know the board
+    /// (#2157 T10-S1).
+    func testATestOverTheRadioNamesABoardThatIsNotInMyDevices() async throws {
+        let station = connect("TR-B-Test")
+        station.commandTap = { _, _ in }
+        func hears(_ uid: String) -> String { #"{"rid":7,"run":"Loaner","rui":"\#(uid)","st":"READY","fs":0}"# }
+        station.receive(hears(""))
+        let target = PyroTestTarget(channel: 1, rocket: "Loaner", boardID: 7, setting: PyroTestText.unknown)
+        let root = UIHostingController(rootView: PyroTestView(device: station, target: target))
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let w = UIWindow(windowScene: try XCTUnwrap(scene))
+        w.rootViewController = root
+        w.makeKeyAndVisible()
+        window = w
+        try await says(station, hears(""), on: root) { root.labels.contains("Loaner, CH1") }
+        XCTAssertFalse(root.labels.contains(PyroTestText.unknownBoard), "its ID is not known yet: \(root.labels)")
+        try await says(station, hears("BOARD9"), on: root) { root.labels.contains(PyroTestText.unknownBoard) }
+        XCTAssertTrue(root.buttons.contains("FIRE"), "\(root.buttons)")
+        fleet.knownDevices.markProvisioned("BOARD9")
+        try await says(station, hears("BOARD9"), on: root) { !root.labels.contains(PyroTestText.unknownBoard) }
+    }
+
+    // MARK: - A flight taken up again after a restart
+
+    /// The card before every other, the question after its button, and the
+    /// line that is left once the flight has ended.
+    func testARestoredFlightHasItsCardAndAsksBeforeItEnds() async throws {
+        provision("BOARD1", in: store.addRocket(name: "Atlas").id)
+        let root = await host()
+        let board = connect("TR-R-Test")
+        var sent: [UInt8] = []
+        board.commandTap = { command, _ in sent.append(command) }
+        report(board)
+
+        try await says(board, #"{"st":"INFLIGHT","fs":81,\#(Self.good)}"#, on: root) {
+            root.labels.contains { $0.hasPrefix("Atlas") && $0.contains("Boost") }
+        }
+        XCTAssertFalse(root.buttons.contains(RestoredFlight.button), "a real flight: \(root.buttons)")
+
+        try await says(board, #"{"st":"INFLIGHT","fs":24657,\#(Self.good)}"#, on: root) {
+            root.buttons.contains(RestoredFlight.button)
+        }
+        XCTAssertTrue(root.labels.contains { $0.contains(RestoredFlight.why) }, "\(root.labels)")
+        try await root.tap(RestoredFlight.button)
+        XCTAssertFalse(sent.contains(RestoredFlight.command), "only asked so far")
+
+        try await says(board, #"{"st":"LANDED","fs":9873,\#(Self.good)}"#, on: root) {
+            !root.buttons.contains(RestoredFlight.button)
+        }
+        XCTAssertTrue(root.labels.contains { $0.contains(RestoredFlight.why + " " + RestoredFlight.fix) }, "\(root.labels)")
+    }
+
     // MARK: - A board whose two computers run different firmware
 
     /// On the pad it is a reason of the verdict; with the flight computer off,

@@ -147,7 +147,10 @@ abstract class BoardTestBench {
         }
     }
 
-    protected inner class Board(val unitId: String, type: BleDeviceType = BleDeviceType.ROCKET) {
+    /** [hasMyDevices]: its link has My Devices to look a board up in, as in the app. */
+    protected inner class Board(
+        val unitId: String, type: BleDeviceType = BleDeviceType.ROCKET, hasMyDevices: Boolean = false,
+    ) {
         private val link = Link()
         val session = DeviceSession(
             scope = scope,
@@ -155,6 +158,7 @@ abstract class BoardTestBench {
             connectedDeviceName = "TR-R-$unitId",
             initialDeviceType = type,
             clock = { nowMs },
+            knownDevices = known.takeIf { hasMyDevices },
         ).also { sessions += it; it.start() }
 
         /** This connection, as the fleet has it. */

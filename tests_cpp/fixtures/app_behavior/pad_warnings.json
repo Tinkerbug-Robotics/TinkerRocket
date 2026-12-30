@@ -27,7 +27,12 @@
     "sim: the banner over the cards and the tag in a rocket's row (SimBanner, PinnedRow.sim). started: this",
     "phone has just started one. shown: the banner is up; finished: it says the flight has landed; tagged: the",
     "row carries the tag. banner: [title, text], checked where it is shown. simWords: the tag, what a screen",
-    "reader says for it, the button, what a screen reader says for that, and the sentence before one is started."
+    "reader says for it, the button, what a screen reader says for that, and the sentence before one is started.",
+    "",
+    "restored: the card while the board flies a flight that it took up again (RestoredFlight.cardText), null for",
+    "none. fs 8192: the board switched itself on; 16384: a restored flight runs. restoredWords: the button and",
+    "the question after it. restoredAnswers: [what came of it, the line, level]: asked, the board's own answer to",
+    "command 69 by its number, or silent. 3 is done: no line."
   ],
   "frame": {"st": "PRELAUNCH", "fs": 16, "vol": 7.9, "nsat": 14},
   "health": {"baro": "ok", "imu": "ok", "ekf": "ok", "mag": "ok", "gnss": "ok", "batt": "ok", "storage": "ok", "absent": "na", "pyro": ["ok", "ok", "na", "na"], "measured": ["ok", "ok", "bad", "bad"]},
@@ -36,7 +41,13 @@
     {"name": "LoRa Telemetry switched off leaves the verdict green", "known": {"loraOff": true}, "verdict": "Ready to fly", "notes": [["loraOff", "caution", "LoRa Telemetry is switched off, so the rocket sends nothing over the radio. Switch it on in Settings › Radio Link.", true]]},
     {"name": "a fault trip on the pad is a reason of the verdict, and is not said twice", "frame": {"pft": 1, "pfa": 33.0}, "verdict": "Do not fly — pyro fault trip", "notes": []},
     {"name": "a fault trip after landing, where the verdict does not name it", "frame": {"st": "LANDED", "fs": 1681, "ps": 20, "pft": 1, "pfa": 33.0}, "verdict": "Do not fly — LANDED", "notes": [["pyroFault", "stop", "Pyro fault-current trip — pack 33.0 A. A shorted e-match or harness likely kept that channel from firing. Inspect before flying.", false]]},
-    {"name": "a fault trip is not sent over the radio", "relayed": true, "frame": {"fs": 0, "pft": 1, "pfa": 33.0}, "verdict": "Ready to fly", "notes": []},
+    {"name": "the board switched itself on, on the pad: a reason of the verdict", "frame": {"fs": 8208}, "verdict": "Do not fly — switched itself on", "notes": []},
+    {"name": "the same after it ended the flight that it had taken up again", "frame": {"st": "LANDED", "fs": 9873}, "verdict": "Do not fly — CH1 not fired", "notes": [["selfPowered", "stop", "The flight computer switched itself on, because the last flight did not end cleanly. Press Power Off, then Power On, before you fly.", false]]},
+    {"name": "the same while it starts", "frame": {"st": "INITIALIZATION", "fs": 8208}, "verdict": "Not ready — starting", "notes": [["selfPowered", "stop", "The flight computer switched itself on, because the last flight did not end cleanly. Press Power Off, then Power On, before you fly.", false]]},
+    {"name": "the same in the air: a restored flight has its own card", "frame": {"st": "INFLIGHT", "fs": 24657}, "verdict": "In flight", "notes": []},
+    {"name": "a base station's frame does not carry it", "relayed": true, "frame": {"fs": 8208}, "verdict": "Ready to fly", "notes": []},
+    {"name": "a fault trip through a base station, on the pad: a reason of the verdict", "relayed": true, "frame": {"fs": 0, "pr": 32}, "verdict": "Do not fly — pyro fault trip", "notes": []},
+    {"name": "the same after landing, without the current, which the radio does not carry", "relayed": true, "frame": {"st": "LANDED", "fs": 1681, "ps": 0, "pr": 307}, "verdict": "Do not fly — LANDED", "notes": [["pyroFault", "stop", "Pyro fault-current trip. A shorted e-match or harness likely kept that channel from firing. Inspect before flying.", false]]},
     {"name": "the board had switched itself off: orange under a green verdict", "frame": {"slp": 1}, "verdict": "Ready to fly", "notes": [["battery", "caution", "This board switched itself off to save the battery, which was under 6.4 V.", false]]},
     {"name": "the board had switched itself off, and the pack is low now: the verdict says the pack", "frame": {"slp": 1, "vol": 6.8}, "health": {"batt": "bad"}, "verdict": "Do not fly — battery 6.8 V", "notes": [["battery", "caution", "This board switched itself off to save the battery, which was under 6.4 V.", false]]},
     {"name": "a pack too high on the pad is a reason of the verdict", "frame": {"vol": 12.4}, "health": {"batt": "bad"}, "verdict": "Do not fly — battery too high", "notes": []},
@@ -85,6 +96,24 @@
     {"name": "settings not read yet, two computers on different firmware", "connected": true, "sync": "idle", "firmware": "differs", "status": ["pending", "The board's out computer and flight computer run different firmware, as after an update that did not finish. Update the board in Settings › Firmware."]},
     {"name": "through a base station nobody can tell", "connected": true, "relayed": true, "sync": "idle", "firmware": "differs", "status": ["cannotCheck"]},
     {"name": "no link", "connected": false, "sync": "idle", "firmware": "unfinished", "status": ["waiting", "Not connected"]}
+  ],
+  "restored": [
+    {"name": "a real flight", "frame": {"st": "INFLIGHT", "fs": 81}, "card": null},
+    {"name": "taken up again, and it had switched itself on", "frame": {"st": "INFLIGHT", "fs": 24657}, "card": "The flight computer switched itself on, because the last flight did not end cleanly. It takes the rocket to be still in flight. On the ground? Keep clear of the charges and do not move the rocket."},
+    {"name": "taken up again after a restart under power", "frame": {"st": "INFLIGHT", "fs": 16465}, "card": "The flight computer restarted during the flight. It takes the rocket to be still in flight. On the ground? Keep clear of the charges and do not move the rocket."},
+    {"name": "through a base station, which does not carry it", "relayed": true, "frame": {"st": "INFLIGHT", "fs": 24657}, "card": null},
+    {"name": "it has ended", "frame": {"st": "LANDED", "fs": 9873}, "card": null}
+  ],
+  "restoredWords": {"button": "End Restored Flight", "askTitle": "End the restored flight?", "askText": "Only with the rocket on the ground. The flight computer first checks that it lies still.", "confirm": "End Flight"},
+  "restoredAnswers": [
+    ["asked", "Asking the flight computer…", "neutral"],
+    [0, "Asking the flight computer…", "neutral"],
+    [1, "Not ended: the flight computer does not answer. Try again.", "caution"],
+    [2, "Not ended: the board is not in a restored flight now.", "caution"],
+    [3, null],
+    [4, "Not ended. The rocket must lie still for 5 seconds first. If it is refused again, the board has seen signs of a flight: keep clear, it ends the flight by itself.", "caution"],
+    [9, "Not ended (answer 9).", "caution"],
+    ["silent", "No answer from the board. Try again.", "caution"]
   ],
   "sim": [
     {"name": "no simulation", "shown": false, "finished": false, "tagged": false},

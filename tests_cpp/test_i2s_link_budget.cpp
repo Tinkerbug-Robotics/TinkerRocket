@@ -272,6 +272,12 @@ double flightStabilizationIdInflow(const Flight& f)
     return framed(sizeof(FlightStabilizationIdData), (double)config::FLIGHT_STABILIZATION_ID_RATE_HZ);
 }
 
+// The board's magnetometer. An MMC5983MA at its 200 Hz setting makes 210 to 224
+// samples a second, part to part (Beetle V3 and V7 boards); 225 is the data
+// sheet's maximum at that bandwidth. The I2C parts are read at 100 Hz.
+constexpr double kMagHz = board_pins::USE_MMC5983MA ? 225.0 : 100.0;
+constexpr size_t kMagBytes = board_pins::USE_MMC5983MA ? sizeof(MMC5983MAData) : sizeof(IIS2MDCData);
+
 double guidedCoastInflow(const Flight& f)
 {
     return imuBatched(f.imu_hz)
@@ -284,7 +290,7 @@ double guidedCoastInflow(const Flight& f)
          + framed(sizeof(FinStatusData), (double)config::FIN_STATUS_RATE_HZ)
          + flightStabilizationIdInflow(f)
          + framed(sizeof(FlightSnapshotData), 10.0)
-         + framed(sizeof(IIS2MDCData),     100.0)
+         + framed(kMagBytes,               kMagHz)
          + framed(sizeof(GNSSData),        f.gnss_hz)
          // #1154 item 4: the FC's camera truth. Counted here because that is
          // the whole reason it is a 5 Hz message and not a byte in the 500 Hz
@@ -443,7 +449,7 @@ double guidedCoastRecords(const Flight& f)
 {
     double recs = std::min(f.imu_hz, kLoopPassesPerSec)   // a partial IMU batch every pass
                 + (double)config::NON_SENSOR_UPDATE_RATE + (double)config::BMP585_UPDATE_RATE
-                + (double)config::FLIGHT_STABILIZATION_TELEM_RATE_HZ + 10.0 + 100.0 + f.gnss_hz
+                + (double)config::FLIGHT_STABILIZATION_TELEM_RATE_HZ + 10.0 + kMagHz + f.gnss_hz
                 + (f.imu_hz <= (double)config::FLIGHT_STABILIZATION_ID_IMU_MAX_HZ
                        ? (double)config::FLIGHT_STABILIZATION_ID_RATE_HZ : 0.0)
                 + (double)config::FC_STATUS_RATE_HZ + 1.0

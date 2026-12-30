@@ -1285,6 +1285,30 @@ final class SizeDropDecodeTests: XCTestCase {
         XCTAssertNil(zero.pyroFaultAdvisoryText)
     }
 
+    /// What a base station last heard of the charges ("pr", #2157).
+    func testRadioPyroReport() throws {
+        func report(_ json: String) throws -> TelemetryData {
+            try JSONDecoder().decode(TelemetryData.self, from: Data(json.utf8))
+        }
+        // Nothing heard is not "nothing fired", and 0 is a report.
+        XCTAssertNil(try report(#"{"soc": 85.0}"#).radioPyro)
+        let silent = try XCTUnwrap(report(#"{"pr": 0}"#).radioPyro)
+        XCTAssertFalse(silent.isCurrent || silent.faultTrip || silent.isFinal)
+        // Fired bits without the flight computer's word mean nothing; the trip holds.
+        let old = try XCTUnwrap(report(#"{"pr": 303}"#).radioPyro)
+        XCTAssertFalse(old.isCurrent || old.isFinal || (1...4).contains(where: old.fired))
+        XCTAssertTrue(old.faultTrip)
+        // As a float: the #571 tolerance.
+        let landed = try XCTUnwrap(report(#"{"pr": 281.0}"#).radioPyro)
+        XCTAssertEqual((0...5).map(landed.fired), [false, true, false, false, true, false])
+        XCTAssertTrue(landed.isFinal && !landed.faultTrip)
+        XCTAssertFalse(try XCTUnwrap(report(#"{"pr": 25}"#).radioPyro).isFinal)
+        XCTAssertEqual(try report(#"{"pr": 48}"#).pyroFaultAdvisoryText,
+                       "Pyro fault-current trip."
+                       + " A shorted e-match or harness likely kept that channel from firing. Inspect before flying.")
+        XCTAssertNil(try report(#"{"pr": 16}"#).pyroFaultAdvisoryText)
+    }
+
     func testPyroFault_OverlapAdvisoryOnlyAboveTwo() throws {
         let three = try JSONDecoder().decode(TelemetryData.self, from: Data(#"{"pfo": 3}"#.utf8))
         XCTAssertEqual(three.pyroOverlapAdvisoryText,
