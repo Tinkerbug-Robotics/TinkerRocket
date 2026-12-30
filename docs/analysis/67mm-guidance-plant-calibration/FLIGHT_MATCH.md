@@ -93,6 +93,9 @@ the control force held at different values:
 
 The parachute wind was not given to these fits.
 
+These runs have the hinge gap closed.  Later CFD with the gap open gives about
+0.58 x this force; see the next section.
+
 ### The CFD runs
 
 Full stack at 95 m/s and zero angle of attack, one tab at 0° and at +10°
@@ -115,6 +118,63 @@ force, centre of pressure and damping are still Barrowman's.  Its drag is not
 used either.  It gives a zero-deflection axial coefficient of 0.60 where the
 coast accelerometer gives about 0.35, and 5.0e-4 per deg² for a deflected tab
 where the flight gives 2.9e-4.
+
+## Trial, 2026-12-30: open hinge gap and body lift
+
+**Not adopted.**  `calibration.json` and every result above are unchanged; the
+trial is `calibration_trial_open_gap.json`, flown with
+`run_gtv_blue_20261206.py --calibration`.
+
+**Why.**  Steady CFD on a finer mesh with the gap between tab and fin open as
+drawn gives -0.4, 3.0, 5.5, 8.2 and 11.8 N at 0, 5, 10, 15 and 20 deg (95 m/s).
+The slope from 0 to 15 deg is 0.57 N per degree, 0.58 x the value used here.  A
+time-accurate check at 15 deg was still running when this was written.  The
+trial assumes the force acts at the same station as with the gap closed.
+
+**Body lift.**  Barrowman gives the body tube no lift.  The simulator now has the
+usual crossflow term, CN = K (planform / reference area) sin^2(alpha) at the
+planform's centroid (`body_lift_K`, 0 by default, 1.1 by the textbook).  On this
+airframe the planform is 20 reference areas, centred ahead of the CG.
+
+Everything else re-fitted in each row.  "Gust" frees the wind at 2 m:
+
+| Control force | Body lift | Gust | Fit cost | CNa | CP shift | East wind at 20 / 40 / 62 m |
+|---|---|---|---|---|---|---|
+| **Measured under the parachute** | | | | | | **7.1 / 7.7 / 7.4 m/s** |
+| 1.0 x (adopted) | no | no | 3210 | 1.04 x | -1 mm | 7.2 / 7.5 / 7.2 |
+| 1.0 x | yes | no | 3342 | 0.94 x | +54 mm | 7.1 / 7.3 / 7.1 |
+| 0.58 x | no | no | 3488 | 1.27 x | -51 mm | 5.2 / 5.5 / 5.9 |
+| 0.58 x (the trial file) | yes | no | 3542 | 1.21 x | -28 mm | 5.1 / 5.4 / 5.8 |
+| 1.0 x | no | yes | 2512 | 1.24 x | -5 mm | 6.2 / 6.6 / 6.6 |
+| 1.0 x | yes | yes | 2463 | 1.13 x | +38 mm | 6.4 / 6.6 / 6.6 |
+| 0.58 x | no | yes | 2515 | 1.53 x | -53 mm | 4.9 / 5.0 / 5.5 |
+| 0.58 x | yes | yes | 2399 | 1.44 x | -33 mm | 5.0 / 5.0 / 5.4 |
+
+With Barrowman's CNa and CP held and the control force free, the flight picks
+1.05 x without body lift and 0.69 x with it (0.99 x and 0.65 x with the gust).
+
+Closed loop, median and spread over the same 8 sensor seeds:
+
+| | Flight | Adopted | Trial |
+|---|---|---|---|
+| Apogee | 125.9 m | 125.4 m (124.8-125.7) | 126.1 m (125.8-126.3) |
+| Largest offset | 2.31 m | 2.00 m (1.73-2.35) | 2.07 m (1.83-2.28) |
+| Largest tilt | 27.3 deg | 27.4 deg (25.8-30.4) | 27.8 deg (26.6-29.3) |
+| Tilt RMS east / north | | 1.4 / 3.1 deg | 1.4 / 3.0 deg |
+
+**What it says.**
+
+- The flown path does not separate the two forces: both reproduce it.
+- The fit cost does not either.  The full force is 9-10 % better without the
+  gust, the open-gap force 3 % better with the gust and body lift.
+- The wind is the one clear mark against the open-gap force: it needs about
+  2 m/s less than the parachute drift showed.  That drift was measured 7 to 12 s
+  after the ascent, so a lull is possible but nothing supports one.
+- Body lift explains only part of what the open-gap fit asks for: the CP shift
+  falls from -51 to -28 mm.  The rest could be an error in the estimated CG.
+
+An angle-of-attack CFD case with the tabs straight would settle the normal force
+and the CP, and leave the control force as the only unknown.
 
 ## What was wrong
 

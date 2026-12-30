@@ -470,6 +470,26 @@ class SixDOF:
                 moments_body[1] += -dx * (F_normal * normal_dir_z)
                 moments_body[2] += dx * (F_normal * normal_dir_y)
 
+            # --- Body lift (optional, default off) ---
+            # Barrowman gives the body tube no normal force.  The crossflow
+            # over a long body makes one that grows with the square of the
+            # angle of attack:
+            #     CN = K * (planform area / S_ref) * sin^2(alpha)
+            # at the centroid of the planform, which on a finned rocket is
+            # ahead of the Barrowman CP and so takes from the static margin.
+            # K is about 1.1 (Galejs; also OpenRocket's value).
+            K_body = getattr(self.rocket, 'body_lift_K', 0.0)
+            if K_body > 0.0 and abs(alpha) > 1e-4 and v_lat_mag > 1e-6:
+                area, x_centroid = self.rocket.body_planform
+                F_body = K_body * area * np.sin(alpha) ** 2 * q_dyn
+                fy = -F_body * v_lat_y / v_lat_mag
+                fz = -F_body * v_lat_z / v_lat_mag
+                forces_body[1] += fy
+                forces_body[2] += fz
+                dx = self.rocket.cg_at(t) - x_centroid
+                moments_body[1] += -dx * fz
+                moments_body[2] += dx * fy
+
             # --- Pitch/yaw damping ---
             # Opposes angular velocity in pitch and yaw.
             # M_damp = -C_damp_sum × q × S_ref / V × ω

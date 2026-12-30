@@ -133,6 +133,7 @@ horizontal velocity and position, and coast axial acceleration.
 | `induced_drag_scale` | 0, held | drag from angle of attack |
 | `cna_scale` | 1.04 ± 0.02 | normal-force slope, against Barrowman |
 | `cp_shift_m` | -0.001 ± 0.002 | centre of pressure |
+| `body_lift_K` | 0 (not in the file) | lift of the body tube at angle of attack; about 1.1 by the textbook |
 | `damp_scale` | 2.3 ± 0.1 | pitch/yaw aerodynamic damping, against Barrowman |
 | `cd_scale` | 0.445 ± 0.008 | axial drag, against the component build-up |
 | `tab_drag_per_deg2` | 2.9e-4 | axial coefficient added per tab per degree² |
@@ -149,6 +150,7 @@ python3 scripts/fit_gtv_blue_20261206.py --fix control_scale=0.466 --dry-run   #
 python3 scripts/fit_gtv_blue_20261206.py --airframe profile --dry-run
 python3 scripts/fit_gtv_blue_20261206.py --use-parachute-drift --dry-run       # wind as a fit channel
 python3 scripts/fit_gtv_blue_20261206.py --free-ground-wind --dry-run          # gust at rail exit
+python3 scripts/fit_gtv_blue_20261206.py --fix control_scale=0.58 --fix body_lift_K=1.1 --dry-run  # open hinge gap, body lift
 ```
 
 These are one flight's numbers.  They belong to this scenario; only the CFD
@@ -168,6 +170,10 @@ control force is in the vehicle profile.
 - `cfd_full_stack.json`, `cfd_full_stack_history.csv` — control force and moment
   from the full-body CFD, and the force histories they are averaged from.
 - `calibration.json` — fitted corrections and wind profile.
+- `calibration_trial_open_gap.json` — a trial, not used unless asked for: the
+  control force of the open-hinge-gap CFD (0.58 ×) with body lift, everything
+  else re-fitted.  Fly it with `run_gtv_blue_20261206.py --calibration <file>`;
+  what it shows is in `FLIGHT_MATCH.md`.
 - `commands.csv`, `flight_reference.csv` — inputs of the earlier audit, kept
   for reference; the scenario no longer reads them for its runs.
 

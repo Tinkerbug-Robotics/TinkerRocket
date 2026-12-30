@@ -33,6 +33,7 @@ import numpy as np
 import pandas as pd
 
 from ..physics import atmosphere as atm
+from ..physics.aero import body_planform
 from ..physics.drag import compute_Cd
 from ..physics.sixdof import (
     SixDOF,
@@ -129,6 +130,9 @@ class Calibration:
     cna_scale: float = 1.0       # normal-force slope CNa
     cp_shift_m: float = 0.0      # centre of pressure, + = further aft
     damp_scale: float = 1.0      # pitch/yaw aerodynamic damping
+    # Lift of the body tube at angle of attack, CN = K (planform/Aref) sin^2(alpha)
+    # at the planform's centroid; about 1.1 by the textbook, 0 leaves it out.
+    body_lift_K: float = 0.0
     cd_scale: float = 1.0        # axial drag at zero angle of attack and deflection
     induced_drag_scale: float = 1.0   # the 6-DOF's CNa*sin^2(alpha) axial term
     tab_drag_per_deg2: float = 0.0    # dCA per deg^2 of each tab's deflection
@@ -295,6 +299,8 @@ def build_rocket(plant_control_scale: float = 1.0, *, calibration: Calibration |
     rd.CNa_total *= cal.cna_scale
     rd.cp_from_nose += cal.cp_shift_m
     rd.C_pitch_damp *= cal.damp_scale
+    rd.body_lift_K = cal.body_lift_K
+    rd.body_planform = body_planform(rd)
     rd.Cd_scale = cal.cd_scale
     rd.induced_drag_scale = cal.induced_drag_scale
     rd.tab_drag_per_deg2 = cal.tab_drag_per_deg2

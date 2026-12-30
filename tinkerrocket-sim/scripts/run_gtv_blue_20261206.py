@@ -138,6 +138,8 @@ def main() -> int:
     ap.add_argument("--plant-control-scale", type=float, default=1.0,
                     help="extra factor on pitch/yaw control moment and force, on top of the calibration")
     ap.add_argument("--thrust", choices=("asflown", "catalog"), default="asflown")
+    ap.add_argument("--calibration", type=Path, default=None,
+                    help="fly this calibration file instead of the scenario's calibration.json")
     ap.add_argument("--no-calibration", action="store_true",
                     help="fly the as-flown vehicle with no fitted corrections (and a rough east wind)")
     ap.add_argument("--no-control", action="store_true", help="closed loop with the fins held neutral")
@@ -156,16 +158,19 @@ def main() -> int:
     ap.add_argument("--out-dir", default=None, help="save CSVs and summary.json here")
     ap.add_argument("--plot", default=None, help="save a flight-vs-sim comparison figure (PNG) here")
     args = ap.parse_args()
+    if args.calibration and not args.calibration.is_file():
+        ap.error(f"no such calibration file: {args.calibration}")
 
     out_dir = Path(args.out_dir) if args.out_dir else None
     if out_dir:
         out_dir.mkdir(parents=True, exist_ok=True)
-    cal = sc.Calibration() if args.no_calibration else sc.load_calibration()
+    cal = sc.Calibration() if args.no_calibration else sc.load_calibration(args.calibration)
     states = sc.load_flight_states()
     summary: dict = {
         "scenario": "gtv-blue-f67-20261206",
         "mode": args.mode,
         "calibration": cal.source,
+        "calibration_file": None if args.no_calibration else (args.calibration or sc.CALIBRATION_PATH).name,
         "wind": ("constant" if args.wind_speed is not None else args.wind),
         "wind_profile_alt_speed_from": (
             sc._resolve_wind(cal, args.wind, args.wind_speed, args.wind_from_deg)[1]),

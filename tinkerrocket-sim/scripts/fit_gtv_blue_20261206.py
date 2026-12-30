@@ -29,6 +29,8 @@ Held (``--free NAME`` releases one, ``--fix NAME=VALUE`` holds any other):
 * ``induced_drag_scale = 0``  the 6-DOF's extra axial drag at angle of attack.
   It stood in for the tab drag before that was modelled; left free it goes to
   zero.
+* ``body_lift_K = 0``  lift of the body tube at angle of attack, which Barrowman
+  leaves out; about 1.1 by the textbook (``--fix body_lift_K=1.1``).
 
 Fitted:
 
@@ -103,23 +105,25 @@ PARACHUTE_DRIFT = [
     (62.0, -7.41, 1.15, 1.5),
 ]
 
-NP = 10   # scalar plant parameters ahead of the wind nodes
+NP = 11   # scalar plant parameters ahead of the wind nodes
 NAMES = (["control_scale", "cna_scale", "cp_shift_m", "damp_scale", "cd_scale",
           "thrust_offset_y_mm", "thrust_offset_z_mm",
-          "induced_drag_scale", "tab_drag_per_deg2", "control_arm_scale"]
+          "induced_drag_scale", "tab_drag_per_deg2", "control_arm_scale",
+          "body_lift_K"]
          + [f"wind_e_{int(h)}m" for h in WIND_ALT_M]
          + [f"wind_n_{int(h)}m" for h in WIND_ALT_M]
          + ["wind_e_ground", "wind_n_ground"])      # used with --free-ground-wind only
-X0 = np.array([1.0, 1.0, 0.0, 1.0, 0.45, 0.0, 0.0, 1.0, 0.0, 1.0]
+X0 = np.array([1.0, 1.0, 0.0, 1.0, 0.45, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0]
               + [-5.0, -6.0, -7.0, -8.0, -8.5] + [0.0] * NW + [-4.0, 0.0])
-LO = np.array([0.2, 0.4, -0.10, 0.1, 0.15, -15.0, -15.0, 0.0, 0.0, 0.2]
+LO = np.array([0.2, 0.4, -0.10, 0.1, 0.15, -15.0, -15.0, 0.0, 0.0, 0.2, 0.0]
               + [-16.0] * NW + [-10.0] * NW + [-20.0] * 2)
-HI = np.array([4.0, 2.5, 0.15, 12.0, 1.5, 15.0, 15.0, 2.0, 2e-3, 4.0]
+HI = np.array([4.0, 2.5, 0.15, 12.0, 1.5, 15.0, 15.0, 2.0, 2e-3, 4.0, 4.0]
               + [6.0] * NW + [10.0] * NW + [20.0] * 2)
-STEP = np.array([0.02, 0.02, 0.003, 0.05, 0.01, 0.1, 0.1, 0.05, 2e-5, 0.02] + [0.1] * (2 * NW + 2))
+STEP = np.array([0.02, 0.02, 0.003, 0.05, 0.01, 0.1, 0.1, 0.05, 2e-5, 0.02, 0.05] + [0.1] * (2 * NW + 2))
 
 # Held unless released with --free.
-HELD = {"control_scale": 1.0, "control_arm_scale": 1.0, "induced_drag_scale": 0.0}
+HELD = {"control_scale": 1.0, "control_arm_scale": 1.0, "induced_drag_scale": 0.0,
+        "body_lift_K": 0.0}
 
 _STATES = None
 USE_DRIFT = False
@@ -136,7 +140,7 @@ def calibration_from(x: np.ndarray) -> sc.Calibration:
         damp_scale=float(x[3]), cd_scale=float(x[4]),
         thrust_offset_y_mm=float(x[5]), thrust_offset_z_mm=float(x[6]),
         induced_drag_scale=float(x[7]), tab_drag_per_deg2=float(x[8]),
-        control_arm_scale=float(x[9]),
+        control_arm_scale=float(x[9]), body_lift_K=float(x[10]),
         wind_alt_m=[GROUND_ALT_M] + list(WIND_ALT_M),
         wind_east_mps=[float(ground[0])] + [float(v) for v in x[NP:NP + NW]],
         wind_north_mps=[float(ground[1])] + [float(v) for v in x[NP + NW:NP + 2 * NW]],
@@ -151,6 +155,7 @@ def x_from(cal: sc.Calibration) -> np.ndarray:
     return np.array([cal.control_scale, cal.cna_scale, cal.cp_shift_m, cal.damp_scale,
                      cal.cd_scale, cal.thrust_offset_y_mm, cal.thrust_offset_z_mm,
                      cal.induced_drag_scale, cal.tab_drag_per_deg2, cal.control_arm_scale,
+                     cal.body_lift_K,
                      *wind_e, *wind_n, *cal.wind_enu(GROUND_ALT_M)[:2]], dtype=float)
 
 
