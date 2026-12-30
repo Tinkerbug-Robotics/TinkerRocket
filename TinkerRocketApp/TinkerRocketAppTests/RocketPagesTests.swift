@@ -219,8 +219,8 @@ final class RocketPagesTests: XCTestCase {
             BoardText.settingsCaption(owned: [.camera, .imuRate], families: [.beetle, .mantis]),
             "A board's rocket is picked on its page in My Devices, or from the dashboard while it is connected.",
         ]), "\(root.labels)")
-        XCTAssertEqual(root.buttons.sorted(), [RecoveryFields.drogueLabel, "Pre-flight Checklist, Backup, 0 steps",
-                                               "Pre-flight Checklist, Bench 2, 0 steps", "Rocket Settings"])
+        XCTAssertEqual(root.buttons.sorted(), [RecoveryFields.drogueLabel, "Preflight Checklist, Backup, 0 steps",
+                                               "Preflight Checklist, Bench 2, 0 steps", "Rocket Settings"])
 
         connect(bench, "Bench 2")
         await settle()

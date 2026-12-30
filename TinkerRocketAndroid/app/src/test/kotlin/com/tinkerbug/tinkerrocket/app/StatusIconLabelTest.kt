@@ -155,17 +155,27 @@ class StatusIconLabelTest {
     }
 
     @Test
-    fun a_held_auto_tick_stays_verified_and_says_why_the_app_cannot_look() {
-        // The link is gone, the tick is not: the row keeps its "Verified"
-        // label and its time, and names what stopped the app looking.
+    fun a_held_auto_tick_says_that_it_is_held_and_why_the_app_cannot_look() {
+        // The link is gone, the tick is not: the row keeps its time, names
+        // what stopped the app looking, and is not said to be good now.
         val item = PreflightItem(title = "GNSS fix")
         val seenAt = System.currentTimeMillis()
         compose.setContent {
             PreflightAutoRunRow(item, PreflightAutoState.Held(seenAt, "Not connected"))
         }
 
-        compose.onNodeWithContentDescription("Verified").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Held").assertIsDisplayed()
+        compose.onAllNodesWithContentDescription("Verified").assertCountEquals(0)
+        compose.onNodeWithText("Held, verified ", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Not connected", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun the_ticks_of_a_flown_list_are_whole() {
+        val item = PreflightItem(title = "GNSS fix")
+        compose.setContent { PreflightAutoRunRow(item, PreflightAutoState.Held(System.currentTimeMillis(), null)) }
+
+        compose.onNodeWithContentDescription("Verified").assertIsDisplayed()
         compose.onNodeWithText("Verified ", substring = true).assertIsDisplayed()
     }
 

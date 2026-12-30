@@ -562,7 +562,7 @@ class BoardScreensTest : BoardTestBench() {
                 count("Bench 2 · Beetle"),
             ),
         )
-        assertEquals("what is not set is not 0", 1, count("Network — · Board ID — · fw —"))
+        assertEquals("what is not set is not 0", 1, count("Network ID — · Board ID — · Firmware —"))
         assertEquals("said once", 0, count(SyncState.NeedsRocket(null).text!!))
 
         store.moveBoard("BOARD1", rocket("Atlas"))

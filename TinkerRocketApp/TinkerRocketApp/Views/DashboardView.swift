@@ -3344,7 +3344,7 @@ struct SignalStrengthView: View {
                     ThermometerIndicator(
                         fillFraction: bleFill,
                         fillColor: bleColor,
-                        label: "BLE",
+                        label: "Bluetooth",
                         valueText: bleText
                     )
                 }
@@ -3543,7 +3543,10 @@ struct ThermometerIndicator: View {
 
             // Label
             HStack(spacing: 2) {
+                // Smaller rather than broken in two at the largest text sizes.
                 Text(label)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.5)
                 if opensDetail {
                     Image(systemName: "chevron.right")
                         .imageScale(.small)

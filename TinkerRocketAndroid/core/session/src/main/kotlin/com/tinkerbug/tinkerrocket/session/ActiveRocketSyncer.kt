@@ -944,13 +944,10 @@ public class ActiveRocketSyncer(
         )
         if (!cal.isFinite) return
         scope.launch {
-            val saved = st.calibrationsOf(unitId).mag
-            val rocketId = when {
-                saved != null && saved.hasOffsetOf(cal) -> saved.rocketId
-                before == MagCalSubType.REVIEW || before == MagCalSubType.VERIFYING -> st.rocketOfBoard(unitId)?.id
-                else -> null
-            }
-            st.saveMagCal(unitId, cal.copy(rocketId = rocketId))
+            // With its own date: opening the screen makes no new one.
+            if (st.calibrationsOf(unitId).mag?.hasOffsetOf(cal) == true) return@launch
+            val madeNow = before == MagCalSubType.REVIEW || before == MagCalSubType.VERIFYING
+            st.saveMagCal(unitId, if (madeNow) cal.copy(rocketId = st.rocketOfBoard(unitId)?.id) else cal)
         }
         _magCalAdvisory.value = CalibrationSync.Advisory.NONE
     }

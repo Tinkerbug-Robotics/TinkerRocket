@@ -1,6 +1,8 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
+import com.tinkerbug.tinkerrocket.protocol.MagCalStatus
+import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -428,6 +430,28 @@ public class RocketProfileStore(
         val cal = _boards.value[unitId]?.magCal
         if (cal == null || (cal.rocketId != null && cal.rocketId == rocketId)) return MagCalOrigin(false, null)
         return MagCalOrigin(true, cal.rocketId?.let(::rocket)?.name)
+    }
+
+    /**
+     * When and in which rocket the board's magnetometer calibration was made
+     * ([BoardCalibration.magNote]), for a board whose own word is [value].
+     * Null: not known, as this phone was not there.  One that it read from the
+     * board has the date it was read, and no rocket.  [heard]: what the board
+     * says now, which can be another one.  [date]: a time as the page writes it.
+     */
+    public fun magCalNote(unitId: String, value: Boolean?, heard: MagCalStatus? = null, date: (Long) -> String): MagCalNote? {
+        val cal = _boards.value[unitId]?.magCal ?: return null
+        val madeIn = cal.rocketId ?: return null
+        if (value != true) return null
+        if (heard?.subType == MagCalSubType.APPLIED &&
+            (heard.offsetX != cal.offsetX || heard.offsetY != cal.offsetY || heard.offsetZ != cal.offsetZ)
+        ) {
+            return null
+        }
+        val current = rocketOfBoard(unitId)?.takeIf { it.id != madeIn }
+        return MagCalNote(
+            BoardCalibration.magNote(date(cal.calibratedAtMs), rocket(madeIn)?.name, current?.name), current != null,
+        )
     }
 
     /** As [saveMagCal]. */
