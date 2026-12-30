@@ -5797,22 +5797,6 @@ static InflightHold inflightHold()
     return h;
 }
 
-// A flight the FC took up again after a restart is in progress, by a fresh
-// frame of its own: the only flight BLE cmd 69 can end, and what the app offers
-// it for ("fs" bit 14).  NSF2_REBOOT_RECOVERY is set for the whole of a restored
-// flight and covers BOTH restore paths (the tier-2 token and a tier-1 fault
-// reset), which the OC's own boot_token_restore would not.
-static bool fcFrameFresh()
-{
-    return latest_non_sensor_valid &&
-           (uint32_t)(millis() - latest_non_sensor_rx_ms) <= config::FC_FRAME_STALE_MS;
-}
-static bool restoredFlightInProgress()
-{
-    return fcFrameFresh() && latest_rocket_state == INFLIGHT &&
-           (latest_non_sensor.apogee_flags & NSF2_REBOOT_RECOVERY) != 0;
-}
-
 // Arm consent: the OC's half of the Beetle's two-processor pyro arm
 // (OC_ARM_EN -> Q14). The rule, what it covers and what it deliberately does
 // not are in arm_consent_policy.h. After setup_oc's boot-time LOW the pin is
@@ -12527,8 +12511,6 @@ static void printStats()
     ble_telem.gnss_imu_why = fcGnssImuWhyNow();
     ble_telem.mount = fcMountNow();
     ble_telem.no_gnss_why = fcNoGnssWhyNow();   // only here: the OFF frame's "h" never says GNSS-absent
-    ble_telem.self_powered = boot_token_powered;   // #2157: what the FC's blue blink says (boot_cue_policy.h)
-    ble_telem.restored_flight = restoredFlightInProgress();
     ble_telem.lora_region = g_lora_active_region;   // "lrg": the LoRa region this rocket transmits under
     fillModemTelem(ble_telem);
     fillPyroFaultTelem(ble_telem);   // #1553
@@ -17914,16 +17896,26 @@ static void loop_oc()
             // "nothing happened" rather than "the recovery record is gone and
             // the rocket is still flying". The token is retired only by the
             // existing LANDED clear, which fires when the FC actually agrees.
-            if (!fcFrameFresh())
+            const bool fc_fresh =
+                latest_non_sensor_valid &&
+                (uint32_t)(millis() - latest_non_sensor_rx_ms) <= config::FC_FRAME_STALE_MS;
+            const bool is_restored_flight =
+                fc_fresh && latest_rocket_state == INFLIGHT &&
+                (latest_non_sensor.apogee_flags & NSF2_REBOOT_RECOVERY) != 0;
+
+            if (!fc_fresh)
             {
                 ESP_LOGW("OC", "#1176: end-restored-flight refused — no fresh FC "
                                "telemetry, so the rocket's state is unknown");
                 ble_app.sendRecoveryEndResult(1);
             }
-            else if (!restoredFlightInProgress())
+            else if (!is_restored_flight)
             {
                 // The load-bearing refusal: a normal, never-restored flight is
-                // untouchable from the ground.
+                // untouchable from the ground. NSF2_REBOOT_RECOVERY is set for
+                // the whole of a restored flight and covers BOTH restore paths
+                // (the tier-2 token and a tier-1 fault reset), which the OC's
+                // own boot_token_restore would not.
                 ESP_LOGW("OC", "#1176: end-restored-flight refused — this is not "
                                "a restored flight in progress (state=%u)",
                          (unsigned)latest_rocket_state);
