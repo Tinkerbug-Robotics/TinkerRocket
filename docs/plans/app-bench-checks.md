@@ -253,7 +253,7 @@ Bring: a Beetle V3 with a charged 2S LiPo or Li-ion pack, a Tinker Base V2 on th
   - Connect: the phone on Bluetooth, then on the Tinker Base.
   - Do: read the top bar at the phone's usual text size and at its largest one. Tap the speaker twice. Open Settings, change Display Units, and go back.
   - See: a name under every icon, whole and on one line, and no "…" button: Disconnect, Rockets (iPhone, on Bluetooth), Files, Map, Drift, Voice On or Voice Off, Settings. Display Units is the first row of Settings, and the cards have the new units at once.
-- [ ] **8. In full sun.** (`GAP-E10`, `GAP-E11`) This one decides whether a daylight mode is needed.
+- [ ] **8. In full sun.** (`GAP-E10`, `GAP-E11`) There is no daylight mode (user, 2026-12-30: "Skip it for now"); this step shows whether one is needed after all.
   - Connect: Beetle on the pad with the antenna covered, so that something is orange or red; over the radio.
   - Do: at noon, no shade, brightness at its highest, sunglasses off, the phone at arm's length. Once in the light look and once in the dark one.
   - See: these can be read without shading the screen: the row and its verdict, the opened list of reasons, orange and green words on the gray cards, and the gray text. In Readiness the circle, the triangle, and the cross can be told apart by shape alone. Write down what could not be read, and in which look.
