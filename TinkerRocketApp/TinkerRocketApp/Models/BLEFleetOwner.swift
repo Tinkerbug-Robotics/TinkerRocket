@@ -24,10 +24,17 @@ struct OwnerCodeRequest: Identifiable, Equatable {
     var changed = false
 }
 
-/// What the app says or asks about owner codes, over whatever is on screen.
+/// What a tap about owner codes opens, over whatever is on screen.
 enum OwnerNotice: Equatable {
+    case newCode
+    case notSaved
+}
+
+/// What there is to say or ask about them that nobody tapped for: a line on the
+/// page (`OwnerLines`).
+enum OwnerLine: Equatable {
     case askToProtect
-    /// The code was just made: it is shown once.
+    /// The app made the code, for the user's first board.
     case newCode
     case notSaved
     case damaged(board: String, givenAgain: Bool)
@@ -116,6 +123,7 @@ extension BLEFleet {
 
     /// The board answers this phone.
     func boardLetIn(_ device: BLEDevice, _ hello: OwnerHello) {
+        if let id = device.peripheralID, codeNeeded?.id == id { codeNeeded = nil }
         if let id = device.peripheralID {
             wrongCodes[id] = nil
             if takingBack == id { takingBack = nil }
@@ -145,15 +153,16 @@ extension BLEFleet {
     /// "Make It Mine" too.
     func askForCode(_ request: OwnerCodeRequest) {
         stopScanning()
+        if codeNeeded?.id == request.id { codeNeeded = nil }
         codeRequest = request
     }
 
     private func askForCode(_ device: BLEDevice, link id: UUID, changed: Bool) {
         let label = owners.label(ofLink: id).flatMap { $0.isEmpty ? nil : $0 }
-        codeRequest = OwnerCodeRequest(id: id, name: device.connectedDeviceName,
-                                       isBaseStation: device.deviceType == .unknown ? nil : device.isBaseStation,
-                                       // The one the code failed on is no help to check the next.
-                                       label: changed ? nil : label, changed: changed)
+        codeNeeded = OwnerCodeRequest(id: id, name: device.connectedDeviceName,
+                                      isBaseStation: device.deviceType == .unknown ? nil : device.isBaseStation,
+                                      // The one the code failed on is no help to check the next.
+                                      label: changed ? nil : label, changed: changed)
     }
 
     private func leave(_ device: BLEDevice, link id: UUID) {
@@ -175,7 +184,7 @@ extension BLEFleet {
                                mark: hello.hasOtherMark ? last?.mark : nil), for: device.unitID)
         if hello.wasDamaged && !device.saidDamaged {
             device.saidDamaged = true
-            ownerNotice = .damaged(board: knownDevices.boardName(device.unitID), givenAgain: owners.mode == .on)
+            ownerLine = .damaged(board: knownDevices.boardName(device.unitID), givenAgain: owners.mode == .on)
         }
         // The board refuses a change in flight.
         guard !device.ownerChangePending, !isInFlight(device) else { return }
@@ -187,13 +196,13 @@ extension BLEFleet {
         case .nothing: break
         case .makeCode:
             if let made = owners.makeOwn() {
-                ownerNotice = .newCode
+                ownerLine = .newCode
                 device.giveOwner(made)
             } else {
-                ownerNotice = .notSaved
+                ownerLine = .notSaved
             }
         case .askToProtect:
-            if ownerNotice == nil { ownerNotice = .askToProtect }
+            if ownerLine == nil { ownerLine = .askToProtect }
         case .giveCode:
             if let own = owners.own {
                 device.giveOwner(own)
@@ -201,7 +210,7 @@ extension BLEFleet {
                 // The code is gone from this phone (deleted in the Keychain, or
                 // on another phone of the user's): ask, as at the start.
                 owners.setMode(.undecided)
-                if ownerNotice == nil { ownerNotice = .askToProtect }
+                if ownerLine == nil { ownerLine = .askToProtect }
             }
         case .removeOwner:
             device.sendRemoveOwner()
@@ -241,6 +250,7 @@ extension BLEFleet {
 
     /// "Protect" was tapped. The code is shown when it is new.
     func protectBoards() {
+        if ownerLine == .askToProtect { ownerLine = nil }
         let isNew = owners.own == nil
         guard owners.protect() != nil else { return ownerNotice = .notSaved }
         ownerNotice = isNew ? .newCode : nil
@@ -248,8 +258,14 @@ extension BLEFleet {
     }
 
     func doNotProtectBoards() {
-        ownerNotice = nil
+        ownerLine = nil
         owners.setMode(.off)
+    }
+
+    /// The line that says the app made a code was tapped.
+    func showNewOwnerCode() {
+        ownerLine = nil
+        ownerNotice = .newCode
     }
 
     func makeNewOwnerCode() {
@@ -258,6 +274,7 @@ extension BLEFleet {
     }
 
     func removeOwner() {
+        if ownerLine == .newCode { ownerLine = nil }
         owners.setMode(.off)
         ownerCodesChanged()
     }
@@ -267,6 +284,7 @@ extension BLEFleet {
     /// it is not to be given a code of this phone's.
     func forgetOwnerCode() {
         for device in devices where device.ownerEntry?.kind == .own { device.ownerEntry = nil }
+        if ownerLine == .newCode { ownerLine = nil }
         owners.forgetOwn()
     }
 

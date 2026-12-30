@@ -149,12 +149,22 @@ final class PyroQuestionTests: XCTestCase {
         XCTAssertEqual(rig.syncer.syncState, .synced)
     }
 
-    /// The way back for whoever put it off: there while the sync asks, and
-    /// gone with the question.
+    /// The way to it, and the only one: a button there while the sync asks, and
+    /// gone with the question. The sheet is up for a tap on it, and not before.
     func testTheSettingsLineOffersTheQuestionWhileItIsAsked() async throws {
         let rig: BoardRig = asking
         let root = await host(Form { PyroQuestionLink(device: rig.device) }, rig)
         XCTAssertTrue(root.buttons.contains("Choose Pyro Settings"), "\(root.buttons)")
+        XCTAssertNil(root.presentedViewController, "it opens nothing by itself")
+
+        try await root.tap("Choose Pyro Settings")
+        for _ in 0..<200 where root.presentedViewController?.buttons.contains("Not Now") != true { await settle() }
+        try await XCTUnwrap(root.presentedViewController).tap("Not Now")
+        for _ in 0..<200 where root.presentedViewController != nil { await settle() }
+        XCTAssertNil(root.presentedViewController)
+        XCTAssertEqual(rig.sent, [], "putting it off sends nothing")
+        XCTAssertTrue(root.buttons.contains("Choose Pyro Settings"), "\(root.buttons)")
+
         rig.syncer.answerPyro(keepBoards: true)
         await settle()
         XCTAssertFalse(root.buttons.contains("Choose Pyro Settings"), "\(root.buttons)")

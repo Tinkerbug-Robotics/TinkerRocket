@@ -238,23 +238,40 @@ class BoardScreensTest : BoardTestBench() {
 
     // ── What is asked about a board ──────────────────────────────────────
 
-    /** Set up or moved, it was given a rocket.  Without that one it is asked about like any other. */
+    /**
+     * One that is in no rocket: the top of its dashboard says so, and a tap there
+     * asks which one it is in.  Nothing else opens that (user, 2026-12-30),
+     * whatever becomes of its rocket or its link meanwhile.
+     */
     @Test
-    fun aBoardWhoseRocketIsDeleted_isAskedAboutAgain() {
+    fun whichRocketABoardIsIn_isAskedOnlyForATap() {
+        known.markProvisioned("BOARD1")
+        val atlas = rocket("Atlas")
         val board = connect("BOARD1")
         showQuestions(board)
-        assertEquals(1, count(SET_UP))
-        compose.onNodeWithText("Skip").performClick()
-        assertEquals(listOf(0, 0), listOf(count(SET_UP), count(WHICH_ROCKET)))
-
-        store.deleteRocket(store.rocketOfBoard("BOARD1")!!.id)
+        assertEquals("it connected", 0, count(WHICH_ROCKET))
+        board.session.openRocketChoice()
         assertEquals(1, count(WHICH_ROCKET))
-        compose.onNodeWithText("Fly here").performClick()
+        compose.onNodeWithText("Not now").performClick()
         assertEquals(0, count(WHICH_ROCKET))
 
-        store.deleteRocket(store.rocketOfBoard("BOARD1")!!.id)
+        board.session.openRocketChoice()
         assertEquals(1, count(WHICH_ROCKET))
-        assertEquals(0, count(SET_UP))
+        store.moveBoard("BOARD1", atlas)
+        assertEquals("put in one on another screen", 0, count(WHICH_ROCKET))
+        store.deleteRocket(atlas)
+        assertEquals("it lost its rocket", 0, count(WHICH_ROCKET))
+
+        board.session.openRocketChoice()
+        compose.onNodeWithText("Fly here").performClick()
+        assertEquals(0, count(WHICH_ROCKET))
+        assertEquals(1, store.rockets.value.size)
+
+        store.deleteRocket(store.rocketOfBoard("BOARD1")!!.id)
+        board.session.openRocketChoice()
+        assertEquals(1, count(WHICH_ROCKET))
+        showQuestions(connect("BOARD1"))
+        assertEquals("a new connection", 0, count(WHICH_ROCKET))
     }
 
     /** The move is made in the background, and the board is in no rocket until then. */
@@ -271,36 +288,8 @@ class BoardScreensTest : BoardTestBench() {
             assertEquals(listOf(0, 0), listOf(count(SET_UP), count(WHICH_ROCKET)))
             assertEquals(1, store.rockets.value.size)
             store.deleteRocket(store.rocketOfBoard("BOARD1")!!.id)
+            board.session.openRocketChoice()
         }
-    }
-
-    /** Also when the activity is built anew, as at a rotation. */
-    @Test
-    fun notNow_holdsUntilTheBoardDisconnects() {
-        known.markProvisioned("BOARD1")
-        val board = connect("BOARD1")
-        showQuestions(board)
-        compose.onNodeWithText("Not now").performClick()
-        assertEquals(0, count(WHICH_ROCKET))
-        show {}
-        showQuestions(board)
-        assertEquals(0, count(WHICH_ROCKET))
-
-        showQuestions(connect("BOARD1"))
-        assertEquals(1, count(WHICH_ROCKET))
-    }
-
-    /** It was given a rocket since, on another screen.  Without that one it is asked about like any other. */
-    @Test
-    fun notNow_isOverOnceTheBoardWasInARocket() {
-        known.markProvisioned("BOARD1")
-        val atlas = rocket("Atlas")
-        showQuestions(connect("BOARD1"))
-        compose.onNodeWithText("Not now").performClick()
-        store.moveBoard("BOARD1", atlas)
-        assertEquals(0, count(WHICH_ROCKET))
-        store.deleteRocket(atlas)
-        assertEquals(1, count(WHICH_ROCKET))
     }
 
     @Test
@@ -312,12 +301,13 @@ class BoardScreensTest : BoardTestBench() {
         assertEquals(1, count(SET_UP))
     }
 
-    /** The board that is synced is in no rocket, and the one beside it was never set up. */
+    /** Somebody is about to say which rocket the synced one is in, and the one beside it was never set up. */
     @Test
     fun theQuestions_comeOneAtATime() {
         known.markProvisioned("BOARD1")
         val synced = connect("BOARD1")
         val other = Board("BOARD2").also { it.reports() }
+        synced.session.openRocketChoice()
         showQuestions(other, synced)
         assertEquals(listOf(1, 0), listOf(count(SET_UP), count(WHICH_ROCKET)))
         compose.onNodeWithText("Skip").performClick()
@@ -337,18 +327,6 @@ class BoardScreensTest : BoardTestBench() {
 
         showQuestions(connect("BOARD1"))
         assertEquals(1, count(SET_UP))
-    }
-
-    /** That took it out of its rocket, and it is still connected. */
-    @Test
-    fun aForgottenBoard_isNotAskedForItsRocket() {
-        val board = connect("BOARD1")
-        showQuestions(board)
-        compose.onNodeWithText("Skip").performClick()
-        compose.waitForIdle()
-        known.forget("BOARD1")
-        store.unassignBoard("BOARD1")
-        assertEquals(listOf(0, 0), listOf(count(SET_UP), count(WHICH_ROCKET)))
     }
 
     /**
@@ -440,6 +418,7 @@ class BoardScreensTest : BoardTestBench() {
         board.telemetry(railOn = false)
         for (question in listOf(SET_UP, WHICH_ROCKET)) {
             showQuestions(board)
+            if (question == WHICH_ROCKET) board.session.openRocketChoice()
             assertEquals(1, count(question))
             compose.onNodeWithText("Atlas").performScrollTo().performClick()
             assertEquals(question, 1, count("The rocket this board flies in. $ATLAS_LATER"))
@@ -458,7 +437,9 @@ class BoardScreensTest : BoardTestBench() {
             compose.onNodeWithText("Choose rocket…").performScrollTo().performClick()
         }
         for ((question, ask) in listOf(
-            "New Beetle" to { showQuestions(board) }, "Fly here" to { showQuestions(board) }, "Cancel" to toItsSettings,
+            "New Beetle" to { showQuestions(board) },
+            "Fly here" to { showQuestions(board); board.session.openRocketChoice() },
+            "Cancel" to toItsSettings,
         )) {
             ask()
             assertEquals(1, count(question))
@@ -509,7 +490,9 @@ class BoardScreensTest : BoardTestBench() {
         known.markProvisioned("BOARD1")
         store.moveBoard("BOARD1", pyroRocket("Atlas"))
         store.unassignBoard("BOARD1")
-        showQuestions(connect("BOARD1"))
+        val board = connect("BOARD1")
+        showQuestions(board)
+        board.session.openRocketChoice()
         assertEquals(listOf(1, 0), listOf(count(WHICH_ROCKET), count("Unassigned")))
         assertEquals(
             1,
@@ -524,6 +507,7 @@ class BoardScreensTest : BoardTestBench() {
         assertEquals(0, count(WHICH_ROCKET))
 
         store.unassignBoard("BOARD1", UnassignReason.ERASED)
+        board.session.openRocketChoice()
         assertEquals(1, count("$ERASED $BACK_IN_ATLAS"))
     }
 
@@ -531,7 +515,9 @@ class BoardScreensTest : BoardTestBench() {
     fun whichRocket_ofABoardThatWasInNone_saysWhatThatMeans() {
         known.markProvisioned("BOARD1")
         rocket("Atlas")
-        showQuestions(connect("BOARD1"))
+        val board = connect("BOARD1")
+        showQuestions(board)
+        board.session.openRocketChoice()
         assertEquals(1, count(WHICH_ROCKET))
         assertEquals(1, count(NO_ROCKET))
     }
@@ -541,7 +527,9 @@ class BoardScreensTest : BoardTestBench() {
         known.markProvisioned("BOARD1")
         val atlas = rocket("Atlas")
         rocket("Borealis")
-        showQuestions(connect("BOARD1"))
+        val board = connect("BOARD1")
+        showQuestions(board)
+        board.session.openRocketChoice()
         compose.onNodeWithText("Atlas").performScrollTo().performClick()
         compose.onNodeWithText("Fly here").assertIsEnabled()
         store.deleteRocket(atlas)
@@ -642,15 +630,13 @@ class BoardScreensTest : BoardTestBench() {
         assertEquals(SECTIONS, SECTIONS.filter { count(it) > 0 })
     }
 
-    /** Also once the question about it was closed.  In a rocket since, it is a board like any other. */
+    /** In a rocket since, it is a board like any other. */
     @Test
     fun theSettingsOfABoardThatWasErased_sayWhyItIsInNoRocket() {
         known.markProvisioned("BOARD1")
         val atlas = rocket("Atlas", board = "BOARD1")
         store.unassignBoard("BOARD1", UnassignReason.ERASED)
         val board = connect("BOARD1")
-        showQuestions(board)
-        compose.onNodeWithText("Not now").performClick()
         showAllSettings(board)
         assertEquals(listOf(1, 0), listOf(count("$ERASED $BACK_IN_ATLAS"), count(NO_ROCKET)))
         store.deleteRocket(atlas)

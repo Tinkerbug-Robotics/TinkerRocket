@@ -43,6 +43,7 @@ import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetDashboard
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.FleetOwner
 import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LoraRegionSyncer
@@ -78,6 +79,8 @@ internal fun FleetDashboardContent(
     /** The pre-flight checklists of the boards on it; null: shown without. */
     checklists: DashboardChecklists? = null,
     syncer: ActiveRocketSyncer? = null,
+    /** null for the virtual rocket, which has none. */
+    owner: FleetOwner? = null,
     /** Open a page of the base station's own, from its line. */
     onBaseStation: (BoardPage) -> Unit = {},
 ) {
@@ -99,9 +102,9 @@ internal fun FleetDashboardContent(
     // #1676 item 9: Add opens the device picker over the dashboard. Only that
     // tap opens it, so a background scan never pops it (#394).
     var adding by remember { mutableStateOf(false) }
-    val bluetooth = rememberBluetoothAvailability()
+    val bluetooth = rememberPageBluetooth(fleet)
     if (adding) AddDevice(fleet, rockets, bluetooth, onClose = { adding = false })
-    val add = { fleet.scan(userInitiated = true); adding = true }
+    val add = { bluetooth.scan(); adding = true }
 
     // The page's, also once its link has dropped; [foreground] is the one that
     // takes commands and speaks.
@@ -161,7 +164,7 @@ internal fun FleetDashboardContent(
         Column {
             PinnedRows(
                 fleet, displayed, shown, station, away, rockets, syncer, phoneLocation, voiceKey, checklists, lost,
-                pageHeight = pageHeight, canAdd = bluetooth.canScan, onAdd = add, onBaseStation = onBaseStation,
+                pageHeight = pageHeight, canAdd = bluetooth.availability.canScan, onAdd = add, onBaseStation = onBaseStation,
             )
             key(shown?.id) {
                 Column(
@@ -178,6 +181,7 @@ internal fun FleetDashboardContent(
                     val stations = FleetDashboard.baseStations(devices.values) +
                         lost.map { it.device }.filter { it.session.isBaseStation }
                     if (stations.size > 1) PairSwitcher(stations, station, fleet::showPair)
+                    owner?.let { OwnerLines(it) }
                     // A Board ID that looks like two boards. Said of every
                     // rocket with a row: it blocks that one's pyro test,
                     // whichever is on screen.

@@ -4,7 +4,8 @@
 //
 //  Top of a direct link's dashboard (issue #132): the rocket its board flies
 //  in, the board, a few of the rocket's settings and whether the board has
-//  them.  Tapping it opens the rocket picker.
+//  them.  Tapping it opens the rocket picker, or for a board in no rocket the
+//  question which one it is in (BoardPrompts).
 //
 
 import SwiftUI
@@ -15,8 +16,13 @@ struct ActiveRocketHeader: View {
     @EnvironmentObject var syncer: ActiveRocketSyncer
 
     var body: some View {
-        NavigationLink(destination: RocketProfileView(device: device)) { card }
-            .buttonStyle(.plain)
+        if !device.unitID.isEmpty, store.rocketOfBoard(device.unitID) == nil {
+            Button { device.isChoosingRocket = true } label: { card }
+                .buttonStyle(.plain)
+        } else {
+            NavigationLink(destination: RocketProfileView(device: device)) { card }
+                .buttonStyle(.plain)
+        }
     }
 
     private var card: some View {

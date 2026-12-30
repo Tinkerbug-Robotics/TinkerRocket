@@ -135,6 +135,7 @@ fun MapScreen(
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     // Phone dot runs with the map (ref-counted manager).
     if (phoneLocation != null) {
+        AskForLocation(phoneLocation)
         androidx.compose.runtime.DisposableEffect(Unit) {
             phoneLocation.start()
             onDispose { phoneLocation.stop() }

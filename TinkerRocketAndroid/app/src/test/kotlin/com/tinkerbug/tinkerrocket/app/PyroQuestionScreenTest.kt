@@ -62,13 +62,15 @@ class PyroQuestionScreenTest : BoardTestBench() {
     fun theDialog_showsBothSets_andSendsOnlyWhenTold() {
         val board = boardThatIsAskedAbout()
         assertEquals(SyncState.AsksPyro, syncer.syncState.value)
+        assertEquals("it does not open by itself", listOf(0, 1), listOf(count(TITLE), count(LINK)))
+
+        compose.onNodeWithText(LINK).performClick()
         assertEquals(listOf(1, 1), listOf(count(TITLE), count(BoardText.pyroQuestionMessage("Atlas"))))
         assertEquals(listOf(1, 1), listOf(count("3.0s after apogee"), count("2.0s after apogee")))
         assertEquals("channels 2 to 4", 3, count(BoardText.pyroOnBoth("Off")))
         assertEquals("nothing until a person chooses", 0, board.pyroWrites())
 
-        // Put off: nothing is sent, and the way back is under the sync line
-        // (where it is for as long as the question is, the dialog over it).
+        // Put off: nothing is sent, and the button is still under the sync line.
         compose.onNodeWithText("Not now").performClick()
         assertEquals(listOf(0, 1), listOf(count(TITLE), count(LINK)))
         assertEquals(0, board.pyroWrites())
@@ -85,12 +87,30 @@ class PyroQuestionScreenTest : BoardTestBench() {
     @Test
     fun keepingTheBoards_putsThemInTheRocket_andSendsNothing() {
         val board = boardThatIsAskedAbout()
+        compose.onNodeWithText(LINK).performClick()
         compose.onNodeWithText(BoardText.PYRO_KEEP_BOARDS).performClick()
         assertEquals(listOf(0, 0), listOf(count(TITLE), count(LINK)))
         assertEquals(3f, store.settingsOf(atlas)!!.pyro1TriggerValue)
         assertEquals(0, board.pyroWrites())
         assertEquals(emptySet<ConfigGroup>(), store.owedTo(UNIT))
         assertEquals(ActiveRocketSyncer.SyncState.Synced, syncer.syncState.value)
+    }
+
+    /** The question goes while the dialog is up, with nobody answering: the next one waits for its own tap. */
+    @Test
+    fun aQuestionThatComesBack_waitsForItsOwnTap() {
+        val board = boardThatIsAskedAbout()
+        compose.onNodeWithText(LINK).performClick()
+        assertEquals(1, count(TITLE))
+
+        syncer.detach()
+        assertEquals("it went with the link", 0, count(TITLE))
+        syncer.attach(board.session, store)
+        board.reports(pyro = """"p1e":true,"p1m":0,"p1v":3.0""")
+        compose.waitForIdle()
+        assertEquals(SyncState.AsksPyro, syncer.syncState.value)
+        assertEquals(listOf(0, 1), listOf(count(TITLE), count(LINK)))
+        assertEquals(0, board.pyroWrites())
     }
 
     private companion object {
