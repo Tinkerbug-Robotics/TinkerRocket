@@ -221,14 +221,45 @@ Setup: two rockets, a base station, an iPhone, and a Pixel.
 
 ## The dashboard's cards, the top bar, and the colors (2026-12-30, #2157 Phase 6)
 
-Tests and test pictures only: none of it has been tried on a phone or a board. No charges connected.
+Tests and test pictures only: none of it has been tried on a phone or a board. **No charge connected to any channel, in every step.**
 
-Setup: a rocket's board, a Tinker Base that hears it, an iPhone, and a Pixel, side by side.
+Bring: a Beetle V3 with a charged 2S LiPo or Li-ion pack, a Tinker Base V2 on the same network, an iPhone, and an Android phone, both with the app of this build. Do each step on both phones, one after the other, and tick it only when both show it. "On Bluetooth" means that the phone is connected to the Beetle; "over the radio" means that it is connected to the Tinker Base only.
 
-- [ ] **Before Power On.** Phone on the board's Bluetooth: the Battery card leads with the volts, with "Minimum to fly" under them, and the charge beside them has a "~". Set the battery type to LiFePO4 in Settings and back: the two limits change with it. (`T07-S3`)
-- [ ] **On the pad.** The GNSS bar has the color of the GNSS dot while the fix comes, and the Position card says it in words. Cover the antenna: both turn orange or red together. The Signal card is whole on the first screen, on the smallest phone at hand too. (`T07-S7`, `T07-S9`)
-- [ ] **A simulated flight, on Bluetooth and through the Tinker Base.** Start it with the page scrolled down: both phones go up to SIM MODE and Stop. In the air the height and the vertical speed can be read at arm's length, the digits do not jump about, and "Max ..." is one line under them. From the descent on it says "Descent Rate". After the landing the two maxima are large. (`T05-S8`, `T07-S6`, `GAP-B11`, `GAP-E8`)
-- [ ] **The Tinker Base's battery.** Run it down in use, with a rocket heard: at 20% an orange line under its row, at 10% a red one, and no blinking between two levels while it transmits. Plug USB in: the line goes. Note how long it still ran from each. Every verdict stays as it was, and the voice says nothing of it. (`T11-S6`, `T13-S6`)
-- [ ] **The top bar.** Every icon has its name, whole, on both phones and on the narrowest at hand, at the usual text size and at the largest. None folds into a "…". Switch the voice: "Voice On", "Voice Off". Settings begins with Display Units, and a change shows on the cards at once. (`T07-S10`, `GAP-E12`)
-- [ ] **In the sun.** At noon, brightness up, no shade, both phones in the light and in the dark look: read the orange and green words on the gray cards, the reasons under a verdict, and the gray text, at arm's length. Then the marks in Readiness: circle, triangle, and cross can be told apart without their color. This answers whether a daylight mode is needed at all. (`GAP-E10`, `GAP-E11`)
-- [ ] **Read aloud.** VoiceOver and TalkBack: a health mark says its name and "Good", "Orange", "Red", or "Gray"; the rocket's battery is one sentence with volts, charge, and current.
+- [ ] **1. Battery card.** (`T07-S3`)
+  - Connect: the pack to the Beetle, the phone on Bluetooth, flight computer off.
+  - Do: read the Battery card. Tap Power On, wait for ON PAD, and read it again. Then Settings › Battery › Battery Type: LiFePO4, back to the dashboard, then LiPo or Li-ion again.
+  - See: the volts are the largest number, the charge has a "~" and no decimals, and under them stands "Minimum to fly: 7.0 V. Ready from 7.2 V. …". Off, the volts have no color; on the pad they are green with "OK". With LiFePO4 on a Beetle V3 the volts are red, the row says "Do not fly — wrong battery type", and the line with the two limits is gone. Back on LiPo all is as before.
+  - If a pack between 7.0 and 7.2 V is at hand: orange with "Low", and the Battery mark in Readiness is an orange triangle.
+- [ ] **2. Satellites, in words and in one color.** (`T07-S7`)
+  - Connect: as in 1, flight computer on, outdoors or at a window with open sky.
+  - Do: wait for the fix. Then cover the antenna with a metal lid until the fix is lost, and uncover it.
+  - See: the Position card goes from "No Fix Yet" in red to "3D Fix · … Satellites" in green; covered it says "Weak Fix · …" in orange or "No Fix" in red. At every moment the GNSS bar on the Signal card, the GNSS mark in Readiness, and that line have the same color.
+- [ ] **3. Signal card and Details.** (`T07-S9`)
+  - Connect: Beetle on the pad, over the radio.
+  - Do: look at the first screen without scrolling. Then scroll to the end and open Details.
+  - See: the whole Signal card, right above Pyro, is on the first screen, and the LoRa bar has "dBm" behind its number. SNR, the attitude, and the sensor axes are on Details and nowhere on the dashboard; with Frequency Hopping on, the channel number is there too.
+- [ ] **4. A simulated flight on Bluetooth.** (`T05-S8`, `T07-S6`, `GAP-B11`, `GAP-E8`)
+  - Connect: the phone on Bluetooth, Beetle on the pad ("ON PAD" in its row).
+  - Do: scroll down to Simulate (iPhone: Testing; Android: Tools), start it, and take your hand off. Watch to the landing with the phone at arm's length, then press Stop.
+  - See: the page goes up by itself, and SIM MODE with Stop is on screen. In the air "Altitude AGL" and "Vertical Speed" are large, can be read at arm's length, and do not jump sideways as the digits change; "Max …" is one line under them. After apogee the second one is "Descent Rate", without a sign. After the landing "Max Altitude AGL" and "Max Speed" are the large two.
+- [ ] **5. The same flight over the radio.**
+  - Connect: disconnect the Beetle, connect the phone to the Tinker Base, wait for ON PAD in the rocket's row.
+  - Do and see: as in 4.
+- [ ] **6. The Tinker Base's battery and log.** (`T11-S6`, `T13-S6`) Do it together with "Tinker Base: the end of the cell" above.
+  - Connect: the Tinker Base on its own cell, at about 30 % to save time, no USB; the Beetle on the pad, heard by it; the phone on the Tinker Base.
+  - Do: leave it on until it has fallen under 20 %, then under 10 %, and note the time of each. Then plug USB in.
+  - See: the Tinker Base's own row shows the percentage and "Log On". At 20 % the number turns orange, with "Base station battery low, …" under the row; at 10 % red, with "nearly empty". The line does not come and go while the number wavers by one. The rocket's verdict does not change, and the voice says nothing of it. With USB in, the line is gone within a few seconds.
+- [ ] **7. Top bar and units.** (`T07-S10`, `GAP-E12`)
+  - Connect: the phone on Bluetooth, then on the Tinker Base.
+  - Do: read the top bar at the phone's usual text size and at its largest one. Tap the speaker twice. Open Settings, change Display Units, and go back.
+  - See: a name under every icon, whole and on one line, and no "…" button: Disconnect, Rockets (iPhone, on Bluetooth), Files, Map, Drift, Voice On or Voice Off, Settings. Display Units is the first row of Settings, and the cards have the new units at once.
+- [ ] **8. In full sun.** (`GAP-E10`, `GAP-E11`) This one decides whether a daylight mode is needed.
+  - Connect: Beetle on the pad with the antenna covered, so that something is orange or red; over the radio.
+  - Do: at noon, no shade, brightness at its highest, sunglasses off, the phone at arm's length. Once in the light look and once in the dark one.
+  - See: these can be read without shading the screen: the row and its verdict, the opened list of reasons, orange and green words on the gray cards, and the gray text. In Readiness the circle, the triangle, and the cross can be told apart by shape alone. Write down what could not be read, and in which look.
+- [ ] **9. Read aloud.** (`GAP-E10`)
+  - Connect: as in 8, VoiceOver on the iPhone, TalkBack on the Android phone.
+  - Do: tap a mark in Readiness that is not green, one that is, the rocket's line in the Battery card, and each icon in the top bar.
+  - See: hear the mark's name with "Good", "Orange", "Red", or "Gray"; the battery as one sentence with volts, charge, and current; and each icon by its name.
+
+Not to be provoked at the bench, so held by tests only: the Tinker Base's storage faults ("Won't Record").
