@@ -329,7 +329,6 @@ void SensorCollector::begin(uint8_t imu_execution_core)
     uint8_t i = 0;
 
     // Data ready flag init
-    bmp585_data_ready = false;
     mmc5983ma_data_ready = false;
     iis2mdc_data_ready = false;
     gnss_data_ready = false;
@@ -421,13 +420,14 @@ void SensorCollector::begin(uint8_t imu_execution_core)
         ESP_LOGW(SC_TAG, "No IMU temperature handoff: IMU_TEMP_MSG off");
     }
 
-    bmp585DataSemaphore = xSemaphoreCreateBinary();
-    if (bmp585DataSemaphore == NULL)
+    // Barometer handoff queue (see header)
+    bmp585Queue = xQueueCreate(BMP585_QUEUE_DEPTH, sizeof(BMP585Data));
+    if (bmp585Queue == NULL)
     {
-        ESP_LOGE(SC_TAG, "Failed to create BMP585 data semaphore!");
+        ESP_LOGE(SC_TAG, "Failed to create BMP585 sample queue!");
         while (1) delay_ms(1000);
     }
-    xSemaphoreGive(bmp585DataSemaphore);
+    bmp585_queue_drops = 0;
 
     mmc5983maDataSemaphore = xSemaphoreCreateBinary();
     if (mmc5983maDataSemaphore == NULL)
@@ -1130,8 +1130,7 @@ void SensorCollector::pollIMUdata(void* parameter)
                 // #1140 item 2: ONE read per pass, whatever the backlog.
                 //
                 // The BMP585 has no FIFO. Every extra readCompFrame() returns
-                // the same conversion with a fresh esp_timer stamp, and the
-                // single-slot bmp585_data handoff keeps only the last — so a
+                // the same conversion with a fresh esp_timer stamp — so a
                 // backlog of N cost N full SPI transactions to produce one
                 // sample, N-1 of them redundant by construction.
                 //
@@ -1158,13 +1157,18 @@ void SensorCollector::pollIMUdata(void* parameter)
                     if (self->bmp585.readCompFrame(f))
                     {
                         baro_restart::heard(self->bmp_restart_, f.t_us);
-                        if (xSemaphoreTake(self->bmp585DataSemaphore, 0) == pdTRUE)
+                        BMP585Data sample = {};
+                        sample.time_us = f.t_us;
+                        sample.temp_q16 = f.temp_q16;
+                        sample.press_q6 = f.press_q6;
+                        // On a full queue the OLDEST goes, as with the IMU's,
+                        // so the freshest pressure always lands.
+                        if (xQueueSend(self->bmp585Queue, &sample, 0) != pdTRUE)
                         {
-                            self->bmp585_data.time_us = f.t_us;
-                            self->bmp585_data.temp_q16 = f.temp_q16;
-                            self->bmp585_data.press_q6 = f.press_q6;
-                            self->bmp585_data_ready = true;
-                            xSemaphoreGive(self->bmp585DataSemaphore);
+                            BMP585Data discard;
+                            (void)xQueueReceive(self->bmp585Queue, &discard, 0);
+                            self->bmp585_queue_drops++;
+                            (void)xQueueSend(self->bmp585Queue, &sample, 0);
                         }
                     }
                     bmp_pending = 0;
@@ -1549,14 +1553,10 @@ bool SensorCollector::getIsm6Temperature(Ism6TempData& out)
 
 bool SensorCollector::getBMP585Data(BMP585Data& bmp585_out)
 {
-    if (bmp585_data_ready && xSemaphoreTake(bmp585DataSemaphore, 0) == pdTRUE)
-    {
-        bmp585_out = bmp585_data;
-        xSemaphoreGive(bmp585DataSemaphore);
-        bmp585_data_ready = false;
-        return true;
-    }
-    return false;
+    // Pops ONE sample, oldest first; callers drain with a while() loop, as
+    // with getISM6HG256Data.
+    return bmp585Queue != nullptr &&
+           xQueueReceive(bmp585Queue, &bmp585_out, 0) == pdTRUE;
 }
 
 bool SensorCollector::getMMC5983MAData(MMC5983MAData& mmc5983ma_out)
