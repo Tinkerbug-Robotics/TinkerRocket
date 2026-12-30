@@ -90,17 +90,6 @@ final class SignalCardWidthTests: XCTestCase {
         XCTAssertEqual(height(.xLarge, width: 408), height(.xLarge, width: 700))
     }
 
-    func testScratch() throws {
-        for (size, name) in [(DynamicTypeSize.xLarge, "xl"), (.xxLarge, "xxl"), (.accessibility1, "ax1")] {
-            for width in [CGFloat(343), 361] {
-                let renderer = ImageRenderer(content: card(size).frame(width: width))
-                renderer.scale = 2
-                try XCTUnwrap(renderer.uiImage?.pngData()).write(to: URL(fileURLWithPath:
-                    "/private/tmp/claude-501/s/907532171229/scratchpad/sig-\(name)-\(Int(width)).png"))
-            }
-        }
-    }
-
     func testAValuePastTheFloor_widensTheBarRatherThanClipping() throws {
         // a three-digit channel (125 kHz) at -100 dBm or below
         XCTAssertGreaterThan(try width(lora(-100, 130)), try width(lora(-85, 12)))
