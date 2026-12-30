@@ -884,13 +884,13 @@ final class BoardScreensTests: XCTestCase {
                           "\(root.labels)")
             XCTAssertEqual(root.groups, [.calibration], "\(root.labels)")
             try await root.open(.calibration)
-            XCTAssertEqual(root.labels.contains("Power on the board to run calibrations."), power == .off,
+            XCTAssertEqual(root.labels.contains("Power on the flight computer to run calibrations."), power == .off,
                            "\(root.labels)")
             try await root.goBack()
         }
 
         board.receive(BoardPower.on.rawValue)
-        try await root.pick("Atlas")
+        try await root.pick("Atlas", menu: 1)   // under Display Units
         try await root.tap("Fly Here")
         await settle(0.5)
         XCTAssertTrue(root.labels.isSuperset(of: ["Current Rocket", "Recovery", "Calibration"]), "\(root.labels)")

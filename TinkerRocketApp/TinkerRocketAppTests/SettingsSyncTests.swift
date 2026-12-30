@@ -1053,7 +1053,7 @@ final class SettingsSyncTests: XCTestCase {
         says(reading)
         rig.power(.off)
         rig.report("config")
-        says("Power on the rocket to check its settings.")
+        says("Power on the flight computer to check its settings.")
         rig.power(.on)
         says(reading)
         rig.reportAll()
@@ -1487,8 +1487,8 @@ final class SettingsSyncTests: XCTestCase {
             (.needsRocket(nil), "Not in a rocket. Choose the rocket this board flies in"),
             (.needsRocket(.erased), "Not in a rocket. Choose the rocket this board flies in"),
             (.needsRocket(.differed), "Not in a rocket. Choose the rocket this board flies in"),
-            (.waitingForPower([.pid, .pyro]), "Power on the rocket to send: PID gains, Pyro."),
-            (.waitingForPower([]), "Power on the rocket to check its settings."),
+            (.waitingForPower([.pid, .pyro]), "Power on the flight computer to send: PID gains, Pyro."),
+            (.waitingForPower([]), "Power on the flight computer to check its settings."),
             (.waitingInFlight([.imuOrient]), "Not sent in flight: IMU mounting."),
             (.waitingForDownload([.camera, .pyro]), "Not sent during a file download: Camera, Pyro."),
             (.sending([.camera, .antennaOffset]),

@@ -111,7 +111,7 @@ class SettingsAccessTest {
     fun theNoticeSaysTheWayOut() {
         val rescue = FlightComputerNotice.explanation(true, true)
         assertTrue(rescue.contains("Update the flight computer from Firmware in Settings"), rescue)
-        assertTrue(rescue.contains("power-cycle"), rescue)
+        assertTrue(rescue.contains("restart it"), rescue)
         val starting = FlightComputerNotice.explanation(true, false)
         assertTrue(starting.contains("whether the flight computer answered"), starting)
         // The app's update cannot reach a flight computer with no flight loop

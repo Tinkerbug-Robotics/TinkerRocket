@@ -51,7 +51,7 @@ fun rememberFlightStabilizationStateCheck(session: DeviceSession, profile: Rocke
 fun FlightStabilizationStateLine(check: FlightStabilizationStateCheck, modifier: Modifier = Modifier) {
     val line = check.message ?: return
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
-    val tint = if (check.isMismatch) tr.statusBad else tr.statusWarn
+    val tint = if (check.isMismatch) tr.rowStop else tr.rowCaution
     Row(
         modifier.fillMaxWidth().padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.Center,

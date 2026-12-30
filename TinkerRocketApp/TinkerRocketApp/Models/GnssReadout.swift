@@ -30,11 +30,6 @@ nonisolated enum GnssReadout {
             rows.append(.init(label: "Tracked", value: tracking.sats > 0
                 ? "\(tracking.sats), strongest \(tracking.strongestDbHz) dB-Hz" : "0"))
         }
-        // The firmware zeroes the whole GNSS block without a fix, so GDOP is
-        // read only with one.
-        if t.num_sats > 0, let gdop = t.gdop {
-            rows.append(.init(label: "GDOP", value: String(format: "%.1f", gdop)))
-        }
         return rows
     }
 

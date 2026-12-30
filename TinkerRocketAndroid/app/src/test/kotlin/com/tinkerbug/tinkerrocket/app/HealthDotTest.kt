@@ -57,7 +57,7 @@ class HealthDotTest {
 
     /** The red IMU_OFF line ("gw" 9), word for word as both apps show it. */
     private val imuOffLine =
-        "The GNSS board's IMU is off or didn't start, so it won't aid. Power-cycle the rocket;" +
+        "The GNSS board's IMU is off or didn't start, so it won't aid. Restart the flight computer;" +
             " if the dot stays red, check the GNSS board's settings."
 
     /** The red dot's own line, without a reason (older firmware, a base-station link). */
@@ -86,7 +86,7 @@ class HealthDotTest {
     }
 
     @Test
-    fun gnss_imu_dot_reads_out_its_line_and_the_others_do_not() {
+    fun gnss_imu_dot_reads_out_its_line_and_the_others_what_their_colour_says() {
         val rows = telemetry(gi = 2).sensorHealthRows
         compose.setContent {
             Column { rows.forEach { HealthDot(it.name, it.state, it.detail) } }
@@ -96,7 +96,7 @@ class HealthDotTest {
             .assertIsDisplayed()
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, detail))
         compose.onNodeWithText("Mag")
-            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Good"))
     }
 
     @Test
@@ -110,7 +110,7 @@ class HealthDotTest {
             .assertIsDisplayed()
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, imuOffLine))
         compose.onNodeWithText("Mag")
-            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Good"))
     }
 
     @Test
@@ -212,7 +212,7 @@ class HealthDotTest {
                 ),
             )
         compose.onNodeWithText("Storage")
-            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Good"))
     }
 
     @Test

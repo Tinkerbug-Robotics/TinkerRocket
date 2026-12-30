@@ -669,7 +669,7 @@ class RocketScreensTest : BoardTestBench() {
     private companion object {
         /** What is a board's own, or done to one. */
         val OF_A_BOARD = listOf(
-            "Calibration", "Radio", "Network", "Firmware", "Rocket is off", "Continuity", PyroChannelText.TEST, "+10°",
+            "Calibration", "Radio", "Network", "Firmware", "Flight computer is off", "Continuity", PyroChannelText.TEST, "+10°",
         )
         val NOT_A_BEETLES = listOf("GNSS Antenna Offset", "Camera", "Servo control", "Flight stabilization")
         const val APOGEE = "Apogee ft AGL"
