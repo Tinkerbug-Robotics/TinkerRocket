@@ -37,7 +37,7 @@ exactly one of the five lines in the first table shows.
 | FIRED / not fired | The flight computer sent that channel's pulse / the flight ended without it. FIRED is not proof the charge burned. | "did not fire" | Tiles, row |
 | Sim | On the tile of a channel that a simulated flight "fired": the flight computer marks it and gives no pulse, so the charge is still live. | FIRED for it | Tiles, row |
 | live, treat as live | A charge that can still go off. "Treat as live" when the app cannot tell. | LIVE | Row, pyro card, test results, guides |
-| NOT SENT | The radio does not carry this value. Connect by Bluetooth to read it. | "(via LoRa)"; "not sent" used for settings | Tiles and row through a base station |
+| Not Reported | Through a base station: the rocket has not said whether it fired its channels, because its firmware is older or nothing was heard. It never means "not fired". | "Not Sent", which also stands for settings that did not go out | Tiles and row through a base station |
 | charge; CH1 to CH4 | Whatever is wired to a pyro channel; "igniter" only for a motor. Channels are written CH1 to CH4. | e-match; Pyro 1, Ch 1, Pyro CH 1 | Everywhere |
 
 ## 3. Things
@@ -137,8 +137,10 @@ These limits go in the guides, not on a tile. They were read from the code at
   a measurement of the supply.
 - With the flight computer off the rocket's radio is silent, so through a
   Tinker Base "off" looks the same as out of range or a flat battery. Through a
-  Tinker Base the app can know ARMED and LOCKED, never SAFE, and never which
-  channels fired.
+  Tinker Base the app can know ARMED and LOCKED, never SAFE.
+- Through a Tinker Base "FIRED" is the rocket's own report. "Not Fired" needs a
+  report that the rocket sent after the landing; without one the app says that
+  nobody can tell.
 - A board accepts one phone at a time. While this phone is connected no other
   phone can tap Power On. Once it disconnects, any phone in range can.
 - LOCKED starts when the flight computer calls LANDED: about 30 s after the
