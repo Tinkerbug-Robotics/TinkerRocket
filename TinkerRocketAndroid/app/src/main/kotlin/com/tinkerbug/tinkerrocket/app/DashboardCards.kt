@@ -50,9 +50,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -385,23 +387,33 @@ internal fun FlightTitle(seen: FlightSeen?, nowMs: Long) = FlowRow(
     }
 }
 
-/** Each parachute the app saw open, and about when the rocket is down. */
+/**
+ * A line whose place is there before its text is.  [longest]: about as long as
+ * it gets, for the rows it takes in large text.
+ */
 @Composable
-internal fun FlightSeenLines(seen: FlightSeen?, nowMs: Long) {
-    val canopies = seen?.canopyLines(LocalUnitSystem.current).orEmpty()
-    val touchdown = seen?.touchdown(nowMs)
-    if (canopies.isEmpty() && touchdown == null) return
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        canopies.forEach {
-            Text(it, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-        }
-        touchdown?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-    }
+private fun HeldLine(
+    text: String?,
+    longest: String,
+    fontWeight: FontWeight? = null,
+    alignment: Alignment = Alignment.TopStart,
+) = Box(contentAlignment = alignment) {
+    Text(longest, Modifier.holdsPlace(), style = MaterialTheme.typography.bodySmall, fontWeight = fontWeight)
+    text?.let { Text(it, style = MaterialTheme.typography.bodySmall, fontWeight = fontWeight) }
 }
+
+/** Takes its room and is neither seen nor read out (SwiftUI's `hidden()`). */
+internal fun Modifier.holdsPlace(): Modifier = alpha(0f).clearAndSetSemantics {}
 
 /**
  * The Flight card ([FlightReading]): two numbers large enough to read at arm's
- * length, and under them the rest.  [isLast]: the link dropped, so none follow.
+ * length, and under them the rest.
+ *
+ * In the air what comes and goes has its place from the launch on, blank until
+ * there is something to say, so that no card below moves when it comes (owner,
+ * 2026-12-30).  There is room for one line of it over the Signal card, which
+ * stays on the first screen: the parachute seen last.  The touchdown stands
+ * beside the title, in the place of "Last Values" ([isLast], the link dropped).
  */
 @Composable
 internal fun FlightCard(
@@ -411,8 +423,9 @@ internal fun FlightCard(
     isLast: Boolean = false,
     seen: FlightSeen? = null,
     nowMs: Long = 0,
-) = RocketCard("", modifier, 10.dp) {
+) = RocketCard("", modifier, 8.dp) {
     val reading = FlightReading.of(telemetry, phase, LocalUnitSystem.current)
+    val touchdown = seen?.touchdown(nowMs)
     SideBySide {
         FlightTitle(seen, nowMs)
         if (isLast) {
@@ -420,13 +433,28 @@ internal fun FlightCard(
                 "Last Values", color = TrTheme.colors.rowCaution, fontWeight = FontWeight.SemiBold,
                 style = MaterialTheme.typography.bodySmall,
             )
+        } else if (phase.inFlight) {
+            HeldLine(touchdown, longest = "Touchdown in a Few Seconds", alignment = Alignment.TopEnd)
         }
     }
     if (reading.large.isNotEmpty()) FlightFigureRow(reading.large, large = true)
     if (reading.small.isNotEmpty()) FlightFigureRow(reading.small)
-    reading.highest?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    val canopies = seen?.canopyLines(LocalUnitSystem.current).orEmpty()
+    if (phase.inFlight) {
+        Column {
+            HeldLine(reading.highest, longest = "Max 10000 ft AGL · 548 ft/s, Mach 0.49")
+            HeldLine(canopies.lastOrNull(), longest = "Drogue Seen T+2:05 at 10000 ft", fontWeight = FontWeight.SemiBold)
+            if (isLast) touchdown?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        }
+    } else if (canopies.isNotEmpty()) {
+        // On the ground every parachute is listed.
+        Column {
+            canopies.forEach {
+                Text(it, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
     FlightFlags(telemetry)
-    FlightSeenLines(seen, nowMs)
 }
 
 /** Two numbers side by side, each under its name; one under the other in large text. */

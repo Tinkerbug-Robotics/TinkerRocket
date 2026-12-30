@@ -46,8 +46,15 @@ class WalkToRocketTest {
     }
 
     @Test
+    fun theBearingBesideTheDistance() {
+        val cases = shared["bearings"]!!.jsonArray.map { it.jsonArray }
+        assertEquals(8, cases.size)
+        for ((deg, text) in cases) assertEquals(text.jsonPrimitive.content, ArrowText.bearing(deg.jsonPrimitive.double))
+    }
+
+    @Test
     fun theHeightAFixKeeps() {
-        for (c in cases("fixHeights", 2)) {
+        for (c in cases("fixHeights", 3)) {
             val t = assertNotNull(TelemetryData.decode(c["packet"].toString()), c.str("name"))
             val fix = assertNotNull(LastValidRocketFix.fromTelemetry(t, rocketId = 1, nowMillis = 0), c.str("name"))
             assertEquals(c.num("altitudeM"), fix.altitude?.aboveEllipsoidM, c.str("name"))

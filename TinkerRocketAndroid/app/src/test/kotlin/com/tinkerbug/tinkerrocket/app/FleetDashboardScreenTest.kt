@@ -746,7 +746,8 @@ class FleetDashboardScreenTest : BoardTestBench() {
 
     /**
      * On a small phone with two rockets, the whole Signal card is on the first
-     * screen (owner, 2026-12-27).  Of its height the phone's bars and the
+     * screen (owner, 2026-12-27).  Not after the landing, where Recovery and
+     * Flight stand over it (owner, 2026-12-30).  Of its height the phone's bars and the
      * app's take 72 dp at the top, and the phone's buttons 48 at the bottom.
      */
     @Test
@@ -756,7 +757,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
         // Every dot, two of them red, and four reasons not to fly.
         val health = 1 or (2 shl 2) or (2 shl 4) or (1 shl 6) or (2 shl 8) or (1 shl 10) or (3 shl 12) or (3 shl 14) or (1 shl 20)
         station.hears(boardId = 2, name = "Backup Beetle")
-        for (state in listOf("PRELAUNCH", "INFLIGHT", "LANDED")) {
+        for (state in listOf("PRELAUNCH", "INFLIGHT")) {
             station.says("""{"rid":1,"run":"Main Mantis","st":"$state","fs":16,"nsat":3,"palt":420,"arate":120,"h":$health}""")
             showDashboard(station)
             tap("Main Mantis")
@@ -794,20 +795,23 @@ class FleetDashboardScreenTest : BoardTestBench() {
         }
     }
 
-    /** The same with the way to the rocket, all it can say: from high above, and heard long ago. */
+    /**
+     * The same with the way to the rocket, all it can say: from high above, and
+     * heard long ago.  Not on the ground: Recovery and Flight stand over it
+     * there (owner, 2026-12-30).
+     */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Config(qualifiers = "w360dp-h740dp")
     fun theSignalCard_isOnTheFirstScreen_withTheArrow() {
         val phone = phoneAt(39.0, -76.1, height = 100.0)
         station.hears(boardId = 2, name = "Backup Beetle")
-        for ((state, fs) in listOf("PRELAUNCH" to 16, "INFLIGHT" to 17, "INFLIGHT" to 0x411, "LANDED" to 0x419)) {
+        for ((state, fs) in listOf("PRELAUNCH" to 16, "INFLIGHT" to 17, "INFLIGHT" to 0x411)) {
             station.says("""{"rid":1,"run":"Main Mantis","st":"$state","fs":$fs,"nsat":3,"palt":420,"arate":-20,"h":${0x100555}}""")
             showDashboard(station, phone = phone) { it.heard(state, fs, agoMs = 42_000, altM = 1732f) }
             tap("Main Mantis")
             // The Position and Battery cards, further down, have the last line too.
-            val under = if (count("Recovery") == 1) "Above\u00a0You" else "Last Fix 4"
-            val last = compose.onAllNodes(hasText(under, substring = true))[0]
+            val last = compose.onAllNodes(hasText("Last Fix 4", substring = true))[0]
             val bottom = maxOf(
                 compose.onNodeWithText("Bluetooth").getUnclippedBoundsInRoot().bottom, last.getUnclippedBoundsInRoot().bottom,
             ) + 12.dp
@@ -826,12 +830,12 @@ class FleetDashboardScreenTest : BoardTestBench() {
         }
     }
 
-    /** A packet of the rocket on board ID 1, from 1 km to the north-east. */
+    /** A packet of the rocket on board ID 1, through the base station, from 1 km to the north-east. */
     private fun FleetManager<DeviceSession>.heard(state: String, fs: Int, agoMs: Long = 0, altM: Float? = null) =
         noteRocketFrame(
             TelemetryData(
                 state = state, flightStatusBits = fs, latitude = 39.00636, longitude = -76.09182, numSats = 9,
-                gnssAlt = altM, dataAgeMs = agoMs,
+                gnssAlt = altM, dataAgeMs = agoMs, sourceRocketId = 1,
                 dataStatus = if (agoMs > 0) TelemetryData.DataStatus.STALE else TelemetryData.DataStatus.LIVE,
             ),
             RocketKey(NETWORK, 1),
@@ -843,18 +847,23 @@ class FleetDashboardScreenTest : BoardTestBench() {
         val phone = phoneAt(39.0, -76.1, height = 100.0)
         val way = listOf("ft Away", "NE, 45°", "330 ft Above\u00a0You")
         station.hears(boardId = 1, name = "Bench 1", state = "INFLIGHT")
-        showDashboard(station, phone = phone) { it.heard("INFLIGHT", 17, agoMs = 250_000, altM = 200f) }
+        showDashboard(station, phone = phone) { it.heard("INFLIGHT", 17, agoMs = 42_000, altM = 200f) }
         assertEquals(0, count("Recovery"))
         assertEquals(listOf(1, 1, 1), way.map { count(it, substring = true) })
-        assertEquals("under the arrow, and on Position", 2, count("Last Fix 4 min Ago"))
+        assertEquals("under the arrow, and on Position", 2, count("Last Fix 4", substring = true))
 
-        station.hears(boardId = 1, name = "Bench 1", state = "LANDED")
-        showDashboard(station, phone = phone) { it.heard("LANDED", 25, agoMs = 250_000, altM = 200f) }
-        assertEquals(
-            "the bearing on Recovery alone", listOf(1, 0, 1, 1),
-            (listOf("Recovery") + way).map { count(it, substring = true) },
-        )
-        assertEquals("on Recovery and on Position", 2, count("Last Fix 4 min Ago"))
+        // Down, or not heard any more in the air: someone will walk to it.
+        for ((state, fs) in listOf("INFLIGHT" to 17, "LANDED" to 25)) {
+            nowMs = System.currentTimeMillis() - 250_000
+            station.hears(boardId = 1, name = "Bench 1", state = state)
+            nowMs = System.currentTimeMillis()
+            showDashboard(station, phone = phone) { it.heard(state, fs, agoMs = 250_000, altM = 200f) }
+            assertEquals(
+                "$state: the bearing on Recovery alone", listOf(1, 0, 1, 1),
+                (listOf("Recovery") + way).map { count(it, substring = true) },
+            )
+            assertEquals("$state: on Recovery and on Position", 2, count("Last Fix 4 min Ago"))
+        }
 
         // As high as the phone, as near as the two can tell.
         showDashboard(station, phone = phone) { it.heard("LANDED", 25, altM = 110f) }
@@ -892,10 +901,35 @@ class FleetDashboardScreenTest : BoardTestBench() {
         for (phase in listOf(DisplayPhase.DESCENT, DisplayPhase.LANDED)) {
             show { FlightCard(TelemetryData(), phase, seen = seen, nowMs = 26_000) }
             assertEquals(
-                listOf(1, 1, 1),
+                "$phase", listOf(1, 1, if (phase.inFlight) 1 else 0),
                 listOf("T+26 s", "Drogue Seen T+23 s at 1562 ft", "Touchdown in About 45 s").map(::count),
             )
         }
+    }
+
+    /** What the card says in flight has its place before it is there (owner, 2026-12-30): nothing under it moves. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun theFlightCard_isAsHighFromTheLaunchToTheLanding() {
+        val drogue = FlightSeen.Canopy(DeploymentKind.DROGUE, 476.0, 23_000)
+        val climbing = TelemetryData(pressureAlt = 120f, altitudeRate = 90f)
+        val falling = TelemetryData(pressureAlt = 400f, altitudeRate = -20f, maxAltM = 866f, maxSpeedMps = 167f)
+        val heights = listOf(
+            Triple(DisplayPhase.BOOST, climbing, null),
+            Triple(DisplayPhase.COAST, climbing, FlightSeen(launchedAtMs = 0)),
+            Triple(DisplayPhase.DESCENT, falling, FlightSeen(launchedAtMs = 0, touchdownAtMs = 70_000, overdueAtMs = 70_000)),
+            Triple(
+                DisplayPhase.DESCENT, falling,
+                FlightSeen(
+                    launchedAtMs = 0, touchdownAtMs = 70_000, overdueAtMs = 70_000,
+                    canopies = listOf(drogue, drogue.copy(kind = DeploymentKind.MAIN, atMs = 25_000)),
+                ),
+            ),
+        ).map { (phase, frame, seen) ->
+            show { FlightCard(frame, phase, seen = seen, nowMs = 26_000) }
+            compose.onNodeWithText("LANDED").getUnclippedBoundsInRoot().bottom
+        }
+        assertEquals("$heights", 1, heights.toSet().size)
     }
 
     /** What the parachutes are named by: never by another rocket's settings. */

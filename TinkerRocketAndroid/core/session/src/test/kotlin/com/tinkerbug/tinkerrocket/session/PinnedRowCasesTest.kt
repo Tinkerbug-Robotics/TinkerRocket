@@ -268,6 +268,23 @@ class PinnedRowCasesTest {
         }
         val without = orders.keys.map(::phase).filter { DashboardCard.SIGNAL !in DashboardCard.order(it) }
         assertEquals(setOf(DisplayPhase.OFF, DisplayPhase.POWER_OFF_SENT), without.toSet())
+        // Not heard any more: in the air Recovery comes on top, elsewhere nothing changes.
+        val lost = file.getValue("ordersLost").jsonObject
+        assertEquals(DisplayPhase.entries.filter { it.inFlight }.toSet(), lost.keys.map(::phase).toSet())
+        for ((word, want) in orders) {
+            assertEquals(plain(lost[word] ?: want), DashboardCard.order(phase(word), lost = true).map { it.name.lowercase() }, word)
+        }
+    }
+
+    /**
+     * Nothing changes places between the launch and the landing, and the
+     * landing only puts Recovery on top (owner, 2026-12-30).
+     */
+    @Test
+    fun noCardMovesInTheAir() {
+        val boost = DashboardCard.order(DisplayPhase.BOOST)
+        for (phase in DisplayPhase.entries.filter { it.inFlight }) assertEquals(boost, DashboardCard.order(phase))
+        assertEquals(listOf(DashboardCard.RECOVERY) + boost, DashboardCard.order(DisplayPhase.LANDED))
     }
 
     /** How long the app looks for a board whose link dropped, and what it calls that. */

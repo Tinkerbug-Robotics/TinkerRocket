@@ -32,8 +32,10 @@ enum ArrowText {
         return "\(text) \(above > 0 ? "Above" : "Below") You"
     }
 
-    /// "NE, 47°".
-    static func bearing(_ deg: Double) -> String { "\(compassLabel(deg)), \(Int(deg.rounded()) % 360)°" }
+    /// "NE, 47°". West is 270°, however the bearing was worked out (-90).
+    static func bearing(_ deg: Double) -> String {
+        "\(compassLabel(deg)), \((Int(deg.rounded()) % 360 + 360) % 360)°"
+    }
 
     /// "Last Fix 4 min Ago".
     static func lastFix(ageS: Double) -> String { "Last Fix \(RocketFreshness.ageText(max(0, ageS))) Ago" }

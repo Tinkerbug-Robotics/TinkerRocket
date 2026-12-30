@@ -723,7 +723,7 @@ struct ConnectedDashboardView: View {
         let away = fix.flatMap { fix in
             relayed || gone ? locationManager.userLocation.map { PinnedRow.Away(from: $0, to: fix.coordinate) } : nil
         }
-        let order = DashboardCard.order(in: phase)
+        let order = DashboardCard.order(in: phase, lost: subject?.shownFreshness(now: now).isLost ?? false)
         let seen = fleet.flightSeen(of: subject?.key)
         let pyroSettings = profileStore.pyroSettings(of: unitID, frame: telemetry,
                                                      state: relayed || gone ? nil : syncer.state(of: device))
@@ -755,9 +755,10 @@ struct ConnectedDashboardView: View {
                 }
                 .opacity(fade)
             case .flight:
-                FlightCard(telemetry: telemetry, phase: phase, seen: seen, now: now).opacity(fade)
+                FlightCard(telemetry: telemetry, phase: phase, seen: seen, now: now, isLast: gone).opacity(fade)
                     .overlay(alignment: .topTrailing) {
-                        if gone {
+                        // Of a landed rocket they are the flight's highest.
+                        if gone, phase != .landed {
                             Text("Last Values").font(.footnote.weight(.semibold)).foregroundColor(TRColor.rowCaution)
                                 .padding(.horizontal, 16).padding(.vertical, 14)
                         }
@@ -767,7 +768,8 @@ struct ConnectedDashboardView: View {
                     RecoveryCard(fix: fix, away: away, now: now) { mapLink }
                 }
             case .signal:
-                signal(fix: fix, now: now, saysTheWay: away == nil || !order.contains(.recovery))
+                signal(fix: fix, now: now, saysTheWay: away == nil || !order.contains(.recovery),
+                       holdsHeight: phase.inFlight)
             case .pyro:
                 // One of the five state lines of docs/glossary.md, whatever the phase.
                 let ladder = PyroLadder.of(
@@ -980,7 +982,8 @@ struct ConnectedDashboardView: View {
     /// With a base station connected the radio and the way to the rocket are in
     /// it on its own link too (user, 2026-12-28): they are what is left of it
     /// once the phone is out of Bluetooth range.
-    private func signal(fix: LastValidRocketFix?, now: Date, saysTheWay: Bool = true) -> some View {
+    private func signal(fix: LastValidRocketFix?, now: Date, saysTheWay: Bool = true,
+                        holdsHeight: Bool = false) -> some View {
         let station = radioStation
         return SignalStrengthView(
             telemetry: telemetry,
@@ -991,6 +994,7 @@ struct ConnectedDashboardView: View {
             locationManager: relayed || station != nil ? locationManager : nil,
             rocketFix: fix,
             saysTheWay: saysTheWay,
+            holdsHeight: holdsHeight,
             now: now,
             oldAfter: Double(LoraPadPacing.staleAfterMs(gapMs: subject?.padGapMs ?? 0)) / 1000,
             trackingHealthy: dataStatus == .live,
@@ -2498,12 +2502,6 @@ struct PyroChannelsView: View {
     /// what the rocket last reported (RadioPyroReport).
     private var relayMode: Bool { device.isBaseStation }
 
-    /// The charges have had their chance: coming down, or on the ground.
-    private var landing: Bool {
-        let phase = DisplayPhase.of(device.telemetry, relayed: relayMode)
-        return phase == .descent || phase == .landed
-    }
-
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     var body: some View {
@@ -2538,8 +2536,13 @@ struct PyroChannelsView: View {
             // page that is the old setting until the board reports the new one.
             if let pending { PyroDeliveryLine(delivery: pending).font(.caption) }
             // Not once the charges have had their chance: nobody goes back to
-            // Bluetooth for a trigger then (owner, 2026-12-28).
-            if !landing { PyroRocketNote(rocket: rocket) }
+            // Bluetooth for a trigger then (owner, 2026-12-28). Its place stays
+            // until the landing: no card moves in the air (owner, 2026-12-30).
+            switch DisplayPhase.of(device.telemetry, relayed: relayMode) {
+            case .landed:  EmptyView()
+            case .descent: PyroRocketNote(rocket: rocket).hidden()
+            default:       PyroRocketNote(rocket: rocket)
+            }
             // What the radio does not carry: a fact, with nothing to tap.
             if let footer = ladder.footer {
                 Text(footer)
@@ -3070,6 +3073,9 @@ struct SignalStrengthView: View {
     /// False right under the Recovery card, which has the distance, the bearing
     /// and the age.
     var saysTheWay = true
+    /// In the air the height has its place also while there is none to say, so
+    /// that the cards below stay where they are.
+    var holdsHeight = false
     var now = Date()
     /// Longer on the pad for a rocket that spaces its packets out there.
     var oldAfter = RocketFreshness.staleAfter
@@ -3096,8 +3102,11 @@ struct SignalStrengthView: View {
                 .font(.headline)
 
             // All four side by side, closer together where the phone is narrow.
+            // Each as wide as it is: an even share of the row broke "142 ft
+            // Away" in two with room to spare, and made the card taller.
             ViewThatFits(in: .horizontal) {
-                bars(spacing: 28)
+                bars(spacing: 28).fixedSize(horizontal: true, vertical: false)
+                bars(spacing: 10).fixedSize(horizontal: true, vertical: false)
                 bars(spacing: 10)
             }
 
@@ -3153,6 +3162,15 @@ struct SignalStrengthView: View {
         .cornerRadius(10)
     }
 
+    private func heightText(_ height: String) -> some View {
+        // Breaks before "Above", if at all.
+        Text(height.replacingOccurrences(of: " You", with: "\u{a0}You"))
+            .font(.system(.caption, design: .monospaced))
+            .multilineTextAlignment(.center)
+            .frame(width: 84)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private func bars(spacing: CGFloat) -> some View {
         HStack(spacing: spacing) {
             // Direction arrow (with a base station). Uses the latched
@@ -3168,9 +3186,12 @@ struct SignalStrengthView: View {
                 let arrowAngle = away.bearingDeg - locMgr.heading
                 let age = max(0, now.timeIntervalSince(fix.fixDate))
 
-                VStack(spacing: 6) {
+                // Close, and without the space around the symbol, so that all of
+                // it is no taller than the bars.
+                VStack(spacing: 2) {
                     Image(systemName: "location.north.fill")
-                        .font(.system(size: 48))
+                        .font(.system(size: 42))
+                        .frame(height: 50)
                         .foregroundColor(.blue)
                         .rotationEffect(.degrees(arrowAngle))
                         .animation(.easeOut(duration: 0.3), value: arrowAngle)
@@ -3179,18 +3200,14 @@ struct SignalStrengthView: View {
                                                   system: unitSystem)
                     Group {
                         if saysTheWay {
-                            Text("\(UnitFormatter.distance(away.distanceM, system: unitSystem)) Away")
-                            Text(ArrowText.bearing(away.bearingDeg))
+                            Group {
+                                Text("\(UnitFormatter.distance(away.distanceM, system: unitSystem)) Away")
+                                Text(ArrowText.bearing(away.bearingDeg))
+                            }
+                            .font(.system(.caption, design: .monospaced))
                         }
-                        if let height {
-                            // Breaks before "Above", if at all.
-                            Text(height.replacingOccurrences(of: " You", with: "\u{a0}You"))
-                                .multilineTextAlignment(.center)
-                                .frame(maxWidth: 84)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+                        if let height { heightText(height) }
                     }
-                    .font(.system(.caption, design: .monospaced))
                     .foregroundColor(.primary)
 
                     // Old, in the colours that the row's age has.
@@ -3203,6 +3220,7 @@ struct SignalStrengthView: View {
                             .font(.caption2)
                             .foregroundColor(.secondary)
                     }
+                    if holdsHeight, saysTheWay, height == nil { heightText("1000 ft Above You").hidden() }
                 }
             } else if let locMgr = locationManager, locMgr.access == .allowed {
                 // Say why the arrow is hidden instead of showing nothing.

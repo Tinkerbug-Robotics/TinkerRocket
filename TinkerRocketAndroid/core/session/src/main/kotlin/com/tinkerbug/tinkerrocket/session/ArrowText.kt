@@ -38,7 +38,7 @@ public object ArrowText {
     }
 
     /** "NE, 47°". */
-    public fun bearing(deg: Double): String = "${DriftCast.compassLabel(deg)}, ${deg.roundToInt() % 360}°"
+    public fun bearing(deg: Double): String = "${DriftCast.compassLabel(deg)}, ${deg.roundToInt().mod(360)}°"
 
     /** "Last Fix 4 min Ago". */
     public fun lastFix(ageMs: Long): String = "Last Fix ${RocketFreshness.ageText(max(0, ageMs))} Ago"

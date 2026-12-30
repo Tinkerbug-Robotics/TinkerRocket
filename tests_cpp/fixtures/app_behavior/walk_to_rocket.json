@@ -2,7 +2,7 @@
   "_comment": [
     "Walking to the rocket (#2157 T07-S1, T06-S6). Both apps read this (iOS WalkToRocketTests, Android WalkToRocketTest).",
     "heights: how much higher the rocket is than the phone, both above the ellipsoid, in m; accuracyM is the phone's own.",
-    "null where a height is missing or the two are as good as level. fixHeights: the height a packet's fix keeps.",
+    "null where a height is missing or the two are as good as level. fixHeights: the height a packet's fix keeps. bearings: in degrees, and what is shown.",
     "places: what a saved landing has to go to and what Share sends, where to walk first; times are UTC, in US English."
   ],
   "heights": [
@@ -16,8 +16,13 @@
     {"name": "the phone has none", "rocketM": 1240, "phoneM": null, "accuracyM": null, "system": "imperial", "text": null}
   ],
   "fixHeights": [
-    {"name": "through a base station", "packet": {"st": "INFLIGHT", "lat": 39.0, "lon": -76.1, "nsat": 8, "galt": 512.5, "palt": 300}, "altitudeM": 512.5},
-    {"name": "never the height above the pad", "packet": {"st": "INFLIGHT", "lat": 39.0, "lon": -76.1, "nsat": 8, "palt": 300}, "altitudeM": null}
+    {"name": "through a base station", "packet": {"rid": 1, "st": "INFLIGHT", "lat": 39.0, "lon": -76.1, "nsat": 8, "galt": 512.5, "palt": 300}, "altitudeM": 512.5},
+    {"name": "over the rocket's own Bluetooth, which sends a 0", "packet": {"st": "INFLIGHT", "lat": 39.0, "lon": -76.1, "nsat": 8, "galt": 0.0, "palt": 300}, "altitudeM": null},
+    {"name": "never the height above the pad", "packet": {"rid": 1, "st": "INFLIGHT", "lat": 39.0, "lon": -76.1, "nsat": 8, "palt": 300}, "altitudeM": null}
+  ],
+  "bearings": [
+    [47, "NE, 47°"], [0, "N, 0°"], [180, "S, 180°"], [-180, "S, 180°"], [-90, "W, 270°"], [-78, "WNW, 282°"],
+    [-0.3, "N, 0°"], [359.7, "N, 0°"]
   ],
   "places": [
     {"name": "Atlas", "landed": true, "heard": {"lat": 34.49612, "lon": -116.95904, "ms": 1796566440000},

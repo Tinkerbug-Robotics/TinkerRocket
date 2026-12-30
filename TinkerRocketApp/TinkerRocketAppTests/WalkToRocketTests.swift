@@ -29,8 +29,16 @@ final class WalkToRocketTests: XCTestCase {
         }
     }
 
+    func testTheBearingBesideTheDistance() throws {
+        let cases = try XCTUnwrap(SharedCases.file("walk_to_rocket.json")["bearings"] as? [[Any]])
+        XCTAssertEqual(cases.count, 8)
+        for one in cases {
+            XCTAssertEqual(ArrowText.bearing(try XCTUnwrap(one[0] as? Double)), one[1] as? String)
+        }
+    }
+
     func testTheHeightAFixKeeps() throws {
-        for one in try cases("fixHeights", count: 2) {
+        for one in try cases("fixHeights", count: 3) {
             let packet = try JSONSerialization.data(withJSONObject: try XCTUnwrap(one["packet"]))
             let fix = LastValidRocketFix.fromTelemetry(try JSONDecoder().decode(TelemetryData.self, from: packet), rocketID: 1)
             XCTAssertNotNil(fix)

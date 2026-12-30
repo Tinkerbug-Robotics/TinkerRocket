@@ -295,24 +295,17 @@ struct FlightTitle: View {
     }
 }
 
-/// Each parachute the app saw open, and about when the rocket is down.
-struct FlightSeenLines: View {
-    let seen: FlightSeen?
-    let now: Date
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
+/// A line whose place is there before its text is. `longest`: about as long as
+/// it gets, for the rows it takes in large text.
+struct HeldLine: View {
+    let text: String?
+    let longest: String
+    var alignment: Alignment = .topLeading
 
     var body: some View {
-        if let seen {
-            let touchdown = seen.touchdown(now: now)
-            if touchdown != nil || !seen.canopies.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(seen.canopyLines(system: unitSystem), id: \.self) { Text($0).fontWeight(.semibold) }
-                    if let touchdown { Text(touchdown) }
-                }
-                .font(.footnote)
-                .monospacedDigit()
-                .fixedSize(horizontal: false, vertical: true)
-            }
+        ZStack(alignment: alignment) {
+            Text(longest).hidden()
+            if let text { Text(text) }
         }
     }
 }
@@ -324,21 +317,55 @@ struct FlightCard: View {
     let phase: DisplayPhase
     var seen: FlightSeen?
     var now = Date()
+    /// The link dropped: "Last Values" stands in the corner, over the card.
+    var isLast = false
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
+    /// In the air what comes and goes has its place from the launch on, blank
+    /// until there is something to say, so that no card below moves when it
+    /// comes (owner, 2026-12-30). There is room for one line of it over the
+    /// Signal card, which stays on the first screen: the parachute seen last.
+    /// The touchdown stands beside the title.
     var body: some View {
         let reading = FlightReading.of(telemetry, phase: phase, units: unitSystem)
-        VStack(alignment: .leading, spacing: 10) {
-            FlightTitle(seen: seen, now: now)
+        let touchdown = seen?.touchdown(now: now)
+        VStack(alignment: .leading, spacing: 8) {
+            if phase.inFlight, !isLast {
+                SideBySide {
+                    FlightTitle(seen: seen, now: now)
+                } trailing: {
+                    HeldLine(text: touchdown, longest: "Touchdown in a Few Seconds", alignment: .topTrailing)
+                        .font(.footnote).monospacedDigit()
+                }
+            } else {
+                FlightTitle(seen: seen, now: now)
+            }
             if !reading.large.isEmpty { FlightFigureRow(figures: reading.large, large: true) }
             if !reading.small.isEmpty { FlightFigureRow(figures: reading.small) }
-            if let highest = reading.highest {
-                Text(highest).font(.footnote).monospacedDigit().fixedSize(horizontal: false, vertical: true)
-            }
+            lines(highest: reading.highest, touchdown: isLast ? touchdown : nil)
             FlightEventFlagsView(telemetry: telemetry)
-            FlightSeenLines(seen: seen, now: now)
         }
         .dashboardCard()
+    }
+
+    @ViewBuilder
+    private func lines(highest: String?, touchdown: String?) -> some View {
+        let canopies = seen?.canopyLines(system: unitSystem) ?? []
+        if phase.inFlight || !canopies.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                if phase.inFlight {
+                    HeldLine(text: highest, longest: "Max 10000 ft AGL · 548 ft/s, Mach 0.49")
+                    HeldLine(text: canopies.last, longest: "Drogue Seen T+2:05 at 10000 ft").fontWeight(.semibold)
+                    if let touchdown { Text(touchdown) }
+                } else {
+                    // On the ground every parachute is listed.
+                    ForEach(canopies, id: \.self) { Text($0).fontWeight(.semibold) }
+                }
+            }
+            .font(.footnote)
+            .monospacedDigit()
+            .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

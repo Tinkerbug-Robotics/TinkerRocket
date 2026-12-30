@@ -212,6 +212,21 @@ final class PinnedRowCasesTests: XCTestCase {
             XCTAssertEqual(Set(order).count, order.count, "one of them twice: \(phase)")
             if let signal = order.firstIndex(of: .signal) { XCTAssertEqual(order[signal + 1], .pyro, "\(phase)") }
         }
+        // Not heard any more: in the air Recovery comes on top, elsewhere nothing changes.
+        let lost = try XCTUnwrap(fixture()["ordersLost"] as? [String: [String]])
+        XCTAssertEqual(Set(lost.keys), Set(DisplayPhase.allCases.filter(\.inFlight).map(\.rawValue)))
+        for phase in DisplayPhase.allCases {
+            XCTAssertEqual(DashboardCard.order(in: phase, lost: true).map(\.rawValue),
+                           lost[phase.rawValue] ?? orders[phase.rawValue], phase.rawValue)
+        }
+    }
+
+    /// Nothing changes places between the launch and the landing, and the
+    /// landing only puts Recovery on top (owner, 2026-12-30).
+    func testNoCardMovesInTheAir() {
+        let boost = DashboardCard.order(in: .boost)
+        for phase in DisplayPhase.allCases where phase.inFlight { XCTAssertEqual(DashboardCard.order(in: phase), boost) }
+        XCTAssertEqual(DashboardCard.order(in: .landed), [.recovery] + boost)
     }
 
     /// Whatever the health word says, a row that says ready is ready by the
