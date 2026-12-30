@@ -69,6 +69,8 @@ import com.tinkerbug.tinkerrocket.session.RocketUpdateText
 import com.tinkerbug.tinkerrocket.session.RocketUpdateSession
 import com.tinkerbug.tinkerrocket.session.RocketUpdateStore
 import com.tinkerbug.tinkerrocket.session.RocketUpdateTarget
+import com.tinkerbug.tinkerrocket.session.UpdateScreenText
+import com.tinkerbug.tinkerrocket.session.UpdateUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -115,7 +117,6 @@ fun FirmwareUpdateScreen(
     var pairPick by remember(deviceId) { mutableStateOf(RocketPairPick()) }
     val identity by session.identity.collectAsState()
     val connected by session.isConnected.collectAsState()
-    val mtu by session.negotiatedMtu.collectAsState()
     val scope = androidx.compose.runtime.rememberCoroutineScope()
 
     var pickedName by remember { mutableStateOf<String?>(null) }
@@ -198,6 +199,8 @@ fun FirmwareUpdateScreen(
         pickedBytes = done.bytes
         pickedName = "${done.image.file} (${done.release.tag})"
         pickError = null
+        // A new file is the way to the next run (#2157, GAP-U8).
+        if (ota.hasEnded) ota.reset()
         catalog.reset()
     }
 
@@ -214,6 +217,8 @@ fun FirmwareUpdateScreen(
                 }
             }.onSuccess { (name, bytes) ->
                 pickedName = name; pickedBytes = bytes; pickError = null
+                // A new file is the way to the next run (#2157, GAP-U8).
+                if (ota.hasEnded) ota.reset()
             }.onFailure {
                 pickError = it.message ?: "Could not read the file"
             }
@@ -267,18 +272,24 @@ fun FirmwareUpdateScreen(
                 Text("Device", style = MaterialTheme.typography.titleMedium)
                 OtaRow("Name", identity.unitName.ifEmpty { session.connectedDeviceName })
                 OtaRow("Hardware ID", identity.unitId ?: "—")
-                OtaRow("Firmware", identity.firmwareVersion?.ifEmpty { null } ?: "(not reported)")
+                // Which computer a version belongs to is said in its words, and a
+                // version not heard yet reads the same on both rows (#2157, GAP-U7).
+                OtaRow(
+                    UpdateScreenText.firmwareLabel(
+                        if (session.isBaseStation) UpdateUnit.BASE_STATION else UpdateUnit.OUT_COMPUTER,
+                    ),
+                    identity.firmwareVersion?.ifEmpty { null } ?: UpdateScreenText.VERSION_NOT_REPORTED,
+                )
                 // The OC's own version never moves on an FC-only OTA, so the
                 // relayed FC version is shown for every rocket: both flip
                 // during a whole-rocket update (or stay put on a rollback).
                 if (!session.isBaseStation) {
                     OtaRow(
-                        "FC firmware",
-                        identity.fcFirmwareVersion?.ifEmpty { null } ?: "(awaiting relay…)",
+                        UpdateScreenText.firmwareLabel(UpdateUnit.FLIGHT_COMPUTER),
+                        identity.fcFirmwareVersion?.ifEmpty { null } ?: UpdateScreenText.VERSION_NOT_REPORTED,
                     )
                 }
                 OtaRow("Connection", if (connected) "Connected" else "Disconnected")
-                OtaRow("Chunk size", "${com.tinkerbug.tinkerrocket.protocol.Commands.otaMaxChunkSize(mtu)} B (MTU $mtu)")
             }
         }
 
@@ -393,27 +404,39 @@ fun FirmwareUpdateScreen(
             }
 
             // ── Action / status ──────────────────────────────────────────────
-            when (val s = state) {
-                is OtaSession.State.Idle -> FlashButton(
+            // The words are the two apps' own ([UpdateScreenText], #2157 GAP-U7
+            // and GAP-U8), and name the unit the RUN is for: the Target chips
+            // above can have moved since it started.
+            val name = identity.unitName.ifEmpty { session.connectedDeviceName }
+            val flash: @Composable (failed: Boolean, completed: Boolean) -> Unit = { failed, completed ->
+                FlashButton(
                     session,
                     pickedBytes,
                     targetIsFc = targetIsFc,
                     refused = verdict is EspImageVerdict.Refuse,
+                    name = name,
+                    failed = failed,
+                    completed = completed,
                 ) {
+                    // A retry starts from a clean slate, as iOS's does.
+                    if (ota.hasEnded) ota.reset()
                     ota.start(it, targetIsFc)
                 }
+            }
+            when (val s = state) {
+                is OtaSession.State.Idle -> flash(false, false)
 
                 is OtaSession.State.Loading -> Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CircularProgressIndicator(Modifier.padding(2.dp))
-                    Text("Reading file + computing SHA…")
+                    Text(UpdateScreenText.READING)
                 }
 
                 is OtaSession.State.Uploading -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Uploading…")
+                        Text(UpdateScreenText.SENDING)
                         Text(
                             "${humanBytes(s.bytesSent)} / ${humanBytes(s.totalBytes)}",
                             fontFamily = FontFamily.Monospace,
@@ -437,7 +460,7 @@ fun FirmwareUpdateScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CircularProgressIndicator(Modifier.padding(2.dp))
-                        Text("Verifying SHA on device…")
+                        Text(UpdateScreenText.checking(ota.unit))
                     }
                     OutlinedButton(onClick = { ota.cancel() }, modifier = Modifier.fillMaxWidth()) {
                         Text("Cancel")
@@ -453,64 +476,76 @@ fun FirmwareUpdateScreen(
                     // link.  On an FC relay the peer is the out computer, which
                     // stays up while the FC reboots behind it, so there is no
                     // reconnect to wait through and promising one misreads the wait.
-                    Text(
-                        if (s.awaitingReconnect) {
-                            "Device rebooting — waiting for reconnect (60 s)…"
-                        } else {
-                            "Flight computer rebooting — waiting for it to report in…"
-                        },
-                    )
+                    Text(UpdateScreenText.restarting(ota.unit, OtaSession.RECONNECT_TIMEOUT_MS / 1000))
                 }
 
                 is OtaSession.State.Verified -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("✅ Updated successfully", style = MaterialTheme.typography.titleMedium, color = tr.statusOk)
-                    OtaRow("Previous", ota.preFlashVersion.ifEmpty { "—" })
-                    OtaRow("Now running", s.newVersion)
-                    FlashAnotherButton { ota.reset() }
+                    Text("✅ ${UpdateScreenText.UPDATED}", style = MaterialTheme.typography.titleMedium, color = tr.statusOk)
+                    OtaRow(UpdateScreenText.PREVIOUS, ota.preFlashVersion.ifEmpty { "—" })
+                    OtaRow(UpdateScreenText.NOW_RUNNING, s.newVersion)
+                    flash(false, true)
                 }
 
                 is OtaSession.State.RollbackDetected -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("↩ Rollback detected", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
+                    Text("↩ ${UpdateScreenText.WENT_BACK}", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
                     Text(
-                        "Still running the previous firmware (${s.version}). The new image " +
-                            "likely failed to boot, so the device reverted.",
+                        UpdateScreenText.wentBack(ota.unit, s.version),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    FlashAnotherButton { ota.reset() }
+                    flash(false, true)
                 }
 
                 is OtaSession.State.VersionNotReported -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("? Version not reported", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
+                    Text("? ${UpdateScreenText.NOT_REPORTED}", style = MaterialTheme.typography.titleMedium, color = tr.statusWarn)
                     Text(
-                        "The ${if (targetIsFc) "flight computer" else "device"} took the whole " +
-                            "image and restarted, but has not reported which firmware it runs, " +
-                            "so the update cannot be confirmed.",
+                        UpdateScreenText.notReported(ota.unit),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     if (s.sentVersion.isNotEmpty()) OtaRow("Sent", s.sentVersion)
-                    FlashAnotherButton { ota.reset() }
+                    flash(false, true)
                 }
 
                 is OtaSession.State.Failed -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("✕ Failed", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
-                    Text(s.reason, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    // A retry needs the link, and the app never reconnects by
-                    // itself: say so here, as iOS does under its Try again.
-                    OtaReconnectHint.forFailedUpdate(connected)?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = tr.statusWarn)
-                    }
-                    FlashAnotherButton { ota.reset() }
+                    Text("✕ ${UpdateScreenText.FAILED}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
+                    FailureLines(s, connected)
+                    flash(true, false)
                 }
             }
         }
 
+        // Advice for a run still to come or under way; a finished one has its
+        // own words above.
+        if (!ota.hasEnded) {
+            Text(
+                UpdateScreenText.keepNear(
+                    if (busy) ota.unit else UpdateUnit.of(targetIsFc, session.isBaseStation),
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * A failed update: the sentence, the line about a lost connection, and under
+ * them, small, the unit's own word for whoever is asked to help (#2157, GAP-U7).
+ */
+@Composable
+private fun FailureLines(failed: OtaSession.State.Failed, connected: Boolean) {
+    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    Text(failed.reason, style = MaterialTheme.typography.bodyMedium)
+    // A retry needs the link, and the app never reconnects by itself.
+    OtaReconnectHint.forFailedUpdate(connected)?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = tr.statusWarn)
+    }
+    failed.detail?.let {
         Text(
-            "Keep the phone near the device with the screen on until the update " +
-                "finishes. If the new image doesn't boot, the device reverts to its " +
-                "previous firmware.",
-            style = MaterialTheme.typography.bodySmall,
+            it,
+            style = MaterialTheme.typography.labelSmall,
+            fontFamily = FontFamily.Monospace,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
@@ -735,6 +770,12 @@ internal fun FlashButton(
     /** The flight computer, through the out computer. Never true for a base station. */
     targetIsFc: Boolean,
     refused: Boolean,
+    /** The unit's name, for the button. */
+    name: String = "",
+    /** The last run failed: the button starts the same file again. */
+    failed: Boolean = false,
+    /** The last run reached the unit: choosing a file is the way to the next one. */
+    completed: Boolean = false,
     onFlash: (ByteArray) -> Unit,
 ) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
@@ -764,12 +805,17 @@ internal fun FlashButton(
     val asksAboutCharges = RocketUpdatePlan.asksAboutCharges(session.isBaseStation)
 
     Button(
-        enabled = bytes != null && !refused && refusal == null,
+        enabled = bytes != null && !refused && refusal == null && !completed,
         onClick = { if (asksAboutCharges) asking = true else bytes?.let(onFlash) },
         modifier = Modifier.fillMaxWidth(),
-    ) { Text("Flash firmware") }
-    // Off, gray, with the reason under it.
-    if (refusal != null) {
+    ) { Text(UpdateScreenText.flash(failed, targetIsFc, name)) }
+    // Off, gray, with the reason under it. Not after a finished run, which
+    // says its own, and not "connect first" after a failure: the line about
+    // the lost connection is already there.
+    val silent = completed || (failed && refusal == RocketUpdateRefusal.NOT_CONNECTED)
+    if (silent) {
+        // nothing
+    } else if (refusal != null) {
         Text(
             if (session.isBaseStation) refusal.message(gate.baseSoc) else gate.rocket.message(refusal),
             style = MaterialTheme.typography.bodySmall,
@@ -803,13 +849,6 @@ private data class FlashGate(
     /** A base station's own battery ("bsoc"). */
     val baseSoc: Float?,
 )
-
-@Composable
-private fun FlashAnotherButton(onReset: () -> Unit) {
-    OutlinedButton(onClick = onReset, modifier = Modifier.fillMaxWidth()) {
-        Text("Flash another firmware")
-    }
-}
 
 @Composable
 private fun TargetChip(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
@@ -857,17 +896,19 @@ fun OtaProgressScreen(ota: OtaSession) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
-            when {
-                state is OtaSession.State.Failed -> "Firmware update failed"
-                state is OtaSession.State.Verified -> "Firmware updated"
-                state is OtaSession.State.RollbackDetected -> "Firmware did not take"
-                state is OtaSession.State.VersionNotReported -> "Firmware version not reported"
-                else -> "Firmware update in progress"
+            when (state) {
+                is OtaSession.State.Failed -> UpdateScreenText.FAILED
+                is OtaSession.State.Verified -> UpdateScreenText.UPDATED
+                is OtaSession.State.RollbackDetected -> UpdateScreenText.WENT_BACK
+                is OtaSession.State.VersionNotReported -> UpdateScreenText.NOT_REPORTED
+                else -> "Firmware Update"
             },
             style = MaterialTheme.typography.titleLarge,
         )
+        // The same words as the firmware screen's own status ([UpdateScreenText]).
         when (val s = state) {
             is OtaSession.State.Uploading -> {
+                Text(UpdateScreenText.SENDING)
                 Text("${humanBytes(s.bytesSent)} / ${humanBytes(s.totalBytes)}", fontFamily = FontFamily.Monospace)
                 LinearProgressIndicator(
                     progress = { if (s.totalBytes > 0) s.bytesSent.toFloat() / s.totalBytes else 0f },
@@ -876,63 +917,47 @@ fun OtaProgressScreen(ota: OtaSession) {
             }
             is OtaSession.State.Verifying -> {
                 CircularProgressIndicator()
-                Text("Verifying on device…")
+                Text(UpdateScreenText.checking(ota.unit))
             }
             is OtaSession.State.Rebooting -> {
                 CircularProgressIndicator()
-                Text("Device rebooting — waiting for it to come back…")
+                Text(UpdateScreenText.restarting(ota.unit, OtaSession.RECONNECT_TIMEOUT_MS / 1000))
             }
             // #1063: the three terminal states used to fall into the `else`
             // below — a spinner and "Working…" under a header that still said
             // "in progress", with the reason OtaSession had written (which
             // names the remedy) never shown at all.
-            is OtaSession.State.Failed -> {
-                Text(
-                    s.reason,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                // This screen shows only while the device is gone from the
-                // fleet, so the phone is not connected to it.
-                OtaReconnectHint.forFailedUpdate(isConnected = false)?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            //
+            // This screen shows only while the device is gone from the fleet,
+            // so the phone is not connected to it.
+            is OtaSession.State.Failed -> FailureLines(s, connected = false)
             is OtaSession.State.Verified -> {
-                Text("Now running ${s.newVersion}", fontFamily = FontFamily.Monospace)
+                OtaRow(UpdateScreenText.NOW_RUNNING, s.newVersion)
             }
             is OtaSession.State.VersionNotReported -> {
                 Text(
-                    "The image went in whole and the device restarted, but it has not " +
-                        "reported which firmware it runs, so the update cannot be confirmed.",
+                    UpdateScreenText.notReported(ota.unit),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             is OtaSession.State.RollbackDetected -> {
                 Text(
-                    "Back on the previous firmware (${s.version}): the new image didn't " +
-                        "boot. Nothing is broken. Try again; if it repeats, the image is " +
-                        "the problem.",
+                    UpdateScreenText.wentBack(ota.unit, s.version),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )
             }
             else -> {
                 CircularProgressIndicator()
-                Text("Working…")
+                Text(UpdateScreenText.READING)
             }
         }
         if (terminal) {
             Button(onClick = { ota.reset() }) { Text("Dismiss") }
         } else {
             Text(
-                "Keep the phone near the device and don't power-cycle it. If the new " +
-                    "image doesn't boot, it reverts to the previous firmware.",
+                UpdateScreenText.keepNear(ota.unit),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

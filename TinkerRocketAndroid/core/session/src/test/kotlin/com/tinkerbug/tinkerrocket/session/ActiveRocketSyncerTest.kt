@@ -5,9 +5,9 @@ import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
-import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.CalAdvisory
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
+import com.tinkerbug.tinkerrocket.session.CalibrationSync.Advisory
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.util.UUID
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -167,6 +168,8 @@ class ActiveRocketSyncerTest {
         }
 
         fun sent(command: Int): Int = link.sent(command)
+
+        fun runCurrent(): Unit = test.runCurrent()
 
         /** A servo test's slider from one end to the other. */
         fun sweep() {
@@ -1210,109 +1213,248 @@ class ActiveRocketSyncerTest {
 
     // ── The board's calibrations ─────────────────────────────────────────
 
-    @Test
-    fun theBoardsCalibrations_goToItOncePerConnection_andWhatItHoldsUnsavedIsOffered(): Unit = runTest {
-        val rig = Rig(this)
-        rig.store.saveMagCal(BOARD, MagCalData(1, 2, 3, 48f, 0.5f, BOARD, calibratedAtMs = 0))
-        rig.connect()
-        assertEquals(1, rig.sent(BleCommandId.MAG_CAL_APPLY_OC))
-        assertEquals(
-            rig.sent(BleCommandId.MAG_CAL_READ_OC) + 1, rig.sent(BleCommandId.SENSOR_CAL_READ_OC),
-            "the session asks for both (#1629), the syncer for the one that is not saved",
+    /** What the flight computer answers when it is asked; null: it has none. */
+    private fun Rig.answers(mag: Int?, gyro: Int?) {
+        firmware.emitFileOpsFrame(
+            if (mag == null) firmware.magCalStatusFrame(subType = MagCalSubType.IDLE.raw)
+            else firmware.magCalStatusFrame(subType = MagCalSubType.APPLIED.raw, offsetX = mag),
         )
-        assertEquals(CalAdvisory.None, rig.syncer.magCalAdvisory.value)
-
-        rig.firmware.emitFileOpsFrame(rig.firmware.sensorCalStatusFrame(gyroX = 7, hgZ = 1.5f))
+        firmware.emitFileOpsFrame(
+            if (gyro == null) firmware.sensorCalStatusFrame(valid = false)
+            else firmware.sensorCalStatusFrame(gyroX = gyro, hgZ = 1.5f),
+        )
         runCurrent()
-        assertEquals(CalAdvisory.RocketHasUnsavedCal, rig.syncer.sensorCalAdvisory.value)
-        rig.syncer.saveSensorCalFromBoard(nowMs = 5)
-        runCurrent()
-        assertEquals(CalAdvisory.None, rig.syncer.sensorCalAdvisory.value)
-        assertEquals(SensorCalData(7, 0, 0, 0f, 0f, 1.5f, BOARD, calibratedAtMs = 5), rig.store.calibrationsOf(BOARD).sensor)
+    }
 
-        // They are the board's: another rocket sends nothing again.
-        val saved = rig.store.calibrationsOf(BOARD)
+    private val Rig.calibrationsSent: List<Int>
+        get() = listOf(sent(BleCommandId.MAG_CAL_APPLY_OC), sent(BleCommandId.SENSOR_CAL_APPLY_OC))
+
+    /**
+     * By the syncer.  The session asks for both as well (#1629), when it knows
+     * its role and when the power comes on: [Rig.connect] has it do so twice.
+     */
+    private val Rig.calibrationsAsked: List<Int>
+        get() = listOf(sent(BleCommandId.MAG_CAL_READ_OC) - 2, sent(BleCommandId.SENSOR_CAL_READ_OC) - 2)
+
+    private val Rig.calAdvisories: List<Advisory>
+        get() = listOf(syncer.magCalAdvisory.value, syncer.sensorCalAdvisory.value)
+
+    private val oldMag = MagCalData(1, 2, 3, 48f, 0.5f, BOARD, calibratedAtMs = 0)
+    private val oldGyro = SensorCalData(4, 2, 3, 0.5f, 1f, 2f, BOARD, calibratedAtMs = 0)
+
+    /**
+     * #2157 `T09-S3`: the phone's copies went to the board at every connect,
+     * over what it had measured itself since, or another phone had.
+     */
+    @Test
+    fun aBoardsOwnCalibrations_areKept_andNeverWrittenOver(): Unit = runTest {
+        val rig = Rig(this)
+        rig.store.saveMagCal(BOARD, oldMag)
+        rig.store.saveSensorCal(BOARD, oldGyro)
+        rig.connect()
+        assertEquals(listOf(1, 1), rig.calibrationsAsked)
+        assertEquals(listOf(0, 0), rig.calibrationsSent, "it is read first")
+        assertEquals(BoardCalibrations(oldMag, oldGyro), rig.store.calibrationsOf(BOARD))
+
+        val nowMs = rig.session.nowMs()
+        rig.answers(mag = 7, gyro = 8)
+        assertEquals(
+            BoardCalibrations(
+                MagCalData(7, 0, 0, 0f, 0f, BOARD, calibratedAtMs = nowMs),
+                SensorCalData(8, 0, 0, 0f, 0f, 1.5f, BOARD, calibratedAtMs = nowMs),
+            ),
+            rig.store.calibrationsOf(BOARD),
+        )
+        assertEquals(listOf(Advisory.NONE, Advisory.NONE), rig.calAdvisories, "and nobody is asked")
+
+        // They are the board's: another rocket changes nothing.
+        val kept = rig.store.calibrationsOf(BOARD)
         rig.store.deleteRocket(rig.rocket)
         rig.store.moveBoard(BOARD, rig.store.addRocket("Bravo").id)
         runCurrent()
-        assertEquals(saved, rig.store.calibrationsOf(BOARD))
-        assertEquals(1, rig.sent(BleCommandId.MAG_CAL_APPLY_OC))
-        assertEquals(0, rig.sent(BleCommandId.SENSOR_CAL_APPLY_OC))
+        assertEquals(kept, rig.store.calibrationsOf(BOARD))
+        assertEquals(listOf(1, 1), rig.calibrationsAsked, "once per connection")
+
+        // Send All goes by the same rule.
         rig.sendAll()
-        assertEquals(2, rig.sent(BleCommandId.MAG_CAL_APPLY_OC))
-        assertEquals(1, rig.sent(BleCommandId.SENSOR_CAL_APPLY_OC))
+        assertEquals(listOf(2, 2), rig.calibrationsAsked)
+        rig.answers(mag = 7, gyro = 8)
+        assertEquals(kept, rig.store.calibrationsOf(BOARD), "the same ones keep their date")
+        assertEquals(listOf(0, 0), rig.calibrationsSent)
     }
 
-    /** Off, its flight computer would never get them. */
     @Test
-    fun theCalibrationsOfABoardThatIsOff_goToItOnceItRuns(): Unit = runTest {
+    fun aBoardWithNone_isSentThePhonesCopies_once(): Unit = runTest {
         val rig = Rig(this)
-        rig.store.saveMagCal(BOARD, MagCalData(1, 2, 3, 48f, 0.5f, BOARD, calibratedAtMs = 0))
+        rig.store.saveMagCal(BOARD, oldMag)
+        rig.store.saveSensorCal(BOARD, oldGyro)
+        rig.connect()
+        rig.answers(mag = null, gyro = null)
+        assertEquals(listOf(1, 1), rig.calibrationsSent)
+        assertEquals(listOf(Advisory.SENT, Advisory.SENT), rig.calAdvisories)
+        val mag = rig.firmware.commandFrames.last { it[0].toInt() == BleCommandId.MAG_CAL_APPLY_OC }
+        assertContentEquals(Commands.magCalApply(1, 2, 3, 48f, 0.5f), mag)
+        val gyro = rig.firmware.commandFrames.last { it[0].toInt() == BleCommandId.SENSOR_CAL_APPLY_OC }
+        assertContentEquals(Commands.sensorCalApply(4, 2, 3, 0.5f, 1f, 2f), gyro)
+
+        // The answer to a read that was asked before they went out.
+        rig.answers(mag = null, gyro = null)
+        assertEquals(listOf(1, 1), rig.calibrationsSent)
+        assertEquals(listOf(Advisory.SENT, Advisory.SENT), rig.calAdvisories)
+
+        // The board says what it has now.
+        rig.firmware.emitFileOpsFrame(
+            rig.firmware.magCalStatusFrame(subType = MagCalSubType.APPLIED.raw, offsetX = 1),
+        )
+        rig.firmware.emitFileOpsFrame(
+            rig.firmware.sensorCalStatusFrame(gyroX = 4, gyroY = 2, gyroZ = 3, hgX = 0.5f, hgY = 1f, hgZ = 2f),
+        )
+        runCurrent()
+        assertEquals(oldGyro, rig.store.calibrationsOf(BOARD).sensor)
+        assertEquals(Advisory.SENT, rig.syncer.sensorCalAdvisory.value)
+        rig.sendAll()
+        rig.answers(mag = 1, gyro = 4)
+        assertEquals(listOf(1, 1), rig.calibrationsSent)
+        assertEquals(listOf(Advisory.NONE, Advisory.NONE), rig.calAdvisories)
+    }
+
+    /** Off, its flight computer would never be asked. */
+    @Test
+    fun aBoardThatIsOff_isAskedOnceItRuns(): Unit = runTest {
+        val rig = Rig(this)
+        rig.store.saveMagCal(BOARD, oldMag)
         rig.store.moveBoard(BOARD, rig.rocket)
         rig.attach(rig.link)
         rig.receive(IDENTITY, OFF, MAIN, NOTHING_STORED)
         assertEquals(rig.rocket, rig.syncer.matchedRocketId.value)
-        assertEquals(0, rig.sent(BleCommandId.MAG_CAL_APPLY_OC))
+        val asked = rig.sent(BleCommandId.MAG_CAL_READ_OC)
         rig.receive(READY)
-        assertEquals(1, rig.sent(BleCommandId.MAG_CAL_APPLY_OC))
+        assertTrue(rig.sent(BleCommandId.MAG_CAL_READ_OC) > asked)
+        assertEquals(listOf(0, 0), rig.calibrationsSent)
+        rig.answers(mag = null, gyro = null)
+        assertEquals(listOf(1, 0), rig.calibrationsSent)
+        assertEquals(listOf(Advisory.SENT, Advisory.MISSING), rig.calAdvisories)
+    }
+
+    /** The copy stays, for the day the board has none. */
+    @Test
+    fun aBoardThatDoesNotAnswer_isSentNothing(): Unit = runTest {
+        val rig = Rig(this)
+        rig.store.saveMagCal(BOARD, oldMag)
+        rig.store.saveSensorCal(BOARD, oldGyro)
+        rig.connect()
+        rig.takesAll()
+        rig.hear(60_000)
+        assertEquals(listOf(0, 0), rig.calibrationsSent)
+        assertEquals(listOf(1, 1), rig.calibrationsAsked)
+        assertEquals(BoardCalibrations(oldMag, oldGyro), rig.store.calibrationsOf(BOARD))
+        assertEquals(listOf(Advisory.NONE, Advisory.NONE), rig.calAdvisories)
+    }
+
+    /** A rocket update holds the settings back, or a file is on its way: it is asked again after that. */
+    @Test
+    fun whatTheBoardCannotBeSentNow_goesOutLater(): Unit = runTest {
+        val rig = Rig(this)
+        rig.store.saveMagCal(BOARD, oldMag)
+        rig.connect()
+        var held = true
+        rig.syncer.settingsHold = { held }
+        rig.syncer.refresh()
+        rig.answers(mag = null, gyro = null)
+        assertEquals(listOf(0, 0), rig.calibrationsSent)
+        assertEquals(Advisory.NONE, rig.syncer.magCalAdvisory.value, "it says nothing it has not done")
+        assertEquals(listOf(1, 1), rig.calibrationsAsked)
+        held = false
+        rig.syncer.refresh()
+        runCurrent()
+        assertEquals(listOf(2, 2), rig.calibrationsAsked)
+        rig.answers(mag = null, gyro = null)
+        assertEquals(listOf(1, 0), rig.calibrationsSent)
+        assertEquals(Advisory.SENT, rig.syncer.magCalAdvisory.value)
+    }
+
+    /** The tools of another board were opened before this one had answered. */
+    @Test
+    fun aBoardLetGoOfBeforeItAnswered_isAskedAgain(): Unit = runTest {
+        val rig = Rig(this)
+        rig.store.saveMagCal(BOARD, oldMag)
+        rig.connect()
+        val first = rig.link
+        rig.attach(rig.newLink())
+        rig.attach(first)
+        assertEquals(listOf(2, 2), rig.calibrationsAsked)
+        rig.answers(mag = null, gyro = 8)
+        assertEquals(listOf(1, 0), rig.calibrationsSent)
+
+        // Answered, it is not.
+        rig.attach(rig.newLink())
+        rig.attach(first)
+        assertEquals(listOf(2, 2), rig.calibrationsAsked)
+        assertEquals(listOf(1, 0), rig.calibrationsSent)
     }
 
     /** Neither side may have any.  What the board says later, while one is made, is no answer to that question. */
     @Test
     fun aBoardWithNoCalibrations_isSaidToHaveNone_andNoneAreSaved(): Unit = runTest {
         val rig = Rig(this)
-        fun says(mag: MagCalSubType, sensorValid: Boolean) {
-            rig.firmware.emitFileOpsFrame(rig.firmware.magCalStatusFrame(subType = mag.raw))
-            rig.firmware.emitFileOpsFrame(rig.firmware.sensorCalStatusFrame(valid = sensorValid))
-            runCurrent()
-        }
         rig.connect()
-        says(MagCalSubType.IDLE, sensorValid = false)
-        assertEquals(CalAdvisory.Missing, rig.syncer.magCalAdvisory.value)
-        assertEquals(CalAdvisory.Missing, rig.syncer.sensorCalAdvisory.value)
+        rig.answers(mag = null, gyro = null)
+        assertEquals(listOf(Advisory.MISSING, Advisory.MISSING), rig.calAdvisories)
         rig.syncer.saveMagCalFromBoard(nowMs = 5)
-        rig.syncer.saveSensorCalFromBoard(nowMs = 5)
         runCurrent()
         assertEquals(BoardCalibrations(null, null), rig.store.calibrationsOf(BOARD))
 
-        says(MagCalSubType.APPLIED, sensorValid = true)
-        assertEquals(CalAdvisory.Missing, rig.syncer.magCalAdvisory.value)
-        assertEquals(CalAdvisory.Missing, rig.syncer.sensorCalAdvisory.value)
+        rig.answers(mag = 7, gyro = 8)
+        assertEquals(listOf(Advisory.MISSING, Advisory.MISSING), rig.calAdvisories)
+        assertEquals(BoardCalibrations(null, null), rig.store.calibrationsOf(BOARD))
+        assertEquals(listOf(0, 0), rig.calibrationsSent)
     }
 
-    /** It is not taken, and the app does not say that it was. */
+    /** The calibration screen saves the one it made, with its rocket: the syncer is not to come first. */
     @Test
-    fun aCalibrationWithANumberThatIsNotFinite_isNotSaved(): Unit = runTest {
+    fun aMagCalBeingMade_isLeftToItsScreen(): Unit = runTest {
         val rig = Rig(this)
+        rig.connect()
+        for (subType in listOf(MagCalSubType.SAMPLING, MagCalSubType.REVIEW, MagCalSubType.APPLIED)) {
+            rig.firmware.emitFileOpsFrame(rig.firmware.magCalStatusFrame(subType = subType.raw, offsetX = 7))
+            runCurrent()
+        }
+        assertNull(rig.store.calibrationsOf(BOARD).mag)
+        rig.syncer.saveMagCalFromBoard(nowMs = 5, before = MagCalSubType.REVIEW)
+        runCurrent()
+        assertEquals(rig.rocket, rig.store.calibrationsOf(BOARD).mag?.rocketId)
+    }
+
+    /** No file can hold such a number.  The board has one all the same, so it is sent none. */
+    @Test
+    fun aCalibrationWithANumberThatIsNotFinite_isNotKept_andNotReplaced(): Unit = runTest {
+        val rig = Rig(this)
+        rig.store.saveSensorCal(BOARD, oldGyro)
         rig.connect()
         rig.firmware.emitFileOpsFrame(rig.firmware.sensorCalStatusFrame(gyroX = 7, hgZ = Float.NaN))
         runCurrent()
-        rig.syncer.saveSensorCalFromBoard(nowMs = 5)
-        runCurrent()
-        assertNull(rig.store.calibrationsOf(BOARD).sensor)
-        assertEquals(CalAdvisory.RocketHasUnsavedCal, rig.syncer.sensorCalAdvisory.value)
+        assertEquals(oldGyro, rig.store.calibrationsOf(BOARD).sensor)
+        assertEquals(0, rig.sent(BleCommandId.SENSOR_CAL_APPLY_OC))
+        assertEquals(Advisory.NONE, rig.syncer.sensorCalAdvisory.value)
     }
 
     /** They are the board's, not a rocket's. */
     @Test
-    fun theCalibrationsOfABoardInNoRocket_areSaved_andGoToItAtTheNextConnect(): Unit = runTest {
+    fun aBoardTakenOutOfItsRocketMeanwhile_hasItsCalibrationsKept(): Unit = runTest {
         val rig = Rig(this)
         rig.connect()
         rig.store.unassignBoard(BOARD)
-        rig.firmware.emitFileOpsFrame(rig.firmware.magCalStatusFrame(subType = MagCalSubType.APPLIED.raw))
-        rig.firmware.emitFileOpsFrame(rig.firmware.sensorCalStatusFrame(gyroX = 7))
-        runCurrent()
-        rig.syncer.saveMagCalFromBoard(nowMs = 5)
-        rig.syncer.saveSensorCalFromBoard(nowMs = 5)
-        runCurrent()
-        assertEquals(BOARD, rig.store.calibrationsOf(BOARD).mag?.calibratedOnUnitID)
-        assertEquals(7, rig.store.calibrationsOf(BOARD).sensor?.gyroX)
+        rig.answers(mag = 7, gyro = 8)
+        assertEquals(7, rig.store.calibrationsOf(BOARD).mag?.offsetX)
+        assertEquals(8, rig.store.calibrationsOf(BOARD).sensor?.gyroX)
+        assertEquals(BOARD, rig.store.calibrationsOf(BOARD).sensor?.calibratedOnUnitID)
 
+        // At the next connects it has none: its storage was replaced.
         repeat(2) {
             rig.disconnect()
             rig.connect()
-            assertEquals(1, rig.sent(BleCommandId.MAG_CAL_APPLY_OC))
-            assertEquals(1, rig.sent(BleCommandId.SENSOR_CAL_APPLY_OC))
+            rig.answers(mag = null, gyro = null)
+            assertEquals(listOf(1, 1), rig.calibrationsSent)
         }
     }
 
@@ -1862,14 +2004,14 @@ class ActiveRocketSyncerTest {
         val rig = Rig(this)
         rig.edit { it.copy(cameraType = 1) }
         rig.connect()
-        rig.firmware.emitFileOpsFrame(rig.firmware.magCalStatusFrame(subType = MagCalSubType.APPLIED.raw))
+        rig.firmware.emitFileOpsFrame(rig.firmware.magCalStatusFrame(subType = MagCalSubType.IDLE.raw))
         rig.takesAll()
 
         rig.syncer.attach(rig.session, rig.store)
         assertEquals(SyncState.Synced, rig.state, "it does not start reading again")
         runCurrent()
         assertEquals(setOf(ConfigGroup.CAMERA), rig.syncer.exchange.value.sent)
-        assertEquals(CalAdvisory.RocketHasUnsavedCal, rig.syncer.magCalAdvisory.value, "it is asked only once")
+        assertEquals(Advisory.MISSING, rig.syncer.magCalAdvisory.value, "it is asked only once")
     }
 
     /** The app lets go of a link a moment after it drops. */
@@ -1919,8 +2061,8 @@ class ActiveRocketSyncerTest {
         assertNull(syncer.matchedPyroRocketId.value)
         assertEquals(SettingsExchange(), syncer.exchange.value)
         assertEquals(emptyList(), syncer.unreportedGroups.value)
-        assertEquals(CalAdvisory.None, syncer.magCalAdvisory.value)
-        assertEquals(CalAdvisory.None, syncer.sensorCalAdvisory.value)
+        assertEquals(Advisory.NONE, syncer.magCalAdvisory.value)
+        assertEquals(Advisory.NONE, syncer.sensorCalAdvisory.value)
 
         rig.edit { it.copy(cameraType = 2) }
         rig.hear(60_000)
@@ -1942,6 +2084,7 @@ class ActiveRocketSyncerTest {
         rig.connect()
         assertEquals(SyncState.Sending(setOf(ConfigGroup.CAMERA)), rig.state)
         val first = rig.link
+        rig.answers(mag = null, gyro = null)
         val asked = first.sent(BleCommandId.MAG_CAL_READ_OC)
 
         val bravo = rig.store.addRocket("Bravo").id

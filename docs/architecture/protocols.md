@@ -153,7 +153,11 @@ on version 8 reads 5, 6, 7 and 8, so it is updated first.
 `"flo"` in degrees and `"fag"`, its age in seconds. They are sent only on a relayed frame whose own
 packet has no usable position (four satellites or more, as in the apps), so never beside a good
 `"lat"` and `"lon"`. The keys are their own because an app takes `"lat"`/`"lon"` for where the
-rocket is now. The rule is in `bs_last_fix.h`. No app reads them yet.
+rocket is now. The rule is in `bs_last_fix.h`. Both apps put it in their fix cache, and nowhere else
+(`LastValidRocketFix.keptByBaseStation`, 2026-12-29): the map's pin and plate, the distance and the
+bearing. It replaces a fix the phone heard itself only when it is more than 2 s newer, because
+`"fag"` is rounded down to a whole second. The saved landings and the landing prediction do not use
+it.
 
 Name beacons use a distinct `0xBE` sync byte. Telemetry from network 190 would start with
 the same byte, so beacons are additionally disambiguated by length — see the

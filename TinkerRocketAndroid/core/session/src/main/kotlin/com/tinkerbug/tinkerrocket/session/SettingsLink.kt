@@ -84,7 +84,7 @@ public data class SettingsLink(
      * about ([pyroSend]).
      */
     val pyroWritten: Boolean = false,
-    /** The board's saved calibrations were pushed, or asked for. */
+    /** The board was asked for its calibrations. */
     val calibrationsSynced: Boolean = false,
     val exchange: SettingsExchange = SettingsExchange(),
 ) {

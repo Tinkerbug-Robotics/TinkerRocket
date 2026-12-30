@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.app
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -8,9 +9,9 @@ import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.session.ActiveProfileStorage
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
-import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.CalAdvisory
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BleTransport
+import com.tinkerbug.tinkerrocket.session.CalibrationSync
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.TrCharacteristic
@@ -67,12 +68,18 @@ class SendAllSettingsTest {
     @After fun close() = session.close()
 
     /** The section of a board; [canSendAll]: it is matched to its rocket. */
-    private fun show(unreported: List<String>, canSendAll: Boolean = true, attached: Boolean = true) {
+    private fun show(
+        unreported: List<String>,
+        canSendAll: Boolean = true,
+        attached: Boolean = true,
+        magAdvisory: CalibrationSync.Advisory = CalibrationSync.Advisory.NONE,
+        sensorAdvisory: CalibrationSync.Advisory = CalibrationSync.Advisory.NONE,
+    ) {
         if (attached) syncer.attach(session, store)
         compose.setContent {
             RocketSyncSection(
                 syncer = syncer, session = session, rocketName = "Atlas", fleetScope = scope,
-                canSendAll = canSendAll, magAdvisory = CalAdvisory.None, sensorAdvisory = CalAdvisory.None,
+                canSendAll = canSendAll, magAdvisory = magAdvisory, sensorAdvisory = sensorAdvisory,
                 unreportedGroups = unreported,
             )
         }
@@ -88,6 +95,19 @@ class SendAllSettingsTest {
         assertEquals("nothing to send", 0, count(SEND_ALL))
         assertEquals(0, count("doesn't report", substring = true))
         assertEquals("the old 'nothing to say' line is gone", 0, count("Settings come from this rocket."))
+    }
+
+    /** #2157 `T09-S3`: it says what was done, and asks nothing. */
+    @Test
+    fun whatBecameOfTheCalibrations_isSaid_withNothingToTap() {
+        show(
+            unreported = emptyList(), magAdvisory = CalibrationSync.Advisory.MISSING,
+            sensorAdvisory = CalibrationSync.Advisory.SENT,
+        )
+        compose.onNodeWithText("No magnetometer calibration saved. Run calibration in Settings.").assertIsDisplayed()
+        compose.onNodeWithText("This board had no gyro calibration. The one saved on this phone was sent.")
+            .assertIsDisplayed()
+        assertEquals(0, compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().size)
     }
 
     @Test

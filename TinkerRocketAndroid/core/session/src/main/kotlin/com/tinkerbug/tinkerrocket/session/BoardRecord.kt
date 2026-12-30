@@ -104,6 +104,10 @@ public data class SensorCalData(
 ) {
     /** As [MagCalData.isFinite]. */
     internal val isFinite: Boolean get() = hgX.isFinite() && hgY.isFinite() && hgZ.isFinite()
+
+    /** A part a board has not stored comes from it as zeros ([CalibrationSync.gyro]). */
+    internal val hasGyro: Boolean get() = gyroX != 0 || gyroY != 0 || gyroZ != 0
+    internal val hasHighG: Boolean get() = hgX != 0f || hgY != 0f || hgZ != 0f
 }
 
 /** A board's saved calibrations; null = none saved. */

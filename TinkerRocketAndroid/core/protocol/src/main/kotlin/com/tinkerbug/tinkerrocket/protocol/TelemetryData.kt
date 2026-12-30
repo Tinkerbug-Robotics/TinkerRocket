@@ -265,6 +265,16 @@ public data class TelemetryData(
     val altitudeRate: Float? = null,          // "arate" vertical rate m/s
     val gnssAlt: Float? = null,               // "galt" GNSS altitude m (BS only)
 
+    /**
+     * Where the rocket last had a usable fix, from the base station's memory
+     * (#2157, `T05-S1`), and how many whole seconds ago that was. Sent only on
+     * a relayed frame whose own packet has no usable position. Never where the
+     * rocket is now: that is [latitude] and [longitude].
+     */
+    val lastFixLat: Double? = null,           // "fla"
+    val lastFixLon: Double? = null,           // "flo"
+    val lastFixAgeS: Int? = null,             // "fag"
+
     // EKF launch-relative ENU velocity (#191).  null = firmware predates the
     // fields or no FC data — the ascent landing prediction gates on these.
     val velE: Float? = null,                  // "ve" East m/s
@@ -1187,6 +1197,9 @@ public data class TelemetryData(
             pressureAlt = strictFloat(json, "palt"),
             altitudeRate = strictFloat(json, "arate"),
             gnssAlt = strictFloat(json, "galt"),
+            lastFixLat = strictDouble(json, "fla"),
+            lastFixLon = strictDouble(json, "flo"),
+            lastFixAgeS = flexInt(json, "fag"),
             velE = strictFloat(json, "ve"),
             velN = strictFloat(json, "vn"),
             velU = strictFloat(json, "vu"),

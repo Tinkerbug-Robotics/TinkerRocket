@@ -999,6 +999,15 @@ public class FleetManager<S : Any>(
             _lastValidRocketFixes.value = _lastValidRocketFixes.value + (key to fresh)
             return fresh
         }
+        // #2157, T05-S1: no usable position in this packet. The base station
+        // may remember one from before this phone was listening.
+        val kept = LastValidRocketFix.keptByBaseStation(telemetry, key.rocketId, nowMillis())
+        if (kept != null &&
+            (cached == null || kept.fixEpochMillis - cached.fixEpochMillis > LastValidRocketFix.KEPT_FIX_MARGIN_MS)
+        ) {
+            _lastValidRocketFixes.value = _lastValidRocketFixes.value + (key to kept)
+            return kept
+        }
         return cached
     }
 

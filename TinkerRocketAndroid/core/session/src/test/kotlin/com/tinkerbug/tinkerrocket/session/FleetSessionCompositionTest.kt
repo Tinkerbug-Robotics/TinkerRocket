@@ -409,7 +409,8 @@ class FleetSessionCompositionTest {
             "Dart has no record, so nothing to compare",
         )
         assertEquals(
-            "Firmware differs — ee4fe786: ${bs.session.displayName} · ab12cd34: Booster",
+            "Firmware versions differ: Booster is on an older release than ${bs.session.displayName}. " +
+                "Update it in Settings › Firmware.",
             FirmwareStamp.mismatchLine(units),
         )
         val booster = assertNotNull(FirmwareStamp.record(subjects[0], records, currentTime))

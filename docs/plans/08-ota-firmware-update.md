@@ -221,9 +221,39 @@ phone                                            device
 | Phone-side disconnect mid-stream | (device times out after 30s of no chunks, calls `esp_ota_abort`) | On reconnect, send `OTA_ABORT` defensively then start fresh |
 | Power loss mid-flash | (no change — `ota_1` is half-written but unused; bootloader still boots `ota_0`) | Restart OTA from scratch |
 | `OTA_BEGIN` while a session is active | `esp_ota_abort` prior session, start new | (initiated by phone; phone considers prior session lost) |
-| `OTA_BEGIN` refused (`bad_payload`, `bad_target`, `inflight_refused` — the OC flashes neither computer while the FC reports INFLIGHT (#1106), and the base station not itself while a rocket it hears is in flight (#2157) — or `pyro_armed`: the OC flashes neither computer while the pyro arm line is up, `ota_veto_policy.h`) | `verify_failed` with the token in `err`; no session opened | Send `OTA_ABORT`, report `Device refused OTA_BEGIN: <err>` — the token, not the begin timeout; `inflight_refused` and `pyro_armed` are reported as a sentence instead, at `OTA_BEGIN` and at `OTA_FINISH` (`RocketUpdateText.boardRefusal`, #2157); allow retry from picker |
+| `OTA_BEGIN` refused (`bad_payload`, `bad_target`, `inflight_refused` — the OC flashes neither computer while the FC reports INFLIGHT (#1106), and the base station not itself while a rocket it hears is in flight (#2157) — or `pyro_armed`: the OC flashes neither computer while the pyro arm line is up, `ota_veto_policy.h`) | `verify_failed` with the token in `err`; no session opened | Send `OTA_ABORT`, report the refusal, not the begin timeout: a sentence, with the token under it as `Start refused: <err>` (§2.5.1). `inflight_refused` and `pyro_armed` have their own sentence, at `OTA_BEGIN` and at `OTA_FINISH` (`RocketUpdateText.boardRefusal`, #2157); allow retry with **Try again** |
 
 Two phone-side rules hold across every row (#1049): the phone forgets its cached `ota_status` immediately before each `OTA_BEGIN`, so the begin wait only ever reads a status sent after that begin — a `verify_failed` left over from the previous run on the same connection used to fail the next run in 0 ms; and every failure exit after `OTA_BEGIN` sends `OTA_ABORT`, so the device and the phone agree the session is over (a begin or finish the device never answered may still have opened one, and on the FC relay the OC raises its session flags before the FC answers).
+
+### 2.5.1 What the phone says when an update fails (2026-12-29, #2157 `GAP-U7`)
+
+Both apps show one sentence for the person holding the phone, and under it, small, the unit's own word and the byte counts for whoever is asked to help (`UpdateFailureText`, `OtaSession.State.Failed.detail`). Until 2026-12-29 the screen showed the second line alone: "Device refused OTA_BEGIN: bad_target", "Verify failed: sha_mismatch — device took 0 of 600 B", "Device did not reconnect within 60s — try power-cycling".
+
+A sentence says what **this unit** runs now and what to do next. It names the unit (the out computer, the flight computer, the base station), and it does not say "nothing was installed": in an update of the whole board, the out computer may already have its new firmware when the flight computer's transfer stops. The two refusals of §2.5 that have their own sentence keep it.
+
+| What happened | Sentence (out computer shown) | Small line under it |
+|---|---|---|
+| The user cancelled | Update cancelled. The out computer keeps the firmware it had. | none |
+| The user cancelled after the transfer, while the unit checked the file | Update cancelled, but the out computer already had the whole file and may still switch to it. Look at the firmware version it reports. | none |
+| The file is under 64 bytes | This file is too small to be firmware. The out computer keeps the firmware it had. Choose the firmware file again. | `12 bytes` |
+| No link when the update was to start | The phone is not connected to the board, so the update did not start. The out computer keeps the firmware it had. | none |
+| `OTA_BEGIN` refused | The out computer did not start the update, and keeps the firmware it had. Try again. | `Start refused: bad_target` |
+| `OTA_BEGIN` not answered | The out computer did not answer within 5 s, so the update did not start. It keeps the firmware it had. Try again. (The flight computer has its own, longer sentence: `OtaBeginFailure`.) | none |
+| A chunk refused | The transfer stopped part-way. The out computer keeps the firmware it had. Keep the phone next to the rocket and try again. | `Transfer refused: bad_offset, 220 of 200000 B taken` |
+| `image_identity_mismatch`, at the first chunk or at the end | The out computer refused this file: it is firmware for something else. It keeps the firmware it had. Choose the file made for it. | `Transfer refused: image_identity_mismatch, 0 of 200000 B taken` |
+| The link dropped during the transfer | The phone lost its connection during the transfer. The out computer keeps the firmware it had. Keep the phone next to the rocket and try again. | `Connection lost at 1024 of 200000 B` |
+| The phone's write failed | The phone could not send part of the file. The out computer keeps the firmware it had. Keep the phone next to the rocket and try again. | `Write failed at 2048 of 200000 B` |
+| `sha_mismatch` or `size_mismatch` at `OTA_FINISH` | The file did not arrive whole, so the out computer discarded it and keeps the firmware it had. Keep the phone next to the rocket and try again. | `Check failed: sha_mismatch, 200000 of 200000 B taken` |
+| Any other word at `OTA_FINISH` | The out computer could not finish the update, and keeps the firmware it had. Try again. | `Check failed: set_boot_failed, 200000 of 200000 B taken` |
+| `verifying`, then silence for the finish window | The out computer began checking the file and then stopped answering for 45 s. Leave it on, and look at the firmware version it reports: if it is still the old one, try again. | none |
+| No answer to `OTA_FINISH` | The out computer did not confirm the file within 45 s. Look at the firmware version it reports: if it is still the old one, try again. | none |
+| `ready_to_boot`, then no reconnect in 60 s | The out computer took the update and restarted, but the phone did not find it again within 60 s. Once it is connected again, check the firmware version it reports. If the board does not show up, disconnect the battery, wait 10 seconds, and connect it again. (A base station: "switch it off and on again.") | none |
+
+The iPhone app has two more, because it sends from a file where Android sends from bytes it has already read: the file could not be read, and the file read differently after the transfer than before it (a file kept in iCloud Drive). An update of the whole board puts the computer first: "Updating the flight computer stopped.", then the sentence, then the small line in brackets.
+
+The cases both apps' tests play are in `tests_cpp/fixtures/app_behavior/update_failures.json`, with the screen's other words: the lines while it runs ("Reading the file…", "Sending the file…", "The out computer is checking the file…", "The out computer is restarting. Waiting up to 60 s for it to connect again…"), the results ("Updated", "Not Updated", "Version Not Reported", "Update Failed"), the button, and the line shown until a run has ended: "Keep the phone next to the rocket and this app open until the update finishes. If the new firmware does not start, the out computer goes back to the firmware it had."
+
+**After a run** (`GAP-U8`): after a failure the button reads **Try again** and starts the same file again, through the same checks and the same question. After a run that reached the unit (updated, not updated, version not reported) the button is off, and choosing a file is the way to the next run. Android had "Flash another firmware" in every one of these states, which only cleared the screen.
 
 ### 2.6 Throughput estimate
 
@@ -336,8 +366,8 @@ New `FirmwareUpdateView` reachable from each device's settings screen.
   ```
 
 - **Progress UI**: mirrors the existing `FileManagerView` linear progress bar at [FileManagerView.swift:63](../../TinkerRocketApp/Views/FileManagerView.swift:63). Show % + bytes-of-bytes + estimated remaining time.
-- **Reconnect timeout**: 60 s. Beyond that, surface "Device did not reconnect — try power-cycling and re-pairing." (Recovery is via USB.)
-- **Version verification**: on reconnect, read `config_identity`. If `fw` matches the expected (computed from the firmware file's git-sha header, or asked at pick-time — TBD in Phase 2), show "Updated to <version>". If it matches the pre-flash version, show "Rollback detected — flash did not take, device is on old firmware." If the device reports no version in the window ("unknown" counts as none), show "Version not reported": the image went in whole, but the app cannot tell which one runs, so it is not called a rollback.
+- **Reconnect timeout**: 60 s. Beyond that the app says the unit took the update and restarted, and that the phone did not find it again (§2.5.1). (Recovery is via USB.)
+- **Version verification**: on reconnect, read `config_identity`. If `fw` matches the expected (computed from the firmware file's git-sha header, or asked at pick-time — TBD in Phase 2), show "Updated to <version>". If it matches the pre-flash version, show "Not Updated": the unit is back on the firmware it had, because the new firmware did not start. If the device reports no version in the window ("unknown" counts as none), show "Version Not Reported": the image went in whole, but the app cannot tell which one runs, so it is not called a rollback.
 - **Cancel button**: maps to `OTA_ABORT` cmd 72. Returns to file-picker state.
 
 ### Targeting

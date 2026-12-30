@@ -247,7 +247,9 @@ public class RocketUpdateSession(
                         "reported its version, so the update cannot be checked. Make sure " +
                         "the rocket is on, then tap Finish update.",
                 )
-                is OtaSession.State.Failed -> throw RunError("Updating the ${computer.label} failed: ${st.reason}")
+                is OtaSession.State.Failed -> throw RunError(
+                    UpdateFailureText.inBoardUpdate(computer.label, UpdateFailure(st.reason, st.detail)),
+                )
                 else -> delay(POLL_MS)
             }
         }
