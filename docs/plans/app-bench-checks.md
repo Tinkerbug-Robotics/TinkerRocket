@@ -221,15 +221,41 @@ Setup: two rockets, a base station, an iPhone, and a Pixel.
 
 ## The starter checklist, calibration dates, and a main above the apogee (2026-12-30, #2157 T01-S7, T09-S7, T09-S8, T12-S5, T12-S7)
 
-Tests only: none of it has been tried on a phone or a board. No charges connected for any of it.
+Tests only: none of it has been tried on a phone or a board. **No live charge at any time.** Nothing here fires a channel; the loads are only there to give continuity.
 
-Setup: an iPhone and a Pixel, a Beetle in a rocket, a base station that hears it. The dev edition of the app, but for the one step that names the store edition.
+What to have:
 
-- [ ] **The starter list.** A rocket whose checklist has no steps: "Use the Starter List" (Android "Use the starter list") puts ten steps under "At the table" and "On the pad". Take one off, rename one, and do the same on a second rocket: the rename shows there too, and nothing is in the Step Menu twice. (`T01-S7`)
-- [ ] **Run it at the pad.** Tick the hand steps, power the Beetle on, on its flight battery, with a dummy load on each enabled channel, outdoors. The auto steps tick by themselves, "Ready to fly" last, in the same second as the rocket's row says "Ready to fly". Take the load off one channel: the row goes red, and the step reads "Do not fly…" in red with when it was good. (`T01-S7`)
-- [ ] **Held.** With the auto steps ticked, walk out of Bluetooth range or turn Bluetooth off: every one of them turns from a filled tick to an outline, and reads "Held, verified <time> · Not connected". Come back: filled again. In sunlight the two are told apart at arm's length; say so if not. (`T01-S7`)
-- [ ] **No camera on a Beetle.** With only Beetles in My Devices, "Camera recording" is in no menu; with a Mantis there it is in the Step Menu and in the Mantis's list, not in the Beetle's. In the store edition it is nowhere. A list that had it keeps it: "No camera on this board", done. (`T12-S5`)
-- [ ] **A main above the apogee.** Expected Apogee 1000 ft on the rocket's page. On a channel's page pick Altitude on descent and type 5000: the orange line comes while typing, and Save still works. The checklist has the line at the top. In meters both numbers are in meters. Set Expected Apogee to 6000: both lines are gone. (`T09-S7`)
-- [ ] **When it was calibrated.** Run Magnetometer Calibration on the Beetle in one rocket: its row in Settings says today's date and that rocket. Open the calibration screen again a day later and leave: still the first date. Move the board to another rocket: orange, "Calibrate it again in" that one, also on the board's page in My Devices, and the iPhone's header says "Mag Calibrated in Another Rocket". Run Gyro Calibration: "Made this power-up."; Power Off and On: "Made at an earlier power-up." (`T09-S8`)
-- [ ] **The simulation page says why it is gray.** A board that is powered off or has landed: "The rocket must be ON PAD: a simulation resets the flight." On a Beetle it does not speak of fins. (`T12-S5`)
-- [ ] **"Bluetooth" on the smallest screens.** On the narrowest phones at hand, with the text one size up: the label under the signal bar is whole. (`T12-S7`)
+- An iPhone and a Pixel with the dev edition of this build. Do every step on both, one phone at a time, the other app closed.
+- A Beetle on its flight battery (7.0 V or more), USB unplugged, antennas on. A resistor on CH1 and one on CH2, nothing on CH3 and CH4.
+- A Tinker Base on the same network, off until step 8.
+- In the app: two rockets, here Atlas and Comet. The Beetle is in Atlas. In Atlas's settings only CH1 and CH2 are enabled.
+
+Steps 1 to 3 need no board. Steps 4 and 5 are outdoors.
+
+- [ ] **1. The starter list** (`T01-S7`). Nothing connected. Take every step off Atlas's checklist (Atlas's page, Preflight Checklist, Edit), then Done.
+  - Must be seen: "No steps yet. Start from the starter list…", and the button "Use the Starter List" (Pixel: "Use the starter list"). No step comes back by itself.
+  - Tap the button. Must be seen: "At the table" with Charges wired, battery unplugged; Parachutes packed; Battery charged and plugged in. "On the pad" with Board powered on & connected; Board settings confirmed; LoRa region set; Pyro continuity good; Flight log ready; Ready to fly; Motor igniter in, last. "0 of 10 steps done". The six from Board powered on to Ready to fly cannot be tapped.
+  - Edit: rename "Parachutes packed" to "Both parachutes packed" and take "Flight log ready" off. Then use the starter list on Comet too, which has no steps yet. Must be seen: Atlas keeps its nine steps; Comet has all ten, with "Parachutes packed" as the list says it. Front page, Preflight Checklist, Step Menu: each auto step and each heading stands there once.
+- [ ] **2. A main above the apogee** (`T09-S7`). Nothing connected. On Atlas's page, under Recovery, set Apogee to 1000 ft. Under its settings, Pyro Channels, CH2: Altitude on descent, and type 5000.
+  - Must be seen while typing: an orange line, "Above this rocket's expected apogee (1000 ft), so it would fire at apogee.", and where to change the apogee. Save is not grey. Save.
+  - Atlas's checklist: "CH2 is set above the expected apogee (1000 ft)…" in orange, over the steps.
+  - Set the app to meters: both lines say 305 m. Back to feet. Set CH2 to 500 ft and Save: both lines are gone.
+- [ ] **3. No camera step for a Beetle** (`T12-S5`). Nothing connected, and only Beetles in My Devices. Front page, Preflight Checklist, Add Step; then Atlas's checklist, Edit, New Step.
+  - Must be seen: no "Camera recording" in either menu. If the Step Menu has it from before, it is not among the steps that Atlas's checklist offers to add.
+- [ ] **4. The list at the pad** (`T01-S7`). Outdoors with open sky, the Beetle upright and still. Connect it over Bluetooth, open Atlas's checklist, tick the three table steps, and tap Power On on the dashboard. Keep the list open.
+  - Must be seen: the auto steps tick by themselves. Until the GNSS fix is there "Ready to fly" has an orange circle and says what it waits for, in the words of Atlas's row on the dashboard. When that row turns to "Ready to fly", the step is ticked too.
+  - Pull the resistor off CH1. Must be seen within a few seconds: "Do not fly — CH1 open. Was good <time>." in red under "Ready to fly", and "Pyro continuity good" loses its tick too. Put it back: both are ticked again, with the new time.
+- [ ] **5. A held tick** (`T01-S7`). Go on from step 4 with everything ticked. Turn the phone's Bluetooth off.
+  - Must be seen: each auto step keeps its tick, now only an outline, with "Held, verified <time> · Not connected". The hand ticks stay filled. In sunlight the two can be told apart at arm's length; note it if not.
+  - Bluetooth on again: filled ticks, no "Held".
+- [ ] **6. When and where it was calibrated** (`T09-S8`). The Beetle on Bluetooth and powered on, away from steel. Settings, Calibration.
+  - First note what stands under Magnetometer: nothing, if this phone did not make the calibration. Run the magnetometer calibration to the end. Must be seen: "Made <today>, in Atlas." in gray. On the iPhone the card at the top of the dashboard says "Mag Calibrated".
+  - Run Gyro Calibration. Must be seen under Gyro: "Made this power-up."
+  - Power Off, lay the Beetle on its side, Power On, and open the page again: "Made at an earlier power-up." Then stand it upright and still outdoors, on the pad with a GNSS fix: after some seconds the flight computer calibrates itself, and the line reads "Made this power-up." again. That is right.
+  - Disconnect. In My Devices put the Beetle in Comet. Must be seen under Magnetometer on its page: "Made <today>, in Atlas. Calibrate it again in Comet." in orange. Connect: the same in Settings, and "Mag Calibrated in Another Rocket" on the iPhone's card. Put it back in Atlas: gray again.
+  - The next day: open the magnetometer calibration and leave it without a run. The date is still yesterday's.
+- [ ] **7. The simulation page** (`T12-S5`). The Beetle on Bluetooth, flight computer off. On the iPhone, the gear beside Simulate.
+  - Must be seen: "The rocket must be ON PAD: a simulation resets the flight." in red, nothing about fins, and Launch Simulation is grey. Power On and wait for ON PAD: the line goes, and the button can be tapped.
+  - On the Pixel "Simulate" itself is grey until ON PAD, so there is no page to open before.
+- [ ] **8. The words on a full Signal card** (`T12-S7`). The Tinker Base and the Beetle on, the phone on both, both with a GNSS fix. The text one size up in the phone's settings.
+  - Must be seen: under the bars "LoRa", "GNSS" and "Bluetooth", each whole and on one line, on the narrowest phone at hand too. On the Pixel, the line under the board's name reads "Network ID … · Board ID … · Firmware …".
