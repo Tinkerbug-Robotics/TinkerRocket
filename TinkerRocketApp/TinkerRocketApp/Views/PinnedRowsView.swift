@@ -70,6 +70,7 @@ struct PinnedRowsView: View {
         .alert(RowTap.confirmTitle, isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                presenting: asking) { question in
             Button("Switch") {
+                Haptics.play(.switchRocket)
                 if let rocket = fleet.scopedRockets.first(where: { $0.id == question.target }) { fleet.show(rocket) }
             }
             Button("Cancel", role: .cancel) {}
@@ -152,7 +153,10 @@ struct PinnedRowsView: View {
                 Button { fleet.hiddenRocketKeys.insert(key) } label: { Label("Hide", systemImage: "eye.slash") }
             }
             if let direct = named.rocket.direct {
-                Button(role: .destructive) { fleet.disconnect(direct) } label: {
+                Button(role: .destructive) {
+                    Haptics.play(.disconnect)
+                    fleet.disconnect(direct)
+                } label: {
                     Label("Disconnect", systemImage: "xmark.circle")
                 }
             }
@@ -538,6 +542,7 @@ private struct LookButton: View {
         // Bluetooth is off: Stop still works.
         let can = link.isLooking || fleet.bluetoothAvailability.canScan
         Button {
+            Haptics.play(link.isLooking ? .stopLooking : .reconnect)
             if link.isLooking { fleet.stopLooking(for: link.id) } else { fleet.look(for: link.id) }
         } label: {
             Text(link.isLooking ? LinkLoss.stop : LinkLoss.reconnect)
@@ -638,7 +643,10 @@ struct BaseLineView: View {
             Button { open(.settings) } label: { Label("Settings", systemImage: "gearshape") }
             Button { open(.files) } label: { Label("LoRa Logs", systemImage: "book") }
             let logs = bs.telemetry.bs_logging_active
-            Button { bs.sendSetBSLogging(!logs) } label: {
+            Button {
+                Haptics.play(.logging)
+                bs.sendSetBSLogging(!logs)
+            } label: {
                 Label(logs ? "Stop Base Stn Log" : "Start Base Stn Log",
                       systemImage: logs ? "stop.circle" : "record.circle")
             }

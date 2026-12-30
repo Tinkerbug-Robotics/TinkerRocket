@@ -60,6 +60,7 @@ exactly one of the five lines in the first table shows.
 | radio | The long-range link between a rocket and a base station. "LoRa" only where a setting is named, and as the label of the bar on the Signal card and of the health dot (user, 2026-12-28), where there is room for one short word. | via LoRa, VIA LoRa, relay | Row, pyro card, guides |
 | connected | This phone has a Bluetooth connection to it. | linked, "Direct" | My Devices, row |
 | Lost 8 s / Looking… | The Bluetooth connection to a board dropped by itself, that long ago; the app is trying to connect again. The time is the connection's, the row's age is the data's. | disconnected, link lost, Reconnecting | Row |
+| Rocket link lost / Rocket link back | Said by the voice only: no base station hears the rocket over the radio any more / one hears it again. Never of a Bluetooth connection. | (new) | Voice |
 | hears | The base station is receiving that rocket's radio packets. | tracked; "follows up to three" | Row, guides |
 | followed | The one rocket the base station's radio is pointed at. Commands go only to it. | Follow, Focus, focused, selected, "Current Rocket" in that sense | Row-tap question, pyro test, guides |
 | meeting channel | The fixed radio channel where a rocket and a base station find each other before hopping starts. | factory channel | Settings, guides |

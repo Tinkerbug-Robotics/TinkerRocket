@@ -186,6 +186,7 @@ struct SimulationView: View {
               let descentR = Float(descentRateMps) else {
             return
         }
+        Haptics.play(.simLaunch)
 
         // Pack 4 floats as little-endian bytes: [mass_g:4][thrust_n:4][burn_s:4][descent_rate_mps:4]
         // Wire mass is GRAMS: the OC relay divides by 1000 into SimConfigData.mass_kg
