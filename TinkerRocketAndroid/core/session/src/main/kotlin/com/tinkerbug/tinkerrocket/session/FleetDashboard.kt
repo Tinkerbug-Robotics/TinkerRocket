@@ -140,7 +140,7 @@ public object FleetDashboard {
     // ── What is said of its links (iOS RocketLink) ───────────────────────
 
     /**
-     * "Direct BLE", "via Base 1", "via Base 1 · 12 s ago", and once nothing
+     * "Bluetooth", "via Base 1", "via Base 1 · 12 s ago", and once nothing
      * has heard the rocket for a minute "via Base 1 · lost, last seen over LoRa
      * 3 minutes ago". [bluetoothSeenMs]: when it last reported over Bluetooth
      * (its My Devices record), so the lost line can name whichever link heard
@@ -148,7 +148,7 @@ public object FleetDashboard {
      * iOS `RocketLink.sourceLine`.
      */
     public fun sourceLine(subject: RocketSubject, nowMs: Long, bluetoothSeenMs: Long? = null): String {
-        if (subject.direct?.session?.isConnected?.value == true) return "Direct BLE"
+        if (subject.direct?.session?.isConnected?.value == true) return "Bluetooth"
         val relay = subject.freshestRelay ?: return "No link"
         val via = "via ${relay.baseStation.session.displayName}"
         return when (val f = subject.freshness(nowMs)) {

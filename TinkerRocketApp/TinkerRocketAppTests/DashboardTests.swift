@@ -503,16 +503,16 @@ final class DashboardTests: XCTestCase {
             }
             return has
         }
-        var has = await shows(["BLE", "LoRa"])
+        var has = await shows(["Bluetooth", "LoRa"])
         XCTAssertEqual(has, [true, false], "\(root.labels)")
 
         let station = connect("TR-B-Test")
         station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
-        has = await shows(["BLE", "LoRa", "Not Connected"])
+        has = await shows(["Bluetooth", "LoRa", "Not Connected"])
         XCTAssertEqual(has, [true, true, true], "\(root.labels)")
         station.receive(#"{"rid":2,"run":"Board B","st":"READY","rssi":-88}"#)
         station.receive(#"{"rid":1,"run":"Board A","st":"READY","rssi":-71}"#)
-        has = await shows(["BLE", "LoRa", "-71"])
+        has = await shows(["Bluetooth", "LoRa", "-71"])
         XCTAssertEqual(has, [true, true, true], "\(root.labels)")
         XCTAssertFalse(root.labels.contains("-88"), "another rocket's")
     }

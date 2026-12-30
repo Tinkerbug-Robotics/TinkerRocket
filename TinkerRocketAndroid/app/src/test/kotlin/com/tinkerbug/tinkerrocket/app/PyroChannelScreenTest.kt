@@ -44,6 +44,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TinkerRocketTheme
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
+import com.tinkerbug.tinkerrocket.session.AboveApogee
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
@@ -200,6 +201,28 @@ class PyroChannelScreenTest : BoardTestBench() {
         }
         board.reports(""""p1e":true,"p1m":0,"p1v":1.5""")
         assertEquals(listOf(1, 0), says("1.5s after apogee", PyroDelivery.Sending.text))
+    }
+
+    /**
+     * A main typed in the wrong unit would come out at the top.  It is said,
+     * with where the other number is, and it holds up no Save.
+     */
+    @Test
+    fun aMainAboveTheExpectedApogee_isPointedOut() {
+        val board = atlasWithItsBoard()!!
+        store.updateRocket(atlas) { it.copy(apogeeAglFt = 1000.0) }
+        showTiles(board)
+        tap("CH 1")
+        val line = AboveApogee.editorLine(channel1.copy(value = 1524f), 1000.0, UnitSystem.IMPERIAL)!!
+        assertEquals(0, count(line))
+        fill("Altitude AGL", "5000")
+        assertEquals(1, count(line))
+        fill("Altitude AGL", "900")
+        assertEquals(0, count(line))
+        fill("Altitude AGL", "5000")
+        press("Save")
+        assertFalse(page.isOpen)
+        assertEquals(1524f, channel1.value, 0.01f)
     }
 
     @Test

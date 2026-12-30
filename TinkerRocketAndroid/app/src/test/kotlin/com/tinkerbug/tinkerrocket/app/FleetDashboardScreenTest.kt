@@ -733,7 +733,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
             station.says("""{"rid":1,"run":"Main Mantis","st":"$state","fs":16,"nsat":3,"palt":420,"arate":120,"h":$health}""")
             showDashboard(station)
             tap("Main Mantis")
-            val bottom = compose.onNodeWithText("BLE").getUnclippedBoundsInRoot().bottom + 12.dp   // the card's edge
+            val bottom = compose.onNodeWithText("Bluetooth").getUnclippedBoundsInRoot().bottom + 12.dp   // the card's edge
             val room = compose.onRoot().getUnclippedBoundsInRoot().bottom - (72 + 48).dp
             assertTrue("$state: the card ends at $bottom of $room", bottom <= room)
         }
@@ -782,7 +782,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
             val under = if (count("Recovery") == 1) "Above\u00a0You" else "Last Fix 4"
             val last = compose.onAllNodes(hasText(under, substring = true))[0]
             val bottom = maxOf(
-                compose.onNodeWithText("BLE").getUnclippedBoundsInRoot().bottom, last.getUnclippedBoundsInRoot().bottom,
+                compose.onNodeWithText("Bluetooth").getUnclippedBoundsInRoot().bottom, last.getUnclippedBoundsInRoot().bottom,
             ) + 12.dp
             val room = compose.onRoot().getUnclippedBoundsInRoot().bottom - (72 + 48).dp
             assertTrue("$state $fs: the card ends at $bottom of $room", bottom <= room)

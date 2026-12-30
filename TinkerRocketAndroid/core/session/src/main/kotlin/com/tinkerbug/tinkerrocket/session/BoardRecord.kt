@@ -113,6 +113,13 @@ public data class SensorCalData(
 /** A board's saved calibrations; null = none saved. */
 public data class BoardCalibrations(val mag: MagCalData? = null, val sensor: SensorCalData? = null)
 
+/** What [RocketProfileStore.magCalNote] says of a board's magnetometer calibration. */
+public data class MagCalNote(
+    val text: String,
+    /** It is from another rocket than the one the board is in. */
+    val isElsewhere: Boolean,
+)
+
 /** What [RocketProfileStore.magCalElsewhere] says of a board's magnetometer calibration. */
 public data class MagCalOrigin(
     /** The board has one that is not known to be from the rocket asked about. */

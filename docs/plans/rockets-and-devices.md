@@ -531,8 +531,13 @@ The calibration screens and the high-g correction write the board's record as be
 A calibration goes with its board into another rocket. The magnetometer's also depends on what is mounted around the
 board, so it should be repeated there: the app keeps the rocket it was made in (`magCal.rocketId`: the board's rocket
 when the calibration screen saved it; an offset that was read from the board has none), the question before a move says
-so (*Move message*), and the summary line on iOS's rocket card ends with "Cal from another rocket" instead of "Cal
-saved". What the board is sent does not change.
+so (*Move message*), and so does the Magnetometer row in Settings and on the board's page, in orange (`magNote`:
+"Made Dec 19, 2026, in Atlas. Calibrate it again in Comet."). In its own rocket the row says when and where, in gray. An
+offset with no rocket gets no such line: its date is the day this phone read it. The saved one keeps its date when the
+board reports it again (2026-12-30; opening the calibration screen used to make it today's). The Gyro row says "Made this
+power-up." or "Made at an earlier power-up.", from the board's own `cal_state`. The summary line on iOS's rocket card goes
+by what the board has reported, not by the phone's copy: "Mag Calibrated", "Mag Calibrated in Another Rocket", "Mag Not
+Calibrated", and nothing before it has (#2157 `T09-S8`). What the board is sent does not change.
 
 Why the odd-looking conditions are there. Each was taken out of a simulation of these rules (boards with both their
 computers, dropped links, pulled batteries, slow and hanging flight computers, failed writes, app kills), and without
@@ -893,7 +898,10 @@ that can't take settings in every text below that says when they are sent, and i
 ## Known limits
 
 - **Two boards that must hold different settings in one airframe need a rocket each** (a backup computer with later
-  charges, two boards mounted differently). In one rocket they share every group that applies to both.
+  charges, two boards mounted differently). In one rocket they share every group that applies to both. The user on two
+  boards in one airframe, 2026-12-30 (#2157 `GAP-B4`): each needs a rocket of its own in the app, "we don't want to
+  confuse people as to which board controls which". So there is no warning about shared pyro settings, and a rocket has
+  no channels per board.
 - Of two flight computers connected directly, one is synced at a time. The other one says so, and how to change it.
 - A board moved to another rocket keeps its magnetometer offset until it is calibrated again. The app asks for that when the board is moved; it does not keep an offset per board and rocket.
 - A value one board cannot hold (an IMU rate above its limit, say) comes back changed from that board and becomes
@@ -1137,7 +1145,7 @@ Two boards in one physical rocket each have a checklist: own steps, own order, o
   moment, the rocket's file is kept, and its old list can come back at the next start as a "(no board)" row beside the
   boards' own.
 - **A second board put in a rocket later starts with no steps.** It says so on the dashboard and on the rocket's page,
-  and *Copy Another Checklist* fills it from the first one's.
+  and *Copy Another Checklist* fills it from the first one's, or the starter list does.
 - **On screen a list is named** by its rocket, with its board under it. In a sentence or a menu the board is added only
   where the rocket has another list: "Atlas · Main FC", and "Atlas (no board)" for a rocket's own list beside a board's
   (`BoardText.checklistName`; the shared cases are in `tests_cpp/fixtures/app_behavior/board_and_rocket_texts.json`).
@@ -1170,6 +1178,13 @@ with its link.
 - **Running** (how it opens): the rocket's name and the board's, progress ("3 of 12 steps done"), when the run started or flew,
   then the steps under their headings. A manual step is ticked by tapping it and shows the time it was ticked.
   An auto step can't be tapped. **Reset** and **Edit** are in the top bar.
+- **A list with no steps** offers the **starter list** (user, 2026-12-30, #2157 `T01-S7`; `PreflightStarter`), beside Add
+  Steps and Copy Another Checklist. Nothing adds it unasked. "At the table": Charges wired, battery unplugged; Parachutes
+  packed; Battery charged and plugged in. "On the pad": Board powered on & connected, Board settings confirmed, LoRa
+  region set, Pyro continuity good, Flight log ready, Ready to fly (all auto); then Motor igniter in, last. No GNSS step:
+  "Ready to fly" waits for the fix. The steps join the Step Menu, but for those it has already, which are used as they
+  are: an auto check whatever it is called, a hand step or a heading by its words. After that they are steps like any
+  other.
 - **Edit**: the same list in run order (drag to reorder, remove to take a step off this checklist only, tap a step
   to change its text); **New Step** (custom step, heading, or an auto check the Step Menu doesn't have yet: made
   here, it joins the Step Menu and the end of this list); **Add from Step Menu** (the steps not on this
@@ -1193,7 +1208,8 @@ list."). No timer, liftoff, landing, lost link or app restart takes a tick off.
 - **Auto steps are held too** (user: "Hold, flag real problems"). The first time the app sees one good, the run
   records it with the time (`verified`), and from then it stays ticked. Not being able to look takes nothing
   off: no link, no telemetry yet, settings not read back, a base-station link that can't check it. The row then
-  reads "Verified 10:42 AM · Not connected".
+  reads "Held, verified 10:42 AM · Not connected", and its tick is an outline, where one that is good now is filled.
+  On a list that has flown every tick is filled: nothing there is waited for.
 - **The rocket reporting a held step bad while it is on the pad** takes its tick off and says so: the entry
   moves from `verified` to `lapsed`, keeping the time it had been good, and the row reads in red "<what is
   wrong>. Was good 10:42 AM." When the rocket reports it good again it is ticked again, with the new time.
@@ -1287,6 +1303,20 @@ either supply.
 **There is no "Pyro channels armed" step** (user, 2026-12-25). Current boards raise the arm only during a fire pulse, so
 it could never be met. It leaves the Step Menu and every list when the app starts (`pyroArmed` in
 `PreflightItemKind.retired`, Android `RETIRED`).
+
+**"Ready to fly"** (2026-12-30) is the verdict of the board's pinned row (`PadVerdict`), by the same rule and from the same
+facts (`padKnown`): ticked on "Ready to fly" alone, otherwise the row's headline is its reason, orange, and red for "Do not
+fly". "In flight" and "Flight computer off" only wait.
+
+**No camera step for a board without a camera port** (#2157 `T12-S5`). No menu offers "Camera recording" for a Beetle's
+list, or in the store edition (`PreflightItemKind.isOffered`); the Step Menu goes by all the boards there are. One that is
+on a list already stays, reads "No camera on this board" and counts as done.
+
+**A main set above the expected apogee** (#2157 `T09-S7`; `AboveApogee`). The flight computer fires a channel that is set
+to an altitude on the way down as soon as it has seen apogee, so one set higher than the rocket flies comes out at the top.
+An orange line says so under the height on the channel's page and at the top of the checklist, with the expected apogee and
+where to change it. It goes by the rocket's own numbers, so it needs no link, and only for channels that are enabled and
+set by this phone. It is advice: it holds up no Save and is no part of the verdict.
 
 **A step the link can't check** (`cannotCheck`: "Board settings confirmed" over a
 base station, whose LoRa link does not carry them) reads "Can't be checked over a base station". It counts as done
