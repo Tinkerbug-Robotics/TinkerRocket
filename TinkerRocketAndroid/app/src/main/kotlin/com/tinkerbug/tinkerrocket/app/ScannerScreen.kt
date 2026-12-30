@@ -6,8 +6,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -53,7 +55,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -67,6 +71,7 @@ import com.tinkerbug.tinkerrocket.app.theme.TrSignalBars
 import com.tinkerbug.tinkerrocket.app.theme.TrSpacing
 import com.tinkerbug.tinkerrocket.app.theme.TrStatusPill
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
+import com.tinkerbug.tinkerrocket.app.theme.TrTileButton
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BluetoothAvailability
 import com.tinkerbug.tinkerrocket.session.BluetoothFix
@@ -81,14 +86,12 @@ import com.tinkerbug.tinkerrocket.session.UnassignReason
 import com.tinkerbug.tinkerrocket.session.UnitSystem
 
 /**
- * The top screen, mirroring the iOS layout (design pass 2026-07-30, iOS =
- * reference): stacked full-width semantic buttons (Rockets / My Devices /
- * Saved Flights / Preflight Checklist / Reverse Drift Cast), the Scan button
- * + dot-status pill, and the
- * Available Devices card whose rows are the connect controls — with the
- * Virtual Rocket as the last row of the card, because it connects like a
- * device.  Android-only content keeps its place: the update banner (sideload
- * loop, plan §1) sits under the title.
+ * The top screen, laid out as the iPhone's (FrontPage.swift, #2157 `T10-S11`):
+ * the Scan button + dot-status pill and the Available Devices card first, whose
+ * rows are the connect controls — with the Virtual Rocket as the last row of
+ * the card, because it connects like a device — and under them the places that
+ * need no board.  Android-only content keeps its place: the update banner
+ * (sideload loop, plan §1) sits under the title.
  *
  * Behavior deltas kept on purpose: Android's scan self-terminates on the
  * epoch-guarded window (no Stop toggle — a restarted scan deserves its full
@@ -179,42 +182,6 @@ fun ScannerScreen(
 
         LocalFleetOwner.current?.let { OwnerLines(it) }
         BoardsThatLeftTheirRocket(fleet.knownDevices, rockets)
-
-        // docs/plans/rockets-and-devices.md: Rockets at the top, then My
-        // Devices (the boards), then the rest.
-        TrActionButton(
-            "Rockets", tr.deviceRocket, onRockets,
-            icon = Icons.Filled.RocketLaunch,
-        )
-        TrActionButton(
-            "My Devices", tr.myDevices, onMyDevices,
-            icon = Icons.AutoMirrored.Filled.ListAlt,
-        )
-        TrActionButton(
-            "Saved Flights", tr.savedFlights, onSavedFlights,
-            icon = Icons.Filled.Inventory2,
-        )
-        // The last three flights' landings on a map, with no board and no
-        // signal needed: for a flyer whose app closed before they reached
-        // the rocket.  iOS front-page twin.
-        TrActionButton(
-            "Saved Landings", tr.savedLanding, onSavedLandings,
-            icon = Icons.Filled.PinDrop,
-        )
-        // Preflight Checklist: the Step Menu every rocket's checklist is
-        // assigned from, editable with no device connected (build it at home,
-        // run it at the pad from the dashboard advisory).  iOS front-page twin.
-        TrActionButton(
-            "Preflight Checklist", tr.preflight, onPreflight,
-            icon = Icons.Filled.Checklist,
-        )
-        // Drift Prediction: where a rocket lands from the forecast winds.  The
-        // Reverse Drift Cast (aim point for a target) is a flight stabilization tool, in
-        // a rocket's Flight stabilization settings (docs/plans/rockets-and-devices.md).
-        TrActionButton(
-            "Drift Prediction", tr.driftCast, onDriftPrediction,
-            icon = Icons.Filled.Air,
-        )
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -331,8 +298,51 @@ fun ScannerScreen(
                 Text("Virtual Rocket", style = MaterialTheme.typography.bodyMedium)
             }
         }
+
+        FrontPageButtons(
+            // Every rocket and its settings (docs/plans/rockets-and-devices.md).
+            FrontPagePlace("Rockets", tr.rockets, Icons.Filled.RocketLaunch, onRockets),
+            // The boards.
+            FrontPagePlace("My Devices", tr.myDevices, Icons.AutoMirrored.Filled.ListAlt, onMyDevices),
+            FrontPagePlace("Saved Flights", tr.savedFlights, Icons.Filled.Inventory2, onSavedFlights),
+            // The last three flights' landings on a map, with no board and no
+            // signal needed: for a flyer whose app closed before they reached
+            // the rocket.
+            FrontPagePlace("Saved Landings", tr.savedLanding, Icons.Filled.PinDrop, onSavedLandings),
+            // The Step Menu every rocket's checklist is assigned from: built at
+            // home, run at the pad from the dashboard.
+            FrontPagePlace("Preflight Checklist", tr.preflight, Icons.Filled.Checklist, onPreflight),
+            // Where a rocket lands from the forecast winds.  The Reverse Drift
+            // Cast (aim point for a target) is a flight stabilization tool, in a
+            // rocket's Flight stabilization settings.  Slate, not red: red is
+            // for trouble.
+            FrontPagePlace("Drift Prediction", tr.driftCast, Icons.Filled.Air, onDriftPrediction),
+        )
     }
 }
+
+private class FrontPagePlace(val text: String, val color: Color, val icon: ImageVector, val open: () -> Unit)
+
+/** The places that need no board, two across: one below the other when the text is too large for that. */
+@Composable
+private fun FrontPageButtons(vararg places: FrontPagePlace) =
+    Column(verticalArrangement = Arrangement.spacedBy(TrSpacing.rowSpacing)) {
+        if (LocalDensity.current.fontScale >= 1.5f) {
+            for (place in places) TrActionButton(place.text, place.color, place.open, icon = place.icon)
+        } else {
+            for (pair in places.toList().chunked(2)) {
+                // Both as high as the higher one, when a name takes two lines.
+                Row(
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(TrSpacing.rowSpacing),
+                ) {
+                    for (place in pair) {
+                        TrTileButton(place.text, place.color, place.icon, place.open, Modifier.weight(1f).fillMaxHeight())
+                    }
+                }
+            }
+        }
+    }
 
 /** One line per board that the update from an older build took out of its rocket, until the app is closed. */
 @Composable

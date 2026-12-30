@@ -260,3 +260,14 @@ A board keeps its last region and its network ID, so the ones on the bench canno
 - [ ] **14. A base station that was never set up.** Pixel too. In Settings › Network its ID is "0" in orange, with "Set Base Station to …". Tap it: the ID changes, and a rocket on that network is heard. (`T10-S3`)
 
 At the end: one network ID and one region for all, Link Mode Frequency Hopping, LoRa Telemetry on, A's old name and Board ID.
+
+## Front page (2026-12-30, #2157 T10-S11)
+
+Tests and pictures only: the page has not been on a phone. **No charge connected to any channel, in every step.**
+
+Setup: a Beetle and a base station that are both in My Devices, indoors, antennas on; an iPhone and a Pixel, best the smallest there are, on the app of the same commit. Do every step on both phones, one phone at a time.
+
+- [ ] **1. Finding a board first.** Both boards on, open the app and tap Scan. See: Scan and Available Devices are at the top, both boards show there without scrolling, and the six buttons are under them, two across: Rockets orange, My Devices indigo, Saved Flights blue, Saved Landings purple, Preflight Checklist teal, Drift Prediction slate. Tap a board: it connects.
+- [ ] **2. The six buttons.** Disconnect. Tap each of the six and go back. See: each opens the page it names, and the front page is as it was.
+- [ ] **3. No Bluetooth.** Switch the phone's Bluetooth off, then open the app. See: the line that says so, and what to do, is above the six buttons and on the first screen. Switch it on: the line goes, and Scan works.
+- [ ] **4. Large text, and the dark.** In the phone's settings pick the largest text, then dark mode. See: with the largest text the buttons are one below the other and no name is cut; in the dark every name can be read. Put both settings back.

@@ -101,7 +101,7 @@ internal fun FlightDetailScreen(
                 TrCompactButton(
                     "Share", color, { FlightCache.share(context, listOf(shown)) }, enabled = shown.hasAnyFile, needsLink = false,
                 )
-                TrCompactButton("Delete", TrTheme.colors.driftCast, { askingToDelete = true }, needsLink = false)
+                TrCompactButton("Delete", TrTheme.colors.statusBad, { askingToDelete = true }, needsLink = false)
             }
             if (shown.isLoraLog) HeardByRadio(shown, isReadingLog) else Numbers(shown, isReadingLog)
             if (!shown.isLoraLog) Source(shown, logBoard)

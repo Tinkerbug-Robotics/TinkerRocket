@@ -495,7 +495,7 @@ fun FilesScreen(
                 }
                 Box(Modifier.weight(1f))
                 BulkButton(
-                    "Delete", selection.size, Icons.Filled.Delete, tr.driftCast, enabled = !busy,
+                    "Delete", selection.size, Icons.Filled.Delete, tr.statusBad, enabled = !busy,
                 ) { confirmBulkDelete = true }
             }
         }
@@ -745,7 +745,7 @@ private fun FileRow(
                 IconButton(onClick = onDelete, enabled = !busy) {
                     Icon(
                         Icons.Filled.Delete, contentDescription = "Delete",
-                        tint = tr.driftCast,
+                        tint = tr.statusBad,
                     )
                 }
             }

@@ -164,7 +164,7 @@ fun SavedFlightsScreen(onBack: () -> Unit) {
                 BulkButton("Share", chosen.size, Icons.Filled.Share, blue) {
                     FlightCache.share(context, flights.filter { it.name in chosen })
                 }
-                BulkButton("Delete", chosen.size, Icons.Filled.Delete, TrTheme.colors.driftCast) { confirmBulkDelete = true }
+                BulkButton("Delete", chosen.size, Icons.Filled.Delete, TrTheme.colors.statusBad) { confirmBulkDelete = true }
             }
         }
     }
