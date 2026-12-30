@@ -553,6 +553,10 @@ struct PreflightAutoContext {
     var isRelay: Bool = false
     var telemetry: TelemetryData = TelemetryData()
     var syncState: ActiveRocketSyncer.SyncState = .idle
+    /// The board's two computers do not run one firmware, as after an update
+    /// that stopped half-way (`BoardFirmware`); nil: they do, or this link
+    /// cannot tell.  Its settings are not confirmed then, owed or not.
+    var firmware: BoardFirmware? = nil
     /// What the boards in the rocket are yet to be sent, in words
     /// (`KnownDeviceStore.owedSettings`); nil: nothing.  The one thing here
     /// that is known without a link.
@@ -671,6 +675,9 @@ enum PreflightChecklist {
 
         case .settingsSynced:
             if !ctx.isRelay {
+                // A half-updated board is not confirmed, whatever was synced:
+                // its two computers may not agree on a setting (#2157 GAP-U6).
+                if let firmware = ctx.firmware { return .pending(firmware.text) }
                 // Synced is not enough when the rocket will fly something
                 // else: a flight stabilization send can be acknowledged and still not
                 // reach the flight computer (GTV Blue, 2026-11-01).
