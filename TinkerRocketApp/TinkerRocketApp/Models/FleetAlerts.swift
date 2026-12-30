@@ -87,8 +87,8 @@ final class FleetAlerts {
         guard let fleet else { return }
         let voice = voiceKey
         let landingCalled = fleet.flightAnnouncer?.landingCalled ?? false
-        let facts = rows(now).map { facts(of: $0, voice: voice, landingCalled: landingCalled, now: now) }
-        for line in callouts.note(facts, now: now) {
+        let rockets = rows(now).map { facts(of: $0, voice: voice, landingCalled: landingCalled, now: now) }
+        for line in callouts.note(rockets, now: now) {
             fleet.flightAnnouncer?.say(line.spoken)
         }
     }
@@ -104,9 +104,9 @@ final class FleetAlerts {
     /// For `TelemetryAnnouncer.voiceRocket`.
     func voiceRocket() -> VoiceRocket? {
         guard let fleet, let key = voiceKey else { return nil }
-        let rows = rows(fleet.nowProvider())
-        guard let row = rows.first(where: { $0.rocket.key == key }) else { return nil }
-        return VoiceRocket(name: row.name, several: Self.several(rows))
+        let shown = rows(fleet.nowProvider())
+        guard let row = shown.first(where: { $0.rocket.key == key }) else { return nil }
+        return VoiceRocket(name: row.name, several: Self.several(shown))
     }
 
     /// More than one rocket is shown. Two boards in one rocket are one.
@@ -145,11 +145,11 @@ final class FleetAlerts {
     // MARK: - A launch nobody detected
 
     private func raiseMissedLaunch(of key: RocketKey, now: Date) {
-        let rows = rows(now)
+        let shown = rows(now)
         // Not on the dashboard: somebody else's rocket, or one put away.
-        guard let row = rows.first(where: { $0.rocket.key == key }) else { return }
+        guard let row = shown.first(where: { $0.rocket.key == key }) else { return }
         fleet?.flightAnnouncer?.sayNow(
-            VoiceWords.named(Self.several(rows) ? row.name : nil, VoiceWords.launchNotDetected))
+            VoiceWords.named(Self.several(shown) ? row.name : nil, VoiceWords.launchNotDetected))
         waiting = MissedLaunchNotice(title: VoiceWords.launchNotDetectedTitle,
                                      text: VoiceWords.launchNotDetectedText(row.name))
         showWaiting()
