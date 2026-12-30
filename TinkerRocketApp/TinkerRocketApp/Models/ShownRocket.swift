@@ -272,7 +272,7 @@ extension BLEFleet {
                 freshness: rocket.shownFreshness(now: now), now: now, away: away,
                 known: .init(pyroSettings: store.pyroSettings(of: unit, frame: frame, state: rocket.direct.map(syncer.state)),
                              sharesID: RocketLink.sharesID(rocket, now: now),
-                             updateUnfinished: rocket.direct.map(syncer.settingsHold) ?? false,
+                             firmware: rocket.direct.flatMap(syncer.firmware),
                              family: rocket.direct?.boardFamily ?? knownDevices.device(for: unit)?.boardFamily),
                 powerOffSent: dropped?.poweringOff == true)
             return NamedRow(rocket: rocket, name: names[i] ?? rocket.name,

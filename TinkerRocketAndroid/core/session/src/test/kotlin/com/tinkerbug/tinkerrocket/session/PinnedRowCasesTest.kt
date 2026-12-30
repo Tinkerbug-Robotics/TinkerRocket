@@ -65,7 +65,7 @@ class PinnedRowCasesTest {
                 known = PadVerdict.Known(
                     pyroSettings = pyroSettings,
                     sharesId = one.flag("sharesID"),
-                    updateUnfinished = one.flag("updateUnfinished"),
+                    firmware = BoardFirmware.UNFINISHED.takeIf { one.flag("updateUnfinished") },
                     family = family(one),
                 ),
                 powerOffSent = one.flag("powerOffSent"),

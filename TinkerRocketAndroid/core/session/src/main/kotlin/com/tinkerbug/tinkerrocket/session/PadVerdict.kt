@@ -116,8 +116,11 @@ public data class PadVerdict(
         val pyroSettings: PyroSettings = PyroSettings.ON_BOARD,
         /** The base station may be hearing two boards on its Board ID. */
         val sharesId: Boolean = false,
-        /** A firmware update this phone started has yet to reach both of its computers. */
-        val updateUnfinished: Boolean = false,
+        /**
+         * Its two computers do not run one firmware, as after an update that
+         * stopped half-way ([BoardFirmware]).  Only its own link says.
+         */
+        val firmware: BoardFirmware? = null,
         /** Whether the board has a magnetometer calibration, null while nobody has said. */
         val magCalibrated: Boolean? = null,
         /**
@@ -143,6 +146,9 @@ public data class PadVerdict(
         public fun notOverRadio(t: TelemetryData): String =
             if (t.radioPyro == null) "Not checked over the radio: pyro fault protection, hold-up backup, calibration."
             else "Not checked over the radio: hold-up backup, calibration."
+
+        /** The short form of the reason for a pyro fault trip, which the Attention list does not repeat. */
+        public const val FAULT_TRIP: String = "pyro fault trip"
 
         /**
          * The health dots under the verdict.  For a pyro channel the board's
@@ -362,13 +368,7 @@ public data class PadVerdict(
                     "Give one of them a different ID in My Devices.",
                 )
             }
-            if (!relayed && known.updateUnfinished) {
-                wait(
-                    null, "update not finished",
-                    "A firmware update from this phone is not finished, so the board's two computers may not match.",
-                    "Finish it in Settings › Firmware.",
-                )
-            }
+            if (!relayed) known.firmware?.let { wait(null, it.short, it.why, it.fix) }
 
             // Pyro. A channel is also bad when its stored trigger is not one the
             // flight computer accepts; its measured continuity tells the two apart.
@@ -401,7 +401,7 @@ public data class PadVerdict(
                     SensorHealth.OK -> {}
                 }
             }
-            t.pyroFaultAdvisoryText?.let { stop(null, "pyro fault trip", it) }
+            t.pyroFaultAdvisoryText?.let { stop(null, FAULT_TRIP, it) }
             when (known.pyroSettings) {
                 PyroSettings.ON_BOARD -> {}
                 PyroSettings.SENDING ->

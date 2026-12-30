@@ -335,6 +335,8 @@ extension PreflightAutoContext {
             // board, and what it has done there says nothing about another
             // one, nor about the next rocket of a board that is moved.
             syncState: syncer.state(of: device, in: flown.rocketId),
+            // Which firmware each computer runs is only known on its own link.
+            firmware: device.isBaseStation ? nil : syncer.firmware(of: device),
             owedSettings: owedSettings,
             profile: settings,
             pyroNotStored: !device.isBaseStation && device.rocketConfig?.pyroStoredOnFlightComputer == false,

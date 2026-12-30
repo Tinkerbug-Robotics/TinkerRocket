@@ -544,7 +544,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
     fun aLineAboutABoardConnectedDirectly_opensThatBoardsSettings() {
         val board = Board("BOARD1").also { it.reports(); it.isNotReady() }
         showDashboard(board, station)
-        for (line in listOf("LoRa off — no telemetry downlink", "Not calibrated: gyro")) {
+        for (line in listOf("LoRa Telemetry is switched off", "Not calibrated: gyro")) {
             compose.onNodeWithText(line, substring = true).performScrollTo().performClick()
             assertEquals(line, listOf("BOARD1"), boardSettingsOpened)
             boardSettingsOpened.clear()

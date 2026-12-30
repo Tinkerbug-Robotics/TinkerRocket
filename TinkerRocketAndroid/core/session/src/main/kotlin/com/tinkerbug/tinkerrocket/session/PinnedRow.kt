@@ -22,6 +22,8 @@ public data class PinnedRow(
     val battery: Slot,
     val gnss: Slot,
     val log: Slot,
+    /** A simulated flight: the phase and the numbers are those of a real one, so the row says so. */
+    val sim: Boolean = false,
 ) {
     /** One of the four slots of line 3. */
     public data class Slot(val text: String, val level: StatusLevel = StatusLevel.NEUTRAL)
@@ -85,6 +87,7 @@ public data class PinnedRow(
                 battery = batterySlot(t),
                 gnss = gnssSlot(t, phase),
                 log = logSlot(t, phase),
+                sim = SimBanner.isTagged(t, phase),
             )
         }
 

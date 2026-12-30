@@ -207,3 +207,16 @@ Setup: a rocket's board, a base station that hears it, an iPhone and a Pixel. Ch
 - [ ] **The charges through the base station.** Two channels enabled, 1 ohm / 25 W test loads and no charges, an iPhone and a Pixel on the base station only. (1) Test CH1 into its load: its tile says FIRED within about a second. (2) A simulated flight in which CH2 has no trigger that comes: the row says "1/2 FIRED" under the parachute; after the landing the card says that a simulation fires nothing, and no tile says "Not Fired". (3) Switch the base station off before a simulated landing and on after it: nothing says "Not Fired" before the first new packet. (4) A rocket on firmware from before #2175: "Not Reported" on the enabled channels from the launch on, never "Not Fired". (5) A fault trip into a test load on the pad: "Do not fly — pyro fault trip" in red, and the line under Readiness no longer names pyro fault protection as not checked. (`T03-S7`)
 
 What a bench cannot show, so look at it after the next real flight, on Bluetooth and through the base station: FIRED on each channel that fired and "Not Fired" in red on one that did not. A channel that fired and still reads CONT has an orange line.
+
+## Pad warnings, a half-updated board, and the SIM banner (2026-12-30, #2157)
+
+Tests only. No charges connected, and nothing here may provoke a pyro fault: that one is covered by tests.
+
+Setup: two rockets, a base station, an iPhone, and a Pixel.
+
+- [ ] **One list.** Rocket on the pad by Bluetooth, "Ready to fly". Switch LoRa Telemetry off in its settings: the verdict stays green, an orange line in Attention says what is lost and what to do, and a tap on it opens Settings. Switch it on again: the line goes. Through the base station, Readiness ends with "Not checked over the radio: …". (`T01-S4`)
+- [ ] **Before Power On.** With a pack under its limit and the flight computer off, Attention has the red battery line. After Power On the same is in the row, "Do not fly", and no longer in Attention.
+- [ ] **A half-updated board.** With Settings › Firmware, put a build of another commit on one of a rocket's two computers only. On a second phone, which did not run the update: "Not ready — firmware does not match", the step "Board settings confirmed" is open and says why, and with the flight computer off the line is in Attention. Update the other computer too: all of it goes. (`GAP-U6`)
+- [ ] **An update that stops.** Start a whole-board update and close the app after the first computer. Open it again: "Not ready — update not finished", and the step is open, until Finish Update has run.
+- [ ] **The SIM banner.** Pixel beside iPhone: start a simulated flight on each. The question before it mentions Stop. "SIM MODE" stands over every card, as large on both, and Stop can be hit with a thumb. After the landing it reads "SIM FINISHED". Stop ends it, and the rocket is ready again. (`T07-S2`, `GAP-B5`, `GAP-B6`)
+- [ ] **The tag.** Both rockets on the base station, a simulation on the one that is not followed: its row has "SIM" on both phones, and loses it after Stop.
