@@ -961,6 +961,8 @@ struct ConnectedDashboardView: View {
             family: family,
             firmware: relayed ? nil : syncer.firmware(of: device),
             loraOff: device.rocketConfig?.loraTxDisabled == true,
+            noRegion: device.rocketConfig?.loraRegion == LoraRegion.none,
+            lostOnChannel: relayed ? device.lostOnChannelLine(rocketID: subject?.key?.rocketID, now: Date()) : nil,
             // Of a relayed one the radio carries none of it, so the line says
             // from when it is.
             notCalibrated: relayed

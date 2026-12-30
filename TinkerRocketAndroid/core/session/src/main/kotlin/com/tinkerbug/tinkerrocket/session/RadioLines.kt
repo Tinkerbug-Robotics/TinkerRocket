@@ -133,3 +133,26 @@ public object RadioLines {
             "Switch the base station off and on, then set the frequency again."
     }
 }
+
+/**
+ * [RadioLines.lostOnChannel] for the rocket with this Board ID, by what this base
+ * station heard and reports.
+ */
+public fun DeviceSession.lostOnChannelLine(rocketId: Int?, nowMs: Long): String? {
+    val heard = remoteRockets.value
+    val rocket = heard.firstOrNull { it.rocketId == rocketId } ?: return null
+    val others = heard.filter { it !== rocket }
+    val config = rocketConfig.value
+    return RadioLines.lostOnChannel(
+        ageSec = (nowMs - rocket.lastSeenMs) / 1000.0,
+        state = rocket.telemetry.state,
+        othersAgeSec = others.map { (nowMs - it.lastSeenMs) / 1000.0 },
+        othersInFlight = HeardFlight.inFlight(
+            others.map { HeardFlight.Rocket(it.telemetry.state, nowMs - it.lastSeenMs) },
+        ),
+        hopDisabled = config?.loraHopDisabled,
+        region = config?.loraRegion,
+        freqMHz = config?.loraFreqMHz,
+        scanning = (telemetry.value.bsScanS ?: 0) > 0,
+    )
+}

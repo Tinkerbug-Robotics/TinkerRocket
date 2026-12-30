@@ -115,3 +115,23 @@ enum RadioLines {
             + " frequency again."
     }
 }
+
+extension BLEDevice {
+    /// `RadioLines.lostOnChannel` for the rocket with this Board ID, by what
+    /// this base station heard and reports.
+    func lostOnChannelLine(rocketID: UInt8?, now: Date) -> String? {
+        guard let rocket = remoteRockets.first(where: { $0.rocketID == rocketID }) else { return nil }
+        let others = remoteRockets.filter { $0 !== rocket }
+        return RadioLines.lostOnChannel(
+            ageSec: now.timeIntervalSince(rocket.lastSeen),
+            state: rocket.telemetry.state,
+            othersAgeSec: others.map { now.timeIntervalSince($0.lastSeen) },
+            othersInFlight: HeardFlight.inFlight(others.map {
+                (state: $0.telemetry.state, age: now.timeIntervalSince($0.lastSeen))
+            }),
+            hopDisabled: rocketConfig?.loraHopDisabled,
+            region: rocketConfig?.loraRegion,
+            freqMHz: rocketConfig?.loraFreqMHz,
+            scanning: (telemetry.bs_scan_s ?? 0) > 0)
+    }
+}

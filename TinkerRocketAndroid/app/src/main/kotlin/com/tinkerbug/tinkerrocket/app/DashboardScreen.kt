@@ -104,6 +104,7 @@ import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
 import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.LoraPadPacing
+import com.tinkerbug.tinkerrocket.session.LoraRegion
 import com.tinkerbug.tinkerrocket.session.LostLink
 import com.tinkerbug.tinkerrocket.session.NamedRow
 import com.tinkerbug.tinkerrocket.session.DotDetail
@@ -130,6 +131,7 @@ import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import com.tinkerbug.tinkerrocket.session.foregroundStation
 import com.tinkerbug.tinkerrocket.session.loraDot
+import com.tinkerbug.tinkerrocket.session.lostOnChannelLine
 import com.tinkerbug.tinkerrocket.session.pyroRocket
 import com.tinkerbug.tinkerrocket.session.pyroSettings
 import com.tinkerbug.tinkerrocket.session.scopedRockets
@@ -737,6 +739,8 @@ private fun attentionNotes(
             family = family,
             firmware = firmware,
             loraOff = config?.loraTxDisabled == true,
+            noRegion = config?.loraRegion == LoraRegion.NONE,
+            lostOnChannel = if (relayed) session.lostOnChannelLine(section?.subject?.key?.rocketId, nowMs) else null,
             // Of a relayed one the radio carries none of it, so the line says
             // from when it is.
             notCalibrated = if (!relayed) calibration.notCalibratedLine

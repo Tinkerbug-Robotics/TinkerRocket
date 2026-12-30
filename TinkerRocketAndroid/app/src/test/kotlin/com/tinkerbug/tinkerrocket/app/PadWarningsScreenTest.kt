@@ -215,4 +215,23 @@ class PadWarningsScreenTest : BoardTestBench() {
         compose.onNodeWithText(radioOff).performScrollTo().performClick()
         assertEquals(listOf("BOARD1"), boardSettingsOpened)
     }
+
+    /**
+     * `T10-S6`: a new rocket has no LoRa region, and its radio is off until it
+     * gets one.  The list says so and opens Settings; with a region it is gone.
+     */
+    @Test
+    fun aRocketWithNoRegion_saysThatItsRadioIsOff() {
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        val line = LoraDot.NoRegion.detail.let { "${it.why} ${it.fix}" }
+        board.says("""{"type":"config_region","lrg":0}""")
+        board.saysNow("""{"st":"PRELAUNCH","fs":16,$good}""")
+        assertEquals(1, count(line))
+        compose.onNodeWithText(line).performScrollTo().performClick()
+        assertEquals(listOf("BOARD1"), boardSettingsOpened)
+        board.says("""{"type":"config_region","lrg":1}""")
+        board.saysNow("""{"st":"PRELAUNCH","fs":16,$good}""")
+        assertEquals(0, count(line))
+    }
 }

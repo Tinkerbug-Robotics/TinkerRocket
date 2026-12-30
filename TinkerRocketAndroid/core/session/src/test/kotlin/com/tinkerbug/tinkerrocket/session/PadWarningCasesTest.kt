@@ -57,6 +57,8 @@ class PadWarningCasesTest {
                 PadNotes.Known(
                     firmware = firmware,
                     loraOff = known.flag("loraOff"),
+                    noRegion = known.flag("noRegion"),
+                    lostOnChannel = known.text("lostOnChannel"),
                     notCalibrated = known.text("notCalibrated"),
                     trimmed = known.flag("trimmed"),
                     firmwareDiffers = known.text("firmwareDiffers"),
@@ -119,7 +121,7 @@ class PadWarningCasesTest {
                             val notes = PadNotes.of(
                                 t, relayed, phase, verdict,
                                 PadNotes.Known(
-                                    firmware = firmware, loraOff = true, notCalibrated = "Not calibrated: gyro",
+                                    firmware = firmware, loraOff = true, lostOnChannel = "Lost", notCalibrated = "Not calibrated: gyro",
                                     trimmed = true, firmwareDiffers = "Firmware differs", pacing = "Paced",
                                 ),
                             )

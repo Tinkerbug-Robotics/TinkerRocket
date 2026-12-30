@@ -27,6 +27,8 @@ public object PadNotes {
         TWO_BOARDS("twoBoards"),
         FIRMWARE("firmware"),
         LORA_OFF("loraOff"),
+        NO_REGION("noRegion"),
+        LOST_ON_CHANNEL("lostOnChannel"),
         HOLDUP("holdup"),
         PYRO_OVERLAP("pyroOverlap"),
         RADIO_BOARD("radioBoard"),
@@ -52,6 +54,13 @@ public object PadNotes {
         val firmware: BoardFirmware? = null,
         /** LoRa Telemetry is switched off in its settings. */
         val loraOff: Boolean = false,
+        /** It reports that it has no LoRa region (0), and its radio is off. */
+        val noRegion: Boolean = false,
+        /**
+         * How to get a relayed rocket back that was lost on a chosen channel
+         * ([RadioLines.lostOnChannel]).
+         */
+        val lostOnChannel: String? = null,
         /**
          * "Not calibrated: …", as the board said it; of a relayed one, as its
          * record has it from its last Bluetooth link, which the line says.
@@ -122,9 +131,12 @@ public object PadNotes {
             }
             // A rocket with its radio off looks like any other from a phone
             // on its own link, until it flies and nothing follows it.
-            if (phase != DisplayPhase.OFF && known.loraOff) {
-                val words = LoraDot.SwitchedOff.detail
-                notes += Note(Kind.LORA_OFF, StatusLevel.CAUTION, "${words.why} ${words.fix}", opensSettings = true)
+            if (phase != DisplayPhase.OFF && (known.loraOff || known.noRegion)) {
+                val words = (if (known.loraOff) LoraDot.SwitchedOff else LoraDot.NoRegion).detail
+                notes += Note(
+                    if (known.loraOff) Kind.LORA_OFF else Kind.NO_REGION, StatusLevel.CAUTION,
+                    "${words.why} ${words.fix}", opensSettings = true,
+                )
             }
             // #1166: the hold-up capacitor never charged.  It looks like one
             // that did, until the pack loses contact.
@@ -143,6 +155,7 @@ public object PadNotes {
                 }
             }
         } else {
+            known.lostOnChannel?.let { notes += Note(Kind.LOST_ON_CHANNEL, StatusLevel.CAUTION, it) }
             // Nothing can be calibrated through a base station.
             known.notCalibrated?.let { notes += Note(Kind.NOT_CALIBRATED, StatusLevel.CAUTION, it) }
         }
