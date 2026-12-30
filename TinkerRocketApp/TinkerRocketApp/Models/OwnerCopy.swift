@@ -83,6 +83,11 @@ nonisolated enum OwnerCopy {
     static let protect = "Protect"
     static let notNow = "Not Now"
 
+    /// On the page, once the app has made a code for the first board.
+    static let newCodeLine = "Your boards have an owner code now. Other phones need it to connect."
+    static let showCode = "Show Owner Code"
+    static let enterCode = "Enter Code"
+
     static let newCodeTitle = "Your Owner Code"
     static let newCodeBody = "Other phones need this code to connect to your boards. "
         + "Print it and keep it in your flight box. The code is also in \(shareAccess)."

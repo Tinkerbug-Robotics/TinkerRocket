@@ -9,6 +9,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.view.MotionEvent
 import androidx.activity.ComponentDialog
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -256,7 +258,15 @@ class OwnerCodeScreensTest : BoardTestBench() {
         assertEquals(1, count(OwnerCopy.KEEP_HEADER))
     }
 
-    // ── What the app says over other pages ───────────────────────────────
+    // ── What the app says on the page, and what that opens ───────────────
+
+    private fun showPage() = show {
+        Column { OwnerLines(owner) }
+        OwnerNotices(owner, "Night Owl")
+    }
+
+    /** Nothing opens by itself (user, 2026-12-30). */
+    private fun nothingIsOpen() = assertEquals(0, compose.onAllNodes(isDialog()).fetchSemanticsNodes().size)
 
     @Test
     fun theQuestion_andTheNewCode() {
@@ -264,15 +274,45 @@ class OwnerCodeScreensTest : BoardTestBench() {
         board.reports()
         board.hasNoOwner()
         known.markProvisioned("a1")
-        showNotices()
+        showPage()
         owner.takeOwnerStep(board.session)
         assertEquals(1, count(OwnerCopy.PROTECT_TITLE))
+        nothingIsOpen()
         tapInDialog(OwnerCopy.PROTECT)
         assertEquals(0, count(OwnerCopy.PROTECT_TITLE))
         assertEquals(1, count(OwnerCopy.NEW_CODE_TITLE))
         assertEquals(1, count(OwnerCode.shown(owners.own!!.code)))
         tapInDialog("Done")
         assertEquals(0, count(OwnerCopy.NEW_CODE_TITLE))
+    }
+
+    @Test
+    fun theQuestion_isOverWithNotNow() {
+        val board = Board("a1")
+        board.reports()
+        board.hasNoOwner()
+        known.markProvisioned("a1")
+        showPage()
+        owner.takeOwnerStep(board.session)
+        tapInDialog(OwnerCopy.NOT_NOW)
+        assertEquals(0, count(OwnerCopy.PROTECT_TITLE))
+        assertNull(owners.own)
+    }
+
+    /** The first board gets a code without a question.  The page says so, and a tap shows it. */
+    @Test
+    fun aCodeThatTheAppMade_isShownForATap() {
+        val board = Board("a1")
+        board.reports()
+        board.hasNoOwner()
+        known.markProvisioned("a1")
+        showPage()
+        owner.boardWasSetUp(board.session)
+        assertEquals(1, count(OwnerCopy.NEW_CODE_LINE))
+        nothingIsOpen()
+        tapInDialog(OwnerCopy.SHOW_CODE)
+        assertEquals(1, count(OwnerCode.shown(owners.own!!.code)))
+        assertEquals(0, count(OwnerCopy.NEW_CODE_LINE))
     }
 
     // ── The scan list ────────────────────────────────────────────────────

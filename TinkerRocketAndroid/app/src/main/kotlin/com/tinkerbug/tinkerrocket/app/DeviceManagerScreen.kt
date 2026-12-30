@@ -49,7 +49,6 @@ import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BoardCalibration
 import com.tinkerbug.tinkerrocket.session.BoardIdDraft
 import com.tinkerbug.tinkerrocket.session.BoardIdText
-import com.tinkerbug.tinkerrocket.session.BoardQuestion
 import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.ConfigGroups
 import com.tinkerbug.tinkerrocket.session.DeviceSession
@@ -273,7 +272,7 @@ fun DeviceManagerScreen(
     }
     androidx.activity.compose.BackHandler(onBack = onBack)
     val rocketList by rockets.rockets.collectAsState()
-    val bluetooth = rememberBluetoothAvailability()
+    val bluetooth = rememberPageBluetooth(fleet)
     var adding by remember { mutableStateOf(false) }
 
     // A board of another owner's is not marked: it is where its owner has it.
@@ -354,7 +353,7 @@ fun DeviceManagerScreen(
                     )
                 }
                 OutlinedButton(onClick = {
-                    if (bluetooth.canScan) fleet.scan(userInitiated = true)
+                    if (bluetooth.availability.canScan) bluetooth.scan()
                     adding = true
                 }) { Text("Add device") }
                 Text(
@@ -683,8 +682,6 @@ private fun KnownDeviceDetail(
                 rockets = rockets,
                 fleetScope = fleetScope,
                 onOpenRocket = inMyDevices.onOpenRocket,
-                // The user has just said which one: none.
-                onUnassign = { link?.noteAsked(BoardQuestion.WHICH_ROCKET) },
             )
         }
 
@@ -857,8 +854,6 @@ private fun CurrentRocketCard(
     rockets: RocketProfileStore,
     fleetScope: CoroutineScope,
     onOpenRocket: (UUID) -> Unit,
-    /** It is taken out of its rocket. */
-    onUnassign: () -> Unit,
 ) {
     val rocketList by rockets.rockets.collectAsState()
     val boards by rockets.boards.collectAsState()
@@ -892,7 +887,7 @@ private fun CurrentRocketCard(
             store = rockets,
             fleetScope = fleetScope,
             onDone = { changing = false },
-            onUnassign = onUnassign,
+            onUnassign = {},
         )
     }
 }
