@@ -2,7 +2,12 @@
   "_comment": [
     "What the map says about the rocket it follows (#2157 T06-S7), and when a rocket was heard. Both apps read this",
     "(iOS RocketPlateTests, Android RocketPlateTextTest). heard: a packet as the phone gets it, and how many seconds",
-    "ago its fix was heard; the base station repeats a silent rocket's last packet with ds 1 and its age in ms."
+    "ago its fix was heard; the base station repeats a silent rocket's last packet with ds 1 and its age in ms.",
+    "kept (T05-S1): packets with no usable position of their own. The base station adds the last one it knows as fla,",
+    "flo and fag (whole seconds ago). fix is what the phone then has: its place, and how long ago; null for none.",
+    "before is the fix the phone already had, by how many seconds ago it heard it.",
+    "grade (T05-S1): the color of an age on the map. gapS is how far apart the rocket sends on the ground (0 = the",
+    "usual rate): fresh until its next frame is overdue, aging until it counts as lost, then old."
   ],
   "heard": [
     {"name": "a packet that just came in", "packet": {"st": "INFLIGHT", "lat": 39.0, "lon": -76.1, "nsat": 8}, "agoS": 0},
@@ -17,7 +22,54 @@
     {"name": "silent for minutes", "ageS": 245, "sats": 7, "distanceM": 2400, "bearingDeg": 181.4, "system": "metric",
      "fix": "Last fix 4 min ago, 7 sats", "away": "2.4 km S, 181°"},
     {"name": "just west of north is 0°, not 360°", "ageS": 59, "sats": 4, "distanceM": 90, "bearingDeg": 359.7,
-     "system": "metric", "fix": "Last fix 59 s ago, 4 sats", "away": "90 m N, 0°"}
+     "system": "metric", "fix": "Last fix 59 s ago, 4 sats", "away": "90 m N, 0°"},
+    {"name": "a fix the base station remembered: it does not say how many satellites", "ageS": 245, "sats": 0,
+     "distanceM": 90, "bearingDeg": 90, "system": "metric", "fix": "Last fix 4 min ago", "away": "90 m E, 90°"}
+  ],
+  "kept": [
+    {"name": "no fix now, and the base station remembers one", "before": null,
+     "packet": {"rid": 1, "st": "LANDED", "nsat": 0, "fla": 39.1, "flo": -76.2, "fag": 90},
+     "fix": {"lat": 39.1, "lon": -76.2, "agoS": 90}},
+    {"name": "too few satellites is no fix either", "before": null,
+     "packet": {"rid": 1, "st": "LANDED", "lat": 40.0, "lon": -77.0, "nsat": 3, "fla": 39.1, "flo": -76.2, "fag": 5},
+     "fix": {"lat": 39.1, "lon": -76.2, "agoS": 5}},
+    {"name": "the age is the fix's, not the packet's", "before": null,
+     "packet": {"rid": 1, "st": "LANDED", "nsat": 0, "ds": 1, "age": 42000, "fla": 39.1, "flo": -76.2, "fag": 300},
+     "fix": {"lat": 39.1, "lon": -76.2, "agoS": 300}},
+    {"name": "a position in the packet itself wins", "before": null,
+     "packet": {"rid": 1, "st": "LANDED", "lat": 39.0, "lon": -76.1, "nsat": 8, "fla": 39.1, "flo": -76.2, "fag": 90},
+     "fix": {"lat": 39.0, "lon": -76.1, "agoS": 0}},
+    {"name": "the phone heard the same fix itself: whole seconds do not make it newer",
+     "before": {"lat": 39.1, "lon": -76.2, "agoS": 91},
+     "packet": {"rid": 1, "st": "LANDED", "nsat": 0, "fla": 39.1, "flo": -76.2, "fag": 90},
+     "fix": {"lat": 39.1, "lon": -76.2, "agoS": 91}},
+    {"name": "the phone heard a newer one", "before": {"lat": 39.0, "lon": -76.1, "agoS": 20},
+     "packet": {"rid": 1, "st": "LANDED", "nsat": 0, "fla": 39.1, "flo": -76.2, "fag": 90},
+     "fix": {"lat": 39.0, "lon": -76.1, "agoS": 20}},
+    {"name": "the base station heard one after the phone was gone", "before": {"lat": 39.0, "lon": -76.1, "agoS": 600},
+     "packet": {"rid": 1, "st": "LANDED", "nsat": 0, "fla": 39.1, "flo": -76.2, "fag": 90},
+     "fix": {"lat": 39.1, "lon": -76.2, "agoS": 90}},
+    {"name": "older firmware sends none", "before": null, "packet": {"rid": 1, "st": "LANDED", "nsat": 0}, "fix": null},
+    {"name": "no age, no fix", "before": null,
+     "packet": {"rid": 1, "st": "LANDED", "nsat": 0, "fla": 39.1, "flo": -76.2}, "fix": null},
+    {"name": "0, 0 is not a place", "before": null,
+     "packet": {"rid": 1, "st": "LANDED", "nsat": 0, "fla": 0, "flo": 0, "fag": 1}, "fix": null}
+  ],
+  "grade": [
+    {"ageS": 0, "gapS": 0, "grade": "fresh"},
+    {"ageS": 4.9, "gapS": 0, "grade": "fresh"},
+    {"ageS": 5, "gapS": 0, "grade": "aging"},
+    {"ageS": 29.9, "gapS": 0, "grade": "aging"},
+    {"ageS": 30, "gapS": 0, "grade": "old"},
+    {"ageS": 35, "gapS": 40, "grade": "fresh"},
+    {"ageS": 42.9, "gapS": 40, "grade": "fresh"},
+    {"ageS": 43, "gapS": 40, "grade": "aging"},
+    {"ageS": 119, "gapS": 40, "grade": "aging"},
+    {"ageS": 120, "gapS": 40, "grade": "old"},
+    {"ageS": 4.9, "gapS": 0.5, "grade": "fresh"},
+    {"ageS": 5, "gapS": 0.5, "grade": "aging"},
+    {"ageS": 59, "gapS": 10, "grade": "aging"},
+    {"ageS": 60, "gapS": 10, "grade": "old"}
   ],
   "position": {"lat": 34.49612, "lon": -116.95904, "text": "34.496120, -116.959040"}
 }

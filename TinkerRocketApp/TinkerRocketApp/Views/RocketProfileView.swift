@@ -363,12 +363,8 @@ struct RocketSyncSection: View {
                              systemImage: "arrow.up.circle", color: .blue)
                 }
 
-                calAdvisoryView("magnetometer", advisory: syncer.magCalAdvisory) {
-                    syncer.saveMagCalFromBoard()
-                }
-                calAdvisoryView("sensor", advisory: syncer.sensorCalAdvisory) {
-                    syncer.saveSensorCalFromBoard()
-                }
+                calibrationLine(.magnetometer, syncer.magCalAdvisory)
+                calibrationLine(.gyro, syncer.sensorCalAdvisory)
 
                 if !syncer.unreportedGroups.isEmpty {
                     UnverifiedSettingsRow(groups: syncer.unreportedGroups,
@@ -380,21 +376,12 @@ struct RocketSyncSection: View {
     }
 
     @ViewBuilder
-    private func calAdvisoryView(_ kind: String,
-                                 advisory adv: ActiveRocketSyncer.CalAdvisory,
-                                 onImport: @escaping () -> Void) -> some View {
-        switch adv {
-        case .none:
-            EmptyView()
-        case .missing:
-            advisory("No \(kind) calibration saved. Run calibration in Settings.",
-                     systemImage: "exclamationmark.triangle", color: .orange)
-        case .rocketHasUnsavedCal:
-            VStack(alignment: .leading, spacing: 6) {
-                advisory("This board has an unsaved \(kind) calibration. Save it?",
-                         systemImage: "square.and.arrow.down", color: .blue)
-                Button("Save \(kind.capitalized) Calibration", action: onImport)
-                    .buttonStyle(.bordered)
+    private func calibrationLine(_ kind: CalibrationSync.Kind, _ state: CalibrationSync.Advisory) -> some View {
+        if let text = CalibrationSync.text(kind, state) {
+            if state == .missing {
+                advisory(text, systemImage: "exclamationmark.triangle", color: .orange)
+            } else {
+                advisory(text, systemImage: "arrow.up.circle", color: .blue)
             }
         }
     }

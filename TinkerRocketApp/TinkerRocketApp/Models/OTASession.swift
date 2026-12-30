@@ -32,7 +32,9 @@ final class OTASession: ObservableObject {
         /// built-in replay flight that never reported its version).
         /// `sentVersion` is the image's own, "" when it carries none.
         case versionNotReported(sentVersion: String)
-        case failed(reason: String)
+        /// `reason` is the sentence for the person holding the phone, `detail`
+        /// the unit's own word and the byte counts under it (`UpdateFailure`).
+        case failed(reason: String, detail: String? = nil)
     }
 
     @Published private(set) var state: State = .idle
@@ -67,6 +69,12 @@ final class OTASession: ObservableObject {
     /// flash of the BLE peer's OWN firmware drops the link, so the reboot
     /// wait means different things on the two paths and the UI must say so.
     private(set) var targetIsFC: Bool = false
+    /// The unit the latest run is for. It names the unit in what the run says.
+    private(set) var unit: UpdateUnit = .outComputer
+
+    private func fail(_ failure: UpdateFailure) {
+        state = .failed(reason: failure.message, detail: failure.detail)
+    }
 
     /// True while this flash is waiting for its board to come back from the
     /// reboot the flash itself caused: the one link drop the fleet reconnects
@@ -127,7 +135,10 @@ final class OTASession: ObservableObject {
     func cancel() {
         task?.cancel()
         device?.sendOtaAbort()
-        state = .failed(reason: "Cancelled")
+        // A cancel that lands while the unit checks the file, or after, may
+        // have lost the race: the unit's version is then the only witness.
+        let checking = state == .verifying || state == .rebooting
+        fail(UpdateFailureText.cancelled(unit, whileChecking: checking))
     }
 
     /// Reset back to .idle so the same instance can drive another OTA run.
@@ -145,6 +156,7 @@ final class OTASession: ObservableObject {
 
     private func runFlow(fileURL: URL, targetIsFC: Bool) async {
         state = .loading
+        unit = UpdateUnit.of(targetIsFC: targetIsFC, isBaseStation: device?.isBaseStation == true)
         let didOpen = fileURL.startAccessingSecurityScopedResource()
         defer { if didOpen { fileURL.stopAccessingSecurityScopedResource() } }
 
@@ -152,7 +164,7 @@ final class OTASession: ObservableObject {
         do {
             fileData = try Data(contentsOf: fileURL)
         } catch {
-            state = .failed(reason: "Could not read file: \(error.localizedDescription)")
+            fail(UpdateFailureText.fileUnreadable(unit, error: error.localizedDescription))
             return
         }
         await runFlow(fileData: fileData, targetIsFC: targetIsFC)
@@ -161,8 +173,9 @@ final class OTASession: ObservableObject {
     private func runFlow(fileData: Data, targetIsFC: Bool) async {
         // ---- 1. Size gate + SHA-256 ----
         state = .loading
+        unit = UpdateUnit.of(targetIsFC: targetIsFC, isBaseStation: device?.isBaseStation == true)
         if fileData.count < 64 {   // ESP32 app images have a non-trivial header
-            state = .failed(reason: "File looks too small to be firmware (\(fileData.count) bytes)")
+            fail(UpdateFailureText.fileTooSmall(unit, bytes: fileData.count))
             return
         }
 
@@ -182,7 +195,7 @@ final class OTASession: ObservableObject {
 
         // ---- 2. Send OTA_BEGIN ----
         guard let beginDevice = device, beginDevice.isConnected else {
-            state = .failed(reason: "Device disconnected before OTA_BEGIN")
+            fail(UpdateFailureText.notConnected(unit))
             return
         }
         // Forget the cached status first: the wait below must only ever read
@@ -213,14 +226,11 @@ final class OTASession: ObservableObject {
                 // The wait fails fast on it, so the timeout wording would both
                 // hide the one thing the firmware said and claim a wait that
                 // never happened. Same shape as the finish handling below.
-                // In flight and firing get a sentence (#2157, GAP-U2); the
-                // other words are for whoever built the image.
-                state = .failed(reason: RocketUpdateText.boardRefusal(
-                                            err: st.err, isBaseStation: beginDevice.isBaseStation)
-                                        ?? "Device refused OTA_BEGIN: \(st.err ?? "unknown")")
+                // In flight and firing get their own sentence (#2157,
+                // GAP-U2); the unit's word goes under every other one.
+                fail(UpdateFailureText.startRefused(unit, err: st.err))
             } else {
-                state = .failed(reason: OTABeginFailure.notAccepted(targetIsFC: targetIsFC,
-                                                                    timeoutS: beginTimeoutS))
+                fail(UpdateFailureText.startNotAnswered(unit, timeoutS: Int(beginTimeoutS)))
             }
             // Every failure exit after OTA_BEGIN aborts, so the device and the
             // app agree the session is over (#1049). A begin the device never
@@ -253,13 +263,14 @@ final class OTASession: ObservableObject {
 
             // VerifyFailed during the pump? Surface and bail.
             if let st = device?.otaStatus, st.state == .verifyFailed {
-                state = .failed(reason: "Device rejected chunk: \(st.err ?? "unknown") — accepted \(st.bytes) of \(fileData.count) B")
+                fail(UpdateFailureText.transferRefused(unit, err: st.err, took: Int(st.bytes),
+                                                       total: fileData.count))
                 device?.sendOtaAbort()
                 return
             }
 
             guard let pumpDevice = device, pumpDevice.isConnected else {
-                state = .failed(reason: "Device disconnected mid-upload at offset \(offset)")
+                fail(UpdateFailureText.linkLost(unit, sent: offset, total: fileData.count))
                 return
             }
 
@@ -269,7 +280,8 @@ final class OTASession: ObservableObject {
             do {
                 try await pumpDevice.sendOtaChunk(offset: UInt32(offset), data: chunk, isLast: isLast)
             } catch {
-                state = .failed(reason: "Chunk write failed at offset \(offset): \(error.localizedDescription)")
+                fail(UpdateFailureText.writeFailed(unit, sent: offset, total: fileData.count,
+                                                   error: error.localizedDescription))
                 device?.sendOtaAbort()
                 return
             }
@@ -297,10 +309,10 @@ final class OTASession: ObservableObject {
         // a changed hash indicts the source, an unchanged one indicts the wire.
         let shaAfterPump = Data(SHA256.hash(data: fileData))
         if shaAfterPump != sha {
-            state = .failed(reason: "Source image changed during upload — "
-                + "hashed \(sha.prefix(4).map { String(format: "%02x", $0) }.joined()) before, "
-                + "\(shaAfterPump.prefix(4).map { String(format: "%02x", $0) }.joined()) after. "
-                + "Copy the .bin to local storage (not iCloud) and retry.")
+            fail(UpdateFailureText.fileChanged(
+                unit,
+                before: sha.prefix(4).map { String(format: "%02x", $0) }.joined(),
+                after: shaAfterPump.prefix(4).map { String(format: "%02x", $0) }.joined()))
             device?.sendOtaAbort()
             return
         }
@@ -329,16 +341,15 @@ final class OTASession: ObservableObject {
                 // token alone doesn't separate on a rocket with no serial access.
                 // A launch during the transfer is refused here, and the board
                 // discards what it took: that gets its sentence too (#2157).
-                state = .failed(reason: RocketUpdateText.boardRefusal(
-                                            err: st.err, isBaseStation: beginDevice.isBaseStation)
-                                        ?? "Verify failed: \(st.err ?? "unknown") — device took \(st.bytes) of \(fileData.count) B")
+                fail(UpdateFailureText.checkFailed(unit, err: st.err, took: Int(st.bytes),
+                                                   total: fileData.count))
             } else if outcome == .timedOutVerifying {
                 // The device said it was working and then stopped saying
                 // anything. Distinct from silence, and the operator should be
-                // told which: this one means do not power-cycle yet.
-                state = .failed(reason: "Device reported verifying but did not finish within \(Int(finishTimeoutS))s of its last update")
+                // told which: this one means leave it on.
+                fail(UpdateFailureText.checkStalled(unit, timeoutS: Int(finishTimeoutS)))
             } else {
-                state = .failed(reason: "Device did not finalize OTA within \(Int(finishTimeoutS))s and reported no progress")
+                fail(UpdateFailureText.checkSilent(unit, timeoutS: Int(finishTimeoutS)))
             }
             // Same rule as the begin failures: the session is over on both
             // sides (#1049). Harmless after a verify_failed the firmware has
@@ -375,7 +386,8 @@ final class OTASession: ObservableObject {
             }
             if Task.isCancelled { return }
             if !reconnected {
-                state = .failed(reason: "Device did not reconnect within 60s — try power-cycling")
+                fail(UpdateFailureText.notBack(
+                    unit, timeoutS: Int(OTATimeouts.seconds(.reconnect, targetIsFC: targetIsFC))))
                 return
             }
         }

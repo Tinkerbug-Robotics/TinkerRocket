@@ -88,8 +88,8 @@ struct PadCalibrationView: View {
         } message: {
             Text("Low-g accelerometer reads \(UnitFormatter.acceleration(Double(gravityMag), system: unitSystem)), \(String(format: "%.1f", gravityError))% off gravity (\(UnitFormatter.acceleration(9.80665, system: unitSystem))). Consider running a bench calibration before flight.")
         }
-        // Save the freshly-run sensor cal for this board (#132), so the syncer
-        // re-applies it on connect. The 0xCB frame comes at the window's close
+        // Keep a copy of the freshly-run sensor cal for this board (#132): the
+        // syncer sends it should the board ever have none. The 0xCB frame comes at the window's close
         // for 75 and 21 alike.
         .onChange(of: device.sensorCalStatus) { newStatus in
             guard pendingCalSnapshot, let s = newStatus, s.valid, !device.unitID.isEmpty else { return }

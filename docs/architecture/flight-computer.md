@@ -720,8 +720,11 @@ before that tick. Every seed carries the offsets its bias is in terms of, so a f
 started from an older seed takes the change and one started from a newer seed does not
 take it twice. The covariances stand.
 
-**A phone's saved copy never replaces the board's own calibration (#2157).** The apps push the
-sensor cal they have saved for a board at every connect (BLE 62). The FC used to store and
+**A phone's saved copy never replaces the board's own calibration (#2157).** The apps used to
+push the sensor cal they have saved for a board at every connect (BLE 62). Since `T09-S3` they
+read first (BLE 63), take what the board has as their copy, and send theirs only to a board that
+answers that it has none ([Boards and Rockets](../plans/rockets-and-devices.md)); an older app
+still pushes, so the FC has the rule as well. The FC used to store and
 apply it whatever it held. A phone saves a calibration only when one is run or accepted in the
 app, so its copy misses the one the board makes by itself in PRELAUNCH: a reconnect at the
 rail put the old offsets back, with no second window that boot, and without telling the
@@ -731,8 +734,8 @@ board, so it is never newer. Gyro offsets that are taken go through `gyroOffsetH
 not in a sim, whose samples take no offset. Either way the FC answers with what it uses. To
 replace a bad calibration, run the app's Gyro Calibration again.
 
-The magnetometer's hard-iron calibration is pushed the same way (BLE 55), and the same rule
-holds: taken only when the board has none in the format this image reads. The board never runs
+The magnetometer's hard-iron calibration comes the same way (BLE 55, read with 61), and the same
+rule holds: taken only when the board has none in the format this image reads. The board never runs
 that one by itself, so the older copy there is a second phone's: it used to replace, at
 connect, the one the board got from the first. To replace a bad one, run the mag cal again.
 

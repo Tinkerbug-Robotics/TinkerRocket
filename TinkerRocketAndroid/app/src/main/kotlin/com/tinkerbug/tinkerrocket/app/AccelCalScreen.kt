@@ -116,7 +116,7 @@ import kotlinx.coroutines.launch
  * saves it after the offset (80, read back with 77).  The pad calibration
  * then keeps the alignment and re-measures only the high-g's bias; the sensor
  * cal the app saved for this board gets the new bias ([syncer]'s
- * adoptHighGBias), so its connect-time push does not put the old one back.
+ * adoptHighGBias), so the phone's copy does not have the old one.
  *
  * With a gnss-sdr-dev board on J1 the same faces calibrate its IMU too: the
  * board pairs each still second the flight computer sends it with its own
@@ -260,7 +260,7 @@ fun AccelCalScreen(
 
     /**
      * A confirmed high-g save: the board's saved sensor cal takes the new
-     * bias, so the connect-time push keeps it.
+     * bias, so the phone's copy is what the board has.
      */
     fun highGWritten(r: AccelSixFace.HighGWriteReport) {
         val w = r.write as? HighGWrite.Save ?: return

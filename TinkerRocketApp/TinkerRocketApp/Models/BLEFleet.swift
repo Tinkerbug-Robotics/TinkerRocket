@@ -1138,6 +1138,13 @@ class BLEFleet: NSObject, ObservableObject {
             lastValidRocketFixes[key] = fresh
             return fresh
         }
+        // #2157, T05-S1: no usable position in this packet.  The base station
+        // may remember one from before this phone was listening.
+        if let kept = LastValidRocketFix.keptByBaseStation(telemetry, rocketID: key.rocketID),
+           cached.map({ kept.fixDate.timeIntervalSince($0.fixDate) > LastValidRocketFix.keptFixMargin }) ?? true {
+            lastValidRocketFixes[key] = kept
+            return kept
+        }
         return cached
     }
 }

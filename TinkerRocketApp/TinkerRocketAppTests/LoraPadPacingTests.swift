@@ -252,6 +252,10 @@ final class LoraPadPacingTests: XCTestCase {
 
         bs.refreshFocusedRelayFreshness(now: Date().addingTimeInterval(90))
         XCTAssertNil(bs.focusedPadPacing, "the next frame is late: stale again")
+        // The map's colors still know the spacing (#2157, T05-S1): aging, not
+        // the red of a rocket nobody hears.
+        XCTAssertEqual(bs.focusedPadGapMs, 81200)
+        XCTAssertEqual(AgeGrade.of(ageS: 90, padGapMs: bs.focusedPadGapMs), .aging)
     }
 
     func testFocusedRocket_noLimit_noPacing() {
@@ -259,6 +263,7 @@ final class LoraPadPacingTests: XCTestCase {
         bs.parseTelemetryData(relayed(rid: 1, region: 1))
         bs.refreshFocusedRelayFreshness(now: Date().addingTimeInterval(10))
         XCTAssertNil(bs.focusedPadPacing)
+        XCTAssertEqual(bs.focusedPadGapMs, 0)
         XCTAssertEqual(bs.effectiveDataStatus, .stale)
     }
 

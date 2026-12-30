@@ -54,6 +54,7 @@ A feature follows what the board has, not just the edition. The board files say 
 | Firmware catalog: flight and out computer images | Beetle images, plus images built for every board | All |
 | Firmware catalog: base station images | The one for the base station's own board | The one for the base station's own board |
 | A connected rocket that is not a Beetle | Connects; a notice says the board is not supported, and its board-specific screens stay hidden | Fully supported |
+| "Update available" on the front page: a newer app on GitHub (Android only) | Never checked and never shown. Google Play updates the app | Checked once a day; **Get** opens the release page |
 | Everything else: telemetry, maps, Drift Cast, flight logs, pyro, recovery, calibration, radio, simulation, Virtual Rocket | Same | Same |
 
 The app works out which board it is talking to from, in order: the flight computer's
@@ -72,6 +73,11 @@ Beetle, otherwise the set for an unknown board.
 
 A saved flight's chart goes by the board that flew, from the flight's own summary or
 log, whatever is connected.
+
+The Android app on GitHub is the dev edition's APK. To a phone with the store edition it
+is another app, which would install beside it without the rockets and flights. So only
+the dev edition looks for it (`AppFeatures.offersAppUpdate`, `UpdateChecker`). iOS has no
+such check in either edition.
 
 ## Building
 

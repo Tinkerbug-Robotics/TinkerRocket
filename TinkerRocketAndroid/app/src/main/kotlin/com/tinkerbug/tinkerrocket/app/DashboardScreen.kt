@@ -1995,8 +1995,7 @@ internal fun SignalCard(
                 // protocol.
                 telemetry.sizeDrops?.takeIf { it > 0 }?.let { drops ->
                     Text(
-                        "Protocol mismatch: $drops packets dropped. " +
-                            "Flash the rocket and base station from the same build.",
+                        FirmwareStamp.unreadPacketsLine(drops),
                         style = MaterialTheme.typography.bodySmall,
                         // #1093: caution rung, matching iOS's orange + triangle
                         // rather than a hard red error for a protocol mismatch.

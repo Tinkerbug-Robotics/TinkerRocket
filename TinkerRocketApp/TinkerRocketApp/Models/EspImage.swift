@@ -163,8 +163,8 @@ nonisolated enum EspImage {
                       runningVersion: String? = nil,
                       provisionedBoard: String? = nil) -> EspImageVerdict {
         guard let img = parse(data) else {
-            return .refuse(nil, "This file is not an ESP-IDF firmware image. "
-                              + "Pick the .bin produced by the build, not a .zip, "
+            return .refuse(nil, "This file is not a firmware file. "
+                              + "Choose the .bin file of a release, not a .zip, "
                               + "an .elf or a log.")
         }
         if img.projectName != expectedProject {

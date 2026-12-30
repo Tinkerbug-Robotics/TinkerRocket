@@ -274,6 +274,10 @@ class LoraPadPacingTest {
         advanceTimeBy(60_000)
         runCurrent()
         assertNull(bs.focusedPadPacing.value, "the next frame is late: stale again")
+        // The map's colors still know the spacing (#2157, T05-S1): aging, not
+        // the red of a rocket nobody hears.
+        assertEquals(81200L, bs.focusedPadGapMs)
+        assertEquals(AgeGrade.AGING, AgeGrade.of(90_000, bs.focusedPadGapMs))
     }
 
     @Test
@@ -284,6 +288,7 @@ class LoraPadPacingTest {
         advanceTimeBy(10_000)
         runCurrent()
         assertNull(bs.focusedPadPacing.value)
+        assertEquals(0L, bs.focusedPadGapMs)
         assertEquals(TelemetryData.DataStatus.STALE, bs.effectiveDataStatus.value)
     }
 

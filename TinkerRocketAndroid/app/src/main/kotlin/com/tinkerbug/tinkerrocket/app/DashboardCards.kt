@@ -59,8 +59,8 @@ import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
-import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.CalAdvisory
 import com.tinkerbug.tinkerrocket.session.ArrowText
+import com.tinkerbug.tinkerrocket.session.CalibrationSync
 import com.tinkerbug.tinkerrocket.session.DashboardSection
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DisplayPhase
@@ -325,7 +325,7 @@ internal fun rememberMagCalibrated(
         boards[unitId]?.magCal != null -> true
         relayed -> null
         status?.subType == MagCalSubType.APPLIED -> true
-        attached && advisory == CalAdvisory.Missing -> false
+        attached && advisory == CalibrationSync.Advisory.MISSING -> false
         else -> null
     }
 }

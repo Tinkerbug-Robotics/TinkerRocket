@@ -505,9 +505,27 @@ state says so.
 owed and goes out when it can. Every group is written again, whatever is known of its last write, `PYRO` too when the
 board already reports the rocket's channels (it is what the app offers for settings a board cannot report).
 
-**Calibrations** keep their rule: when the board is first matched to a rocket on a connection and can take settings, and
-after Send All, the board's own saved calibration is pushed; when none is saved, the board is asked, and the advisories
-are as before. Saving, importing and the high-g correction write the board's record, whether or not it is in a rocket.
+**Calibrations: the board's own counts** (2026-12-29, #2157 `T09-S3`; the phone's copy used to be pushed at every
+connect). When the board is first matched to a rocket on a connection and can take settings, and after Send All, it is
+asked for its magnetometer (61) and its gyro and high-g calibration (63). What it answers decides, each on its own
+(`CalibrationSync`, shared cases `calibration_sync.json`):
+
+- It has one: the board's record takes it, without a question. One with the magnetometer offset, or the gyro and high-g
+  numbers, that the record has already changes nothing there, so its date and `rocketId` stay.
+- It has none, and the record has a copy: the copy is sent, once, and Settings says "This board had no <kind>
+  calibration. The one saved on this phone was sent."
+- Neither has one: "No <kind> calibration saved. Run calibration in Settings." <Kind> is "magnetometer" or "gyro", as the
+  screens are called.
+- No answer: nothing is sent, and the copy stays. An answer that comes when the board can take no settings (a rocket
+  update holds them, a file is on its way) sends nothing either: the board is asked again when it can. So is one that was
+  let go of before it answered.
+- Anything but "applied" and "idle" from the magnetometer means that one is being made. Its screen saves it, with the
+  rocket; the sync keeps out.
+- One frame reports the gyro's and the high-g's part, and a part the flight computer has not stored reads as zeros in it.
+  Zeros are filled in from the phone's copy, and the whole is sent once: the flight computer takes only the part it lacks.
+- Nothing goes over a base station's link.
+
+The calibration screens and the high-g correction write the board's record as before, whether or not it is in a rocket.
 (A calibration tagged with another board can no longer be stored, so that advisory goes.)
 
 A calibration goes with its board into another rocket. The magnetometer's also depends on what is mounted around the
@@ -854,7 +872,8 @@ that can't take settings in every text below that says when they are sent, and i
   the board its radio follows, because the followed one has no header when it is the only one on the screen. It is
   text only: the rocket is picked on the board's page, or on the card once the board is connected directly.
 - **Sync line:** the texts in *States*. Flight stabilization, when the two differ: "Flight stabilization is OFF on
-  this board, ON in the rocket's settings", and the reverse. Calibration: "Save <Kind> Calibration".
+  this board, ON in the rocket's settings", and the reverse. Calibration: the two lines under
+  *Calibrations*, with nothing to tap.
 - **Other wording that named the Board ID:** "Two boards may be using board ID <n>, so pyro testing is blocked.
   Disconnect, then give one a different ID in My Devices." and the pyro test screen's twin of it; "Each board (Board
   IDs 1-3) gets its own time slot…"; Android's sensor calibration: "the board's hardware ID hasn't arrived yet". The
@@ -866,8 +885,7 @@ that can't take settings in every text below that says when they are sent, and i
 - **Two boards that must hold different settings in one airframe need a rocket each** (a backup computer with later
   charges, two boards mounted differently). In one rocket they share every group that applies to both.
 - Of two flight computers connected directly, one is synced at a time. The other one says so, and how to change it.
-- A board moved to another rocket keeps its magnetometer offset, and is sent it at every connect, until it is calibrated
-  again. The app asks for that when the board is moved; it does not keep an offset per board and rocket.
+- A board moved to another rocket keeps its magnetometer offset until it is calibrated again. The app asks for that when the board is moved; it does not keep an offset per board and rocket.
 - A value one board cannot hold (an IMU rate above its limit, say) comes back changed from that board and becomes
   the rocket's.
 - What only the out computer reports (PID gains, servo pulse range, roll control, IMU rate, GNSS log) cannot be
@@ -1000,8 +1018,8 @@ Syncer (each with the flight computer's answer, telemetry, acknowledgements and 
     `config` frame missing: `PID` and `SERVO` not vouched for.
 15. Send All, also with the power off; a failed write, with and without a value sent before it, and a move after it; the
     servo test and the tests of a pyro channel among the settings; settings cut off by a simulated and by a real
-    flight; a file given up on that the board still sends; boards that can't be saved; calibration pushed once per
-    connection, from the board's record.
+    flight; a file given up on that the board still sends; boards that can't be saved; calibrations asked for once per
+    connection, and what is answered.
     What the last connection left open: a write acknowledged but not taken, a move, and a new connection. A rocket
     update that starts with the power off and a board that is owed something.
 16. (Android) a base station active first: the flight computer that connects beside it is read and sent.

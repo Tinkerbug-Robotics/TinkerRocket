@@ -239,10 +239,11 @@ final class FirmwareUpdateLiveDeviceTests: XCTestCase {
             if case .failed = session.state { break }
             try await Task.sleep(nanoseconds: 2_000_000)
         }
-        guard case .failed(let reason) = session.state else {
+        guard case .failed(let reason, _) = session.state else {
             return XCTFail("still \(session.state) after 3 s")
         }
-        XCTAssertTrue(reason.contains("OTA_BEGIN"), reason)
+        // #2157, GAP-U7: once "Device disconnected before OTA_BEGIN".
+        XCTAssertEqual(reason, UpdateFailureText.notConnected(.outComputer).message)
         XCTAssertTrue(sent.isEmpty, "Sent \(sent) to a device with no link")
     }
 }

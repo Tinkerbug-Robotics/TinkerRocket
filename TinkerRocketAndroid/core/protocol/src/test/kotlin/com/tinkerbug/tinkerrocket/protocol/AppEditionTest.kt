@@ -211,4 +211,14 @@ class AppEditionTest {
         assertTrue(AppFeatures(AppEdition.DEV, BoardFamily.MANTIS).railCurrent)
         assertTrue(AppFeatures(AppEdition.DEV, null).railCurrent)
     }
+
+    /**
+     * #2157, T10-S4: the app on GitHub is the dev edition's, so only the dev
+     * edition is offered it. Android only: iOS has no such check.
+     */
+    @Test
+    fun `only the dev edition is offered the app on GitHub`() {
+        assertTrue(AppFeatures.offersAppUpdate(AppEdition.DEV))
+        assertFalse(AppFeatures.offersAppUpdate(AppEdition.STORE))
+    }
 }

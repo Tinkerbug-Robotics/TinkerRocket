@@ -33,8 +33,12 @@ final class MultiRocketWireTests: XCTestCase {
         XCTAssertNil(FirmwareStamp.mismatchLine(same), "dirty, board and bench suffixes are not a mismatch")
 
         let differ = same + [.init(label: "Pad Rocket", version: "ab12cd34-v7+20261001-0900")]
+        // #2157, T10-S8: which units, and where; no commit. Booster's is a
+        // developer's build, so nobody is called older (FirmwareMismatchTests
+        // has the rest).
         XCTAssertEqual(FirmwareStamp.mismatchLine(differ),
-                       "Firmware differs — ee4fe786: Base 1, Booster · ab12cd34: Pad Rocket")
+                       "Firmware versions differ: Base 1, Booster, and Pad Rocket are not on the same release. "
+                           + "Update them all in Settings › Firmware.")
     }
 
     func testIdentityLine_boardAndFirmware_neverWhenLastSeen() {
