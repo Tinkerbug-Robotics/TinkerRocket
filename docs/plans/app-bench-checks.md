@@ -248,7 +248,7 @@ Move B: My Devices › Change Network…, type a free ID and Save, but do not mo
 
 **B back on the network of the others**
 
-- [ ] **12. A rocket lost on a chosen channel.** B back on the common ID, both rockets heard by the base station. Each time pull A's battery for five seconds and leave B on. (a) Frequency Hopping: A comes back by itself. (b) Fixed Channel, 922.5 MHz: the same. (c) Fixed Channel, 911.5 MHz: after a minute A's dashboard says that it waits on the meeting channel, 922.50 MHz, and how to get it back; do that, and both are heard again. **Write down whether (c) really stays lost for five minutes.** If A comes back by itself, the line goes from both apps (`RadioLines.lostOnChannel`). (`T05-S7`)
+- [ ] **12. A rocket lost on a chosen channel.** B back on the common ID, both rockets heard by the base station. Each time pull A's battery for five seconds and leave B on. (a) Frequency Hopping: A comes back by itself. (b) Fixed Channel, 922.5 MHz: the same. (c) Fixed Channel, 911.5 MHz: after a minute A's dashboard says that it waits on the meeting channel, 922.5 MHz, and how to get it back; do that, and both are heard again. **Write down whether (c) really stays lost for five minutes.** If A comes back by itself, the line goes from both apps (`RadioLines.lostOnChannel`). (`T05-S7`)
 
 **Only with boards that are new, or that were erased for another reason**
 
