@@ -943,14 +943,14 @@ private fun PyroCard(
             // holds nothing at all.  iOS PyroChannelsView twin.  On a relay
             // not once the charges have had their chance: nobody goes back to
             // Bluetooth for a trigger then (owner, 2026-12-28).
-            (PyroCardPolicy.provenanceNote(relay, config, telemetry.pwrPinOn, inRocket = inRocket)
-                ?: pyro.note.takeUnless { landing })?.let { note ->
+            PyroCardPolicy.provenanceNote(relay, config, telemetry.pwrPinOn, inRocket = inRocket)?.let { note ->
                 Text(
                     note,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (!landing) PyroRocketNote(pyro)
             // What the radio does not carry: a fact, with nothing to tap.
             ladder.footer?.let { footer ->
                 Text(

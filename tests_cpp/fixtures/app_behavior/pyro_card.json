@@ -24,11 +24,15 @@
   "before grey. marks: beside the names of CH1 to CH4 on their tiles, null: nothing. footer: under the",
   "tiles of a relayed rocket, what its radio does not carry.",
   "",
-  "powerOn: what stands under the Power On button, and under it while the board has not answered."
+  "powerOn: what stands under the Power On button, and under it while the board has not answered.",
+  "relayNotes: under the tiles through a base station while the triggers are not known: nobody has read or set them,",
+  "or a change of them waits on this phone.  sharedSwitch: under the four channels in Settings."
  ],
  "frame": {"st": "PRELAUNCH", "fs": 16, "vol": 7.9, "nsat": 14},
  "health": {"baro": "ok", "imu": "ok", "ekf": "ok", "mag": "ok", "gnss": "ok", "batt": "ok", "storage": "ok", "absent": "na", "pyro": ["ok", "ok", "na", "na"], "measured": ["ok", "ok", "bad", "bad"]},
  "powerOn": {"caption": "Starts the flight computer and arms the pyro channels. The start takes about 25 seconds.", "busyCaption": "Usually a few seconds. Up to 90 seconds while the board saves a flight log."},
+ "relayNotes": {"unknown": "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them, or set them in its settings.", "owed": "The board does not have this rocket's new pyro settings yet, so it would fire by its old ones. To send them, connect to it over Bluetooth with the flight computer on."},
+ "sharedSwitch": "One switch shared by all four channels closes briefly for each firing pulse. Check continuity and test-fire before flight.",
  "cases": [
   {"name": "off by live Bluetooth data", "frame": {"fs": 0},
    "state": "SAFE", "lines": [["The flight computer is off, so no channel can fire. The battery is still connected.", "neutral"]], "marks": [null, null, null, null], "footer": null},

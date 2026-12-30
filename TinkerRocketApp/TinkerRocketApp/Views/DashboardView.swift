@@ -2697,11 +2697,7 @@ struct PyroChannelsView: View {
             if let pending { PyroDeliveryLine(delivery: pending).font(.caption) }
             // Not once the charges have had their chance: nobody goes back to
             // Bluetooth for a trigger then (owner, 2026-12-28).
-            if !landing, let note = rocket.note {
-                Text(note)
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-            }
+            if !landing { PyroRocketNote(rocket: rocket) }
             // What the radio does not carry: a fact, with nothing to tap.
             if let footer = ladder.footer {
                 Text(footer)

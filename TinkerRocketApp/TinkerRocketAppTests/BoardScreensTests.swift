@@ -592,8 +592,13 @@ final class BoardScreensTests: XCTestCase {
         syncer.attach(device: board, store: store)
         await settle()
         let shown = root.labels.joined(separator: "\n")
-        XCTAssertTrue(shown.contains("Flight Stabilization • RunCam • Pyro off • Uncalibrated"), shown)
+        XCTAssertTrue(shown.contains("Flight Stabilization • RunCam • Pyro: None Enabled • Uncalibrated"), shown)
         XCTAssertFalse(shown.contains("Flight stabilization is"), shown)
+
+        // The channels that are on, by name (#2157).
+        store.edit(try XCTUnwrap(store.rocketOfBoard("BOARD1"))) { $0.pyro1Enabled = true; $0.pyro3Enabled = true }
+        await settle()
+        XCTAssertTrue(root.labels.joined(separator: "\n").contains("RunCam • Pyro: CH1, CH3 • Uncalibrated"), "\(root.labels)")
     }
 
     // MARK: - A connected board's settings
@@ -1543,11 +1548,20 @@ final class BoardScreensTests: XCTestCase {
         })
         func firstTile() -> String? { root.labels.first { $0.hasPrefix("CH 1") } }
         XCTAssertTrue(firstTile()?.hasSuffix("Trigger unknown") == true, "\(root.labels)")
-        XCTAssertTrue(root.labels.contains(PyroRocket.unknownNote), "\(root.labels)")
+        // The change waits on this phone, so the board would fire by its old ones (#2157 GAP-B2).
+        XCTAssertTrue(root.labels.contains(PyroRocket.owedNote), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains(PyroRocket.unknownNote), "\(root.labels)")
+        func warns() -> Bool { fleet.pyroRocket(on: station, store: store, syncer: syncer).noteWarns }
+        XCTAssertTrue(warns())
+        // With no channel on, there is nothing to warn of.
+        store.edit(atlas) { $0.pyro1Enabled = false }
+        XCTAssertFalse(warns())
+        store.edit(atlas) { $0.pyro1Enabled = true }
         store.delivered([.pyro], to: "BOARD1")
         await settle()
         XCTAssertTrue(firstTile()?.hasSuffix("2.0s after apogee") == true, "\(root.labels)")
         XCTAssertFalse(root.labels.contains(PyroRocket.unknownNote), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains(PyroRocket.owedNote), "\(root.labels)")
 
         // What the rocket would refuse does not get to the board, however often
         // it is connected.
@@ -1938,6 +1952,54 @@ final class BoardScreensTests: XCTestCase {
     private func rows(_ fleet: BLEFleet) -> [String] {
         fleet.namedRows(store: store, syncer: syncer, phone: nil, now: Date()).map {
             [$0.name, $0.board].compactMap { $0 }.joined(separator: ", ")
+        }
+    }
+
+    /// The pyro card in each of its states, on the narrowest phone (375 pt, less
+    /// the dashboard's padding): test pictures, kept with the results (#2157).
+    func testPicturesOfThePyroCard() async throws {
+        let direct = board()
+        rocket("Atlas", board: "BOARD1")
+        report(direct, pyro: ["p1e": true, "p1m": 0, "p1v": 1.0, "p2e": true, "p2m": 1, "p2v": 213.36])
+        let channels = try XCTUnwrap(direct.rocketConfig).pyroChannels { _ in
+            ActiveRocketSyncer.pyroChannels(RocketProfile(name: ""))[0]
+        }
+        let station = BLEDevice(peripheral: nil, name: "TR-B-Test")
+        station.isConnected = true
+        let twoCharges = 5 << 12, measured = 5 << 24
+        let h = twoCharges | measured | 0x100555
+        for (name, frame, relayed) in [
+            ("1_safe", #"{"st":"READY","fs":0,"h":\#(h)}"#, false),
+            ("2_armed", #"{"st":"PRELAUNCH","fs":16,"h":\#(h)}"#, false),
+            ("3_firing", #"{"st":"PRELAUNCH","fs":16,"ps":1,"h":\#(h)}"#, false),
+            ("4_descent", #"{"st":"INFLIGHT","fs":1617,"ps":4,"h":\#(h)}"#, false),
+            ("5_locked", #"{"st":"LANDED","fs":1617,"ps":4,"h":\#(h)}"#, false),
+            ("6_locked_sim", #"{"st":"LANDED","fs":1873,"ps":20,"h":\#(h)}"#, false),
+            ("7_not_known", #"{"st":"PRELAUNCH","fs":16,"h":\#(h)}"#, false),
+            ("8_radio_pad", #"{"st":"PRELAUNCH","fs":16,"h":\#(h)}"#, true),
+            ("9_radio_landed", #"{"st":"LANDED","fs":1601,"h":\#(h)}"#, true),
+        ] {
+            let telemetry = try JSONDecoder().decode(TelemetryData.self, from: Data(frame.utf8))
+            let device = relayed ? station : direct
+            device.telemetry = telemetry
+            let lost = name == "7_not_known"
+            let ladder = PyroLadder.of(telemetry, relayed: relayed,
+                                       freshness: lost ? .lost(lastSeen: Date(timeIntervalSinceNow: -90)) : .live)
+            let renderer = ImageRenderer(content: PyroChannelsView(
+                device: device, rocket: PyroRocket(name: "Atlas", boardID: nil, channels: channels),
+                ladder: ladder, open: { _ in }, test: {})
+                .environmentObject(store)
+                .environmentObject(syncer)
+                .defaultAppStorage(defaults)
+                .frame(width: 343)
+                .background(Color(.systemBackground)))
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.uiImage, name)
+            XCTAssertGreaterThan(image.size.height, 200, name)
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "pyro_card_\(name)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
         }
     }
 

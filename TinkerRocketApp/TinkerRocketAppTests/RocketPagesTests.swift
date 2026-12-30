@@ -281,6 +281,27 @@ final class RocketPagesTests: XCTestCase {
         XCTAssertFalse(root.labels.contains("What a board in this rocket is sent."), "\(root.labels)")
     }
 
+    /// To read back before a flight: each channel in the words of its tile. They
+    /// are changed in the settings (#2157).
+    func testARocketsPageListsItsPyroChannels() async throws {
+        let root = await host(RocketDetailView(rocketId: atlas))
+        XCTAssertTrue(root.labels.contains(BoardText.pyroNotSet), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains { $0.hasPrefix("CH1") }, "\(root.labels)")
+        rockets.edit(atlas) {
+            $0.pyro1Enabled = true
+            $0.pyro1TriggerMode = 0
+            $0.pyro1TriggerValue = 1
+            $0.pyro2Enabled = true
+            $0.pyro2TriggerMode = 1
+            $0.pyro2TriggerValue = 150
+        }
+        await settle()
+        XCTAssertTrue(root.labels.isSuperset(of: ["CH1, 1.0s after apogee", "CH2, 492ft AGL on descent", "CH3, Disabled",
+                                                  "CH4, Disabled"]), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains(BoardText.pyroNotSet), "\(root.labels)")
+        XCTAssertFalse(root.buttons.contains { $0.hasPrefix("CH") }, "\(root.buttons)")
+    }
+
     // MARK: - Rocket Settings
 
     /// Another rocket's board is connected, and synced. Nothing changed here is

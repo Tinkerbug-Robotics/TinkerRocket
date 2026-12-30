@@ -715,6 +715,34 @@ class FleetDashboardScreenTest : BoardTestBench() {
         }
     }
 
+    /**
+     * The pyro card on the narrowest phone, in each state (#2157): the longest
+     * trigger has to fit half its width, beside nothing.
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "w320dp-h2400dp")
+    fun thePyroCard_fitsTheNarrowestPhone() {
+        val board = Board("BOARD1").also { it.reports() }
+        board.says(
+            """{"type":"config_pyro","p1e":true,"p1m":0,"p1v":1.25,"p2e":true,"p2m":1,"p2v":213.36,""" +
+                """"p3e":false,"p3m":0,"p3v":0,"p4e":false,"p4m":0,"p4v":0,"src":"fc","fnv":true}""",
+        )
+        showDashboard(board)
+        val twoCharges = 5 shl 12
+        for (frame in listOf(
+            """{"st":"READY","fs":0}""",
+            """{"st":"PRELAUNCH","fs":16,"h":$twoCharges}""",
+            """{"st":"LANDED","fs":1617,"ps":4,"h":$twoCharges}""",
+            """{"st":"LANDED","fs":1873,"ps":20,"h":$twoCharges}""",
+        )) {
+            board.saysNow(frame)
+            assertEquals(frame, 1, count("700ft AGL on descent"))
+            val card = listOf("Pyro ", "CH", "AGL", "Fired", "FIRED", "Sim", "charge", "flight computer")
+            assertEquals(frame, emptyList<String>(), (compose.cut() + compose.broken()).filter { text -> card.any { it in text } })
+        }
+    }
+
     /** The same with the way to the rocket, all it can say: from high above, and heard long ago. */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)

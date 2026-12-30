@@ -155,6 +155,16 @@ nonisolated enum BoardText {
         return says.joined(separator: " ")
     }
 
+    /// On a rocket's page, in place of its four channels: "Rocket Settings"
+    /// above it says where they come from.
+    static let pyroNotSet = "Not set yet."
+
+    /// The channels that are on, for the header's one line.
+    static func pyroEnabled(_ channels: [PyroChannelConfig]) -> String {
+        let on = channels.indices.filter { channels[$0].enabled }.map { PyroChannelText.title($0 + 1) }
+        return "Pyro: " + (on.isEmpty ? "None Enabled" : on.joined(separator: ", "))
+    }
+
     /// Each channel in the words of the dashboard's pyro tiles.
     private static func pyroChannels(_ channels: [PyroChannelConfig], units: UnitSystem) -> String {
         guard channels.contains(where: { $0.enabled }) else { return "Pyro: all channels off." }
@@ -225,12 +235,12 @@ nonisolated enum BoardText {
             String(format: detail ? "%.1f" : "%.0f", UnitFormatter.metersToDisplay(Double(meters), system: units))
         }
         let trigger = detail && ch.mode == PyroTriggerRule.modeAltitudeOnDescent
-            ? "\(shown(ch.value))\(UnitFormatter.altitudeUnit(units)) on descent"
+            ? "\(shown(ch.value))\(UnitFormatter.altitudeUnit(units)) AGL on descent"
             : PyroTriggerRule.triggerDescription(mode: ch.mode, value: ch.value, unitSystem: units)
         guard ch.enabled else { return detail ? "Off (\(trigger))" : "Off" }
         guard PyroTriggerRule.isAscent(ch.mode) else { return trigger }
         var parts = [trigger, "max tilt \(ch.maxTiltDeg)\u{00B0} (\(ch.maxTiltEverDeg)\u{00B0} since launch)",
-                     "min height \(shown(ch.minHeightM))\(UnitFormatter.altitudeUnit(units))",
+                     "min height \(shown(ch.minHeightM))\(UnitFormatter.altitudeUnit(units)) AGL",
                      "min climb \(shown(ch.minClimbMps))\(UnitFormatter.speedUnit(units))"]
         if ch.untilOn {
             parts.append("delay until tilt \(ch.untilTiltDeg)\u{00B0} or \(PyroTriggerRule.delayText(ch.untilMaxDelayS))s")

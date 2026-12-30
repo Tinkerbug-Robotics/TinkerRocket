@@ -560,6 +560,26 @@ class PyroChannelScreenTest : BoardTestBench() {
         assertEquals(listOf(1, 1, 1), says("Big Blue, CH1", "Board ID 2", PyroTestText.UNKNOWN))
     }
 
+    /** A change of them waits on this phone, so the board would fire by its old ones (#2157 GAP-B2). */
+    @Test
+    fun overTheRadio_aChangeThatWaits_isSaid() {
+        overTheRadio()
+        assertEquals(listOf(0, 0), says(PyroRocket.OWED_NOTE, PyroRocket.UNKNOWN_NOTE))
+        store.edit(atlas) { it.copy(pyro1TriggerValue = 121.92f) }
+        compose.waitForIdle()
+        assertEquals(listOf(1, 0, 4), says(PyroRocket.OWED_NOTE, PyroRocket.UNKNOWN_NOTE, PyroTestText.UNKNOWN))
+        fun noteColor() = compose.onNodeWithText(PyroRocket.OWED_NOTE, useUnmergedTree = true).color()
+        val warns = noteColor()
+        tap("CH 1")
+        assertEquals(listOf(1, 1, 0), says(PyroRocket.OWED_NOTE, PyroTestText.UNKNOWN, PyroTestText.TO_CHANGE))
+        assertEquals(warns, noteColor())
+        goBack()
+        // With no channel on, there is nothing to warn of.
+        store.edit(atlas) { it.copy(pyro1Enabled = false) }
+        compose.waitForIdle()
+        assertNotEquals(warns, noteColor())
+    }
+
     /** The page and the test are of the rocket they were opened for, whichever the base station follows by then. */
     @Test
     fun overTheRadio_aPageStaysWithItsRocket() {

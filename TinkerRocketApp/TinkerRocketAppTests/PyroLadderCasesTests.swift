@@ -104,6 +104,13 @@ final class PyroLadderCasesTests: XCTestCase {
         XCTAssertEqual(words, ["caption": PowerOnText.caption, "busyCaption": PowerOnText.busyCaption])
     }
 
+    func testTheWordsBesideTheCard() throws {
+        let file = try fixture()
+        XCTAssertEqual(file["relayNotes"] as? [String: String],
+                       ["unknown": PyroRocket.unknownNote, "owed": PyroRocket.owedNote])
+        XCTAssertEqual(file["sharedSwitch"] as? String, PyroChannelText.sharedSwitch)
+    }
+
     // MARK: - Reading a case (as PinnedRowCasesTests does)
 
     private func telemetry(_ one: Object, base: Object) throws -> TelemetryData {

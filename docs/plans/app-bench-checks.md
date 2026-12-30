@@ -178,3 +178,19 @@ Readings on a board, not app checks. The Beetle and Tinker Base guides leave the
 - [ ] **Beetle: running on after unplugging.** With the flight computer off: how long Bluetooth and the PWR light stay on. With it on, the owner read about 5 s. (`T13-S2`)
 - [ ] **Tinker Base: charging.** From a nearly empty cell, the time until the blue light goes off, switched off and then switched on. Leave it plugged in past 10 hours: what the light and the current do, and whether plugging USB in again restarts the charge. (`T13-S5`)
 - [ ] **Tinker Base: the end of the cell.** With a rocket heard, how long it runs from the app's 20% reading, and from 10%, until it switches itself off. (`T11-S6`)
+
+## The pyro card as one ladder (2026-12-30, #2157 T02-S5, T02-S6, T03-S4, T03-S5, T09-S6, T11-S4, GAP-B2)
+
+Tests and test pictures only: none of it has been tried on a phone or a board. **No charge connected to any channel, in every step.**
+
+Setup: a rocket's board, a base station that hears it, an iPhone and a Pixel. Channels 1 and 2 enabled, 2 on an altitude.
+
+- [ ] **Power On.** Phone on the board's Bluetooth, flight computer off: the card says "Pyro SAFE", and under Power On stands what it does. Tap it and time it with a watch: the card says ARMED from the tap on, before the board answers. Note the seconds until the spinner is gone and until ON PAD shows. The app says about 25 for the start; correct `PowerOnText` if it is far off. Once more right after a long flight or simulation, when the board has a log to save: the line says up to 90 seconds. (`T02-S5`, `T02-S6`)
+- [ ] **A test pulse.** On the pad, test channel 3 with nothing connected: the title is "Pyro FIRING" for a moment, then ARMED again, and only CH 3 says FIRED. It may be too short to see at a slow data rate; say so then. (`T02-S5`)
+- [ ] **Power Off.** Confirm it: "Pyro NOT KNOWN" and "Treat as armed.", with no tiles, until the board is back; then SAFE. Pull the battery on the pad instead: ARMED stays on the old values for a minute, then NOT KNOWN. (`T02-S5`)
+- [ ] **A simulated flight, on Bluetooth.** To LANDED: the card says "Pyro LOCKED" and that a simulation fires nothing, and the channels it "fired" say "Sim", not FIRED. Stop the simulation: ARMED again. (`T03-S4`)
+- [ ] **The same through the base station.** Phone on the base station only. On the pad the card says ARMED, and its last line that the radio does not carry Power Off. No SAFE and no FIRING at any time, also not while the flight computer is off or a test runs. (`T03-S5`, `T11-S4`)
+- [ ] **A change that waits.** Change channel 1 on the rocket's page with only the base station connected: the tiles say "Trigger unknown", and an orange line says that the board would fire by its old settings. Connect to the board with the flight computer on, then go back to the base station: the tiles have the new trigger and the line is gone. (`GAP-B2`)
+- [ ] **AGL and the smallest screens.** On the narrowest phones at hand, with the text one size up: "700ft AGL on descent" fits the tile, and "213m AGL on descent" in meters. The rocket's page lists CH1 to CH4. On the iPhone the header says "Pyro: CH1, CH2". (`T09-S6`)
+
+What a bench cannot show, so look at it after the next real flight: on Bluetooth after landing, FIRED on each channel that fired and "Not Fired" in red on one that did not; and through the base station, from launch on, "Not Sent" on the enabled channels and the line that names which charges fired and Power Off.

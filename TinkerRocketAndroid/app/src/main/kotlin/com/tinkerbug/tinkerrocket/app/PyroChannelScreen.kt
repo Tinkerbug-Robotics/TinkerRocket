@@ -453,8 +453,22 @@ internal fun PyroChannelInfoScreen(session: DeviceSession, rocket: PyroRocket, c
                 Box(Modifier.semantics(mergeDescendants = true) {}) { InfoRow(label, value) }
             }
         }
-        SettingsCaption(rocket.note ?: PyroTestText.TO_CHANGE)
+        if (rocket.note != null) PyroRocketNote(rocket) else SettingsCaption(PyroTestText.TO_CHANGE)
         PyroTestControls(session, rocket, channel, onTest)
+    }
+}
+
+/** Why the triggers are not known: orange where the board would fire by other ones than its rocket's. */
+@Composable
+internal fun PyroRocketNote(rocket: PyroRocket) {
+    val note = rocket.note ?: return
+    if (rocket.noteWarns) {
+        Text(
+            note, color = TrTheme.colors.rowCaution, fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    } else {
+        SettingsCaption(note)
     }
 }
 

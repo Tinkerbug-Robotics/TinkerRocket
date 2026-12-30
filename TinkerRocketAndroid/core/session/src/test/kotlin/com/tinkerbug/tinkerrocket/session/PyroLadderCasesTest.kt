@@ -128,6 +128,15 @@ class PyroLadderCasesTest {
         )
     }
 
+    @Test
+    fun theWordsBesideTheCard() {
+        val notes = file.getValue("relayNotes").jsonObject
+        assertEquals(
+            listOf(notes.text("unknown"), notes.text("owed"), file.text("sharedSwitch")),
+            listOf(PyroRocket.UNKNOWN_NOTE, PyroRocket.OWED_NOTE, PyroChannelText.SHARED_SWITCH),
+        )
+    }
+
     // ── Reading a case (as PinnedRowCasesTest does) ───────────────────────
 
     private fun JsonObject.text(key: String): String? = this[key]?.jsonPrimitive?.contentOrNull
