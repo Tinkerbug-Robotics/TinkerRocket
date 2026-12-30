@@ -407,7 +407,8 @@ struct PyroTestPicker: View {
                         .disabled(block != nil)
                     }
                 } footer: {
-                    PyroTestNote(block: block, relayed: device.isBaseStation)
+                    PyroTestNote(block: block, relayed: device.isBaseStation,
+                         unknownBoard: device.fleet?.followsUnknownBoard(device) == true)
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
@@ -443,8 +444,11 @@ struct PyroTestPicker: View {
 struct PyroTestNote: View {
     let block: PyroTestBlock?
     let relayed: Bool
+    /// Through a base station: a board that My Devices does not have.
+    var unknownBoard = false
 
     var body: some View {
+        if unknownBoard { Text(PyroTestText.unknownBoard).foregroundColor(.orange) }
         if let block {
             Text(block.text).foregroundColor(.orange)
         } else if relayed {
@@ -484,7 +488,8 @@ private struct PyroChannelTestControls: View {
             .foregroundColor(block == nil ? .orange : .secondary)
             .disabled(block != nil)
         } footer: {
-            PyroTestNote(block: block, relayed: device.isBaseStation)
+            PyroTestNote(block: block, relayed: device.isBaseStation,
+                         unknownBoard: device.fleet?.followsUnknownBoard(device) == true)
         }
     }
 }

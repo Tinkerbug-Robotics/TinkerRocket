@@ -537,7 +537,17 @@ internal fun PyroTestPicker(session: DeviceSession, rocket: PyroRocket, onBack: 
                 }
             }
         }
+        UnknownBoardNote(session)
         PyroTestNote(block, relayed = session.isBaseStation)
+    }
+}
+
+/** Beside a test through a base station: a board that My Devices does not have. */
+@Composable
+private fun UnknownBoardNote(session: DeviceSession) {
+    val unknown by remember(session) { session.followsUnknownBoardFlow() }.collectAsState(initial = false)
+    if (unknown) {
+        Text(PyroTestText.UNKNOWN_BOARD, style = MaterialTheme.typography.bodySmall, color = TrTheme.colors.statusWarn)
     }
 }
 
@@ -604,5 +614,6 @@ private fun PyroTestControls(session: DeviceSession, rocket: PyroRocket, channel
     TextButton(enabled = block == null, onClick = { onTest(PyroTestRun(session, rocket.target(channel, units))) }) {
         Text(PyroChannelText.TEST, color = if (block == null) TrTheme.colors.statusWarn else Color.Unspecified)
     }
+    UnknownBoardNote(session)
     PyroTestNote(block, relayed = session.isBaseStation)
 }

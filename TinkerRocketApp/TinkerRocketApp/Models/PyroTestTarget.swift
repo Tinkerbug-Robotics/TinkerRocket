@@ -116,13 +116,14 @@ struct PyroTestTarget {
     var heading: String { "\(rocket), \(PyroChannelText.title(channel))" }
 }
 
-/// What the test screen says after a fire on the rocket's own link: whether the
-/// flight computer fired the channel. It refuses a fire without a word, and the
+/// What the test screen says after a fire: whether the flight computer says that
+/// it fired the channel. It refuses a fire without a word, and the
 /// screen then said only that the command was sent.
 ///
 /// FIRED means that the pulse went out, not that the charge burned, so it takes
 /// the continuity to say more. Only `fired` is green; all others say to treat the
-/// charge as live. Through a base station: `PyroFireVerdict`.
+/// charge as live. A base station whose rocket reports nothing of its charges:
+/// `PyroFireVerdict`.
 nonisolated enum PyroDirectResult: Equatable {
     /// CONT right before the fire, OPEN after it.
     case fired
@@ -151,6 +152,16 @@ nonisolated enum PyroDirectResult: Equatable {
         case .open: return .notContBefore
         default: return .noReading
         }
+    }
+
+    /// The same through a base station, by the rocket's last word over the
+    /// radio; nil when it said nothing, where continuity alone must judge. Ask
+    /// only while that rocket's frames arrive.
+    static func relayed(channel: Int, was: Bool, report: RadioPyroReport?, before: BLEDevice.PyroContinuity,
+                        after: BLEDevice.PyroContinuity) -> PyroDirectResult? {
+        guard let report, report.isCurrent else { return nil }
+        return of(was: was, now: report.fired(channel: channel), before: before,
+                  after: after == .noData ? .untested : after)
     }
 
     func text(_ channel: Int) -> String {
@@ -199,6 +210,19 @@ nonisolated enum PyroTestText {
         return id > 0 ? "Board ID \(id)" : nil
     }
 
+    /// Beside the board that fires, through a base station. No block: a team
+    /// shares its rockets, and the owner code keeps strangers out (#2157 T10-S1).
+    static let unknownBoard = "This board is not in My Devices on this phone. Check that it is your rocket."
+
+    /// - Parameters:
+    ///   - relayedID: the hardware ID the base station has for it, "" while it
+    ///     does not know, nil from an older one: then nothing is said.
+    ///   - known: whether My Devices has a board with that ID.
+    ///   - shared: two boards may be on its board ID, which says so itself.
+    static func isUnknown(relayedID: String?, known: Bool, shared: Bool) -> Bool {
+        relayedID?.isEmpty == false && !known && !shared
+    }
+
     /// As on its tile.
     static func trigger(_ c: PyroChannelConfig?, _ units: UnitSystem) -> String {
         guard let c else { return unknown }
@@ -232,6 +256,16 @@ nonisolated enum PyroTestText {
 }
 
 extension BLEFleet {
+    /// The rocket that `device`, a base station, follows is a board that this
+    /// phone's My Devices does not have.
+    func followsUnknownBoard(_ device: BLEDevice, now: Date = Date()) -> Bool {
+        guard device.isBaseStation, let boardID = device.focusRocketID,
+              let remote = device.remoteRockets.first(where: { $0.rocketID == boardID }) else { return false }
+        return PyroTestText.isUnknown(relayedID: remote.relayedUnitID,
+                                      known: knownDevices.device(for: remote.relayedUnitID ?? "") != nil,
+                                      shared: device.isDuplicateIDSuspected(rocketID: boardID, now: now))
+    }
+
     /// The rocket on this link: its channels as the board reports them, or
     /// through a base station the settings of its own that its board has. (The
     /// active rocket is whichever was last connected over Bluetooth, with three

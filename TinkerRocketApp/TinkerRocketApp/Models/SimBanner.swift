@@ -39,10 +39,16 @@ enum SimBanner {
         t.sim_active && phase != .off && phase != .waiting && phase != .powerOffSent
     }
 
-    static func title(finished: Bool) -> String { finished ? "SIM FINISHED" : "SIM MODE" }
+    /// `order`: a start or a stop sent through a base station that the rocket
+    /// has not been seen to do yet (`RelayOrder`).
+    static func title(finished: Bool, order: RelayOrder.Open? = nil) -> String {
+        if let order, order.order.on { return RelayOrder.simSent }
+        return finished ? "SIM FINISHED" : "SIM MODE"
+    }
 
-    static func detail(finished: Bool) -> String {
-        finished ? "The simulated flight has landed. Press Stop before you fly."
+    static func detail(finished: Bool, order: RelayOrder.Open? = nil) -> String {
+        if let line = order?.line { return line.text }
+        return finished ? "The simulated flight has landed. Press Stop before you fly."
             : "Simulated flight. The rocket is not moving."
     }
 

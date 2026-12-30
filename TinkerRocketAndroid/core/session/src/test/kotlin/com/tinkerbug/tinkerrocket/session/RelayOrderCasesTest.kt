@@ -1,6 +1,5 @@
 package com.tinkerbug.tinkerrocket.session
 
-import com.tinkerbug.tinkerrocket.protocol.RadioPyroReport
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -8,8 +7,6 @@ import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.int
-import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -65,17 +62,20 @@ class RelayOrderCasesTest {
             val (gap, wait) = pair.jsonArray.map { it.jsonPrimitive.double }
             assertEquals((wait * 1000).toLong(), RelayOrder.waitMs(gap.toLong()), "$pair")
         }
-        assertEquals(file.text("simSent"), RelayOrder.SIM_SENT)
     }
 
     @Test
-    fun whatTheRocketSaysOfATestFire() {
-        for (one in file.getValue("pyro").jsonArray.map { it.jsonObject }) {
-            val got = PyroRadioResult.line(
-                one.getValue("channel").jsonPrimitive.int, one.getValue("was").jsonPrimitive.boolean,
-                one.getValue("pr").jsonPrimitive.intOrNull?.let(::RadioPyroReport),
+    fun theSimulationBannerSaysThatItWasOnlySent() {
+        for (one in file.getValue("banner").jsonArray.map { it.jsonObject }) {
+            val open = RelayOrder.Open(
+                RelayOrder(RelayOrder.Kind.SIMULATION, one.getValue("on").jsonPrimitive.boolean, rocketId = 1, sentAtMs = 0, gapMs = 0),
+                RelayOrder.Outcome.entries.single { camel(it.name) == one.text("outcome") },
             )
-            assertEquals(expected(one), got.plain(), one.text("name"))
+            val finished = one.getValue("finished").jsonPrimitive.boolean
+            assertEquals(
+                one.getValue("words").jsonArray.map { it.jsonPrimitive.content },
+                listOf(SimBanner.title(finished, open), SimBanner.detail(finished, open)), one.text("name"),
+            )
         }
     }
 }

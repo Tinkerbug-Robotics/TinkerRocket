@@ -2,8 +2,8 @@
  "_comment": [
   "Whether the rocket took an order that was sent through a base station (#2157 T11-S5), consumed by BOTH",
   "app test suites:",
-  "  iOS     TinkerRocketAppTests/RelayOrderCasesTests.swift  (RelayOrder, PyroRadioResult)",
-  "  Android core/session  RelayOrderCasesTest.kt             (the same two)",
+  "  iOS     TinkerRocketAppTests/RelayOrderCasesTests.swift  (RelayOrder)",
+  "  Android core/session  RelayOrderCasesTest.kt             (the same)",
   "Changing one platform's rule or words without the other's fails that platform's build.",
   "",
   "The radio brings no answer to a command. What the rocket reports of itself afterwards is the answer.",
@@ -17,12 +17,9 @@
   "order. gapMs: 0 unless given. outcome: waiting, done, notDone (the rocket answers and has not done it)",
   "or noAnswer. text: the line that goes with it, [words, level], null for none.",
   "",
-  "simSent: the title of the simulation banner until the rocket says that it runs one. A stop leaves the",
-  "banner up, with the order's line in it.",
-  "",
-  "pyro: the line over the continuity answer after a test fire through the base station. pr: as in",
-  "pyro_card.json, null for none. was: the channel already showed FIRED in the countdown."
- ],
+  "banner: the simulation banner, [title, text], while a start or a stop is open (SimBanner). on: which of the",
+  "two; finished: the simulated flight has landed. A stop leaves the banner up, with the order's line in it."
+  ],
  "waits": [[0, 8], [500, 8], [2000, 8], [2500, 8], [3000, 9], [32000, 67], [81000, 165]],
  "cases": [
   {"name": "just sent", "kind": "rocketLog", "on": true, "at": 0, "says": false, "heard": null, "outcome": "waiting", "text": ["Sent. Waiting for the rocket.", "neutral"]},
@@ -45,13 +42,9 @@
   {"name": "a stop that did not arrive", "kind": "simulation", "on": false, "at": 8, "says": true, "heard": null, "outcome": "noAnswer", "text": ["No answer from the rocket. Press Stop again.", "caution"]},
   {"name": "a stop that did nothing", "kind": "simulation", "on": false, "at": 8, "says": true, "heard": 8, "outcome": "notDone", "text": ["The rocket answers, but the simulation still runs. Press Stop again.", "caution"]}
  ],
- "simSent": "SIM SENT",
- "pyro": [
-  {"name": "older firmware, or nothing heard", "channel": 1, "was": false, "pr": null, "text": null},
-  {"name": "the flight computer's word is not current", "channel": 1, "was": false, "pr": 33, "text": null},
-  {"name": "it fired", "channel": 1, "was": false, "pr": 17, "text": ["The rocket sent the pulse to CH1.", "neutral"]},
-  {"name": "it did not", "channel": 1, "was": false, "pr": 16, "text": ["The rocket has not reported CH1 as fired. It may not have heard the command.", "caution"]},
-  {"name": "another channel's pulse", "channel": 1, "was": false, "pr": 18, "text": ["The rocket has not reported CH1 as fired. It may not have heard the command.", "caution"]},
-  {"name": "it already showed FIRED", "channel": 2, "was": true, "pr": 18, "text": ["CH2 was already FIRED before this test, so the app cannot tell if it fired again.", "caution"]}
+ "banner": [
+  {"name": "a start the rocket has not taken yet", "on": true, "outcome": "waiting", "finished": false, "words": ["SIM SENT", "Sent. Waiting for the rocket."]},
+  {"name": "a stop it has not taken yet", "on": false, "outcome": "waiting", "finished": false, "words": ["SIM MODE", "Sent. Waiting for the rocket."]},
+  {"name": "a stop after the simulated landing that did not arrive", "on": false, "outcome": "noAnswer", "finished": true, "words": ["SIM FINISHED", "No answer from the rocket. Press Stop again."]}
  ]
 }

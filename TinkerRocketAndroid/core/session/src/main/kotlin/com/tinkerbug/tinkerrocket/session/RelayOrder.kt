@@ -1,6 +1,5 @@
 package com.tinkerbug.tinkerrocket.session
 
-import com.tinkerbug.tinkerrocket.protocol.RadioPyroReport
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 
 /**
@@ -31,6 +30,11 @@ public data class RelayOrder(
     }
 
     public data class Line(val text: String, val level: StatusLevel)
+
+    /** One that is not done yet, or was not done. */
+    public data class Open(val order: RelayOrder, val outcome: Outcome = Outcome.WAITING) {
+        public val line: Line? get() = order.line(outcome)
+    }
 
     /**
      * [says]: whether the rocket's last frame has it running.  [heardAtMs]: when
@@ -90,31 +94,6 @@ public data class RelayOrder(
             Kind.ROCKET_LOG -> t.rocketLoggingActive
             Kind.CAMERA -> t.cameraRecording
             Kind.SIMULATION -> t.simActive
-        }
-    }
-}
-
-/**
- * What the rocket says of a test fire through a base station, over the
- * continuity answer: a charge that still reads CONT may be a dud, or the
- * command may never have arrived.
- */
-public object PyroRadioResult {
-    /**
-     * [was]: whether the channel already showed FIRED in the countdown.
-     * [report]: the rocket's word now ([TelemetryData.radioPyro]).
-     */
-    public fun line(channel: Int, was: Boolean, report: RadioPyroReport?): RelayOrder.Line? {
-        if (report?.isCurrent != true) return null
-        val ch = PyroChannelText.title(channel)
-        return when {
-            !report.fired(channel) -> RelayOrder.Line(
-                "The rocket has not reported $ch as fired. It may not have heard the command.", StatusLevel.CAUTION,
-            )
-            was -> RelayOrder.Line(
-                "$ch was already FIRED before this test, so the app cannot tell if it fired again.", StatusLevel.CAUTION,
-            )
-            else -> RelayOrder.Line("The rocket sent the pulse to $ch.", StatusLevel.NEUTRAL)
         }
     }
 }

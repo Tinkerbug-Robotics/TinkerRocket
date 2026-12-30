@@ -53,6 +53,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -2519,8 +2520,7 @@ public class DeviceSession(
     }
 
     /**
-     * Rocket logging around a test fire (iOS `setRocketLoggingForTest`):
-     * the desired-state cmd 23, relayed to the focused rocket on a
+     * Rocket logging around a test fire (iOS `setRocketLog`): the desired-state cmd 23, relayed to the focused rocket on a
      * base-station link. Never the bare toggle, which flips whatever the
      * rocket is doing, so a stop could start a fresh log (#1089).
      */
@@ -2530,6 +2530,7 @@ public class DeviceSession(
             if (isBaseStation) {
                 val rid = _focusRocketId.value ?: return@launch
                 writeCommand(Commands.relayToRocket(rid, inner))
+                noteRelayOrderNow(RelayOrder.Kind.ROCKET_LOG, on)
             } else {
                 writeCommand(inner)
             }
@@ -2544,6 +2545,21 @@ public class DeviceSession(
         if (!isBaseStation) return false
         val focus = _focusRocketId.value ?: return false
         return isDuplicateIdSuspected(focus, nowMs)
+    }
+
+    /**
+     * The rocket this base station follows is a board that this phone's My
+     * Devices does not have (iOS `followsUnknownBoard`).
+     */
+    public fun followsUnknownBoardFlow(): Flow<Boolean> {
+        if (!isBaseStation || knownDevices == null) return flowOf(false)
+        return combine(_focusRocketId, _remoteRockets, knownDevices.devices) { focus, rockets, mine ->
+            val remote = rockets.firstOrNull { it.rocketId == focus }
+            remote != null && PyroTestText.isUnknown(
+                remote.relayedUnitId, known = mine.any { it.unitID == remote.relayedUnitId },
+                shared = isDuplicateIdSuspected(remote.rocketId),
+            )
+        }.distinctUntilChanged()
     }
 
     /**
@@ -2750,18 +2766,10 @@ public class DeviceSession(
         }
     }
 
-    /** An order that is not done yet, or was not done. */
-    public data class OpenOrder(
-        val order: RelayOrder,
-        val outcome: RelayOrder.Outcome = RelayOrder.Outcome.WAITING,
-    ) {
-        public val line: RelayOrder.Line? get() = order.line(outcome)
-    }
-
-    private val _relayOrders = MutableStateFlow<Map<RelayOrder.Kind, OpenOrder>>(emptyMap())
+    private val _relayOrders = MutableStateFlow<Map<RelayOrder.Kind, RelayOrder.Open>>(emptyMap())
 
     /** What was asked of a rocket through this base station and is not done ([RelayOrder], #2157 T11-S5). */
-    public val relayOrders: StateFlow<Map<RelayOrder.Kind, OpenOrder>> = _relayOrders.asStateFlow()
+    public val relayOrders: StateFlow<Map<RelayOrder.Kind, RelayOrder.Open>> = _relayOrders.asStateFlow()
 
     /** From now on the rocket's frames are watched for what was just asked of it. */
     public fun noteRelayOrder(kind: RelayOrder.Kind, on: Boolean) {
@@ -2771,7 +2779,7 @@ public class DeviceSession(
     private fun noteRelayOrderNow(kind: RelayOrder.Kind, on: Boolean) {
         val focus = _focusRocketId.value
         if (!isBaseStation || focus == null) return
-        _relayOrders.value += kind to OpenOrder(RelayOrder(kind, on, focus, clock(), focusedPadGapMs))
+        _relayOrders.value += kind to RelayOrder.Open(RelayOrder(kind, on, focus, clock(), focusedPadGapMs))
         refreshRelayOrders()
     }
 
@@ -2786,7 +2794,7 @@ public class DeviceSession(
     private fun refreshRelayOrders() {
         if (_relayOrders.value.isEmpty()) return
         val now = clock()
-        val open = mutableMapOf<RelayOrder.Kind, OpenOrder>()
+        val open = mutableMapOf<RelayOrder.Kind, RelayOrder.Open>()
         for ((kind, one) in _relayOrders.value) {
             // Another rocket is on screen: the answer would stand under its buttons.
             if (!isBaseStation || one.order.rocketId != _focusRocketId.value) continue

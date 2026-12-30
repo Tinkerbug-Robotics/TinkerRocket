@@ -40,15 +40,17 @@ final class RelayOrderCasesTests: XCTestCase {
         for pair in try XCTUnwrap(fixture()["waits"] as? [[Double]]) {
             XCTAssertEqual(RelayOrder.waitSec(gapMs: Int(pair[0])), pair[1], "\(pair)")
         }
-        XCTAssertEqual(RelayOrder.simSent, try fixture()["simSent"] as? String)
     }
 
-    func testWhatTheRocketSaysOfATestFire() throws {
-        for one in try XCTUnwrap(fixture()["pyro"] as? [Object]) {
-            let got = PyroRadioResult.line(
-                channel: try XCTUnwrap(one["channel"] as? Int), was: try XCTUnwrap(one["was"] as? Bool),
-                report: (one["pr"] as? Int).map(RadioPyroReport.init(bits:)))
-            XCTAssertEqual(line(got), one["text"] as? [String], one["name"] as? String ?? "")
+    func testTheSimulationBannerSaysThatItWasOnlySent() throws {
+        let outcomes = ["waiting": RelayOrder.Outcome.waiting, "noAnswer": .noAnswer]
+        for one in try XCTUnwrap(fixture()["banner"] as? [Object]) {
+            let open = RelayOrder.Open(
+                order: RelayOrder(kind: .simulation, on: try XCTUnwrap(one["on"] as? Bool), rocketID: 1, sentAt: Date(), gapMs: 0),
+                outcome: try XCTUnwrap(outcomes[one["outcome"] as? String ?? ""]))
+            let finished = try XCTUnwrap(one["finished"] as? Bool)
+            XCTAssertEqual([SimBanner.title(finished: finished, order: open), SimBanner.detail(finished: finished, order: open)],
+                           one["words"] as? [String], "\(one)")
         }
     }
 

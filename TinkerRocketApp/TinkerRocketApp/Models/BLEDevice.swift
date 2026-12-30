@@ -934,7 +934,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             }
         }
         send(5, payload)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+        // The base station sends the settings several times over the radio first.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (relayTo == nil ? 0.3 : 1)) { [weak self] in
             guard let self else { return }
             self.markSimLaunched()
             send(6)
@@ -2429,32 +2430,6 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
 
     func sendToggleLogging() {
         sendCommand(23)
-    }
-
-    /// Rocket flash logging around a pyro test, path-aware. Direct link: the
-    /// legacy cmd-23 toggle (PyroTestView only calls this when the current
-    /// state differs from `on`, per the #385 guard). BS link: the BS's own
-    /// BLE cmd 23 is the wrong tool — its toggle authority is the BS CSV
-    /// logging state, so with BS logging on and rocket logging off it would
-    /// STOP the BS log mid-test and never start the rocket's. Relay uplink
-    /// cmd 23 with the desired-state payload instead: rocket-only, and
-    /// idempotent across the blind retry train.
-    func setRocketLoggingForTest(on: Bool) {
-        if isBaseStation {
-            guard let rid = focusRocketID else { return }
-            sendRelayCommand(targetRocketID: rid, innerCommand: 23,
-                             innerPayload: Data([on ? 1 : 0]))
-        } else {
-            // #1089: send the DESIRED state, not the blind toggle. The bare
-            // sendCommand(23) form (firmware "legacy app compat", flips from
-            // current state) was abandoned everywhere else after the 2026-08-16
-            // bench — ControlsView and Android's toggleLoggingWithState both
-            // send the byte. The stop side of the pyro test is gated only on
-            // startedLoggingForTest, so a blind toggle there could START a
-            // fresh log instead of stopping one if the session ended by other
-            // means between T-5 and stop.
-            sendRawCommand(23, payload: Data([on ? 1 : 0]))
-        }
     }
 
     /// #435: Drift-Cast flight stabilization aim point, BLE cmd 28 — handled end-to-end

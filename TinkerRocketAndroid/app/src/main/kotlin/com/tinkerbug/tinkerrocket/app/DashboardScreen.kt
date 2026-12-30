@@ -119,6 +119,7 @@ import com.tinkerbug.tinkerrocket.session.PyroLadder
 import com.tinkerbug.tinkerrocket.session.PyroReading
 import com.tinkerbug.tinkerrocket.session.PyroRocket
 import com.tinkerbug.tinkerrocket.session.PyroTestText
+import com.tinkerbug.tinkerrocket.session.RelayOrder
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
 import com.tinkerbug.tinkerrocket.session.RocketPlateText
@@ -597,6 +598,7 @@ private fun AttentionBanners(
     val simLaunched by session.simLaunched.collectAsState()
     val groundTestActive by session.groundTestActive.collectAsState()
     val startRefusal by session.startRefusal.collectAsState()
+    val relayOrders by session.relayOrders.collectAsState()
 
     // A base station scanning for noise hears no rocket until the scan ends.
     if (session.isBaseStation) BaseScanCopy.detail(telemetry.bsScanS)?.let { BaseScanBanner(it) }
@@ -614,8 +616,12 @@ private fun AttentionBanners(
     // latch alone dies on a BLE reconnect (a new DeviceSession per reconnect),
     // which would make the Stop control vanish mid-sim; telemetry keeps the
     // banner up as long as the sim actually runs.  Same rule as iOS (#393).
+    val simOrder = relayOrders[RelayOrder.Kind.SIMULATION]
     if (SimBanner.isShown(phase, simLaunched, telemetry)) {
-        SimModeBanner(finished = SimBanner.isFinished(telemetry), onStop = session::stopSimulation)
+        SimModeBanner(SimBanner.isFinished(telemetry), simOrder, onStop = session::stopSimulation)
+    } else {
+        // Through a base station: the rocket did not take the start.
+        simOrder?.line?.let { StartRefusedBanner(it.text) { session.forgetRelayOrder(RelayOrder.Kind.SIMULATION) } }
     }
     // #1084: Ground Test runs the FC's closed-loop bench mix and has NO idle
     // or link-loss timeout — its only failsafe is launch detection — so the
@@ -625,17 +631,17 @@ private fun AttentionBanners(
             session.setGroundTestActive(false)
         }
     }
-    startRefusal?.let { StartRefusedBanner(it, onClose = session::clearStartRefusal) }
+    startRefusal?.let { StartRefusedBanner(it.text, onClose = session::clearStartRefusal) }
 }
 
 /**
  * A simulated flight, said so that nobody takes it for a real one: the
  * iPhone's size, before every card, and the one control that ends it (#2157
  * T07-S2).  [finished]: it has landed, and Stop is what makes the rocket ready
- * again.
+ * again.  [order]: a start or a stop through a base station, not seen done yet.
  */
 @Composable
-internal fun SimModeBanner(finished: Boolean, onStop: () -> Unit) {
+internal fun SimModeBanner(finished: Boolean, order: RelayOrder.Open?, onStop: () -> Unit) {
     val warn = TrTheme.colors.statusWarn
     Row(
         Modifier
@@ -651,11 +657,11 @@ internal fun SimModeBanner(finished: Boolean, onStop: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                SimBanner.title(finished), color = warn, fontSize = 36.sp, lineHeight = 40.sp,
+                SimBanner.title(finished, order), color = warn, fontSize = 36.sp, lineHeight = 40.sp,
                 fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, textAlign = TextAlign.Center,
             )
             Text(
-                SimBanner.detail(finished), style = MaterialTheme.typography.bodySmall,
+                SimBanner.detail(finished, order), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center,
             )
         }
@@ -1716,7 +1722,7 @@ private fun GnssAbsentBanner(reason: TelemetryData.NoGnssReason?) {
  * StartRefusedBannerView.
  */
 @Composable
-internal fun StartRefusedBanner(refusal: StartRefusal, onClose: () -> Unit) {
+internal fun StartRefusedBanner(text: String, onClose: () -> Unit) {
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     Row(
         Modifier
@@ -1727,7 +1733,7 @@ internal fun StartRefusedBanner(refusal: StartRefusal, onClose: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Filled.Warning, contentDescription = null, tint = tr.statusWarn)
-        Text(refusal.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Text(text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         IconButton(onClick = onClose) {
             Icon(Icons.Filled.Close, "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }

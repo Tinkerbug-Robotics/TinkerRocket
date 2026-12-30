@@ -99,26 +99,3 @@ nonisolated struct RelayOrder: Equatable {
         }
     }
 }
-
-/// What the rocket says of a test fire through a base station, over the
-/// continuity answer: a charge that still reads CONT may be a dud, or the
-/// command may never have arrived.
-nonisolated enum PyroRadioResult {
-
-    /// - Parameters:
-    ///   - was: whether the channel already showed FIRED in the countdown.
-    ///   - report: the rocket's word now (`TelemetryData.radioPyro`).
-    static func line(channel: Int, was: Bool, report: RadioPyroReport?) -> RelayOrder.Line? {
-        guard let report, report.isCurrent else { return nil }
-        let ch = PyroChannelText.title(channel)
-        if !report.fired(channel: channel) {
-            return .init(text: "The rocket has not reported \(ch) as fired. It may not have heard the command.",
-                         level: .caution)
-        }
-        if was {
-            return .init(text: "\(ch) was already FIRED before this test, so the app cannot tell if it fired again.",
-                         level: .caution)
-        }
-        return .init(text: "The rocket sent the pulse to \(ch).", level: .neutral)
-    }
-}
