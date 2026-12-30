@@ -5,7 +5,6 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.TextButton
 import androidx.compose.foundation.clickable
 import android.content.Context
-import androidx.activity.compose.BackHandler
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -56,6 +55,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -144,7 +144,6 @@ fun FilesScreen(
     }
     var showsSaved by remember(session) { mutableStateOf(false) }
     if (showsSaved) {
-        BackHandler { showsSaved = false }
         SavedFlightsScreen(onBack = { showsSaved = false; csvEpoch++ })
         return
     }
@@ -328,8 +327,11 @@ fun FilesScreen(
         // What stands where the list would be, and why.
         if (files.isEmpty() && !downloadState.active) {
             val off = emptyState == FilesEmptyState.OFF
+            // It gives way on a low screen (a phone on its side), where it pushed
+            // the way to the flights on this phone off the page (#2157 GAP-E4).
             Column(
-                Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
+                    .padding(vertical = 32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {

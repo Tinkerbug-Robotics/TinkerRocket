@@ -3,6 +3,8 @@ package com.tinkerbug.tinkerrocket.app
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.activity.OnBackPressedDispatcher
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -10,10 +12,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
@@ -23,9 +30,12 @@ import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -441,6 +451,51 @@ class PyroChannelScreenTest : BoardTestBench() {
         assertEquals("not before this one is over", 0, count(PyroDirectResult.FIRED.text(1)))
         compose.mainClock.advanceTimeBy(5_000)
         assertEquals(listOf(1, 0), says(PyroDirectResult.FIRED_EARLIER.text(1), PyroDirectResult.FIRED.text(1)))
+    }
+
+    /**
+     * `GAP-E4`: a phone on its side, and half of a split screen.  FIRE and STOP
+     * are whole and on the screen in every shape, they were squeezed to a strip
+     * where the screen is low; and a countdown goes on from one shape to the
+     * next, which a turned phone used to end.
+     */
+    @Test
+    @Config(qualifiers = "w900dp-h900dp-mdpi")
+    fun onALowScreen_fireAndStopAreWhole() {
+        val board = atlasWithItsBoard()!!
+        val phone = Phone()
+        val target = PyroRocket("Atlas", boardId = null, channels = null).target(1, UnitSystem.IMPERIAL)
+        var shape by mutableStateOf(DpSize(411.dp, 800.dp))
+        show {
+            TinkerRocketTheme {
+                CompositionLocalProvider(LocalLifecycleOwner provides phone, LocalWindowInfo provides phone) {
+                    Box(Modifier.wrapContentSize(Alignment.TopStart, unbounded = true).requiredSize(shape).testTag("screen")) {
+                        PyroTestFireScreen(board.session, target, onClose = {})
+                    }
+                }
+            }
+        }
+        // Upright; on its side, with and without the phone's bars; a small phone
+        // on its side; half a screen, upright and on its side; and next to nothing.
+        val shapes = listOf(411 to 800, 720 to 360, 632 to 336, 568 to 320, 411 to 380, 400 to 360, 320 to 240)
+        fun isWhole(button: String) {
+            for ((wide, high) in shapes) {
+                shape = DpSize(wide.dp, high.dp)
+                compose.waitForIdle()
+                val at = compose.onNodeWithText(button).fetchSemanticsNode()
+                val screen = compose.onNodeWithTag("screen").fetchSemanticsNode().boundsInRoot
+                val bounds = Rect(at.positionInRoot, Size(at.size.width.toFloat(), at.size.height.toFloat()))
+                assertEquals("$button on $wide x $high", Size(140f, 140f), bounds.size)
+                assertTrue("$button on $wide x $high is at $bounds", screen.contains(bounds.topLeft) && screen.contains(bounds.bottomRight - Offset(1f, 1f)))
+            }
+        }
+        isWhole("FIRE")
+        compose.onNodeWithText("FIRE").performClick()
+        isWhole("STOP")
+        assertEquals("it still counts", listOf(1, 0), says("FIRING IN", PyroTestText.COVERED))
+        compose.onNodeWithText("STOP").performClick()
+        assertEquals(listOf(1, 0), says("FIRE", "STOP"))
+        assertEquals("nothing was fired", emptyList<List<Byte>>(), board.sent(36))
     }
 
     private inner class Phone : LifecycleOwner, WindowInfo {

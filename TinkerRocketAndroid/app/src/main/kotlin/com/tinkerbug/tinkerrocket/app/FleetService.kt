@@ -3,6 +3,7 @@ package com.tinkerbug.tinkerrocket.app
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -98,8 +99,21 @@ class FleetService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentTitle("TinkerRocket")
             .setContentText(text)
+            .setContentIntent(openApp())
             .setOngoing(true)
             .build()
+
+    /**
+     * A tap brings the app back as its icon does, on the screen it was on: the
+     * notification opened nothing (#2157 GAP-E6).  The icon's own intent, which
+     * Android takes for the task that is there and does not start a second one.
+     */
+    private fun openApp(): PendingIntent = PendingIntent.getActivity(
+        this, 0,
+        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .setClass(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     override fun onDestroy() {
         scope.cancel()

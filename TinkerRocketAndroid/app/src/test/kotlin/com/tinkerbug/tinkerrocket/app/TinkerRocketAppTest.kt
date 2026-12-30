@@ -1,9 +1,12 @@
 package com.tinkerbug.tinkerrocket.app
 
 import android.Manifest
+import android.app.NotificationManager
 import android.bluetooth.BluetoothManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import androidx.compose.ui.layout.boundsInWindow
@@ -21,9 +24,11 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isNotSelected
+import androidx.compose.ui.test.isRoot
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -43,8 +48,11 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.maps.OfflineAreaText
 import com.tinkerbug.tinkerrocket.maps.OfflineRegion
+import com.tinkerbug.tinkerrocket.protocol.AccelFaceState
+import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
+import com.tinkerbug.tinkerrocket.session.AccelCalReadout
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
@@ -52,10 +60,12 @@ import com.tinkerbug.tinkerrocket.session.BleTransport
 import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.DeploymentWatcher
 import com.tinkerbug.tinkerrocket.session.FakeFirmware
+import com.tinkerbug.tinkerrocket.session.FilesText
 import com.tinkerbug.tinkerrocket.session.FlightWatch
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.PreflightItemKind
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
+import com.tinkerbug.tinkerrocket.session.PyroTestText
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.TrCharacteristic
 import com.tinkerbug.tinkerrocket.session.TransportEvent
@@ -87,6 +97,8 @@ import org.junit.BeforeClass
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowTextToSpeech
@@ -133,10 +145,19 @@ class TinkerRocketAppTest {
         override suspend fun enableNotifications(char: TrCharacteristic) = Unit
         override suspend fun write(char: TrCharacteristic, bytes: ByteArray, withResponse: Boolean) {
             written += bytes.toList()
+            if (char == TrCharacteristic.COMMAND && bytes.isNotEmpty()) onCommand(bytes[0].toInt() and 0xFF)
         }
         override suspend fun read(char: TrCharacteristic): ByteArray = ByteArray(0)
         override suspend fun readRssi(): Int = -60
         override fun disconnect() = drop()
+
+        /** What the board does with a command that it is sent. */
+        var onCommand: (Int) -> Unit = {}
+
+        /** A frame of its answers to commands. */
+        fun answer(frame: ByteArray) {
+            fromBoard.tryEmit(TransportEvent.Notification(TrCharacteristic.FILE_OPS, frame))
+        }
 
         fun report(json: String) {
             fromBoard.tryEmit(TransportEvent.Notification(TrCharacteristic.TELEMETRY, json.encodeToByteArray()))
@@ -615,7 +636,11 @@ class TinkerRocketAppTest {
         endsWith("data rates and firmware", connected = true)
     }
 
-    /** Turning the phone builds every screen anew, and the dashboard's tools and Settings close with their link. */
+    /**
+     * An activity that Android builds anew builds every screen anew, and the
+     * dashboard's tools and Settings close with their link.  (A turned phone
+     * builds nothing anew any more: [aTurnedPhone_keepsTheScreenAsItIs].)
+     */
     @Test
     fun aPyroChannelBeingEdited_outlivesATurnedPhoneAndItsLink() {
         val atlas = rocket("Atlas", "BOARD1")
@@ -651,11 +676,488 @@ class TinkerRocketAppTest {
         assertEquals(true to 2.5f, channel.enabled to channel.value)
     }
 
-    /** As the phone says how high its bars are, in pixels, which are dp here. */
-    private fun showBars(activity: MainActivity, navigation: Int) {
+    /**
+     * The phone is turned, or set to dark, to another text size or to another
+     * display size.  Android tells the activity, which asked for that in the
+     * manifest, and builds one that did not ask anew.
+     */
+    private fun phoneIs(qualifiers: String, textSize: Float? = null) {
+        textSize?.let(RuntimeEnvironment::setFontScale)
+        RuntimeEnvironment.setQualifiers(qualifiers)
+        settle()
+    }
+
+    /** The system's Back, as the gesture and the button send it. */
+    private fun ActivityScenario<MainActivity>.back() {
+        onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        settle()
+        onFleet()
+    }
+
+    private fun Link.sent(command: Int) = written.count { (it.first().toInt() and 0xFF) == command }
+
+    /** The board measures a face as it is asked to; it lies flat, +Z up. */
+    private fun Link.measuresFaces() {
+        val firmware = FakeFirmware(container.fleetScope)
+        onCommand = { command ->
+            when (command) {
+                BleCommandId.ACC_CAL_READ -> answer(firmware.accelCalStatusFrame())
+                BleCommandId.ACC_FACE_MEASURE -> {
+                    answer(firmware.accelCalStatusFrame(faceState = AccelFaceState.MEASURING.raw))
+                    answer(
+                        firmware.accelCalStatusFrame(
+                            faceState = AccelFaceState.DONE.raw, faceMean = listOf(0f, 0f, 9.80665f), faceN = 2880,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    /** The number that a countdown stands at. */
+    private fun secondsLeft(): Int {
+        settle()
+        val number = SemanticsMatcher("a number") { node ->
+            node.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text?.toIntOrNull() != null
+        }
+        return compose.onNode(number).fetchSemanticsNode().config[SemanticsProperties.Text].single().text.toInt()
+    }
+
+    private fun screen() = compose.onAllNodes(isRoot()).fetchSemanticsNodes().first()
+
+    /**
+     * `GAP-E4`: a turned phone, dark mode, another text size and another
+     * display size built the activity anew, and with it went the page that was
+     * open, a tool with what it had measured, and a countdown.  The activity
+     * now stays, and every screen follows the change.
+     */
+    @Test
+    fun aTurnedPhone_keepsTheScreenAsItIs() {
+        rocket("Atlas", "BOARD1")
+        open { phone ->
+            val board = connect("aa:01", "BOARD1").also { it.settingsAreRead() }
+            lateinit var first: MainActivity
+            phone.onActivity { first = it }
+            fun width() = screen().size.width
+
+            // The page, and how it is drawn.
+            icon("Settings")
+            fun ink() = compose.onNodeWithText("Sensors and Logging").color()
+            fun scale() = compose.onNodeWithText("Sensors and Logging").fetchSemanticsNode().layoutInfo.density
+            val inLight = ink()
+            assertEquals(listOf(1, 320), listOf(count("Sensors and Logging"), width()))
+            phoneIs(ON_ITS_SIDE)
+            assertEquals("turned", listOf(1, 720), listOf(count("Sensors and Logging"), width()))
+            phoneIs("+night")
+            assertEquals("dark", 1, count("Sensors and Logging"))
+            assertTrue("the page is drawn for the dark", ink() != inLight)
+            phoneIs("+notnight", textSize = 1.3f)
+            assertEquals("larger text", listOf(1f, 1.3f), listOf(count("Sensors and Logging").toFloat(), scale().fontScale))
+            assertEquals(inLight, ink())
+            phoneIs("+xhdpi", textSize = 1f)
+            assertEquals("a larger display size", listOf(1f, 2f, 1f), listOf(count("Sensors and Logging").toFloat(), scale().density, scale().fontScale))
+            phoneIs("+mdpi")
+            icon("Back to dashboard")
+
+            // A countdown goes on, with STOP whole and on the screen.
+            tap(PyroTestText.BUTTON)
+            tap("CH1")
+            press("FIRE")
+            compose.mainClock.advanceTimeBy(2_500)
+            val left = secondsLeft()
+            phoneIs(UPRIGHT)
+            assertEquals("upright", listOf(1, 320), listOf(count("STOP"), width()))
+            phoneIs(ON_ITS_SIDE)
+            compose.mainClock.advanceTimeBy(2_000)
+            assertTrue("it counts on from $left: ${secondsLeft()}", secondsLeft() in 1 until left)
+            val stop = compose.onNodeWithText("STOP").fetchSemanticsNode().layoutInfo.coordinates.boundsInWindow()
+            assertEquals("STOP is whole: $stop", listOf(140f, 140f), listOf(stop.width, stop.height))
+            press("STOP")
+            assertEquals(listOf(1, 0), listOf(count("FIRE"), count("STOP")))
+            assertEquals("nothing was fired", 0, board.sent(BleCommandId.PYRO_FIRE_TEST))
+            phone.back()
+            phone.back()
+            assertEquals("the dashboard", 1, count(PyroTestText.BUTTON))
+
+            // A tool, and what it measured.
+            board.measuresFaces()
+            tap("Accel cal")
+            tap("Measure This Face")
+            waitFor("the face is measured") { count(AccelCalReadout.START_OVER) == 1 }
+            phoneIs("$UPRIGHT-night")
+            assertEquals("upright, and dark", listOf(1, 320), listOf(count(AccelCalReadout.START_OVER), width()))
+            phoneIs("$ON_ITS_SIDE-notnight", textSize = 1.3f)
+            assertEquals("turned, with larger text", listOf(1, 720), listOf(count(AccelCalReadout.START_OVER), width()))
+            assertEquals("the face was measured once", 1, board.sent(BleCommandId.ACC_FACE_MEASURE))
+
+            phone.onActivity { assertSame("the activity it was", first, it) }
+            assertEquals(false, first.isDestroyed)
+        }
+    }
+
+    /**
+     * Where Android does build the activity anew (for another language, or
+     * after it ended the app in the background), the app opens on the
+     * dashboard.  A tool that came back by itself would send its board a
+     * command, and a countdown would go on with nobody looking.
+     */
+    @Test
+    fun anActivityBuiltAnew_opensNoToolAndGoesOnWithNoCountdown() {
+        rocket("Atlas", "BOARD1")
+        open { phone ->
+            val board = connect("aa:01", "BOARD1").also { it.settingsAreRead() }
+            fun builtAnew() {
+                phone.recreate()
+                settle()
+                compose.mainClock.advanceTimeBy(15_000)
+                onFleet()
+            }
+
+            tap(PyroTestText.BUTTON)
+            tap("CH1")
+            press("FIRE")
+            compose.mainClock.advanceTimeBy(2_500)
+            assertEquals(1, count("STOP"))
+            builtAnew()
+            assertEquals("the dashboard", listOf(0, 0, 1), listOf(count("STOP"), count("FIRE"), count(PyroTestText.BUTTON)))
+            assertEquals("nothing was fired", 0, board.sent(BleCommandId.PYRO_FIRE_TEST))
+
+            board.measuresFaces()
+            tap("Accel cal")
+            tap("Measure This Face")
+            waitFor("the face is measured") { count(AccelCalReadout.START_OVER) == 1 }
+            builtAnew()
+            assertEquals("the dashboard", listOf(0, 1), listOf(count("Measure This Face"), count("Accel cal")))
+            assertEquals("no face was measured by itself", 1, board.sent(BleCommandId.ACC_FACE_MEASURE))
+
+            icon("Settings")
+            assertEquals(1, count("Sensors and Logging"))
+            builtAnew()
+            assertEquals("the dashboard", listOf(0, 1), listOf(count("Sensors and Logging"), count("Accel cal")))
+        }
+    }
+
+    /** A flight on the phone, as a download leaves it. */
+    private fun savedFlight(name: String): FlightCache.SavedFlight {
+        FlightCache.binFileFor(app, name).writeBytes(ByteArray(2000))
+        FlightCache.csvFileFor(app, name).writeText(
+            """
+            Time (ms),Pressure Altitude (m),Launch Flag,Apogee Flag (Master),Latitude (deg),Longitude (deg)
+            0,0,0,0,40.1,-74.1
+            4000,0,1,0,40.1,-74.1
+            12000,100,1,1,40.1,-74.1
+            """.trimIndent(),
+        )
+        FlightCache.summaryFileFor(app, name).writeText(
+            """{"summary_version":3,"max_altitude_m":356.3,"max_speed_mps":97.9,"flight_time_s":74.95,
+                "landing":{"lat":40.16485,"lon":-74.08116,"landed":true}}""",
+        )
+        return FlightCache.savedFlight(app, name)!!
+    }
+
+    private fun chartIsUp() = waitFor("the chart is drawn") {
+        compose.onAllNodesWithTag("flightChart").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    /** From a map to the list of saved areas, and on to the page that saves one. */
+    private fun openSaveArea() {
+        compose.onNode(hasContentDescription("Map source", substring = true)).performClick()
+        compose.onNodeWithText("Manage offline maps…").performClick()
+        waitFor("the saved areas") { count("Offline Maps") == 1 }
+        press("＋ Save area")
+        assertEquals(1, count("Save area offline"))
+    }
+
+    /**
+     * `GAP-E6`: with no board connected the system's Back left the app from
+     * Saved Flights, from a chart opened there, and from Saved Landings and
+     * the pages under it.  It goes to the page before, as "← Back" does.
+     */
+    @Test
+    fun theSystemsBack_goesToThePageBefore_fromTheFrontPage() {
+        val flight = savedFlight("flight_20261214_142530.bin")
+        open { phone ->
+            val list = "1 flight on this phone"
+            tap("Saved Flights")
+            assertEquals(1, count(list))
+            press(flight.title)
+            assertEquals(1, count("Flight Summary"))
+            tap("Chart")
+            chartIsUp()
+            phone.back()
+            assertEquals("the flight's page", 1, count("Flight Summary"))
+            phone.back()
+            assertEquals("the list", listOf(1, 0), listOf(count(list), count("Flight Summary")))
+            // The row's own chart button.
+            press("Chart")
+            chartIsUp()
+            phone.back()
+            assertEquals("the list", 1, count(list))
+            // Out of Select first.
+            press("Select")
+            phone.back()
+            assertEquals(listOf(1, 1), listOf(count(list), count("Select")))
+            phone.back()
+            assertEquals("the front page", listOf(0, 1), listOf(count(list), count("My Devices")))
+
+            tap("Saved Landings")
+            assertEquals(1, count("← Back"))
+            openSaveArea()
+            phone.back()
+            assertEquals("the saved areas", listOf(1, 0), listOf(count("Offline Maps"), count("Save area offline")))
+            phone.back()
+            assertEquals("the map", listOf(0, 1), listOf(count("Offline Maps"), count("← Back")))
+            phone.back()
+            assertEquals("the front page", listOf(0, 1), listOf(count("← Back"), count("My Devices")))
+            phone.onActivity { assertEquals(false, it.isFinishing) }
+        }
+    }
+
+    /**
+     * While connected it went past these pages, to the dashboard: a chart and a
+     * flight's page under Files, and the saved areas under the Map.
+     */
+    @Test
+    fun theSystemsBack_goesToThePageBefore_whileConnected() {
+        rocket("Atlas", "BOARD1")
+        savedFlight("flight_1.bin")
+        val headline = "Max Altitude 1169 ft · Max Speed 321 ft/s"
+        open { phone ->
+            val board = connect("aa:01", "BOARD1").also { it.settingsAreRead() }
+            val files = """[{"name":"flight_1.bin","size":2000}]""".encodeToByteArray()
+            board.onCommand = { if (it == BleCommandId.FILE_LIST) board.answer(files) }
+            fun arrow() = compose.onAllNodesWithContentDescription("Back to dashboard").fetchSemanticsNodes().size
+
+            icon("Files")
+            waitFor("its files are listed") { count(headline) == 1 }
+            // The row's chart button.
+            compose.onNodeWithContentDescription("Chart").performClick()
+            chartIsUp()
+            phone.back()
+            assertEquals("Files", listOf(1, 1), listOf(count(headline), arrow()))
+            // Its text: on a screen this narrow the button is in the middle of the row.
+            compose.onNodeWithText(headline, useUnmergedTree = true).performClick()
+            assertEquals(1, count("Flight Summary"))
+            tap("Chart")
+            chartIsUp()
+            phone.back()
+            assertEquals("the flight's page", 1, count("Flight Summary"))
+            phone.back()
+            assertEquals("Files", listOf(1, 0, 1), listOf(count(headline), count("Flight Summary"), arrow()))
+            tap(FilesText.SAVED_ON_PHONE)
+            assertEquals(1, count("1 flight on this phone"))
+            phone.back()
+            assertEquals("Files", listOf(1, 0, 1), listOf(count(headline), count("1 flight on this phone"), arrow()))
+            phone.back()
+            assertEquals("the dashboard", 0, arrow())
+
+            icon("Map")
+            waitFor("the map is up") { count("USGS Imagery + Topo") == 1 }
+            openSaveArea()
+            phone.back()
+            assertEquals("the saved areas", listOf(1, 0), listOf(count("Offline Maps"), count("Save area offline")))
+            phone.back()
+            assertEquals("the map", listOf(0, 1, 1), listOf(count("Offline Maps"), count("USGS Imagery + Topo"), arrow()))
+            phone.back()
+            assertEquals("the dashboard", 0, arrow())
+            assertEquals("aa:01", container.fleet.activeDeviceId.value)
+        }
+    }
+
+    /**
+     * What the manifest has Android tell the activity, and what it leaves it:
+     * the screen is kept through a turn, dark mode, another text size and
+     * split screen, and the app is not locked upright (user, 2026-12-28).
+     */
+    @Test
+    fun theActivity_isToldOfATurn_andIsNotLockedUpright() {
+        val activity = app.packageManager.getActivityInfo(ComponentName(app, MainActivity::class.java), 0)
+        val told = mapOf(
+            "orientation" to ActivityInfo.CONFIG_ORIENTATION,
+            "screenSize" to ActivityInfo.CONFIG_SCREEN_SIZE,
+            "smallestScreenSize" to ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE,
+            "screenLayout" to ActivityInfo.CONFIG_SCREEN_LAYOUT,
+            "density" to ActivityInfo.CONFIG_DENSITY,
+            "uiMode" to ActivityInfo.CONFIG_UI_MODE,
+            "fontScale" to ActivityInfo.CONFIG_FONT_SCALE,
+            "fontWeightAdjustment" to ActivityInfo.CONFIG_FONT_WEIGHT_ADJUSTMENT,
+            "keyboard" to ActivityInfo.CONFIG_KEYBOARD,
+            "keyboardHidden" to ActivityInfo.CONFIG_KEYBOARD_HIDDEN,
+            "navigation" to ActivityInfo.CONFIG_NAVIGATION,
+        )
+        assertEquals("not told of", emptyList<String>(), told.filterValues { activity.configChanges and it == 0 }.keys.toList())
+        assertEquals("another language builds it anew", 0, activity.configChanges and ActivityInfo.CONFIG_LOCALE)
+        assertEquals("not locked upright", ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, activity.screenOrientation)
+    }
+
+    /** Where each thing that can be tapped and each text is on the screen; not what is scrolled off it. */
+    private fun drawn() = compose.onAllNodes(hasClickAction() or SemanticsMatcher.keyIsDefined(SemanticsProperties.Text))
+        .fetchSemanticsNodes().map { it.layoutInfo.coordinates.boundsInWindow() }.filter { it.width > 0f && it.height > 0f }
+
+    /**
+     * On its side a phone has its camera in one end of the screen and, with
+     * three buttons, its navigation bar in the other.  The app drew under
+     * both; upright there is nothing at the sides.
+     */
+    @Test
+    @Config(qualifiers = "w720dp-h360dp-land-mdpi")
+    fun onItsSide_theAppIsClearOfTheCameraAndTheButtons() {
+        rocket("Atlas", "BOARD1")
+        open { phone ->
+            connect("aa:01", "BOARD1").settingsAreRead()
+            phone.onActivity { showBars(it, navigation = 0, camera = 40, buttons = 48) }
+            settle()
+            fun sides(): List<Float> {
+                settle()
+                return listOf(drawn().minOf { it.left }, drawn().maxOf { it.right })
+            }
+            fun isClear(page: String) {
+                val (left, right) = sides()
+                assertTrue("$page: from $left to $right", left >= 40f && right <= 720f - 48f)
+            }
+            isClear("the dashboard")
+            icon("Settings")
+            isClear("Settings")
+            // The page of a pyro channel is drawn over everything.
+            tap("Pyro Channels")
+            tap("CH1")
+            waitFor("the page is filled") { count("Enabled") == 1 }
+            isClear("a pyro channel")
+
+            phone.onActivity { showBars(it, navigation = 0) }
+            assertTrue("with nothing at the sides it has the whole width: ${sides()}", sides()[0] < 40f && sides()[1] > 720f - 48f)
+        }
+    }
+
+    /**
+     * What can be tapped but lies off the screen, with nothing to scroll it
+     * by: its name, or its text.
+     */
+    private fun outOfReach(): List<String> {
+        settle()
+        return compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().filter { node ->
+            val root = generateSequence(node) { it.parent }.last()
+            val at = node.positionInRoot
+            val isOn = at.x >= -0.5f && at.y >= -0.5f &&
+                at.x + node.size.width <= root.size.width + 0.5f && at.y + node.size.height <= root.size.height + 0.5f
+            val scrolls = generateSequence(node.parent) { it.parent }.any {
+                SemanticsProperties.VerticalScrollAxisRange in it.config ||
+                    SemanticsProperties.HorizontalScrollAxisRange in it.config || SemanticsActions.ScrollBy in it.config
+            }
+            val hasRoom = node.size.width > 0 && node.size.height > 0
+            !hasRoom || !isOn && !scrolls
+        }.map { node ->
+            node.config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString()
+                ?: node.config.getOrNull(SemanticsProperties.Text)?.joinToString { it.text } ?: "a button at ${node.positionInRoot}"
+        }
+    }
+
+    /**
+     * `GAP-E4`: with the app no longer built anew for a turn, a phone on its
+     * side must reach everything.  The screens that are used at the pad, on a
+     * low screen with the phone's bars on: nothing that can be tapped lies off
+     * the screen with no way to scroll to it.
+     */
+    @Test
+    @Config(qualifiers = "w720dp-h360dp-land-mdpi")
+    fun onItsSide_everythingIsWithinReach() {
+        val atlas = rocket("Atlas", "BOARD1")
+        onFleet {
+            val list = ChecklistId(atlas, "BOARD1")
+            container.preflightStore.addStep(PreflightItem.auto(PreflightItemKind.GNSS_FIX), list)
+            repeat(6) { container.preflightStore.addStep(PreflightItem(title = "Step $it"), list) }
+        }
+        open { phone ->
+            phone.onActivity { showBars(it, navigation = 0, camera = 40, buttons = 48) }
+            fun reached(page: String) = assertEquals(page, emptyList<String>(), outOfReach())
+            reached("the front page")
+            tap("Rockets")
+            reached("Rockets")
+            phone.back()
+            tap("My Devices")
+            reached("My Devices")
+            phone.back()
+            tap("Saved Flights")
+            reached("Saved Flights")
+            phone.back()
+            tap("Saved Landings")
+            reached("Saved Landings")
+            compose.onNode(hasContentDescription("Map source", substring = true)).performClick()
+            compose.onNodeWithText("Manage offline maps…").performClick()
+            waitFor("the saved areas") { count("Offline Maps") == 1 }
+            reached("Offline Maps")
+            press("＋ Save area")
+            reached("Save Area")
+            repeat(3) { phone.back() }
+            assertEquals("the front page", 1, count("My Devices"))
+
+            val board = connect("aa:01", "BOARD1").also { it.settingsAreRead() }
+            reached("the dashboard")
+            tap("Checklist 0/7 ›")
+            reached("the checklist")
+            phone.back()
+            for (page in listOf("Settings", "Files", "Map")) {
+                icon(page)
+                reached(page)
+                phone.back()
+            }
+            icon("Settings")
+            for (page in listOf("Sensors and Logging", "Pyro Channels")) {
+                tap(page)
+                reached(page)
+                phone.back()
+            }
+            phone.back()
+
+            tap(PyroTestText.BUTTON)
+            reached("which channel to test")
+            tap("CH1")
+            reached("the test")
+            press("FIRE")
+            reached("the countdown")
+            press("STOP")
+            phone.back()
+            phone.back()
+
+            board.measuresFaces()
+            for (tool in listOf("Accel cal", "Gyro cal", "Mag cal")) {
+                tap(tool)
+                reached(tool)
+                phone.back()
+            }
+            assertEquals("the dashboard", 1, count(PyroTestText.BUTTON))
+        }
+    }
+
+    /** `GAP-E6`: a tap on the notification of a connected board opened nothing. */
+    @Test
+    fun theNotificationOfAConnection_opensTheApp() {
+        val service = Robolectric.buildService(FleetService::class.java).create().startCommand(0, 1)
+        shadowOf(Looper.getMainLooper()).idle()
+        val shown = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications
+        assertTrue("it is up", shown.isNotEmpty())
+        for (notification in shown + shadowOf(service.get()).lastForegroundNotification) {
+            val tap = shadowOf(notification.contentIntent)
+            assertTrue("an activity", tap.isActivityIntent)
+            // As the app's icon: Android brings the task that is there forward, on the screen it was on.
+            assertEquals(
+                listOf(MainActivity::class.java.name, Intent.ACTION_MAIN, setOf(Intent.CATEGORY_LAUNCHER)),
+                listOf(tap.savedIntent.component?.className, tap.savedIntent.action, tap.savedIntent.categories),
+            )
+        }
+        service.destroy()
+    }
+
+    /**
+     * As the phone says how high its bars are, in pixels, which are dp here.
+     * On its side: how far its [camera] reaches into the left end, and its
+     * three [buttons] into the right one.
+     */
+    private fun showBars(activity: MainActivity, navigation: Int, camera: Int = 0, buttons: Int = 0) {
         val insets = WindowInsetsCompat.Builder()
             .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, 24, 0, 0))
-            .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, navigation))
+            .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, buttons, navigation))
+            .setInsets(WindowInsetsCompat.Type.displayCutout(), Insets.of(camera, 0, 0, 0))
             .build()
         ViewCompat.dispatchApplyWindowInsets(activity.window.decorView, insets)
         activity.window.decorView.requestLayout()
@@ -1137,6 +1639,10 @@ class TinkerRocketAppTest {
         private var before: ProxySelector? = null
 
         /** The app looks for an update and for the ionosphere of the day as it starts: not from a test. */
+        /** A phone on its side, and upright as the other tests have it. */
+        const val ON_ITS_SIDE = "+w720dp-h360dp-land"
+        const val UPRIGHT = "+w320dp-h1600dp-port"
+
         @BeforeClass @JvmStatic fun goOffline() {
             before = ProxySelector.getDefault()
             ProxySelector.setDefault(
