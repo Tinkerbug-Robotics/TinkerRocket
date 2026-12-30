@@ -304,7 +304,7 @@ internal fun StatusLevel.textColor(): Color = when (this) {
 /** Under white text. */
 @Composable
 private fun StatusLevel.fillColor(): Color = when (this) {
-    StatusLevel.NEUTRAL -> TrTheme.colors.statusIdle
+    StatusLevel.NEUTRAL -> TrTheme.colors.verdictIdle
     StatusLevel.OK -> TrTheme.colors.verdictOk
     StatusLevel.CAUTION -> TrTheme.colors.verdictCaution
     StatusLevel.STOP -> TrTheme.colors.verdictStop
@@ -412,7 +412,7 @@ private fun RowOfRocket(
             for ((text, action) in listOf("Disconnect" to onDisconnect, "Remove" to onRemove)) {
                 if (action == null) continue
                 DropdownMenuItem(
-                    text = { Text(text, color = TrTheme.colors.statusBad) },
+                    text = { Text(text, color = TrTheme.colors.rowStop) },
                     onClick = { menu = false; action() },
                 )
             }

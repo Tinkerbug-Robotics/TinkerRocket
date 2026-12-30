@@ -182,6 +182,8 @@ fun SettingsScreen(
      * docs/plans/rocket-firmware-bundle.md).  Null (the default) holds nothing.
      */
     rocketUpdates: com.tinkerbug.tinkerrocket.session.RocketUpdateStore? = null,
+    /** The display units, on top while a board is connected; the front page has them too.  Null leaves them out. */
+    unitStore: UnitStore? = null,
 ) {
     if (onBack != null) androidx.activity.compose.BackHandler(onBack = onBack)
     // The page that is open under this one, if any.
@@ -473,6 +475,7 @@ fun SettingsScreen(
         val open = place
         if (open == null) {
             if (rocketId == null) {
+                unitStore?.let { UnitsRow(it) }
                 // First: 2026-12-11, a rocket on 153 and a base station on 240,
                 // and the user found the fix only by scrolling past every LoRa
                 // section.

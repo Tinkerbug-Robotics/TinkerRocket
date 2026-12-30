@@ -805,30 +805,30 @@ final class DashboardTests: XCTestCase {
         // As this simulator's last test left it.
         let voice = root.buttons.contains("Voice on") ? "Voice on" : "Voice off"
         let screens = ["Files", "Map", DriftPredictionView.title, voice, "Settings"]
-        try await check(["Disconnect", "Display Units", "Rockets"] + screens)
+        try await check(["Disconnect", "Rockets"] + screens)
 
         let station = connect("TR-B-Test")
         station.receive(report: "config_identity", ["uid": "BASE1", "dt": "B"])
         await settle()
-        try await check(["Disconnect", "Display Units", "Rockets"] + screens)
+        try await check(["Disconnect", "Rockets"] + screens)
         fleet.linkDidDrop(try XCTUnwrap(board.peripheralID), name: "TR-R-Test") {}
         await settle()
         // Greyed: they are the dropped board's, until its page is left.
         XCTAssertTrue(fleet.pageIsFromLostLink)
         XCTAssertFalse(root.buttons.contains("Rockets"))
-        try await check(["Disconnect", "Display Units"] + screens)
+        try await check(["Disconnect"] + screens)
         fleet.forgetLostLinks()
         await settle()
         XCTAssertTrue(fleet.barDevice === station)
         XCTAssertFalse(root.buttons.contains("Rockets"))
-        try await check(["Disconnect", "Display Units"] + screens)
+        try await check(["Disconnect"] + screens)
     }
 
     func testTheBarsIconsShareTheWidth() {
-        XCTAssertEqual(DashboardBar.slot(icons: 8, width: 440 - 32), 48)
-        XCTAssertEqual(DashboardBar.slot(icons: 8, width: 375 - 32), 335 / 8)
+        XCTAssertEqual(DashboardBar.slot(icons: 6, width: 440 - 32), 60)
+        XCTAssertEqual(DashboardBar.slot(icons: 7, width: 440 - 32), 400 / 7)
         XCTAssertEqual(DashboardBar.slot(icons: 7, width: 375 - 32), 335 / 7)
-        XCTAssertEqual(DashboardBar.slot(icons: 8, width: 0), 0)
+        XCTAssertEqual(DashboardBar.slot(icons: 7, width: 0), 0)
     }
 
     /// The dashboard's own bar takes the place of the navigation bar there only:

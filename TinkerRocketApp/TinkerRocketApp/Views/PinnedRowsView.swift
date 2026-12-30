@@ -218,7 +218,7 @@ extension StatusLevel {
     /// Under white text.
     var fillColor: Color {
         switch self {
-        case .neutral: return Color(.systemGray)
+        case .neutral: return TRColor.verdictIdle
         case .ok:      return TRColor.verdictOk
         case .caution: return TRColor.verdictCaution
         case .stop:    return TRColor.verdictStop

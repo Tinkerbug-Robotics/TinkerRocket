@@ -34,7 +34,6 @@ class TrColors(
     val voiceWarn: Color,
     val voiceError: Color,
     val orientWarn: Color,
-    val signalBest: Color,
     val signalGood: Color,
     val signalFair: Color,
     val signalWeak: Color,
@@ -46,7 +45,6 @@ class TrColors(
     val statusBad: Color,
     val statusPending: Color,
     val statusActive: Color,
-    val pyroFired: Color,
     val deviceRocket: Color,
     val deviceBaseStation: Color,
     val launchSite: Color,
@@ -62,9 +60,11 @@ class TrColors(
     val verdictOk: Color,
     val verdictCaution: Color,
     val verdictStop: Color,
+    val verdictIdle: Color,
     val rowOk: Color,
     val rowCaution: Color,
     val rowStop: Color,
+    val rowQuiet: Color,
     val background: Color,
     val card: Color,
     val cardSecondary: Color,
@@ -90,7 +90,6 @@ val TrColorsLight = TrColors(
     voiceWarn = Color(0xFFFF8D28),  // orange
     voiceError = Color(0xFFFF383C),  // red
     orientWarn = Color(0xFFFF8D28),  // orange
-    signalBest = Color(0xFF0088FF),  // blue
     signalGood = Color(0xFF34C759),  // green
     signalFair = Color(0xFFFFCC00),  // yellow
     signalWeak = Color(0xFFFF8D28),  // orange
@@ -102,7 +101,6 @@ val TrColorsLight = TrColors(
     statusBad = Color(0xFFFF383C),  // red
     statusPending = Color(0xFF0088FF),  // blue
     statusActive = Color(0xFF34C759),  // green
-    pyroFired = Color(0xFFFF8D28),  // orange
     deviceRocket = Color(0xFF0088FF),  // blue
     deviceBaseStation = Color(0xFFFF8D28),  // orange
     launchSite = Color(0xFFFF383C),  // red
@@ -118,9 +116,11 @@ val TrColorsLight = TrColors(
     verdictOk = Color(0xFF1D7A35),  // deepGreen
     verdictCaution = Color(0xFFB45309),  // deepAmber
     verdictStop = Color(0xFFC4161C),  // deepRed
-    rowOk = Color(0xFF1D7A35),  // textGreen
-    rowCaution = Color(0xFFB45309),  // textAmber
+    verdictIdle = Color(0xFF636366),  // deepGray
+    rowOk = Color(0xFF1A7431),  // textGreen
+    rowCaution = Color(0xFFA34A08),  // textAmber
     rowStop = Color(0xFFC4161C),  // textRed
+    rowQuiet = Color(0xFF5F5F65),  // textGray
     background = Color(0xFFFFFFFF),
     card = Color(0xFFF2F2F7),
     cardSecondary = Color(0xFFE5E5EA),
@@ -146,7 +146,6 @@ val TrColorsDark = TrColors(
     voiceWarn = Color(0xFFFF9230),  // orange
     voiceError = Color(0xFFFF4245),  // red
     orientWarn = Color(0xFFFF9230),  // orange
-    signalBest = Color(0xFF0091FF),  // blue
     signalGood = Color(0xFF30D158),  // green
     signalFair = Color(0xFFFFD600),  // yellow
     signalWeak = Color(0xFFFF9230),  // orange
@@ -158,7 +157,6 @@ val TrColorsDark = TrColors(
     statusBad = Color(0xFFFF4245),  // red
     statusPending = Color(0xFF0091FF),  // blue
     statusActive = Color(0xFF30D158),  // green
-    pyroFired = Color(0xFFFF9230),  // orange
     deviceRocket = Color(0xFF0091FF),  // blue
     deviceBaseStation = Color(0xFFFF9230),  // orange
     launchSite = Color(0xFFFF4245),  // red
@@ -174,9 +172,11 @@ val TrColorsDark = TrColors(
     verdictOk = Color(0xFF1D7A35),  // deepGreen
     verdictCaution = Color(0xFFB45309),  // deepAmber
     verdictStop = Color(0xFFC4161C),  // deepRed
+    verdictIdle = Color(0xFF636366),  // deepGray
     rowOk = Color(0xFF30D158),  // textGreen
     rowCaution = Color(0xFFFFB340),  // textAmber
     rowStop = Color(0xFFFF6961),  // textRed
+    rowQuiet = Color(0xFFA1A1A6),  // textGray
     background = Color(0xFF000000),
     card = Color(0xFF1C1C1E),
     cardSecondary = Color(0xFF2C2C2E),

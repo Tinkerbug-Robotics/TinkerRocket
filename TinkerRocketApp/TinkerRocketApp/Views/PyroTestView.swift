@@ -799,9 +799,9 @@ struct PyroContinuityBadge: View {
     init(reading: PyroReading, font: Font = .caption2.weight(.bold)) {
         text = reading.text
         switch reading.tone {
-        case .good:    color = .green
-        case .bad:     color = .red
-        case .caution: color = .orange
+        case .good:    color = TRColor.rowOk
+        case .bad:     color = TRColor.rowStop
+        case .caution: color = TRColor.rowCaution
         case .quiet:   color = .secondary
         }
         measured = reading.measured
@@ -812,8 +812,8 @@ struct PyroContinuityBadge: View {
     /// On the test screen: the measurement itself.
     init(state: BLEDevice.PyroContinuity, dotSize: CGFloat = 8) {
         switch state {
-        case .present:  (text, color) = (PyroReading.closed, .green)
-        case .open:     (text, color) = (PyroReading.open, .red)
+        case .present:  (text, color) = (PyroReading.closed, TRColor.rowOk)
+        case .open:     (text, color) = (PyroReading.open, TRColor.rowStop)
         case .untested: (text, color) = (PyroReading.notRead, .secondary)
         case .noData:   (text, color) = (PyroReading.notRead, Color(.tertiaryLabel))
         }

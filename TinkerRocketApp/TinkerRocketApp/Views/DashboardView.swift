@@ -1099,7 +1099,7 @@ struct ConnectedDashboardView: View {
                     .font(.system(.title2, design: .default).weight(.semibold))
                     .frame(maxWidth: .infinity)
                     .padding()
-                    .background(device.poweringOn ? Color.gray : Color.green)
+                    .background(device.poweringOn ? TRColor.verdictIdle : TRColor.verdictOk)
                     .foregroundColor(.white)
                     .cornerRadius(10)
                 }
@@ -1132,7 +1132,7 @@ struct ConnectedDashboardView: View {
                     .font(.system(.body, design: .default).weight(.semibold))
                     .frame(maxWidth: .infinity)
                     .padding()
-                    .background(state == .waiting ? Color.gray : greyed == nil ? Color.red : Color.red.opacity(0.4))
+                    .background(state == .waiting ? TRColor.verdictIdle : TRColor.verdictStop.opacity(greyed == nil ? 1 : 0.4))
                     .foregroundColor(.white)
                     .cornerRadius(10)
                 }
@@ -1528,7 +1528,7 @@ struct SimModeBannerView: View {
                 .foregroundColor(.white)
                 .padding(8)
                 .frame(minWidth: 70, minHeight: 70)
-                .background(Color.red)
+                .background(TRColor.verdictStop)
                 .cornerRadius(10)
             }
             .accessibilityLabel(SimBanner.stopSpoken)
@@ -1632,7 +1632,7 @@ struct GroundTestBannerView: View {
                 .foregroundColor(.white)
                 .padding(8)
                 .frame(minWidth: 70, minHeight: 70)
-                .background(Color.red)
+                .background(TRColor.verdictStop)
                 .cornerRadius(10)
             }
         }
@@ -2643,7 +2643,7 @@ struct PyroChannelsView: View {
         let set = rocket.channels?[ch - 1]
         // A fill for what happened or did not; plain grey for what nobody can say.
         let mark = ladder.mark(channel: ch)
-        let fill: Color? = mark == .fired ? .orange : mark == .notFired ? .red : nil
+        let fill: Color? = mark == .fired ? TRColor.verdictCaution : mark == .notFired ? TRColor.verdictStop : nil
         // A board in no rocket has no channels to set: they are the rocket's.
         return Button {
             open(ch)
@@ -2779,7 +2779,7 @@ struct RecordingCard: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding()
-                    .background(telemetry.camera_recording ? Color.red : Color.blue)
+                    .background(telemetry.camera_recording ? TRColor.verdictStop : Color.blue)
                     .foregroundColor(.white)
                     .cornerRadius(10)
                 }
@@ -2818,7 +2818,7 @@ struct RecordingCard: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding()
-                .background(active ? Color.red : Color.orange)
+                .background(active ? TRColor.verdictStop : TRColor.verdictCaution)
                 .foregroundColor(.white)
                 .cornerRadius(10)
             }
@@ -2838,7 +2838,7 @@ struct RecordingCard: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding()
-                    .background(active ? Color.red : Color.orange)
+                    .background(active ? TRColor.verdictStop : TRColor.verdictCaution)
                     .foregroundColor(.white)
                     .cornerRadius(10)
                 }
@@ -2926,7 +2926,7 @@ struct TestingControlsView: View {
                     }
                 }
                 .foregroundColor(.white)
-                .background(canLaunchSim ? Color.orange : Color.orange.opacity(0.4))
+                .background(TRColor.verdictCaution.opacity(canLaunchSim ? 1 : 0.4))
                 .cornerRadius(10)
 
                 // Ground Test button — direct links only (#390): the BS has
@@ -2944,7 +2944,7 @@ struct TestingControlsView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
                         .foregroundColor(.white)
-                        .background(device.groundTestActive ? Color.red : (canStartGroundTest ? Color.blue : Color.blue.opacity(0.4)))
+                        .background(device.groundTestActive ? TRColor.verdictStop : (canStartGroundTest ? Color.blue : Color.blue.opacity(0.4)))
                         .cornerRadius(10)
                     }
                     .disabled(!canStartGroundTest && !device.groundTestActive)

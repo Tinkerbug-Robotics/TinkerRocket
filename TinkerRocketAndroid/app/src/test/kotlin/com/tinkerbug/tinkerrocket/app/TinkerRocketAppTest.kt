@@ -502,7 +502,7 @@ class TinkerRocketAppTest {
             waitFor("it is gone") { container.fleet.lostLinks.value.size == 1 }
             settle()
 
-            assertEquals(listOf(1, 1, 1, 0), listOf("Bluetooth", "Reconnect", "Start rocket log", "My Devices").map(::count))
+            assertEquals(listOf(2, 1, 1, 0), listOf("Bluetooth", "Reconnect", "Start rocket log", "My Devices").map(::count))
             for (button in listOf("Start rocket log", "Mag cal", "Power off")) {
                 compose.onNodeWithText(button).assertIsNotEnabled()
             }
@@ -1469,8 +1469,9 @@ class TinkerRocketAppTest {
     }
 
     /**
-     * Seven buttons on the connected bar. On a 320 dp screen (this one) each
-     * gives a little, so that the last, Settings, is not squeezed out.
+     * Six buttons on the connected bar, each with its name under it. On a 320 dp
+     * screen (this one) each gives a little, so that the last, Settings, is not
+     * squeezed out.  The units are not one of them: they are in Settings.
      */
     @Test
     fun theConnectedBarsButtons_allFitANarrowScreen() {
@@ -1478,18 +1479,18 @@ class TinkerRocketAppTest {
         open {
             connect("aa:01", "BOARD1")
             settle()
-            val bounds = listOf("Disconnect", "Display units", "Files", "Map", DRIFT_PREDICTION_TITLE, "Settings").map {
+            val bounds = listOf("Disconnect", "Files", "Map", DRIFT_PREDICTION_TITLE, "Voice on", "Settings").map {
                 compose.onNodeWithContentDescription(it).fetchSemanticsNode().layoutInfo.coordinates.boundsInWindow()
             }
-            // A button's own 40 dp, whole and on the screen; the room around it is what gives.
+            // Whole, and on the screen.
             for ((i, b) in bounds.withIndex()) {
-                assertTrue("button $i is ${b.width} wide: $b", b.width == 40f && b.left >= 0f && b.right <= 320f)
+                assertTrue("button $i is ${b.width} wide: $b", b.width == 52f && b.height == 48f && b.left >= 0f && b.right <= 320f)
                 if (i > 0) assertTrue("button $i overlaps the one before: $bounds", b.left >= bounds[i - 1].right)
             }
         }
-        assertEquals(48f, connectedTopBarSlot(360.dp).value)
-        assertEquals(48f, connectedTopBarSlot(344.dp).value)
-        assertEquals(312f / 7, connectedTopBarSlot(320.dp).value, 0.01f)
+        assertEquals(60f, connectedTopBarSlot(412.dp).value)
+        assertEquals(352f / 6, connectedTopBarSlot(360.dp).value, 0.01f)
+        assertEquals(52f, connectedTopBarSlot(320.dp).value, 0.01f)
     }
 
     @Test

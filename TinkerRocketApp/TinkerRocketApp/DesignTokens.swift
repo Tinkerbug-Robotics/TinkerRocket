@@ -28,7 +28,6 @@ enum TRColor {
     static let voiceWarn = dynamic(0xFF8D28, 0xFF9230)  // orange
     static let voiceError = dynamic(0xFF383C, 0xFF4245)  // red
     static let orientWarn = dynamic(0xFF8D28, 0xFF9230)  // orange
-    static let signalBest = dynamic(0x0088FF, 0x0091FF)  // blue
     static let signalGood = dynamic(0x34C759, 0x30D158)  // green
     static let signalFair = dynamic(0xFFCC00, 0xFFD600)  // yellow
     static let signalWeak = dynamic(0xFF8D28, 0xFF9230)  // orange
@@ -40,7 +39,6 @@ enum TRColor {
     static let statusBad = dynamic(0xFF383C, 0xFF4245)  // red
     static let statusPending = dynamic(0x0088FF, 0x0091FF)  // blue
     static let statusActive = dynamic(0x34C759, 0x30D158)  // green
-    static let pyroFired = dynamic(0xFF8D28, 0xFF9230)  // orange
     static let deviceRocket = dynamic(0x0088FF, 0x0091FF)  // blue
     static let deviceBaseStation = dynamic(0xFF8D28, 0xFF9230)  // orange
     static let launchSite = dynamic(0xFF383C, 0xFF4245)  // red
@@ -56,9 +54,11 @@ enum TRColor {
     static let verdictOk = dynamic(0x1D7A35, 0x1D7A35)  // deepGreen
     static let verdictCaution = dynamic(0xB45309, 0xB45309)  // deepAmber
     static let verdictStop = dynamic(0xC4161C, 0xC4161C)  // deepRed
-    static let rowOk = dynamic(0x1D7A35, 0x30D158)  // textGreen
-    static let rowCaution = dynamic(0xB45309, 0xFFB340)  // textAmber
+    static let verdictIdle = dynamic(0x636366, 0x636366)  // deepGray
+    static let rowOk = dynamic(0x1A7431, 0x30D158)  // textGreen
+    static let rowCaution = dynamic(0xA34A08, 0xFFB340)  // textAmber
     static let rowStop = dynamic(0xC4161C, 0xFF6961)  // textRed
+    static let rowQuiet = dynamic(0x5F5F65, 0xA1A1A6)  // textGray
 
     static let background = dynamic(0xFFFFFF, 0x000000)
     static let card = dynamic(0xF2F2F7, 0x1C1C1E)

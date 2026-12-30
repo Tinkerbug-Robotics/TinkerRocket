@@ -91,6 +91,7 @@ struct SettingsHome: View {
                     AnyView(openedRocketSections)
                 } else {
                     if hasRocket { ChangesUnsavedSection() }
+                    Section { UnitsPicker() }
                     AnyView(networkSection)
                     Section(OwnerCopy.ownerCode) {
                         NavigationLink(OwnerCopy.shareAccess, value: SettingsScreen.shareAccess)

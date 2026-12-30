@@ -1006,7 +1006,7 @@ private fun PyroCard(
                         .background(TrTheme.colors.cardSecondary, RoundedCornerShape(8.dp)),
                     enabled = block == null,
                 ) {
-                    Text(PyroTestText.BUTTON, color = if (block == null) TrTheme.colors.statusWarn else Color.Unspecified)
+                    Text(PyroTestText.BUTTON, color = if (block == null) TrTheme.colors.rowCaution else Color.Unspecified)
                 }
                 PyroTestNote(block, relayed = relay)
             }
@@ -1090,7 +1090,7 @@ private fun ToolsCard(
             if (features.finControl) {
                 TrCompactButton(
                     if (groundTestActive) "Stop test" else "Ground test",
-                    if (groundTestActive) tr.statusWarn else tr.servoTest,
+                    if (groundTestActive) tr.verdictStop else tr.servoTest,
                     { session.setGroundTestActive(!groundTestActive) },
                     enabled = groundTestActive || (onPad && !simLaunched),
                 )
@@ -1475,8 +1475,8 @@ private fun PyroTile(
                 Text("CH $ch", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = bold))
                 // A fill for what happened or did not; plain grey for what nobody can say.
                 val fill = when (mark) {
-                    PyroLadder.Mark.FIRED -> tr.pyroFired
-                    PyroLadder.Mark.NOT_FIRED -> tr.statusBad
+                    PyroLadder.Mark.FIRED -> tr.verdictCaution
+                    PyroLadder.Mark.NOT_FIRED -> tr.verdictStop
                     PyroLadder.Mark.NOT_SENT, PyroLadder.Mark.SIM, null -> null
                 }
                 if (mark != null) {
