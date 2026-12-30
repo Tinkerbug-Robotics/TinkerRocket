@@ -15,6 +15,13 @@ public object VoiceWords {
     public const val LANDED: String = "Landed"
     public const val PREDICTED_LANDING: String = "Predicted landing"
 
+    /**
+     * Voice was switched on. With no base station connected no real flight is
+     * called out, and a bare "Voice ready" would promise that it is.
+     */
+    public fun ready(hasBaseStation: Boolean): String =
+        if (hasBaseStation) "Voice ready" else "Voice ready. Flight callouts need a base station."
+
     /** The voice moved to another rocket. */
     public fun nowCalling(name: String): String = "Now calling $name"
 

@@ -14,17 +14,23 @@ import XCTest
 /// the same as before, so the `onChange` never fired on resume either.
 ///
 /// Routing lives on `BLEFleet` now, and it routes to the foreground base
-/// station only.  A direct rocket link used to be preferred, which tied voice
-/// to a link that always leaves range at launch.  Every test here drives the
-/// routing the way the radio does — device state changes, no view anywhere.
+/// station.  A direct rocket link used to be preferred, which tied voice to a
+/// link that always leaves range at launch: it holds the announcer only while
+/// no base station is connected, and only a simulated flight is called out over
+/// it (2026-12-30).  Every test here drives the routing the way the radio does —
+/// device state changes, no view anywhere.
 final class AnnouncerRoutingTests: XCTestCase {
 
     /// Stands in for `FlightAnnouncer` without touching AVFoundation.
     final class SpyAnnouncer: TelemetryAnnouncer {
         var received: [TelemetryData] = []
+        /// The baseline of each hand-over.
+        var handOvers: [TelemetryData?] = []
+        var resets = 0
+        var streamRocketID: UInt8?
         func processTelemetry(_ telemetry: TelemetryData) { received.append(telemetry) }
-        func reset() {}
-        func followStream(baseline: TelemetryData?) {}
+        func reset() { resets += 1 }
+        func followStream(baseline: TelemetryData?) { handOvers.append(baseline) }
     }
 
     // MARK: - Helpers
@@ -42,17 +48,19 @@ final class AnnouncerRoutingTests: XCTestCase {
         device.isConnected = connected
     }
 
-    private func relayedJSON(rocketID: Int) -> Data {
+    private func relayedJSON(rocketID: Int, state: String = "INFLIGHT", flags: Int = 0) -> Data {
         """
-        {"rid":\(rocketID),"run":"Atlas","st":"INFLIGHT","palt":120.5,"mspd":85.0}
+        {"rid":\(rocketID),"run":"Atlas","st":"\(state)","fs":\(flags),"palt":120.5,"mspd":85.0}
         """.data(using: .utf8)!
     }
 
-    private func directJSON() -> Data {
+    private func directJSON(state: String = "INFLIGHT", flags: Int = 0) -> Data {
         """
-        {"st":"INFLIGHT","palt":120.5,"mspd":85.0}
+        {"st":"\(state)","fs":\(flags),"palt":120.5,"mspd":85.0}
         """.data(using: .utf8)!
     }
+
+    private let sim = 0x100, simLaunched = 0x101
 
     // MARK: - Tests
 
@@ -80,7 +88,7 @@ final class AnnouncerRoutingTests: XCTestCase {
         let rocket = makeRocket()
         join(rocket, to: fleet)
         fleet.flightAnnouncer = spy
-        XCTAssertNil(rocket.flightAnnouncer, "A direct rocket link never speaks")
+        XCTAssertTrue(rocket.flightAnnouncer === spy, "for its simulated flights")
 
         let bs = makeBaseStation()
         join(bs, to: fleet)
@@ -89,8 +97,9 @@ final class AnnouncerRoutingTests: XCTestCase {
         XCTAssertNil(rocket.flightAnnouncer)
     }
 
-    /// No base station, no callouts — a rocket on its own does not speak.
-    func testRocketOnly_NobodySpeaks() {
+    /// No base station, no callouts: a real flight of a rocket on its own is not
+    /// called out, and leaves the announcer as it was.
+    func testRocketOnly_ARealFlightIsNotCalledOut() {
         let fleet = BLEFleet()
         let spy = SpyAnnouncer()
         let rocket = makeRocket()
@@ -98,10 +107,126 @@ final class AnnouncerRoutingTests: XCTestCase {
         fleet.flightAnnouncer = spy
 
         XCTAssertNil(fleet.voiceDevice)
-        XCTAssertNil(rocket.flightAnnouncer)
 
-        rocket.parseTelemetryData(directJSON())
+        for state in ["READY", "PRELAUNCH", "INFLIGHT", "LANDED"] {
+            rocket.parseTelemetryData(directJSON(state: state))
+        }
         XCTAssertTrue(spy.received.isEmpty)
+        XCTAssertTrue(spy.handOvers.isEmpty)
+        XCTAssertNil(fleet.voiceRocketKey)
+
+        rocket.onDisconnect()
+        XCTAssertNil(rocket.voiceStreamRocketID)
+    }
+
+    /// THE regression of 2026-12-30: a simulated flight with the rocket alone
+    /// on Bluetooth was silent, with the voice on.
+    func testRocketOnly_ASimulatedFlightIsCalledOut() {
+        let fleet = BLEFleet()
+        let spy = SpyAnnouncer()
+        let rocket = makeRocket()
+        rocket.rocketID = 7
+        join(rocket, to: fleet)
+        fleet.flightAnnouncer = spy
+
+        rocket.parseTelemetryData(directJSON(state: "READY"))
+        XCTAssertNil(fleet.voiceRocketKey)
+        rocket.parseTelemetryData(directJSON(state: "READY", flags: sim))
+        XCTAssertEqual(fleet.voiceRocketKey?.rocketID, 7, "its row has the speaker")
+        rocket.parseTelemetryData(directJSON(flags: simLaunched))
+        rocket.parseTelemetryData(directJSON(state: "LANDED", flags: simLaunched))
+        // Stop: this frame ends it, and the ones after are not the announcer's.
+        rocket.parseTelemetryData(directJSON(state: "READY"))
+        rocket.parseTelemetryData(directJSON(state: "READY"))
+
+        XCTAssertEqual(spy.received.map(\.state), ["READY", "INFLIGHT", "LANDED", "READY"])
+        XCTAssertEqual(spy.received.map(\.sim_active), [true, true, true, false])
+        XCTAssertEqual(spy.handOvers.map { $0?.state }, ["READY"], "once, with the frame before the simulation")
+        XCTAssertEqual(spy.streamRocketID, 7)
+        XCTAssertNil(fleet.voiceRocketKey)
+    }
+
+    /// The words, through the real announcer: two in a row, the way a board
+    /// indoors reports them.
+    func testRocketOnly_WhatTwoSimulatedFlightsSay() {
+        let fleet = BLEFleet()
+        let rocket = makeRocket()
+        rocket.rocketID = 7
+        join(rocket, to: fleet)
+        let speech = FlightAnnouncerPolicyTests.SpySpeech()
+        let announcer = FlightAnnouncer(speech: speech, unitSystem: { .metric }, persistEnabled: false)
+        fleet.flightAnnouncer = announcer
+        announcer.isEnabled = true
+
+        rocket.parseTelemetryData(directJSON(state: "READY"))
+        for _ in 1...2 {
+            rocket.parseTelemetryData(directJSON(state: "READY", flags: sim))
+            rocket.parseTelemetryData(directJSON(flags: simLaunched))
+            rocket.parseTelemetryData(directJSON(state: "LANDED", flags: simLaunched | 0x08))
+            rocket.parseTelemetryData(directJSON(state: "READY"))
+        }
+        XCTAssertEqual(speech.texts.first, "Voice ready. Flight callouts need a base station.")
+        XCTAssertEqual(speech.texts.filter { $0 == "Liftoff" }.count, 2)
+        XCTAssertEqual(speech.texts.filter { $0.hasPrefix("Landed") }.count, 2)
+    }
+
+    func testVoiceReady_WithABaseStation() {
+        let fleet = BLEFleet()
+        join(makeBaseStation(), to: fleet)
+        let speech = FlightAnnouncerPolicyTests.SpySpeech()
+        let announcer = FlightAnnouncer(speech: speech, unitSystem: { .metric }, persistEnabled: false)
+        fleet.flightAnnouncer = announcer
+        announcer.isEnabled = true
+        XCTAssertEqual(speech.texts, ["Voice ready"])
+    }
+
+    /// A base station that connects in the middle of one goes on with it.
+    func testBaseStationJoiningASimulatedFlight_GoesOnWithIt() {
+        let fleet = BLEFleet()
+        let spy = SpyAnnouncer()
+        let rocket = makeRocket()
+        rocket.rocketID = 7
+        join(rocket, to: fleet)
+        fleet.flightAnnouncer = spy
+        rocket.parseTelemetryData(directJSON(state: "READY", flags: sim))
+        rocket.parseTelemetryData(directJSON(flags: simLaunched))
+        let before = spy.handOvers.count
+
+        let bs = makeBaseStation()
+        join(bs, to: fleet)
+        bs.parseTelemetryData(relayedJSON(rocketID: 7, flags: simLaunched))
+        rocket.parseTelemetryData(directJSON(flags: simLaunched))
+
+        XCTAssertEqual(spy.received.count, 3, "only the base station's from there on")
+        XCTAssertEqual(spy.handOvers.count, before, "the same rocket: no hand-over")
+
+        // Its own link going is no longer the voice's.
+        fleet.linkDidDrop(UUID(), name: "nobody") {}
+        XCTAssertTrue(bs.flightAnnouncer === spy)
+    }
+
+    /// The base station dropped in a real flight, and the rocket is on
+    /// Bluetooth too: its frames leave the flight where it was.
+    func testBaseStationDropping_TheRocketsOwnLinkTouchesNothing() {
+        let fleet = BLEFleet()
+        let spy = SpyAnnouncer()
+        let bs = makeBaseStation()
+        let rocket = makeRocket()
+        rocket.rocketID = 7
+        join(bs, to: fleet)
+        join(rocket, to: fleet)
+        fleet.flightAnnouncer = spy
+        bs.parseTelemetryData(relayedJSON(rocketID: 7))
+        let (received, handOvers) = (spy.received.count, spy.handOvers.count)
+
+        bs.isConnected = false
+        XCTAssertTrue(rocket.flightAnnouncer === spy)
+        rocket.parseTelemetryData(directJSON())
+        rocket.parseTelemetryData(directJSON())
+
+        XCTAssertEqual(spy.received.count, received)
+        XCTAssertEqual(spy.handOvers.count, handOvers)
+        XCTAssertEqual(spy.streamRocketID, 7)
     }
 
     /// The direct link always drops at launch (the rocket flies out of BLE
