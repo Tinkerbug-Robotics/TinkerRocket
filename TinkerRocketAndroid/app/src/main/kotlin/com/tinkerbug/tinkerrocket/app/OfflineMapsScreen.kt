@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.app
 
 import android.text.format.DateUtils
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -105,8 +106,9 @@ fun MapTab(
     )
 
     when (route) {
-        "map" -> Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f)) {
+        "map" -> MapAndPanel(
+            Modifier.fillMaxSize(),
+            map = {
                 MapScreen(
                     proxy = container.tileProxy,
                     session = session,
@@ -120,16 +122,18 @@ fun MapTab(
                     centerRequest = center,
                     rocketPins = fleet?.let { rememberRocketMapPins(it, session) },
                 )
-            }
-            SavedLandingsPanel(
-                landings = landings,
-                shown = showSaved,
-                onShownChange = { showSaved = it },
-                phone = phone,
-                system = system,
-                onSelect = { l -> centerOn(l, ++nonce)?.let { center = it } },
-            )
-        }
+            },
+            panel = {
+                SavedLandingsPanel(
+                    landings = landings,
+                    shown = showSaved,
+                    onShownChange = { showSaved = it },
+                    phone = phone,
+                    system = system,
+                    onSelect = { l -> centerOn(l, ++nonce)?.let { center = it } },
+                )
+            },
+        )
         "offline" -> OfflineMapsScreen(
             container = container,
             onBack = { route = "map" },
@@ -182,6 +186,10 @@ internal fun OfflineMapsDialog(container: AppContainer, around: Pair<Double, Dou
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OfflineMapsScreen(container: AppContainer, onBack: () -> Unit, onAdd: () -> Unit, back: String = "← Map") {
+    // To the map it was opened from: from the Rocket Map the bar's Back went
+    // past it to the dashboard, and from Saved Landings the app was left
+    // (#2157 GAP-E6).
+    BackHandler(onBack = onBack)
     val regions by container.regionStore.regions.collectAsState()
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     // Gets the missing tiles of one area at a time.
@@ -330,6 +338,8 @@ fun SaveAreaScreen(container: AppContainer, initialCenter: LatLng, onDone: () ->
     LaunchedEffect(phase) {
         if (phase == TileDownloader.Phase.FINISHED) onDone()
     }
+    // As Cancel, which a download holds too.
+    BackHandler { if (phase != TileDownloader.Phase.DOWNLOADING) onDone() }
 
     var mapRef by remember { mutableStateOf<MapLibreMap?>(null) }
     // #1615: MapLibre's setup runs in the view's own remember (see MapScreen).

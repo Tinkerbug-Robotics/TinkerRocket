@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.app
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +10,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Flag
@@ -30,15 +33,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.session.SavedLanding
@@ -68,6 +75,50 @@ fun rememberShowSavedLandings(): MutableState<Boolean> {
     LaunchedEffect(state.value) { prefs.edit().putBoolean("showSavedLandings", state.value).apply() }
     return state
 }
+
+/**
+ * A map with its Saved Landings: under it, and beside it on a low screen, a
+ * turned phone.  Under the map the list left the map no height there (#2157
+ * GAP-E4).  Both in one layout, so that a turn moves the map and does not make
+ * a new one; the list scrolls where it is taller than its place.
+ *
+ * The map is drawn for the screen it was made on, as MapLibre reads how dense
+ * that is once: on another one (a folded phone's other screen) it is made anew.
+ */
+@Composable
+internal fun MapAndPanel(modifier: Modifier, map: @Composable () -> Unit, panel: @Composable () -> Unit) {
+    Layout(
+        content = {
+            Box { key(LocalDensity.current.density) { map() } }
+            Box(Modifier.verticalScroll(rememberScrollState())) { panel() }
+        },
+        modifier = modifier,
+    ) { (mapPart, panelPart), constraints ->
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        if (height < LOW_MAP.roundToPx() && width > height) {
+            val panelWidth = minOf(PANEL_BESIDE.roundToPx(), width / 2)
+            val list = panelPart.measure(Constraints(minWidth = panelWidth, maxWidth = panelWidth, maxHeight = height))
+            val shown = mapPart.measure(Constraints.fixed(width - panelWidth, height))
+            layout(width, height) {
+                shown.place(0, 0)
+                list.place(width - panelWidth, 0)
+            }
+        } else {
+            // Half the height at most, with the largest text too: the map keeps the rest.
+            val list = panelPart.measure(Constraints(minWidth = width, maxWidth = width, maxHeight = height / 2))
+            val shown = mapPart.measure(Constraints.fixed(width, height - list.height))
+            layout(width, height) {
+                shown.place(0, 0)
+                list.place(0, height - list.height)
+            }
+        }
+    }
+}
+
+/** Under this height the list stands beside the map. */
+private val LOW_MAP = 400.dp
+private val PANEL_BESIDE = 300.dp
 
 /**
  * "Saved Landings" under a map (iOS `SavedLandingsPanel`): a switch that shows
@@ -243,31 +294,38 @@ fun SavedLandingsScreen(container: AppContainer, onBack: () -> Unit) {
 
     when (route) {
         "map" -> Column(Modifier.fillMaxSize()) {
+            // To the front page: the app was left (#2157 GAP-E6).
+            BackHandler(onBack = onBack)
             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onBack) { Text("← Back") }
                 Text("Saved Landings", style = MaterialTheme.typography.titleMedium)
             }
-            Box(Modifier.weight(1f)) {
-                MapScreen(
-                    proxy = container.tileProxy,
-                    session = null,
-                    layer = layer,
-                    units = system,
-                    predictor = null,
-                    phoneLocation = container.phoneLocation,
-                    googleAvailable = container.googleMapsAvailable,
-                    onManageOffline = { route = "offline" },
-                    savedLandings = if (shown) landings else emptyList(),
-                    centerRequest = center,
-                )
-            }
-            SavedLandingsPanel(
-                landings = landings,
-                shown = shown,
-                onShownChange = { shown = it },
-                phone = phone,
-                system = system,
-                onSelect = { l -> centerOn(l, ++nonce)?.let { center = it } },
+            MapAndPanel(
+                Modifier.weight(1f),
+                map = {
+                    MapScreen(
+                        proxy = container.tileProxy,
+                        session = null,
+                        layer = layer,
+                        units = system,
+                        predictor = null,
+                        phoneLocation = container.phoneLocation,
+                        googleAvailable = container.googleMapsAvailable,
+                        onManageOffline = { route = "offline" },
+                        savedLandings = if (shown) landings else emptyList(),
+                        centerRequest = center,
+                    )
+                },
+                panel = {
+                    SavedLandingsPanel(
+                        landings = landings,
+                        shown = shown,
+                        onShownChange = { shown = it },
+                        phone = phone,
+                        system = system,
+                        onSelect = { l -> centerOn(l, ++nonce)?.let { center = it } },
+                    )
+                },
             )
         }
         "offline" -> OfflineMapsScreen(

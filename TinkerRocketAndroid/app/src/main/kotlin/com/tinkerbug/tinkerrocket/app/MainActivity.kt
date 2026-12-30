@@ -11,15 +11,21 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
@@ -107,7 +113,8 @@ class MainActivity : ComponentActivity() {
     }
 
     // The app was swiped away, as the process can outlive: it starts at the
-    // front page the next time, not on a pyro channel. A turned phone keeps it.
+    // front page the next time, not on a pyro channel. An activity that Android
+    // builds anew keeps it.
     override fun onDestroy() {
         if (isFinishing) (application as TinkerRocketApp).container.pyroChannelPage.close()
         super.onDestroy()
@@ -163,9 +170,10 @@ class MainActivity : ComponentActivity() {
 
         permissionsGranted.value = bleGranted()
         // No cold-start resume: the #633 one reconnected the last device on
-        // every start AND on every configuration change (a rotation re-runs
-        // onCreate), bringing a dropped board back on its own. Owner's rule,
-        // 2026-12-04: a board that dropped stays down until the user connects.
+        // every start AND every time the activity was built anew (as a turned
+        // phone did then), bringing a dropped board back on its own. Owner's
+        // rule, 2026-12-04: a board that dropped stays down until the user
+        // connects.
         if (!permissionsGranted.value) {
             requestPermissions.launch(blePermissions)
         }
@@ -175,8 +183,9 @@ class MainActivity : ComponentActivity() {
         // it survives the activity; the banner reads the StateFlow whenever.
         container.fleetScope.launch { container.updateChecker.checkThrottled() }
 
-        // A .trfw opened from another app. Once per delivery: a rotation
-        // re-runs onCreate with the same intent, which was already read.
+        // A .trfw opened from another app. Once per delivery: an activity
+        // that is built anew re-runs onCreate with the same intent, which was
+        // already read.
         if (savedInstanceState == null) receiveRocketPackage(intent)
 
         setContent {
@@ -195,7 +204,9 @@ class MainActivity : ComponentActivity() {
                     mutableStateOf<FleetManager<DeviceSession>?>(null)
                 }
                 val fleet = demoFleet ?: container.fleet
-                Surface(Modifier.fillMaxSize().statusBarsPadding().coveredBy(container.pyroChannelPage)) {
+                Surface(
+                    Modifier.fillMaxSize().statusBarsPadding().clearOfTheSides().coveredBy(container.pyroChannelPage),
+                ) {
                     // Where an opened .trfw waits, said over whatever screen is
                     // up (iOS RocketPackageOpening's alert).
                     RocketPackageNotice(container.rocketPackages)
@@ -337,6 +348,13 @@ class MainActivity : ComponentActivity() {
                                 )
                             },
                         ) { device, tools ->
+                            // The page and the tool are kept while the phone is
+                            // turned (the manifest's configChanges), and are not
+                            // saved for an activity that Android builds anew
+                            // (#2157 GAP-E4).  They are a link's, and with the
+                            // process ended there is none: at the next one they
+                            // would open by themselves, a tool with the command
+                            // that it sends as it opens.
                             var tab by remember { mutableStateOf(0) }
                             // Which tool sub-screen is open, hoisted out of
                             // DashboardScreen so the top bar can see it. The bar
@@ -705,3 +723,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
+/**
+ * Clear of what a turned phone has at its sides: the camera's cutout, and the
+ * navigation bar where it has three buttons.
+ */
+@Composable
+internal fun Modifier.clearOfTheSides(): Modifier =
+    windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))

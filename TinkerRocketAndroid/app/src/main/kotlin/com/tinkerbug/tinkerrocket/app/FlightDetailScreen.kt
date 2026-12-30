@@ -63,7 +63,6 @@ internal fun FlightDetailScreen(
     var refreshed by remember(flight.name) { mutableStateOf<FlightCache.SavedFlight?>(null) }
     if (showsChart) {
         FlightChartScreen(refreshed ?: flight, onBack = { showsChart = false })
-        BackHandler { showsChart = false }
         return
     }
     BackHandler(onBack = onBack)

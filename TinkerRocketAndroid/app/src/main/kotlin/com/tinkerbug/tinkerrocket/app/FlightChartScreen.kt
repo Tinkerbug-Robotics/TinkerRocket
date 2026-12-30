@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.app
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -96,6 +97,10 @@ private const val PREVIEW_SAMPLE_HZ = 100.0
 
 @Composable
 internal fun FlightChartScreen(flight: FlightCache.SavedFlight, onBack: () -> Unit) {
+    // To the list or the page it was opened from, wherever that is: from Saved
+    // Flights the app was left, and from Files it went to the dashboard
+    // (#2157 GAP-E6).
+    BackHandler(onBack = onBack)
     // Opened from a flight that has one.
     val csvFile = flight.csv ?: return
     val units = LocalUnitSystem.current
