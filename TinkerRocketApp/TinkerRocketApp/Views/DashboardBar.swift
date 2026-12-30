@@ -179,7 +179,7 @@ private struct NamedIcon<Icon: View>: View {
                 .font(.system(size: min(size, 12), weight: .medium))
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
-                .padding(.horizontal, 1)
+                .padding(.horizontal, 3)
         }
         .frame(width: slot, height: DashboardBar.height)
         .contentShape(Rectangle())

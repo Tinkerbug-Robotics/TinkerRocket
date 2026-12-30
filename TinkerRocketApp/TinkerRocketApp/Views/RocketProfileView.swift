@@ -437,19 +437,19 @@ struct SyncStatusRow: View {
     var look: (icon: String, color: Color) {
         switch state {
         case .idle, .reading, .otherBoard:
-            return ("arrow.down.circle", .orange)
+            return ("arrow.down.circle", TRColor.rowCaution)
         case .needsRocket, .asksPyro:
-            return ("questionmark.circle", .orange)
+            return ("questionmark.circle", TRColor.rowCaution)
         case .waitingForPower(let groups):
-            return ("power.circle", groups.isEmpty ? .secondary : .orange)
+            return ("power.circle", groups.isEmpty ? .secondary : TRColor.rowCaution)
         case .waitingInFlight, .waitingForDownload:
-            return ("clock", .orange)
+            return ("clock", TRColor.rowCaution)
         case .sending, .confirmingPyro:
             return ("arrow.triangle.2.circlepath", .secondary)
         case .synced:
-            return ("checkmark.circle.fill", .green)
+            return ("checkmark.circle.fill", TRColor.rowOk)
         case .failed:
-            return ("xmark.circle.fill", .red)
+            return ("xmark.circle.fill", TRColor.rowStop)
         }
     }
 }

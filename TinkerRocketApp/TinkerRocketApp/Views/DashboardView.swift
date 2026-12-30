@@ -2237,6 +2237,8 @@ struct FlightEventFlagsView: View {
             ForEach(chips, id: \.label) { chip in
                 Text(chip.label)
                     .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
                     .foregroundColor(chip.on ? .white : .secondary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)

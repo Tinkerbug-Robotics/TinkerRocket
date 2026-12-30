@@ -619,7 +619,8 @@ struct BaseLineView: View {
         VStack(alignment: .leading, spacing: 0) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    name
+                    // Whole, or what it says goes on a line of its own.
+                    name.fixedSize()
                     says
                     Spacer(minLength: 0)
                     buttons
