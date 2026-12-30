@@ -187,13 +187,18 @@ internal fun FleetDashboardContent(
                             .map { AttentionNote(it) },
                     )
                     val section = shown?.let { FleetDashboard.section(it, station, focus) }
-                    when (section) {
-                        is DashboardSection.Direct -> deviceContent(section.device, section)
+                    val device = when (section) {
+                        is DashboardSection.Direct -> section.device
                         // It is the followed one: its frames are the base
                         // station link's own telemetry.
-                        is DashboardSection.FocusedRelay -> deviceContent(section.baseStation, section)
-                        null -> deviceContent(station ?: activeDevice, null)
+                        is DashboardSection.FocusedRelay -> section.baseStation
+                        null -> station ?: activeDevice
                     }
+                    // A simulated flight that this phone started: its banner and
+                    // Stop are at the top, and the button was far down.
+                    val simulating by device.session.simLaunched.collectAsState()
+                    LaunchedEffect(simulating) { if (simulating) page.animateScrollTo(0) }
+                    deviceContent(device, section)
                 }
             }
         }

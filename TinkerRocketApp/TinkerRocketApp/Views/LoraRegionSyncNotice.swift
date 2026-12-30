@@ -34,7 +34,7 @@ struct LoraRegionNoticeCard: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(notice.text, systemImage: notice.warn ? "exclamationmark.triangle.fill" : "checkmark.circle")
                 .font(.caption)
-                .foregroundColor(notice.warn ? .orange : .secondary)
+                .foregroundColor(notice.warn ? TRColor.rowCaution : .secondary)
             if !notice.choices.isEmpty {
                 HStack {
                     ForEach(notice.choices) { choice in

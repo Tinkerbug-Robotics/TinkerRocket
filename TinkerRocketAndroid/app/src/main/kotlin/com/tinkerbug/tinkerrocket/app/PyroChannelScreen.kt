@@ -532,7 +532,7 @@ internal fun PyroTestPicker(session: DeviceSession, rocket: PyroRocket, onBack: 
                     }
                     Text(
                         "Test", fontWeight = FontWeight.SemiBold,
-                        color = if (block == null) TrTheme.colors.statusWarn else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (block == null) TrTheme.colors.rowCaution else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -547,7 +547,7 @@ internal fun PyroTestNote(block: PyroTestBlock?, relayed: Boolean, modifier: Mod
     val text = block?.text ?: PyroTestText.STAND_BACK.takeIf { relayed } ?: return
     Text(
         text, modifier, style = MaterialTheme.typography.bodySmall,
-        color = if (block != null) TrTheme.colors.statusWarn else MaterialTheme.colorScheme.onSurfaceVariant,
+        color = if (block != null) TrTheme.colors.rowCaution else MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
@@ -602,7 +602,7 @@ private fun PyroTestControls(session: DeviceSession, rocket: PyroRocket, channel
         }
     }
     TextButton(enabled = block == null, onClick = { onTest(PyroTestRun(session, rocket.target(channel, units))) }) {
-        Text(PyroChannelText.TEST, color = if (block == null) TrTheme.colors.statusWarn else Color.Unspecified)
+        Text(PyroChannelText.TEST, color = if (block == null) TrTheme.colors.rowCaution else Color.Unspecified)
     }
     PyroTestNote(block, relayed = session.isBaseStation)
 }

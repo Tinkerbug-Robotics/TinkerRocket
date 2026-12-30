@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
@@ -18,6 +19,7 @@ import androidx.compose.ui.unit.height
 import androidx.compose.ui.unit.width
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
+import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BoardFirmware
@@ -29,6 +31,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
 
 /**
  * What the dashboard and the checklist say of a pad warning, of a board whose
@@ -63,6 +66,21 @@ class PadWarningsScreenTest : BoardTestBench() {
     }
 
     // ── A simulated flight ───────────────────────────────────────────────
+
+    /** The button that starts one is far down the page, and Stop at its top. */
+    @Test
+    @Config(qualifiers = "w360dp-h500dp")
+    fun aSimulatedFlightThatStarts_bringsItsBannerOnScreen() {
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        board.saysNow("""{"st":"PRELAUNCH","fs":16,$good}""")
+        compose.onNodeWithText("Details").performScrollTo()
+        compose.onNodeWithText("Readiness").assertIsNotDisplayed()
+        board.session.startSimulation(Commands.simConfig(massGrams = 800f, thrustN = 50f, burnTimeS = 1f, descentRateMps = 5f), gapMs = 0)
+        compose.waitUntil(5_000) { board.session.simLaunched.value }
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription(SimBanner.STOP_SPOKEN).assertIsDisplayed()
+    }
 
     /** As large as the iPhone's, before every card, with the one control that ends it. */
     @Test

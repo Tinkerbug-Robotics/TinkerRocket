@@ -446,7 +446,7 @@ struct PyroTestNote: View {
 
     var body: some View {
         if let block {
-            Text(block.text).foregroundColor(.orange)
+            Text(block.text).foregroundColor(TRColor.rowCaution)
         } else if relayed {
             Text(PyroTestText.standBack)
         }

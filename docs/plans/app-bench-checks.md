@@ -218,3 +218,17 @@ Setup: two rockets, a base station, an iPhone, and a Pixel.
 - [ ] **An update that stops.** Start a whole-board update and close the app after the first computer. Open it again: "Not ready — update not finished", and the step is open, until Finish Update has run.
 - [ ] **The SIM banner.** Pixel beside iPhone: start a simulated flight on each. The question before it mentions Stop. "SIM MODE" stands over every card, as large on both, and Stop can be hit with a thumb. After the landing it reads "SIM FINISHED". Stop ends it, and the rocket is ready again. (`T07-S2`, `GAP-B5`, `GAP-B6`)
 - [ ] **The tag.** Both rockets on the base station, a simulation on the one that is not followed: its row has "SIM" on both phones, and loses it after Stop.
+
+## The dashboard's cards, the top bar, and the colors (2026-12-30, #2157 Phase 6)
+
+Tests and test pictures only: none of it has been tried on a phone or a board. No charges connected.
+
+Setup: a rocket's board, a Tinker Base that hears it, an iPhone, and a Pixel, side by side.
+
+- [ ] **Before Power On.** Phone on the board's Bluetooth: the Battery card leads with the volts, with "Minimum to fly" under them, and the charge beside them has a "~". Set the battery type to LiFePO4 in Settings and back: the two limits change with it. (`T07-S3`)
+- [ ] **On the pad.** The GNSS bar has the color of the GNSS dot while the fix comes, and the Position card says it in words. Cover the antenna: both turn orange or red together. The Signal card is whole on the first screen, on the smallest phone at hand too. (`T07-S7`, `T07-S9`)
+- [ ] **A simulated flight, on Bluetooth and through the Tinker Base.** Start it with the page scrolled down: both phones go up to SIM MODE and Stop. In the air the height and the vertical speed can be read at arm's length, the digits do not jump about, and "Max ..." is one line under them. From the descent on it says "Descent Rate". After the landing the two maxima are large. (`T05-S8`, `T07-S6`, `GAP-B11`, `GAP-E8`)
+- [ ] **The Tinker Base's battery.** Run it down in use, with a rocket heard: at 20% an orange line under its row, at 10% a red one, and no blinking between two levels while it transmits. Plug USB in: the line goes. Note how long it still ran from each. Every verdict stays as it was, and the voice says nothing of it. (`T11-S6`, `T13-S6`)
+- [ ] **The top bar.** Every icon has its name, whole, on both phones and on the narrowest at hand, at the usual text size and at the largest. None folds into a "…". Switch the voice: "Voice On", "Voice Off". Settings begins with Display Units, and a change shows on the cards at once. (`T07-S10`, `GAP-E12`)
+- [ ] **In the sun.** At noon, brightness up, no shade, both phones in the light and in the dark look: read the orange and green words on the gray cards, the reasons under a verdict, and the gray text, at arm's length. Then the marks in Readiness: circle, triangle, and cross can be told apart without their color. This answers whether a daylight mode is needed at all. (`GAP-E10`, `GAP-E11`)
+- [ ] **Read aloud.** VoiceOver and TalkBack: a health mark says its name and "Good", "Orange", "Red", or "Gray"; the rocket's battery is one sentence with volts, charge, and current.

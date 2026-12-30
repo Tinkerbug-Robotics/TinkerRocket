@@ -632,7 +632,7 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
             onClick = { send?.invoke(Commands.toggleLoggingWithState(!log)) },
             enabled = canSend,
             modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = tr.logging),
+            colors = ButtonDefaults.buttonColors(containerColor = if (log) tr.verdictStop else tr.verdictCaution),
             // Which of the two, also where the base station's has no button here
             // (user, 2026-12-28).
         ) { Text(if (log) "Stop rocket log" else "Start rocket log") }
