@@ -761,7 +761,7 @@ public data class TelemetryData(
         get() = SensorHealth.entries.firstOrNull { it.raw == mountState } ?: SensorHealth.NA
 
     /** #1166: the one quiet advisory line for a hold-up cap that never charged, or null. */
-    public val holdupAdvisoryText: String? get() = holdupAdvisoryText(holdupState, scapVoltage)
+    public val holdupAdvisoryText: String? get() = holdupAdvisoryText(holdupState)
 
     /** The pack is too high for the board: see the function of the same name. */
     public val batteryHighAdvisoryText: String?
@@ -1361,17 +1361,11 @@ public fun mountHealthDetail(state: TelemetryData.SensorHealth): String? = when 
     TelemetryData.SensorHealth.NA -> null
 }
 
-public fun holdupAdvisoryText(state: Int?, scapVolts: Float?): String? = when (HoldupState.fromCode(state)) {
-    HoldupState.NOT_CHARGING ->
-        if (scapVolts != null) {
-            String.format(java.util.Locale.US, "Hold-up backup not charged — %.2f V", scapVolts)
-        } else {
-            "Hold-up backup not charged"
-        }
-    HoldupState.NO_READING -> "Hold-up backup sense — no reading"
-    // #1485: the sense line jumps faster than a capacitor can move — no cap,
-    // or an open joint. It used to read "charged".
-    HoldupState.NOT_FITTED -> "Hold-up backup capacitor not detected"
+public fun holdupAdvisoryText(state: Int?): String? = when (HoldupState.fromCode(state)) {
+    // One line for all three (user, 2026-12-30): what it means for the flight
+    // and what to do is the same.  Not fitted (#1485): the sense line jumps
+    // faster than a capacitor can move, so there is none, or an open joint.
+    HoldupState.NOT_CHARGING, HoldupState.NO_READING, HoldupState.NOT_FITTED -> "Hold-up capacitor not detected"
     else -> null
 }
 

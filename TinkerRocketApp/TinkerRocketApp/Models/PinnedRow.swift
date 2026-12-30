@@ -40,6 +40,9 @@ struct PinnedRow: Equatable {
     }
 
     let phase: DisplayPhase
+    /// The rocket says that the flight is a simulated one. The row is tagged
+    /// then: its phase and numbers are those of a real flight (#2157 T07-S2).
+    var sim = false
     /// How old the data is, in words, and its colour: old is orange, lost red.
     let age: Slot
     let headline: Headline
@@ -77,6 +80,7 @@ struct PinnedRow: Equatable {
         if case .lost = freshness, phase.inFlight { down = true }
         let verdict = PadVerdict.of(t, relayed: relayed, staleAgeSec: staleAge, known: known)
         return PinnedRow(phase: phase,
+                         sim: SimBanner.isTagged(t, phase: phase),
                          age: ageSlot(freshness, now: now),
                          headline: headline(t, phase: phase, down: down, away: away, verdict: verdict),
                          verdict: verdict,
