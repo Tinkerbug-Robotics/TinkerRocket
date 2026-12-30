@@ -42,7 +42,8 @@ struct PyroChannelView: View {
                 ChangesUnsavedSection()
                 if let draft {
                     // Each behind its own AnyView: see RocketSettingsPage.
-                    AnyView(PyroChannelFields(draft: Binding(get: { self.draft ?? draft }, set: { typed?.draft = $0 })))
+                    AnyView(PyroChannelFields(draft: Binding(get: { self.draft ?? draft }, set: { typed?.draft = $0 }),
+                                              apogeeFt: scope.rocket?.apogeeAglFt))
                     AnyView(state)
                     if !scope.offline {
                         PyroChannelTestControls(device: device, rocket: rocket, channel: channel, test: $test)
@@ -185,6 +186,8 @@ private struct PyroPageTitle: View {
 /// the keyboard (#361).
 private struct PyroChannelFields: View {
     @Binding var draft: PyroChannelDraft
+    /// How high the rocket is expected to fly.
+    let apogeeFt: Double?
 
     var body: some View {
         Section {
@@ -198,7 +201,8 @@ private struct PyroChannelFields: View {
                 .pickerStyle(.menu)
                 row(PyroTriggerRule.valueLabel(mode: draft.mode, untilOn: draft.untilOn), $draft.value,
                     draft.valueRange, unit: valueUnit,
-                    help: PyroTriggerRule.triggerHelp(mode: draft.mode, untilOn: draft.untilOn))
+                    help: PyroTriggerRule.triggerHelp(mode: draft.mode, untilOn: draft.untilOn),
+                    warning: AboveApogee.editorLine(draft.channel, apogeeFt: apogeeFt, units: draft.units))
             }
         }
         if draft.enabled && draft.isAscent {
@@ -236,7 +240,7 @@ private struct PyroChannelFields: View {
     /// field is typed in.
     @ViewBuilder
     private func row(_ label: String, _ text: Binding<String>, _ range: PyroChannelDraft.RangeLine, unit: String,
-                     whole: Bool = false, help: String? = nil) -> some View {
+                     whole: Bool = false, help: String? = nil, warning: String? = nil) -> some View {
         HStack {
             Text(label)
             Spacer()
@@ -250,6 +254,7 @@ private struct PyroChannelFields: View {
         VStack(alignment: .leading, spacing: 4) {
             if let help { Text(help).foregroundColor(.secondary) }
             Text(range.text).foregroundColor(range.accepted ? .secondary : .red)
+            if let warning { Text(warning).foregroundColor(TRColor.rowCaution) }
         }
         .font(.caption)
     }

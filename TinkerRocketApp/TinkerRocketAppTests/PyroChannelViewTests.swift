@@ -130,6 +130,32 @@ final class PyroChannelViewTests: XCTestCase {
         XCTAssertFalse(root.labels.contains(PyroDelivery.sending.text), "\(root.labels)")
     }
 
+    /// A main typed in the wrong unit would come out at the top. It is said,
+    /// with where the other number is, and it holds up no Save.
+    func testAMainAboveTheExpectedApogeeIsPointedOut() async throws {
+        store.updateRocket(atlas) { $0.apogeeAglFt = 1000 }
+        connect()
+        let page = try await openTile(on: await dashboard())
+        let line = try XCTUnwrap(AboveApogee.editorLine(channel(5000), apogeeFt: 1000, units: .imperial))
+        XCTAssertFalse(page.labels.contains(line))
+        try await page.type("5000", over: "300", leave: false)
+        await settle(0.3)
+        XCTAssertTrue(page.labels.contains(line), "\(page.labels)")
+        try await page.type("900", over: "5000", leave: false)
+        await settle(0.3)
+        XCTAssertFalse(page.labels.contains(line), "\(page.labels)")
+        try await page.type("5000", over: "900", leave: false)
+        try await page.tap("Save")
+        await window!.rootViewController!.waitForNoSheet()
+        XCTAssertEqual(channel2.value, 1524, accuracy: 0.01)
+    }
+
+    private func channel(_ feet: Float) -> PyroChannelConfig {
+        var channel = channel2
+        channel.value = feet * 0.3048
+        return channel
+    }
+
     func testAPageWithoutChangesClosesAtOnce() async throws {
         connect()
         let page = try await openTile(on: await dashboard())

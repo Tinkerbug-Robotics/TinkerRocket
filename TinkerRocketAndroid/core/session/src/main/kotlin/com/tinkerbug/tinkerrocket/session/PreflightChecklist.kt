@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.AppFeatures
 import com.tinkerbug.tinkerrocket.protocol.BatteryText
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
@@ -54,6 +55,8 @@ public enum class PreflightItemKind(public val wire: String) {
     CAMERA_RECORDING("cameraRecording"),
     LOGGING_ACTIVE("loggingActive"),
     PYRO_CONTINUITY("pyroContinuity"),
+    /** The pinned row's verdict is "Ready to fly". */
+    READY_TO_FLY("readyToFly"),
 
     // Not a step: a line that groups the steps under it.  Never ticked, never
     // counted.  An app from before headings reads it as a manual step.
@@ -74,6 +77,7 @@ public enum class PreflightItemKind(public val wire: String) {
             CAMERA_RECORDING -> "Camera recording"
             LOGGING_ACTIVE -> "Flight log ready"
             PYRO_CONTINUITY -> "Pyro continuity good"
+            READY_TO_FLY -> "Ready to fly"
         }
 
     public val defaultDetail: String
@@ -87,7 +91,14 @@ public enum class PreflightItemKind(public val wire: String) {
             LOGGING_ACTIVE -> "The flight log starts by itself at launch, and the board has room for it."
             PYRO_CONTINUITY -> "Every enabled channel shows continuity. Checked only on the " +
                 "flight battery: on USB power alone, every channel falsely shows continuity."
+            READY_TO_FLY -> "The dashboard says the rocket is ready to fly."
         }
+
+    /**
+     * Whether a list is offered the step: no camera step for a board without a
+     * camera port.  One that is on a list already stays, and says so.
+     */
+    public fun isOffered(features: AppFeatures): Boolean = this != CAMERA_RECORDING || features.camera
 
     /** What older apps called the step.  It keeps the words it was added with ([PreflightCodec]). */
     internal val olderTitles: List<String>
@@ -133,6 +144,10 @@ public enum class PreflightItemKind(public val wire: String) {
          * arm only during a fire pulse, so on the pad it could never be met.
          */
         internal val RETIRED: Set<String> = setOf("pyroArmed")
+
+        /** The auto steps an add menu offers, in its order. */
+        public fun addable(features: AppFeatures): List<PreflightItemKind> =
+            entries.filter { it.isAuto && it.isOffered(features) }
     }
 }
 
@@ -152,6 +167,41 @@ public data class PreflightItem(
         public fun heading(title: String): PreflightItem =
             PreflightItem(title = title, kind = PreflightItemKind.HEADING)
     }
+}
+
+/**
+ * The checklist to start from (#2157 `T01-S7`; the steps are the user's,
+ * 2026-12-30).  An empty list offers it; nothing adds it unasked, and every
+ * step can be changed or taken off like any other.  iOS twin:
+ * `PreflightStarter`.  Both apps run the cases in
+ * tests_cpp/fixtures/app_behavior/checklist.json.
+ *
+ * It has no GNSS step: "Ready to fly" waits for the fix.
+ */
+public object PreflightStarter {
+    public val steps: List<PreflightItem>
+        get() = listOf(
+            PreflightItem.heading("At the table"),
+            PreflightItem(title = "Charges wired, battery unplugged"),
+            PreflightItem(title = "Parachutes packed"),
+            PreflightItem(title = "Battery charged and plugged in"),
+            PreflightItem.heading("On the pad"),
+            PreflightItem.auto(PreflightItemKind.CONNECTED),
+            PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED),
+            PreflightItem.auto(PreflightItemKind.LORA_REGION),
+            PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY),
+            PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE),
+            PreflightItem.auto(PreflightItemKind.READY_TO_FLY),
+            PreflightItem(title = "Motor igniter in, last"),
+        )
+
+    /**
+     * The step of the Step Menu that is [step] already: an auto check exists
+     * once, whatever it is called, and a hand step or a heading is known by its
+     * words.
+     */
+    public fun existing(step: PreflightItem, menu: List<PreflightItem>): PreflightItem? =
+        menu.firstOrNull { it.kind == step.kind && (step.kind.isAuto || it.title == step.title) }
 }
 
 /**
@@ -411,7 +461,12 @@ public data class PreflightAutoContext(
      * transmitter is off). Null once read: firmware from before regions.
      */
     val loraRegion: Int? = null,
-)
+    /** What the pinned row knows of the board beside its frame, for "Ready to fly". */
+    val known: PadVerdict.Known = PadVerdict.Known(),
+) {
+    /** The verdict of the board's pinned row on this frame. */
+    public val verdict: PadVerdict get() = PadVerdict.of(telemetry, isRelay, known = known)
+}
 
 public data class PreflightProgress(val done: Int = 0, val total: Int = 0) {
     public val isComplete: Boolean get() = total > 0 && done == total
@@ -590,6 +645,18 @@ public object PreflightChecklist {
                 }
             }
 
+            PreflightItemKind.READY_TO_FLY -> {
+                if (noFrame != null) return PreflightAutoStatus.Waiting(noFrame)
+                // Without the health word the verdict has nothing to go by.
+                if (relayHalfHeard(ctx)) return unheard
+                val verdict = ctx.verdict
+                when (verdict.level) {
+                    StatusLevel.OK -> PreflightAutoStatus.Satisfied
+                    StatusLevel.NEUTRAL -> PreflightAutoStatus.Waiting(verdict.headline)
+                    StatusLevel.CAUTION, StatusLevel.STOP -> PreflightAutoStatus.Pending(verdict.headline)
+                }
+            }
+
             PreflightItemKind.PYRO_CONTINUITY -> {
                 if (pyroNotSet(ctx)) return PreflightAutoStatus.Waiting(pyroWait(ctx))
                 val channels = ctx.profile?.let(::enabledPyroChannels).orEmpty()
@@ -742,6 +809,14 @@ public object PreflightChecklist {
     private fun flagsUnheard(t: TelemetryData): Boolean = t.tier1Trimmed && !t.flagsReceived
 
     /**
+     * "Do not fly" is red wherever it is said ([PadVerdict]); what a step still
+     * waits for is orange.
+     */
+    public fun isStop(kind: PreflightItemKind, ctx: PreflightAutoContext): Boolean =
+        kind == PreflightItemKind.READY_TO_FLY && ctx.isConnected && frameWait(ctx) == null &&
+            !relayHalfHeard(ctx) && ctx.verdict.level == StatusLevel.STOP
+
+    /**
      * The satellite count alone says "no fix" when it came and is too low: a
      * base station sends no position at all then.  With enough satellites a
      * missing position is one that did not fit.
@@ -772,6 +847,10 @@ public object PreflightChecklist {
      */
     public fun relayHalfHeard(ctx: PreflightAutoContext): Boolean =
         ctx.isRelay && ctx.telemetry.sensorHealth == 0
+
+    /** Under a step the run holds ([PreflightAutoState.Held]), with when it was seen good. */
+    public fun heldText(at: String, note: String?): String =
+        if (note == null) "Verified $at" else "Held, verified $at \u00B7 $note"
 
     public const val SETTINGS_NOT_READ: String = "Board settings not read yet"
     public const val PYRO_NOT_KNOWN: String = "Pyro settings not known yet"

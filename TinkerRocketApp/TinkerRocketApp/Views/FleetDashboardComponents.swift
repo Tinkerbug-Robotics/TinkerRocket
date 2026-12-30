@@ -86,14 +86,14 @@ enum RocketLink {
             + "Disconnect, then give one a different ID in My Devices."
     }
 
-    /// "Direct BLE", "via Base 1", "via Base 1 · 12 s ago", and once nothing
+    /// "Bluetooth", "via Base 1", "via Base 1 · 12 s ago", and once nothing
     /// has heard the rocket for a minute "via Base 1 · lost, last seen over
     /// LoRa 3 minutes ago" (or "over Bluetooth …" when that link saw it
     /// later).  While any link hears it, no "last seen" is shown.  Android
     /// twin: FleetDashboard.sourceLine.
     static func sourceLine(for subject: RocketSubject, bluetoothSeen: Date?, now: Date) -> String {
         if subject.direct?.isConnected == true {
-            return "Direct BLE"
+            return "Bluetooth"
         }
         guard let relay = subject.freshestRelay else { return "No link" }
         let via = "via \(relay.baseStation.displayName)"

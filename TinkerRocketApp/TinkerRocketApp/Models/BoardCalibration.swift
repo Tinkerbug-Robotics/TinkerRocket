@@ -83,6 +83,31 @@ struct BoardCalibration: Codable, Equatable {
         }
     }
 
+    /// Under "Calibrated" for the magnetometer: when it was made and in which
+    /// rocket. The offset is also that of what is mounted around the board, so
+    /// one from another rocket is to be made again. `rocket` nil: that one is
+    /// deleted. `current`: the rocket the board is in, where that is another.
+    static func magNote(date: String, rocket: String?, current: String?) -> String {
+        "Made \(date), in \(rocket ?? "another rocket")." + (current.map { " Calibrate it again in \($0)." } ?? "")
+    }
+
+    /// The same for the gyro: whether it was made since the flight computer
+    /// started. nil where that is not known, as while one runs.
+    static func gyroNote(_ value: Bool?, _ status: PadCalStatus.CalState?) -> String? {
+        guard value == true else { return nil }
+        switch status {
+        case .done?: return "Made this power-up."
+        case .idle?: return "Made at an earlier power-up."
+        case .running?, .rejected?, .refused?, nil: return nil
+        }
+    }
+
+    /// In the summary on the dashboard's rocket card, by what the board said;
+    /// nil while it has not. `elsewhere`: it was made in another rocket.
+    static func magSummary(_ value: Bool?, elsewhere: Bool) -> String? {
+        value.map { $0 ? "Mag Calibrated" + (elsewhere ? " in Another Rocket" : "") : "Mag Not Calibrated" }
+    }
+
     /// The Settings row's value for the high-g alignment.
     static func highGRowText(_ value: Bool?) -> String {
         switch value {

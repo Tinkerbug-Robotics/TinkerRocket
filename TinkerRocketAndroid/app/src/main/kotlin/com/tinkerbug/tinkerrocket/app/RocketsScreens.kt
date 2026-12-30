@@ -586,7 +586,7 @@ internal fun RocketDetailScreen(
             fleetScope.launch { store.updateRocket(rocket.id, mutate) }
         }
 
-        SettingsSectionCard("Pre-flight checklist") {
+        SettingsSectionCard("Preflight Checklist") {
             ChecklistRows(rocket.id, title = null, store, preflight, knownDevices, onOpenChecklist)
         }
 

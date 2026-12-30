@@ -1842,6 +1842,7 @@ struct OpenedRocketNotes: View {
 /// own sections. Android twin: SettingsScreen's BoardCalibrationRows.
 private struct BoardCalibrationRows: View {
     @ObservedObject var device: BLEDevice
+    @EnvironmentObject private var store: RocketProfileStore
 
     /// Calibrations run on the rocket, so they need it connected AND powered
     /// on (its sensors aren't running otherwise). Other settings stay editable
@@ -1861,14 +1862,17 @@ private struct BoardCalibrationRows: View {
     /// One status row that opens its calibration screen. Each screen reads the
     /// board again on the way out, so the row says what was just stored.
     private func row<Destination: View>(_ label: String, icon: String,
-                                        _ value: Bool?, _ text: String,
+                                        _ value: Bool?, _ text: String, note: String? = nil, warns: Bool = false,
                                         @ViewBuilder to destination: () -> Destination) -> some View {
         NavigationLink {
             destination()
                 .onDisappear { device.requestCalibrationStatus() }
         } label: {
             Label {
-                SideBySide { Text(label) } trailing: { Text(text).foregroundColor(color(value)) }
+                VStack(alignment: .leading, spacing: 2) {
+                    SideBySide { Text(label) } trailing: { Text(text).foregroundColor(color(value)) }
+                    if let note { Text(note).font(.caption).foregroundColor(warns ? .orange : .secondary) }
+                }
             } icon: {
                 Image(systemName: icon)
             }
@@ -1877,8 +1881,10 @@ private struct BoardCalibrationRows: View {
 
     var body: some View {
         let cal = device.calibration
+        let mag = store.magCalNote(device.unitID, cal.mag, heard: device.magCalStatus)
         // Magnetometer: the full tumble flow.
-        row("Magnetometer", icon: "location.north.line", cal.mag, BoardCalibration.rowText(cal.mag)) {
+        row("Magnetometer", icon: "location.north.line", cal.mag, BoardCalibration.rowText(cal.mag),
+            note: mag?.text, warns: mag?.isElsewhere == true) {
             MagCalView(device: device)
         }
         .disabled(!canCalibrate)
@@ -1893,7 +1899,8 @@ private struct BoardCalibrationRows: View {
         // screen of its own because the rocket reports progress once a second.
         // Its window also measures the high-g's bias against the low-g. Never
         // gated, as before: the screen itself says why it can't start.
-        row("Gyro", icon: "gyroscope", cal.gyro, gyroText(cal.gyro)) {
+        row("Gyro", icon: "gyroscope", cal.gyro, gyroText(cal.gyro),
+            note: BoardCalibration.gyroNote(cal.gyro, device.padCalStatus?.state)) {
             PadCalibrationView(device: device)
         }
         // No row for the high-g alignment ("hg_cal"): the six faces store it

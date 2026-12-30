@@ -1201,9 +1201,9 @@ private fun BoardHeader(
         card.board?.let {
             Text(if (demo) "$it  (virtual)" else it, style = MaterialTheme.typography.bodyMedium)
             Text(
-                "Network ${identity.networkId.takeIf { n -> n > 0 } ?: "—"} · " +
+                "Network ID ${identity.networkId.takeIf { n -> n > 0 } ?: "—"} · " +
                     "Board ID ${identity.rocketId.takeIf { n -> n > 0 } ?: "—"} · " +
-                    "fw ${identity.firmwareVersion.ifEmpty { "—" }}",
+                    "Firmware ${identity.firmwareVersion.ifEmpty { "—" }}",
                 style = MaterialTheme.typography.bodySmall,
                 color = quiet,
             )

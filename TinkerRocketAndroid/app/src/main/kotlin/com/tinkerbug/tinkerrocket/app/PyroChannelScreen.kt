@@ -54,6 +54,7 @@ import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import com.tinkerbug.tinkerrocket.session.AboveApogee
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
@@ -243,7 +244,9 @@ private fun PyroChannelScreen(
                 SettingsCaption(waitingText(session, syncer, known, matchedToRocket = ready))
                 return@Column
             }
-            PyroChannelFields(draft) { edited -> page.typed = rocketId!! to edited }
+            PyroChannelFields(draft, rockets.firstOrNull { it.id == rocketId }?.apogeeAglFt) { edited ->
+                page.typed = rocketId!! to edited
+            }
             held?.let { SettingsCaption(it.line) }
             if (session == null && open.rocketId == null && open.unitId != null) {
                 SettingsCaption(PyroChannelText.notConnected(boardName(open.unitId, knownList)))
@@ -306,7 +309,12 @@ private fun rememberPyroHeld(session: DeviceSession, channel: Int, units: UnitSy
 // ── The fields ───────────────────────────────────────────────────────────
 
 @Composable
-private fun PyroChannelFields(draft: PyroChannelDraft, onEdit: (PyroChannelDraft) -> Unit) = PageCard {
+private fun PyroChannelFields(
+    draft: PyroChannelDraft,
+    /** How high the rocket is expected to fly. */
+    apogeeFt: Double?,
+    onEdit: (PyroChannelDraft) -> Unit,
+) = PageCard {
     ToggleRow("Enabled", draft.enabled) { onEdit(draft.enabled(it)) }
     if (!draft.enabled) return@PageCard
     // Four triggers do not fit a segmented row, so a menu.
@@ -322,6 +330,9 @@ private fun PyroChannelFields(draft: PyroChannelDraft, onEdit: (PyroChannelDraft
         unit = if (PyroTriggerRule.isTime(draft.mode)) delayUnit else "$altitude on descent",
         help = PyroTriggerRule.triggerHelp(draft.mode, draft.untilOn),
     ) { onEdit(draft.value(it)) }
+    AboveApogee.editorLine(draft.channel, apogeeFt, draft.units)?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall, color = TrTheme.colors.rowCaution)
+    }
     if (!draft.isAscent) return@PageCard
     // Staging / air start: the channel's limits (owner, 2026-12-06).  The one
     // that is latched over the whole flight comes first.
