@@ -102,7 +102,8 @@ public data class BatteryReading(
      */
     val word: String?,
     val charge: String,
-    /** Under the row: what the pack needs. Null once it can no longer be changed. */
+    /** Under the row: what the pack needs. Null once it can no longer be changed,
+     *  and where the board flies on no pack of its type. */
     val note: String? = null,
 ) {
     public companion object {
@@ -125,11 +126,13 @@ public data class BatteryReading(
                 BatteryText.charge(code, volts, health)
             }
             val flying = phase.inFlight || phase == DisplayPhase.LANDED
+            // A LiFePO4 pack that the board does not start on: no voltage makes it ready.
+            val unfit = code == BatteryCode.LIFEPO4_UNFIT
             return BatteryReading(
                 volts = PinnedRow.Slot(voltsText(volts), if (volts == null) StatusLevel.NEUTRAL else level),
                 word = if (volts == null || code != BatteryCode.PERCENT) null else word,
                 charge = charge ?: "—",
-                note = if (flying || volts == null) null else note(code.type),
+                note = if (flying || unfit || volts == null) null else note(code.type),
             )
         }
 

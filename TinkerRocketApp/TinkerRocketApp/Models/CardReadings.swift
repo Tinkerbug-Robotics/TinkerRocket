@@ -90,7 +90,8 @@ struct BatteryReading: Equatable {
     /// whose Charge reading is that word.
     var word: String?
     let charge: String
-    /// Under the row: what the pack needs. nil once it can no longer be changed.
+    /// Under the row: what the pack needs. nil once it can no longer be changed,
+    /// and where the board flies on no pack of its type.
     var note: String?
 
     static func rocket(_ t: TelemetryData, phase: DisplayPhase) -> BatteryReading {
@@ -110,10 +111,12 @@ struct BatteryReading: Equatable {
             ? t.soc.flatMap { $0.isFinite && !unsure ? "~" + PadVerdict.percentText($0) : nil }
             : BatteryText.charge(code: code, volts: t.voltage, health: health)
         let flying = phase.inFlight || phase == .landed
+        // A LiFePO4 pack that the board does not start on: no voltage makes it ready.
+        let unfit = code == .lifepo4Unfit
         return BatteryReading(volts: .init(voltsText(t.voltage), t.voltage == nil ? .neutral : level),
                               word: t.voltage == nil || code != .percent ? nil : word,
                               charge: charge ?? "—",
-                              note: flying || t.voltage == nil ? nil : note(code.type))
+                              note: flying || unfit || t.voltage == nil ? nil : note(code.type))
     }
 
     /// The base station's cell, by the app's own two lines (`BaseBatteryWatch`).
