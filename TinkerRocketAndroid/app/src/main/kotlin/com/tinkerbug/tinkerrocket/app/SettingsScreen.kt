@@ -95,6 +95,7 @@ import com.tinkerbug.tinkerrocket.session.CalibrationSync
 import com.tinkerbug.tinkerrocket.session.ConfigGroups
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.KnownDevice
+import com.tinkerbug.tinkerrocket.session.MagCalNote
 import com.tinkerbug.tinkerrocket.session.ProfileRollWaypoint
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
 import com.tinkerbug.tinkerrocket.session.RegionStatus
@@ -585,7 +586,7 @@ fun SettingsScreen(
         }
         if (group == RocketSettingsGroup.CALIBRATION) {
             if (board != null && canOpen(group)) {
-                CalibrationSection(board, connected, powerOn, onOpenMagCal, onOpenAccelCal, onOpenGyroCal)
+                CalibrationSection(board, connected, powerOn, onOpenMagCal, onOpenAccelCal, onOpenGyroCal, store)
             } else {
                 AccessNotice(access, bootNotice)
             }
@@ -1381,11 +1382,12 @@ private fun CalibrationSection(
     onOpenMagCal: (() -> Unit)?,
     onOpenAccelCal: (() -> Unit)?,
     onOpenGyroCal: (() -> Unit)?,
+    store: RocketProfileStore,
 ) = Section("Calibration") {
     val canCalibrate = com.tinkerbug.tinkerrocket.session.AccelSixFace.canCalibrate(
         connected, board.isBaseStation, powerOn,
     )
-    BoardCalibrationRows(board, canCalibrate, onOpenMagCal, onOpenAccelCal, onOpenGyroCal)
+    BoardCalibrationRows(board, canCalibrate, onOpenMagCal, onOpenAccelCal, onOpenGyroCal, store)
     if ((onOpenMagCal != null || onOpenAccelCal != null) && !canCalibrate) {
         Text(
             com.tinkerbug.tinkerrocket.session.AccelCalReadout.ENTRY_POWER,
@@ -1920,9 +1922,12 @@ internal fun BoardCalibrationRows(
     onOpenMagCal: (() -> Unit)?,
     onOpenAccelCal: (() -> Unit)?,
     onOpenGyroCal: (() -> Unit)?,
+    store: RocketProfileStore? = null,
 ) {
     val cal by session.calibration.collectAsState()
     val padCal by session.padCalStatus.collectAsState()
+    val identity by session.identity.collectAsState()
+    val mag = rememberMagCalNote(store, identity.unitId, cal.mag, session)
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     @Composable
     fun row(
@@ -1932,6 +1937,8 @@ internal fun BoardCalibrationRows(
         text: String,
         onClick: (() -> Unit)?,
         enabled: Boolean = true,
+        note: String? = null,
+        warns: Boolean = false,
     ) {
         val clickable = onClick != null && enabled
         val alpha = if (onClick != null && !enabled) 0.38f else 1f
@@ -1944,7 +1951,7 @@ internal fun BoardCalibrationRows(
         ) {
             Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
             Spacer(Modifier.width(12.dp))
-            Box(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f)) {
                 SideBySide {
                     Text(label, Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium)
                     Text(
@@ -1957,18 +1964,51 @@ internal fun BoardCalibrationRows(
                         },
                     )
                 }
+                note?.let { CalibrationNote(it, warns) }
             }
             if (onClick != null) Chevron()
         }
     }
     row("Magnetometer", Icons.Outlined.Explore, cal.mag, BoardCalibration.rowText(cal.mag),
-        onOpenMagCal, canCalibrate)
+        onOpenMagCal, canCalibrate, note = mag?.text, warns = mag?.isElsewhere == true)
     row("Accelerometer", Icons.Outlined.ViewInAr, cal.accel, BoardCalibration.rowText(cal.accel),
         onOpenAccelCal, canCalibrate)
     // The gyro's progress while a pad calibration runs, as iOS shows it.
     val gyroText = padCal?.takeIf { it.calState == com.tinkerbug.tinkerrocket.protocol.PadCalState.RUNNING }
         ?.let { "${it.calProgress}%" } ?: BoardCalibration.rowText(cal.gyro)
-    row("Gyro", Icons.Outlined._3dRotation, cal.gyro, gyroText, onOpenGyroCal)
+    row("Gyro", Icons.Outlined._3dRotation, cal.gyro, gyroText, onOpenGyroCal,
+        note = BoardCalibration.gyroNote(cal.gyro, padCal?.calState))
+}
+
+/** When and where a calibration was made; [warns]: it is to be made again. */
+@Composable
+internal fun CalibrationNote(text: String, warns: Boolean) = Text(
+    text, style = MaterialTheme.typography.bodySmall,
+    color = if (warns) com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn
+    else MaterialTheme.colorScheme.onSurfaceVariant,
+)
+
+/**
+ * [RocketProfileStore.magCalNote], re-read as what it goes by changes.
+ * [session]: the board's own link, if it has one.
+ */
+@Composable
+internal fun rememberMagCalNote(
+    store: RocketProfileStore?,
+    unitId: String,
+    value: Boolean?,
+    session: DeviceSession? = null,
+): MagCalNote? {
+    if (store == null) return null
+    val boards by store.boards.collectAsState()
+    val rockets by store.rockets.collectAsState()
+    val heard = session?.magCalStatus?.collectAsState()?.value
+    return remember(boards, rockets, unitId, value, heard) {
+        store.magCalNote(unitId, value, heard) { ms ->
+            java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM)
+                .format(java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()))
+        }
+    }
 }
 
 @Composable
