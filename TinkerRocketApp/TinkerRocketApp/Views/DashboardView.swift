@@ -597,9 +597,8 @@ struct ConnectedFleetView: View {
     /// A Board ID that looks like two boards. Said of every rocket with a row:
     /// it blocks that one's pyro test, whichever is on screen.
     private var warnings: [AttentionNote] {
-        fleet.dashboardRockets.compactMap { RocketLink.duplicateIDWarning(for: $0) }.map {
-            AttentionNote(text: $0, icon: "exclamationmark.triangle.fill", level: .stop)
-        }
+        PadNotes.twoBoards(fleet.dashboardRockets.compactMap { RocketLink.duplicateIDWarning(for: $0) })
+            .map { AttentionNote($0) }
     }
 
     var body: some View {
@@ -810,7 +809,7 @@ struct ConnectedDashboardView: View {
         let known = PadVerdict.Known(
             pyroSettings: pyroSettings,
             sharesID: subject.map { RocketLink.sharesID($0, now: now) } ?? false,
-            updateUnfinished: syncer.settingsHold(device),
+            firmware: syncer.firmware(of: device),
             magCalibrated: magCalibrated,
             steers: device.features.finControl,
             family: family)
@@ -819,7 +818,7 @@ struct ConnectedDashboardView: View {
             known: known)
 
         let fade = opacity(now: now)
-        if phase != .powerOffSent { attention(phase).disabled(gone) }
+        if phase != .powerOffSent { attention(phase, verdict: verdict).disabled(gone) }
         ForEach(order, id: \.self) { card in
             switch card {
             case .rocket:
@@ -905,7 +904,7 @@ struct ConnectedDashboardView: View {
 
     /// What must be seen before the cards.
     @ViewBuilder
-    private func attention(_ phase: DisplayPhase) -> some View {
+    private func attention(_ phase: DisplayPhase, verdict: PadVerdict) -> some View {
         // A base station scanning for noise hears no rocket until it ends.
         if relayed, let scanDetail = BaseScanCopy.detail(secondsLeft: telemetry.bs_scan_s) {
             BaseScanBanner(detail: scanDetail)
@@ -922,8 +921,8 @@ struct ConnectedDashboardView: View {
         // local launch latch.  The latch alone dies on BLE reconnect
         // (BLEDevice is recreated), which made the Stop-sim control vanish
         // mid-sim; telemetry keeps the banner up as long as the sim runs.
-        if phase != .off, device.simLaunched || telemetry.sim_active {
-            SimModeBannerView {
+        if SimBanner.isShown(phase: phase, started: device.simLaunched, telemetry) {
+            SimModeBannerView(finished: SimBanner.isFinished(telemetry)) {
                 // #390: stop the sim on the focused rocket only when the
                 // link is a BS relay (broadcast stop would also hit a
                 // neighboring rocket mid-sim).
@@ -961,77 +960,34 @@ struct ConnectedDashboardView: View {
             GnssAbsentBannerView(reason: telemetry.noGnssReason)
         }
 
-        AttentionCard(notes: notes(phase))
+        AttentionCard(notes: notes(phase, verdict: verdict))
     }
 
     private var needsRocket: Bool {
         !device.unitID.isEmpty && profileStore.rocketOfBoard(device.unitID) == nil
     }
 
-    /// The quiet lines. On the pad the Readiness card gives the reasons of the
-    /// verdict, so what is one of them is not said twice.
-    private func notes(_ phase: DisplayPhase) -> [AttentionNote] {
-        var notes: [AttentionNote] = []
-        let reasonsShown = DashboardCard.order(in: phase).contains(.readiness) && telemetry.hasSensorHealth
-
-        // #1553: the pyro fault-current trip fired this boot — the OC dropped
-        // arm consent for 250 ms on > 30 A: a channel likely did not fire.
-        // The LoRa relay does not carry the direct link's keys.
-        if !relayed, !reasonsShown, let text = telemetry.pyroFaultAdvisoryText {
-            notes.append(AttentionNote(text: text, icon: "bolt.trianglebadge.exclamationmark", level: .stop))
+    /// The lines of the Attention list (`PadNotes`). What the verdict gives as a
+    /// reason is not said twice.
+    private func notes(_ phase: DisplayPhase, verdict: PadVerdict) -> [AttentionNote] {
+        let known = PadNotes.Known(
+            family: family,
+            firmware: relayed ? nil : syncer.firmware(of: device),
+            loraOff: device.rocketConfig?.loraTxDisabled == true,
+            // Of a relayed one the radio carries none of it, so the line says
+            // from when it is.
+            notCalibrated: relayed
+                ? subject.flatMap { RegistryCalibration.text(for: $0, in: fleet.knownDevices) }
+                : device.calibration.notCalibratedLine,
+            trimmed: device.showTrimAdvisory,
+            firmwareDiffers: FirmwareStamp.mismatchLine(
+                FirmwareMismatch.units(baseStation: fleet.foregroundBaseStation, rockets: fleet.dashboardRockets,
+                                       knownDevices: fleet.knownDevices)),
+            // Readiness says it on the pad.
+            pacing: DashboardCard.order(in: phase).contains(.readiness) ? nil : pacing)
+        return PadNotes.of(telemetry, relayed: relayed, phase: phase, verdict: verdict, known: known).map {
+            AttentionNote($0) { activeSheet = .settings(device) }
         }
-        // What the battery's color does not say. The best time for it: before
-        // the rocket is powered on, when nothing judges the pack. That the board
-        // had switched itself off is no reason of the verdict.
-        if let text = reasonsShown ? (telemetry.battery_slept ? BatteryText.slept : nil)
-            : telemetry.batteryAdvisoryText(family: family) {
-            notes.append(AttentionNote(text: text, level: .stop))
-        }
-        if !relayed {
-            let settings = { activeSheet = .settings(device) }
-            // A muted rocket looks exactly like a working one from a directly
-            // connected phone, right up until it flies and there is no downlink
-            // to follow it with.  A base station hears nothing from it at all.
-            if phase != .off, device.rocketConfig?.loraTxDisabled == true {
-                notes.append(AttentionNote(text: "LoRa off — no telemetry downlink",
-                                           icon: "antenna.radiowaves.left.and.right.slash", open: settings))
-            }
-            // #1166: the hold-up supercap never charged.  It looks exactly like
-            // one that did, right up until the pack bounces.
-            if let text = telemetry.holdupAdvisoryText {
-                notes.append(AttentionNote(text: text, icon: "bolt.slash"))
-            }
-            if let text = telemetry.pyroOverlapAdvisoryText {
-                notes.append(AttentionNote(text: text, icon: "bolt.horizontal"))
-            }
-            // #412: the LoRa daughterboard is absent or its firmware does not
-            // match.
-            if let text = telemetry.modemAdvisoryText {
-                notes.append(AttentionNote(text: text, icon: "antenna.radiowaves.left.and.right.slash"))
-            }
-            // #1629: what this board's flight computer lacks for calibration,
-            // as the board said it.  Settings lists each sensor.
-            if phase != .off, let text = device.calibration.notCalibratedLine {
-                notes.append(AttentionNote(text: text, open: settings))
-            }
-        } else if let subject, let text = RegistryCalibration.text(for: subject, in: fleet.knownDevices) {
-            notes.append(AttentionNote(text: text))
-        }
-        // Readiness says it on the pad.
-        if !DashboardCard.order(in: phase).contains(.readiness), let pacing {
-            notes.append(AttentionNote(text: pacing, icon: "timer", level: .neutral))
-        }
-        // #1085: the frame was cut short to fit the link: most values are
-        // missing, and it must not look like a dead rocket.
-        if device.showTrimAdvisory {
-            notes.append(AttentionNote(text: BLEDevice.trimAdvisoryText, icon: "chart.bar.doc.horizontal"))
-        }
-        if let text = FirmwareStamp.mismatchLine(
-            FirmwareMismatch.units(baseStation: fleet.foregroundBaseStation, rockets: fleet.dashboardRockets,
-                                   knownDevices: fleet.knownDevices)) {
-            notes.append(AttentionNote(text: text))
-        }
-        return notes
     }
 
     // MARK: Parts of the cards
@@ -1540,6 +1496,8 @@ struct SearchingBanner: View {
 }
 
 struct SimModeBannerView: View {
+    /// The simulated flight has landed, and Stop is what ends it.
+    var finished = false
     var onStop: () -> Void
     @Environment(\.dynamicTypeSize) private var textSize
 
@@ -1548,10 +1506,11 @@ struct SimModeBannerView: View {
         let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout())
         layout {
             VStack(spacing: 4) {
-                Text("SIM MODE")
+                Text(SimBanner.title(finished: finished))
                     .font(.system(.largeTitle, design: .monospaced, weight: .bold))
                     .foregroundColor(TRColor.rowCaution)
-                Text("Simulated flight. The rocket is not moving.")
+                    .minimumScaleFactor(0.6)
+                Text(SimBanner.detail(finished: finished))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -1563,7 +1522,7 @@ struct SimModeBannerView: View {
                 VStack(spacing: 4) {
                     Image(systemName: "stop.fill")
                         .font(.title2)
-                    Text("Stop")
+                    Text(SimBanner.stop)
                         .font(.caption.bold())
                 }
                 .foregroundColor(.white)
@@ -1572,6 +1531,7 @@ struct SimModeBannerView: View {
                 .background(Color.red)
                 .cornerRadius(10)
             }
+            .accessibilityLabel(SimBanner.stopSpoken)
         }
         .padding()
         .frame(maxWidth: .infinity)
@@ -3065,7 +3025,7 @@ struct TestingControlsView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("The rocket flies on synthetic sensors. Pyro channels don't fire.")
+            Text("The rocket flies on synthetic sensors. Pyro channels don't fire. " + SimBanner.beforeStart)
         }
     }
 
