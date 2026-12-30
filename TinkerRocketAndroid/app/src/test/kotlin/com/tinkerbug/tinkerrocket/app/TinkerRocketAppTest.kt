@@ -880,6 +880,16 @@ class TinkerRocketAppTest {
         assertEquals(1, count("Save area offline"))
     }
 
+    /** The first Scan does the asking ([PermissionQuestionsTest]).  Notifications are never asked for. */
+    @Test
+    fun aNewPhone_isAskedForNothingAsTheAppOpens() {
+        shadowOf(app).denyPermissions(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        open { phone ->
+            assertEquals("the front page is there", listOf(1, 1), listOf(count("My Devices"), count("Scan")))
+            phone.onActivity { assertNull(shadowOf(it).lastRequestedPermission) }
+        }
+    }
+
     /**
      * `GAP-E6`: with no board connected the system's Back left the app from
      * Saved Flights, from a chart opened there, and from Saved Landings and

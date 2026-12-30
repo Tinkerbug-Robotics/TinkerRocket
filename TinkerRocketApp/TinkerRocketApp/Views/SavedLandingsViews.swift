@@ -383,6 +383,7 @@ struct SavedLandingsMapView: View {
         .navigationBarTitleDisplayMode(.inline)
         .brandedToolbar()
         .onAppear {
+            locationManager.ask()
             if let newest = landingLog.landings.first {
                 center(on: newest)
             } else {

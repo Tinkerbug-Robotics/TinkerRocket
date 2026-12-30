@@ -89,8 +89,9 @@ private struct PyroQuestionRow: View {
     }
 }
 
-/// The way back to the question for whoever put it off: beside the settings
-/// line that says the pyro settings were not sent.
+/// The way to the question, and the only one: it never opens by itself (user,
+/// 2026-12-30). Under the settings line that says the pyro settings were not
+/// sent.
 struct PyroQuestionLink: View {
     @ObservedObject var device: BLEDevice
     @EnvironmentObject private var syncer: ActiveRocketSyncer

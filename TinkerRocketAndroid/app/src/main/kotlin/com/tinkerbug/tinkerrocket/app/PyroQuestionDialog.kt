@@ -21,7 +21,6 @@ import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
-import com.tinkerbug.tinkerrocket.session.BoardQuestion
 import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 
@@ -98,12 +97,13 @@ private fun Side(head: String, words: String, differs: Boolean) {
 }
 
 /**
- * The way back to the question for whoever put it off: under the settings line
- * that says the pyro settings were not sent ([state], of the board on
- * [session]).  [BoardQuestions] asks again, over whatever screen is up.
+ * The way to the question, and the only one: it never opens by itself (user,
+ * 2026-12-30).  Under the settings line that says the pyro settings were not
+ * sent ([state], of the board on [session]).  [BoardQuestions] shows the
+ * dialog, over whatever screen the button is on.
  */
 @Composable
 internal fun PyroQuestionLink(state: SyncState?, session: DeviceSession) {
     if (state != SyncState.AsksPyro) return
-    TextButton(onClick = { session.forgetAsked(BoardQuestion.WHICH_PYRO) }) { Text("Choose Pyro Settings") }
+    TextButton(onClick = { session.openPyroChoice() }) { Text("Choose Pyro Settings") }
 }

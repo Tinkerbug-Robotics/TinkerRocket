@@ -165,6 +165,7 @@ fun DriftPredictionScreen(container: AppContainer, onBack: () -> Unit, openOn: U
     val units by container.units.system.collectAsState()
     val scope = rememberCoroutineScope()
 
+    AskForLocation(container.phoneLocation)
     DisposableEffect(Unit) {
         container.phoneLocation.start()
         onDispose { container.phoneLocation.stop() }

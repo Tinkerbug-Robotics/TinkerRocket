@@ -30,14 +30,20 @@ public data class OwnerCodeRequest(
     val changed: Boolean = false,
 )
 
-/** What the app says or asks about owner codes, over whatever is on screen. */
-public sealed interface OwnerNotice {
-    public data object AskToProtect : OwnerNotice
+/** What a tap about owner codes opens, over whatever is on screen. */
+public enum class OwnerNotice { NEW_CODE, NOT_SAVED }
 
-    /** The code was just made: it is shown once. */
-    public data object NewCode : OwnerNotice
-    public data object NotSaved : OwnerNotice
-    public data class Damaged(val board: String, val givenAgain: Boolean) : OwnerNotice
+/**
+ * What there is to say or ask about them that nobody tapped for: a line on the
+ * page, never over it (user, 2026-12-30).
+ */
+public sealed interface OwnerLine {
+    public data object AskToProtect : OwnerLine
+
+    /** The app made the code, for the user's first board. */
+    public data object NewCode : OwnerLine
+    public data object NotSaved : OwnerLine
+    public data class Damaged(val board: String, val givenAgain: Boolean) : OwnerLine
 }
 
 /**
@@ -100,11 +106,19 @@ public class FleetOwner(
 ) : OwnerEvents {
     private val _codeRequest = MutableStateFlow<OwnerCodeRequest?>(null)
 
-    /** A board that was connected, or tried, wants a code. */
+    /** The board whose code is being entered. */
     public val codeRequest: StateFlow<OwnerCodeRequest?> = _codeRequest.asStateFlow()
+
+    private val _codeNeeded = MutableStateFlow<OwnerCodeRequest?>(null)
+
+    /** A board that turned this phone away: said on the page, which has the way to enter the code. */
+    public val codeNeeded: StateFlow<OwnerCodeRequest?> = _codeNeeded.asStateFlow()
 
     private val _notice = MutableStateFlow<OwnerNotice?>(null)
     public val notice: StateFlow<OwnerNotice?> = _notice.asStateFlow()
+
+    private val _line = MutableStateFlow<OwnerLine?>(null)
+    public val line: StateFlow<OwnerLine?> = _line.asStateFlow()
 
     /** How "Make It Mine" goes for one board. */
     public data class TakeBack(val deviceId: String, val state: State) {
@@ -124,9 +138,19 @@ public class FleetOwner(
     /** Proofs in a row that a link ended on. */
     private val wrongCodes = mutableMapOf<String, Int>()
 
-    /** A board that needs a code was tapped. */
+    /** A board that needs a code was tapped, or the line that says so. */
     public fun ask(request: OwnerCodeRequest) {
+        noLongerNeeded(request.deviceId)
         _codeRequest.value = request
+    }
+
+    /** "Not Now". */
+    public fun closeCodeNeeded() {
+        _codeNeeded.value = null
+    }
+
+    private fun noLongerNeeded(deviceId: String) {
+        if (_codeNeeded.value?.deviceId == deviceId) _codeNeeded.value = null
     }
 
     public fun closeRequest() {
@@ -138,6 +162,16 @@ public class FleetOwner(
 
     public fun closeNotice() {
         _notice.value = null
+    }
+
+    public fun closeLine() {
+        _line.value = null
+    }
+
+    /** The line that says the app made a code was tapped. */
+    public fun showNewCode() {
+        _line.value = null
+        _notice.value = OwnerNotice.NEW_CODE
     }
 
     /** Any sighting, in every scan. */
@@ -162,10 +196,10 @@ public class FleetOwner(
             val own = owners.protect()
             if (own == null) {
                 _takeBack.value = null
-                _notice.value = OwnerNotice.NotSaved
+                _notice.value = OwnerNotice.NOT_SAVED
                 return fleet().disconnect(id)
             }
-            if (isNew) _notice.value = OwnerNotice.NewCode
+            if (isNew) _notice.value = OwnerNotice.NEW_CODE
             return give(session, own)
         }
         // Its broadcast says whose code it has.  Not seen, or without an owner
@@ -184,6 +218,7 @@ public class FleetOwner(
     override fun boardLetIn(session: DeviceSession, hello: OwnerHello) {
         val id = session.deviceId
         wrongCodes.remove(id)
+        noLongerNeeded(id)
         if (isTakingBack(id)) {
             _takeBack.value = TakeBack(id, TakeBack.State.DONE)
             closeRequest()
@@ -215,7 +250,7 @@ public class FleetOwner(
     }
 
     private fun askForCode(session: DeviceSession, changed: Boolean) {
-        _codeRequest.value = OwnerCodeRequest(
+        _codeNeeded.value = OwnerCodeRequest(
             session.deviceId, session.connectedDeviceName,
             isBaseStation = session.isBaseStation.takeIf { session.identity.value.deviceType != BleDeviceType.UNKNOWN },
             // The one the code failed on is no help to check the next.
@@ -255,7 +290,7 @@ public class FleetOwner(
         )
         if (hello.wasDamaged && !link.saidDamaged) {
             link.saidDamaged = true
-            _notice.value = OwnerNotice.Damaged(
+            _line.value = OwnerLine.Damaged(
                 knownDevices.device(unitId)?.listName.orEmpty().ifEmpty { session.displayName },
                 givenAgain = owners.mode.value == OwnerMode.ON,
             )
@@ -269,7 +304,7 @@ public class FleetOwner(
             OwnerRules.Step.Nothing -> Unit
             OwnerRules.Step.MakeCode -> {
                 val made = owners.makeOwn()
-                _notice.value = if (made == null) OwnerNotice.NotSaved else OwnerNotice.NewCode
+                _line.value = if (made == null) OwnerLine.NotSaved else OwnerLine.NewCode
                 if (made != null) give(session, made)
             }
             OwnerRules.Step.AskToProtect -> askToProtect()
@@ -292,7 +327,7 @@ public class FleetOwner(
     }
 
     private fun askToProtect() {
-        if (_notice.value == null) _notice.value = OwnerNotice.AskToProtect
+        if (_line.value == null) _line.value = OwnerLine.AskToProtect
     }
 
     private fun situation(session: DeviceSession, hello: OwnerHello, lastMark: String?): OwnerRules.Situation {
@@ -331,25 +366,27 @@ public class FleetOwner(
 
     /** "Protect" was tapped.  The code is shown when it is new. */
     public fun protectBoards(): Job = scope.launch {
+        if (_line.value == OwnerLine.AskToProtect) closeLine()
         val isNew = owners.own == null
         if (owners.protect() == null) {
-            _notice.value = OwnerNotice.NotSaved
+            _notice.value = OwnerNotice.NOT_SAVED
         } else {
-            _notice.value = OwnerNotice.NewCode.takeIf { isNew }
+            _notice.value = OwnerNotice.NEW_CODE.takeIf { isNew }
             codesChanged()
         }
     }
 
     public fun doNotProtectBoards(): Job = scope.launch {
-        _notice.value = null
+        closeLine()
         owners.setMode(OwnerMode.OFF)
     }
 
     public fun makeNewCode(): Job = scope.launch {
-        if (owners.makeOwn() == null) _notice.value = OwnerNotice.NotSaved else codesChanged()
+        if (owners.makeOwn() == null) _notice.value = OwnerNotice.NOT_SAVED else codesChanged()
     }
 
     public fun removeOwner(): Job = scope.launch {
+        if (_line.value == OwnerLine.NewCode) closeLine()
         owners.setMode(OwnerMode.OFF)
         codesChanged()
     }
@@ -363,6 +400,7 @@ public class FleetOwner(
         for (device in fleet().devices.value.values) {
             if (device.session.owner.entry?.isOwn == true) device.session.owner.entry = null
         }
+        if (_line.value == OwnerLine.NewCode) closeLine()
         owners.forgetOwn()
     }
 
