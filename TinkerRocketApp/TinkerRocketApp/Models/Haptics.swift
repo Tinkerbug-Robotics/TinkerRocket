@@ -31,6 +31,7 @@ enum Haptics {
         case voice
         case simLaunch, simStop
         case groundTest
+        case endRestoredFlight
         case pyroSave
         case reconnect, stopLooking
         case switchRocket

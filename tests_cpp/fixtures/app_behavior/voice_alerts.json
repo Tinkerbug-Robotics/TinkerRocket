@@ -42,6 +42,7 @@
   ["Do not fly — battery too high", "Do not fly. Battery too high."],
   ["Do not fly — pyro not sent", "Do not fly. Pyro not sent."],
   ["Do not fly — pyro fault trip", "Do not fly. Pyro fault trip."],
+  ["Do not fly — switched itself on", "Do not fly. Switched itself on."],
   ["Do not fly — state unknown", "Do not fly. State unknown."],
   ["Do not fly — IMU failed", "Do not fly. IMU failed."],
   ["Ready to fly", "Ready to fly"]
@@ -520,7 +521,7 @@
   "voice": "tap",
   "simLaunch": "firm",
   "simStop": "tap",
-  "groundTest": "tap",
+  "groundTest": "tap", "endRestoredFlight": "tap",
   "pyroSave": "tap",
   "reconnect": "tap",
   "stopLooking": "tap",

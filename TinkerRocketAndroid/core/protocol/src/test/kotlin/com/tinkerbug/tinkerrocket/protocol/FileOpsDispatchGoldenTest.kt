@@ -413,6 +413,15 @@ class FileOpsDispatchGoldenTest {
     }
 
     @Test
+    fun `the end of a restored flight parses and a cut frame drops`() {
+        // [0xCF][69][result] — the OC's answer to command 69.
+        val msg = FileOpsDispatch.parse(byteArrayOf(0xCF.toByte(), 69, 3))
+        assertEquals(FileOpsMessage.RestoredFlightAnswer(result = 3), msg)
+        assertNull(FileOpsDispatch.parse(byteArrayOf(0xCF.toByte(), 69)))
+        assertNull(FileOpsDispatch.parse(byteArrayOf(0xCF.toByte(), 70, 3)))
+    }
+
+    @Test
     fun `magcal golden frame also dispatches through the demux`() {
         // The MagCalStatusTest suite covers decode() in depth; this pins the
         // demux path (discriminator stripped, ≥23 gate) end-to-end.

@@ -782,6 +782,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             // #390: piggyback the focused-rocket staleness overlay on the
             // same tick so it advances even when no frames arrive.
             self?.refreshFocusedRelayFreshness()
+            self?.refreshRelayOrders()
             self?.refreshServoTestHold()
         }
     }
@@ -850,6 +851,103 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         if simSawNonReady && t.state == "READY" {
             simLaunched = false
             simSawNonReady = false
+        }
+    }
+
+    // MARK: - Orders through a base station
+
+    /// What was asked of a rocket through this base station and is not done yet,
+    /// or was not done (RelayOrder.swift, #2157 T11-S5).
+    @Published private(set) var relayOrders: [RelayOrder.Kind: RelayOrder.Open] = [:]
+
+    /// From now on the rocket's frames are watched for what was just asked of it.
+    func noteRelayOrder(_ kind: RelayOrder.Kind, on: Bool) {
+        guard isBaseStation, let focus = focusRocketID else { return }
+        relayOrders[kind] = .init(order: RelayOrder(kind: kind, on: on, rocketID: focus, sentAt: nowProvider(),
+                                                    gapMs: focusedPadGapMs))
+        refreshRelayOrders()
+    }
+
+    func forgetRelayOrder(_ kind: RelayOrder.Kind) {
+        if relayOrders[kind] != nil { relayOrders[kind] = nil }
+    }
+
+    /// With every frame of the followed rocket, and every 2 s so that a rocket
+    /// that is not heard runs out of time too.
+    func refreshRelayOrders() {
+        guard !relayOrders.isEmpty else { return }
+        let now = nowProvider()
+        var open = relayOrders
+        for (kind, one) in relayOrders {
+            // Another rocket is on screen: the answer would stand under its buttons.
+            guard isBaseStation, one.order.rocketID == focusRocketID,
+                  let remote = remoteRockets.first(where: { $0.rocketID == one.order.rocketID })
+            else { open[kind] = nil; continue }
+            let outcome = one.order.outcome(says: RelayOrder.says(kind, remote.telemetry), heardAt: remote.lastSeen, now: now)
+            open[kind] = outcome == .done ? nil : .init(order: one.order, outcome: outcome)
+            // No simulation: its banner would stay up for good.
+            if simLaunched, kind == .simulation, one.order.on, outcome == .noAnswer || outcome == .notDone {
+                clearSimBanner()
+            }
+        }
+        if open != relayOrders { relayOrders = open }
+    }
+
+    /// Record on the rocket or stop, on either link. The state asked for and not
+    /// a bare toggle: that inverts whenever the app and the board disagree, and
+    /// the base station's own goes by its CSV log.
+    func setRocketLog(on: Bool) {
+        let payload = Data([on ? 1 : 0])
+        if isBaseStation {
+            guard let rid = focusRocketID else { return }
+            sendRelayCommand(targetRocketID: rid, innerCommand: 23, innerPayload: payload)
+            noteRelayOrder(.rocketLog, on: on)
+        } else {
+            sendRawCommand(23, payload: payload)
+        }
+    }
+
+    /// The same for the camera (cmd 1).
+    func setCamera(on: Bool) {
+        let payload = Data([on ? 1 : 0])
+        if isBaseStation {
+            guard let rid = focusRocketID else { return }
+            sendRelayCommand(targetRocketID: rid, innerCommand: 1, innerPayload: payload)
+            noteRelayOrder(.camera, on: on)
+        } else {
+            sendRawCommand(1, payload: payload)
+        }
+    }
+
+    /// Start a simulation: its settings (cmd 5), then the start (cmd 6). Through
+    /// a base station both go to the followed rocket by its number (#390): a
+    /// second one that is on must not start because its neighbor did.
+    func startSimulation(settings payload: Data) {
+        sendTimeSync()  // Fresh phone time for unique sim filenames
+        let relayTo = isBaseStation ? focusRocketID : nil
+        if let relayTo {
+            sendRelayCommand(targetRocketID: relayTo, innerCommand: 5, innerPayload: payload)
+        } else {
+            sendRawCommand(5, payload: payload)
+        }
+        // The base station sends the settings several times over the radio first.
+        DispatchQueue.main.asyncAfter(deadline: .now() + (relayTo == nil ? 0.3 : 1)) { [weak self] in
+            guard let self else { return }
+            self.markSimLaunched()
+            guard let relayTo else { return self.sendCommand(6) }
+            self.sendRelayCommand(targetRocketID: relayTo, innerCommand: 6)
+            if relayTo == self.focusRocketID { self.noteRelayOrder(.simulation, on: true) }
+        }
+    }
+
+    func stopSimulation() {
+        if isBaseStation, let rid = focusRocketID {
+            sendRelayCommand(targetRocketID: rid, innerCommand: 7)
+            clearSimBanner()
+            noteRelayOrder(.simulation, on: false)
+        } else {
+            sendCommand(7)
+            clearSimBanner()
         }
     }
 
@@ -1502,8 +1600,34 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// command. The outcome arrives as a 0xCF file-ops notification, because
     /// "sent" and "done" are genuinely different claims on a link with no
     /// acknowledgement.
-    func sendEndRestoredFlight() {
-        sendRawCommand(69, payload: Data())
+    func endRestoredFlight() {
+        sendRawCommand(69, payload: Data())   // RestoredFlight.command
+        restoredFlightAnswer = .asked
+        restoredFlightAsks += 1
+        let ask = restoredFlightAsks
+        DispatchQueue.main.asyncAfter(deadline: .now() + RestoredFlight.waitSec) { [weak self] in
+            self?.restoredFlightWaitIsOver(ask: ask)
+        }
+    }
+
+    func restoredFlightWaitIsOver(ask: Int) {
+        if ask == restoredFlightAsks, restoredFlightAnswer?.isOpen == true { restoredFlightAnswer = .silent }
+    }
+
+    /// What came of `endRestoredFlight`; nil when it was not asked, or once the
+    /// flight has ended.
+    @Published private(set) var restoredFlightAnswer: RestoredFlight.Answer?
+    private(set) var restoredFlightAsks = 0
+
+    /// 0xCF: `[marker][69][result]`.
+    private func parseRestoredFlightAnswer(_ data: Data) {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 3, bytes[1] == RestoredFlight.command else {
+            print("[RECOVERY] unknown answer (\(bytes.count) bytes)")
+            return
+        }
+        print("[RECOVERY] end of the restored flight: answer \(bytes[2])")
+        restoredFlightAnswer = bytes[2] == 3 ? nil : .board(bytes[2])
     }
 
     func sendServoConfig(biases: [Int16], hz: Int16, minUs: Int16, maxUs: Int16,
@@ -2329,32 +2453,6 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
 
     func sendToggleLogging() {
         sendCommand(23)
-    }
-
-    /// Rocket flash logging around a pyro test, path-aware. Direct link: the
-    /// legacy cmd-23 toggle (PyroTestView only calls this when the current
-    /// state differs from `on`, per the #385 guard). BS link: the BS's own
-    /// BLE cmd 23 is the wrong tool — its toggle authority is the BS CSV
-    /// logging state, so with BS logging on and rocket logging off it would
-    /// STOP the BS log mid-test and never start the rocket's. Relay uplink
-    /// cmd 23 with the desired-state payload instead: rocket-only, and
-    /// idempotent across the blind retry train.
-    func setRocketLoggingForTest(on: Bool) {
-        if isBaseStation {
-            guard let rid = focusRocketID else { return }
-            sendRelayCommand(targetRocketID: rid, innerCommand: 23,
-                             innerPayload: Data([on ? 1 : 0]))
-        } else {
-            // #1089: send the DESIRED state, not the blind toggle. The bare
-            // sendCommand(23) form (firmware "legacy app compat", flips from
-            // current state) was abandoned everywhere else after the 2026-08-16
-            // bench — ControlsView and Android's toggleLoggingWithState both
-            // send the byte. The stop side of the pyro test is gated only on
-            // startedLoggingForTest, so a blind toggle there could START a
-            // fresh log instead of stopping one if the session ended by other
-            // means between T-5 and stop.
-            sendRawCommand(23, payload: Data([on ? 1 : 0]))
-        }
     }
 
     /// #435: Drift-Cast flight stabilization aim point, BLE cmd 28 — handled end-to-end
@@ -3254,6 +3352,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         case 0xCC: parseRocketStorageStats(data)
         case 0xCD: parseBaseStationStorageStats(data)
         case 0xCE: parsePyroTestRefusal(data)  // pyro-test refusal
+        case RestoredFlight.answerMarker: parseRestoredFlightAnswer(data)
         case 0xD0: parsePadCalStatus(data)     // pad calibration, #1600 phase 5
         case 0xD1: parseAccelCalStatus(data)   // accelerometer six-face calibration, #1629
         case 0xD2: parseSdrAlignStatus(data)   // the gnss-sdr-dev board's IMU mounting
@@ -3869,6 +3968,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 if rocketID == focusRocketID {
                     self.updateSimBannerLatch(newTelemetry)
                     self.telemetry = newTelemetry
+                    self.refreshRelayOrders()
                     // Mirror the latched fix (#140).  Only assign when the
                     // cache returns a non-nil value so a GPS-less packet
                     // can't blank the marker.

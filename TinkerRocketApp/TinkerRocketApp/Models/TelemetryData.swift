@@ -36,6 +36,11 @@ struct TelemetryData: Codable {
     var pyro_fault_trips: Int?
     var pyro_fault_peak_a: Float?
     var pyro_overlap: Int?
+    /// "pr" (#2157): what a base station last heard this rocket say of its
+    /// charges, see `RadioPyroReport`.  nil: nothing, so nobody may read "not
+    /// fired" out of it.  Never on the rocket's own link, which has "ps".
+    var pyro_radio_report: Int?
+    var radioPyro: RadioPyroReport? { pyro_radio_report.map(RadioPyroReport.init) }
     // #412: the LoRa daughterboard's own firmware version ("mfw") and the out
     // computer's verdict on it ("mst"). Direct link only — a protocol mismatch
     // disables the radio, so the fault cannot announce itself over LoRa.
@@ -304,6 +309,13 @@ struct TelemetryData: Codable {
     var noGnssReason: NoGnssReason? {
         gnssAbsentMode ? NoGnssReason(rawValue: (flight_status_bits >> 11) & 0x3) : nil
     }
+
+    /// The board switched its flight computer on by itself, from a flight that
+    /// never ended cleanly.  A direct link only, like the next (#2157 T03-S8).
+    var selfPowered: Bool { flight_status_bits & 0x2000 != 0 }
+    /// It took a flight up again after a restart, and that flight goes on: the
+    /// one command 69 can end (`RestoredFlight`).
+    var restoredFlight: Bool { flight_status_bits & 0x4000 != 0 }
 
     // Source rocket identity (base station relay only, nil for direct BLE)
     var source_rocket_id: Int?        // rocket_id from LoRa header
@@ -608,9 +620,10 @@ struct TelemetryData: Codable {
     /// pack went over 30 A with consent up — a shorted e-match or harness
     /// mid-pulse.  Not quiet: the channel that tripped it likely did not
     /// fire, and nothing else on the phone says why.  nil = no trip this
-    /// boot.  Android twin: `pyroFaultAdvisoryText(Int?, Float?)`.
+    /// boot.  Over the radio only that there was one is known, not how many or
+    /// the current (#2157).  Android twin: `pyroFaultAdvisoryText(Int?, Float?)`.
     var pyroFaultAdvisoryText: String? {
-        guard let n = pyro_fault_trips, n > 0 else { return nil }
+        guard let n = pyro_fault_trips ?? (radioPyro?.faultTrip == true ? 1 : nil), n > 0 else { return nil }
         var head = n == 1 ? "Pyro fault-current trip" : "Pyro fault-current trip ×\(n)"
         if let a = pyro_fault_peak_a {
             // 40.9 is the INA230's ceiling, not a measurement.
@@ -904,6 +917,7 @@ struct TelemetryData: Codable {
         case pyro_fault_trips = "pft"  // #1553
         case pyro_fault_peak_a = "pfa" // #1553
         case pyro_overlap = "pfo"      // #1553
+        case pyro_radio_report = "pr"  // #2157, a base station's
         case modem_fw = "mfw"          // #412
         case modem_state = "mst"       // #412
         case voltage = "vol"
@@ -1014,6 +1028,7 @@ struct TelemetryData: Codable {
         pyro_fault_trips = flexInt(.pyro_fault_trips)
         pyro_fault_peak_a = try c.decodeIfPresent(Float.self, forKey: .pyro_fault_peak_a)
         pyro_overlap = flexInt(.pyro_overlap)
+        pyro_radio_report = flexInt(.pyro_radio_report)              // absent stays nil, and 0 is a report
         // #412: absent stays nil ("no daughterboard on this board"), never 0.
         // flexInt for the same reason every integer key uses it (#571): one
         // field emitted as a float would otherwise throw and lose the frame.

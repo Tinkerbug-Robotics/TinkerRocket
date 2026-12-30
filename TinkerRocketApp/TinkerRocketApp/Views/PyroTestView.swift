@@ -168,8 +168,8 @@ struct PyroTestView: View {
     // What the channel read right before this run's fire. Open after it means
     // that the charge fired only if this is .present.
     @State private var continuityAtFire: BLEDevice.PyroContinuity = .noData
-    // The channel showed FIRED during this run's countdown, on its own link: it
-    // then still does after the fire, and proves nothing (`PyroDirectResult`).
+    // The channel showed FIRED during this run's countdown: it then still does
+    // after the fire, and proves nothing (`PyroDirectResult`).
     @State private var firedBefore = false
     // Counts runs: the clip of a stopped one is saved a while later, or when the
     // app is back in front, and must not end the countdown that runs by then.
@@ -225,7 +225,9 @@ struct PyroTestView: View {
             switch state {
             case .countdown:
                 secondsRemaining -= 1
-                if device.telemetry.pyroFired(channel: channel) { firedBefore = true }
+                if PadVerdict.firedChannels(device.telemetry, relayed: device.isBaseStation).contains(channel) {
+                    firedBefore = true
+                }
                 // Start recording + logging at T-5
                 if secondsRemaining == 5 {
                     // #385: cmd 23 is a TOGGLE — the blind send used to STOP
@@ -233,11 +235,11 @@ struct PyroTestView: View {
                     // running (fire event not recorded), then restart it after.
                     // Only start if the rocket isn't logging, and only stop
                     // afterwards if we were the ones who started it.
-                    // setRocketLoggingForTest routes per path: BS links relay
+                    // setRocketLog routes per path: BS links relay
                     // a desired-state cmd 23 to the rocket, because the BS's
                     // own toggle keys off its CSV state and can invert.
                     if !device.telemetry.rocketLoggingActive {
-                        device.setRocketLoggingForTest(on: true)
+                        device.setRocketLog(on: true)
                         startedLoggingForTest = true
                     }
                     let ofRun = run
@@ -319,13 +321,14 @@ struct PyroTestView: View {
                 if recordSecondsRemaining <= 0 {
                     ticker.stop()
                     if startedLoggingForTest {
-                        device.setRocketLoggingForTest(on: false)
+                        device.setRocketLog(on: false)
                         startedLoggingForTest = false
                     }
                     camera.stopRecording()
                     // Stand-back confirmation on the LoRa path: the uplink is
-                    // blind (#285) and the downlink has no fired bit, so
-                    // re-test continuity — a fired charge burns the match
+                    // blind (#285), and the rocket's word that it fired does not
+                    // say that the charge burned (nor does an older one send
+                    // it), so re-test continuity — a fired charge burns the match
                     // open (CONT → OPEN). CONT still present is the one
                     // answer that must reach the operator before anyone
                     // approaches. The done screen renders the verdict.
@@ -399,6 +402,9 @@ struct PyroTestView: View {
                 if let board = PyroTestText.board(relayed: device.isBaseStation, followed: target.boardID,
                                                   own: device.rocketID) {
                     Text(board).font(.subheadline)
+                }
+                if device.reaches(target.boardID), device.fleet?.followsUnknownBoard(device) == true {
+                    Text(PyroTestText.unknownBoard).font(.subheadline.weight(.semibold)).foregroundColor(.orange)
                 }
                 Text(target.setting).font(.subheadline)
                 HStack(spacing: 8) {
@@ -555,7 +561,11 @@ struct PyroTestView: View {
     private var directResult: some View {
         let result = PyroDirectResult.of(was: firedBefore, now: device.telemetry.pyroFired(channel: channel),
                                          before: continuityAtFire, after: continuity)
-        return Text(result.text(channel))
+        return resultLine(result)
+    }
+
+    private func resultLine(_ result: PyroDirectResult) -> some View {
+        Text(result.text(channel))
             .font(.headline)
             .foregroundColor(result == .fired ? .green : .orange)
             .multilineTextAlignment(.center)
@@ -569,24 +579,30 @@ struct PyroTestView: View {
         retestRefused ? .noData : reported
     }
 
-    /// Post-fire verdict, BS/LoRa path: see `PyroFireVerdict`.
+    /// Post-fire verdict, BS/LoRa path: by the rocket's own word on the
+    /// channel (`PyroDirectResult.relayed`), and without one by its continuity
+    /// alone (`PyroFireVerdict`).
     ///
     /// Reads the MEASURED continuity (via pyroContinuity), not the config-gated
     /// go/no-go bits: a ground test is routinely run on a channel that isn't
     /// armed for this flight, and those bits report NA for it forever — which
     /// used to make every such test end in "could not confirm" no matter what
     /// the wire actually measured.
+    @ViewBuilder
     private var pyroFireVerdict: some View {
-        let verdict = PyroFireVerdict.of(
-            liveAndSameRocket: device.isConnected
-                && device.effectiveDataStatus == .live
-                && device.reaches(target.boardID),
-            before: continuityAtFire,
-            after: Self.readingAfterFire(continuity, retestRefused: retestRefused))
-        return Text(verdict.text)
-            .font(.subheadline.weight(verdict == .fired ? .semibold : .bold))
-            .foregroundColor(verdict == .fired ? .green : .orange)
-            .multilineTextAlignment(.center)
+        let live = device.isConnected && device.effectiveDataStatus == .live && device.reaches(target.boardID)
+        let after = Self.readingAfterFire(continuity, retestRefused: retestRefused)
+        if live, let result = PyroDirectResult.relayed(channel: channel, was: firedBefore,
+                                                       report: device.telemetry.radioPyro,
+                                                       before: continuityAtFire, after: after) {
+            resultLine(result)
+        } else {
+            let verdict = PyroFireVerdict.of(liveAndSameRocket: live, before: continuityAtFire, after: after)
+            Text(verdict.text)
+                .font(.subheadline.weight(verdict == .fired ? .semibold : .bold))
+                .foregroundColor(verdict == .fired ? .green : .orange)
+                .multilineTextAlignment(.center)
+        }
     }
 
     // MARK: - Bottom Controls
@@ -688,7 +704,7 @@ struct PyroTestView: View {
     /// logging but no recording, and that logging must still be stopped.
     private func stopRecordingAndLogging() {
         if startedLoggingForTest {
-            device.setRocketLoggingForTest(on: false)
+            device.setRocketLog(on: false)
             startedLoggingForTest = false
         }
         if cameraRecording {

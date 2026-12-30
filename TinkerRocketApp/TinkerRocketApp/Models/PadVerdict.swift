@@ -132,7 +132,10 @@ struct PadVerdict: Equatable {
     static let faultTrip = "pyro fault trip"
 
     /// Under the health dots of a relayed rocket: what no reason can name there.
-    static let notOverRadio = "Not checked over the radio: pyro fault protection, hold-up capacitor, calibration."
+    static func notOverRadio(_ t: TelemetryData) -> String {
+        t.radioPyro == nil ? "Not checked over the radio: pyro fault protection, hold-up capacitor, calibration."
+            : "Not checked over the radio: hold-up capacitor, calibration."
+    }
 
     /// The health dots under the verdict. For a pyro channel the board's own
     /// word is only that a charge is connected, by the settings it has. While
@@ -229,21 +232,42 @@ struct PadVerdict: Equatable {
         return PadVerdict(level: .stop, headline: "Do not fly — CH\(live) not fired", detail: lock, reasons: [
             Reason(level: .stop, short: "CH\(live) not fired",
                    why: "\(names) did not fire: the charge may still be live.",
-                   fix: "Keep clear of it, and power off the flight computer before you touch it."),
+                   // Power Off is not sent over the radio, and after a landing
+                   // the radio may be all there is (owner, 2026-12-28).
+                   fix: relayed ? "Keep clear of it." : "Keep clear of it, and power off the flight computer before you touch it."),
         ])
     }
 
-    /// Enabled channels that never fired, once the flight is over. Whether a
-    /// channel fired is not sent over LoRa, and a sim fires nothing.
-    static func unfiredChannels(_ t: TelemetryData, relayed: Bool) -> [Int] {
-        guard !relayed, !t.sim_active, t.state == "LANDED" else { return [] }
-        return enabledChannels(t).filter { !t.pyroFired(channel: $0) }
+    /// The channels whose pulse the flight computer sent: its own word, or the
+    /// last one a base station heard.
+    static func firedChannels(_ t: TelemetryData, relayed: Bool) -> [Int] {
+        (1...4).filter { relayed ? t.radioPyro?.fired(channel: $0) ?? false : t.pyroFired(channel: $0) }
     }
 
-    /// Heard over the radio, so nobody can say which of its charges fired. Not
-    /// of a rocket that flew without any.
-    static func firedUnknown(_ t: TelemetryData, relayed: Bool) -> Bool {
-        relayed && !t.sim_active && !(t.hasSensorHealth && enabledChannels(t).isEmpty)
+    /// Enabled channels that never fired, once the flight is over; a sim fires
+    /// nothing. Through a base station only the rocket's own word from after
+    /// the landing counts (owner, 2026-12-28).
+    static func unfiredChannels(_ t: TelemetryData, relayed: Bool) -> [Int] {
+        guard !t.sim_active, t.state == "LANDED", !relayed || t.radioPyro?.isFinal == true else { return [] }
+        let fired = firedChannels(t, relayed: relayed)
+        return enabledChannels(t).filter { !fired.contains($0) }
+    }
+
+    /// The channels of a relayed rocket that flew of which nobody can say
+    /// whether they fired: it has not reported it (older firmware, or nothing
+    /// was heard), or it went silent before its last word on it. None of a
+    /// rocket that flew without any.
+    ///
+    /// - Parameter lost: nothing more is heard of it, so one that had not
+    ///   fired yet may have since.
+    static func firedUnknown(_ t: TelemetryData, relayed: Bool, lost: Bool) -> [Int] {
+        guard relayed, !t.sim_active else { return [] }
+        // Without a health word nobody knows which channels are enabled.
+        let mayHave = t.hasSensorHealth ? enabledChannels(t) : Array(1...4)
+        guard let report = t.radioPyro, report.isCurrent else { return mayHave }
+        let rest = mayHave.filter { !report.fired(channel: $0) }
+        if t.state == "LANDED" { return report.isFinal && t.hasSensorHealth ? [] : rest }
+        return lost ? rest : []
     }
 
     /// The channels the flight computer has enabled for this flight.
@@ -295,6 +319,7 @@ struct PadVerdict: Equatable {
                  "Two boards may be using the same board ID, so these readings may come from either one.",
                  "Give one of them a different ID in My Devices.")
         }
+        if !relayed, t.selfPowered { stop(nil, RestoredFlight.short, RestoredFlight.why, RestoredFlight.fix) }
         if !relayed, let firmware = known.firmware {
             wait(nil, firmware.short, firmware.why, firmware.fix)
         }
@@ -321,7 +346,7 @@ struct PadVerdict: Equatable {
                 break
             }
         }
-        if !relayed, let fault = t.pyroFaultAdvisoryText { stop(nil, faultTrip, fault) }
+        if let fault = t.pyroFaultAdvisoryText { stop(nil, faultTrip, fault) }
         switch known.pyroSettings {
         case .onBoard:
             break

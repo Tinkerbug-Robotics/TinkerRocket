@@ -26,6 +26,8 @@ import com.tinkerbug.tinkerrocket.session.BoardFirmware
 import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.PadNotes
+import com.tinkerbug.tinkerrocket.session.RelayOrder
+import com.tinkerbug.tinkerrocket.session.RestoredFlight
 import com.tinkerbug.tinkerrocket.session.SimBanner
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -119,6 +121,67 @@ class PadWarningsScreenTest : BoardTestBench() {
         assertEquals(1, board.sent(BleCommandId.SIM_STOP).size)
         board.saysNow("""{"st":"READY","fs":16,$good}""")
         assertEquals(listOf(0, 0), listOf("SIM MODE", "SIM FINISHED").map(::count))
+    }
+
+    // ── An order through a base station ──────────────────────────────────
+
+    /** The radio brings no answer, so the buttons say what the rocket reports afterwards (#2157 T11-S5). */
+    @Test
+    fun overTheRadio_theLogButtonAndTheSimBanner_sayWhetherTheRocketTookIt() {
+        val station = Board("STATION", BleDeviceType.BASE_STATION).also { it.saysItIsABaseStation() }
+        fun hears(fs: Int, afterMs: Long = 0) {
+            nowMs += afterMs
+            station.says("""{"rid":1,"run":"Bench 1","st":"READY","fs":$fs,$good}""")
+            compose.waitForIdle()
+        }
+        val sent = "Sent. Waiting for the rocket."
+        val notDone = "The rocket answers, but its log has not started. Tap to send again."
+        nowMs = System.currentTimeMillis()
+        hears(fs = 0)
+        showDashboard(station)
+        compose.onNodeWithText("Start rocket log").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(1, 0), listOf(sent, notDone).map(::count))
+        hears(fs = 0, afterMs = 9_000)
+        assertEquals("the rocket is heard, and logs nothing", listOf(0, 1), listOf(sent, notDone).map(::count))
+        compose.onNodeWithText("Start rocket log").performScrollTo().performClick()
+        hears(fs = 64, afterMs = 1_000)
+        assertEquals("done", listOf(0, 0, 1), listOf(sent, notDone, "Stop rocket log").map(::count))
+
+        station.session.startSimulation(ByteArray(17) { if (it == 0) 5 else 0 }, gapMs = 0)
+        compose.waitForIdle()
+        assertEquals(listOf(1, 1, 0), listOf(RelayOrder.SIM_SENT, sent, "SIM MODE").map(::count))
+        hears(fs = 320, afterMs = 1_000)
+        assertEquals(listOf(0, 0, 1), listOf(RelayOrder.SIM_SENT, sent, "SIM MODE").map(::count))
+    }
+
+    // ── A flight taken up again after a restart ──────────────────────────
+
+    /** Before every card; the order goes out only after the question, and the card goes when the flight has ended. */
+    @Test
+    fun aRestoredFlight_hasItsCard_andEndsOnlyAfterTheQuestion() {
+        val board = Board("BOARD1").also { it.reports() }
+        showDashboard(board)
+        board.saysNow("""{"st":"INFLIGHT","fs":81,$good}""")
+        assertEquals("a real flight", 0, count(RestoredFlight.BUTTON))
+
+        board.saysNow("""{"st":"INFLIGHT","fs":24657,$good}""")
+        compose.onNodeWithText(RestoredFlight.WHY, substring = true).assertIsDisplayed()
+        compose.onNodeWithText(RestoredFlight.BUTTON).performScrollTo().performClick()
+        assertEquals("only asked so far", 0, board.sent(BleCommandId.END_RESTORED_FLIGHT).size)
+        compose.onNodeWithText(RestoredFlight.ASK_TEXT).assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
+        assertEquals(0, board.sent(BleCommandId.END_RESTORED_FLIGHT).size)
+
+        compose.onNodeWithText(RestoredFlight.BUTTON).performScrollTo().performClick()
+        compose.onNodeWithText(RestoredFlight.CONFIRM).performClick()
+        compose.waitForIdle()
+        assertEquals(1, board.sent(BleCommandId.END_RESTORED_FLIGHT).size)
+        assertEquals(1, count("Asking the flight computer…"))
+
+        board.saysNow("""{"st":"LANDED","fs":9873,$good}""")
+        assertEquals(0, count(RestoredFlight.BUTTON))
+        assertEquals(1, count("${RestoredFlight.WHY} ${RestoredFlight.FIX}"))
     }
 
     // ── A board whose two computers run different firmware ───────────────

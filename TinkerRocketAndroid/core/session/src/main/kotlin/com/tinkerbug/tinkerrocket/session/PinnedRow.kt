@@ -140,11 +140,15 @@ public data class PinnedRow(
             if (phase.saysNothing) return Slot("—")
             if (phase == DisplayPhase.DESCENT || phase == DisplayPhase.LANDED) {
                 if (t.simActive) return Slot("Sim")
-                if (PadVerdict.firedUnknown(t, relayed)) {
-                    return if (down) Slot("Treat as Live", StatusLevel.CAUTION) else Slot("Not Sent")
+                if (PadVerdict.firedUnknown(t, relayed, lost = down).isNotEmpty()) {
+                    return if (down) Slot("Treat as Live", StatusLevel.CAUTION)
+                    else Slot(PyroLadder.Mark.NOT_REPORTED.text)
                 }
                 if (enabled.isEmpty()) return Slot("None Enabled")
-                if (phase == DisplayPhase.DESCENT) return Slot("${enabled.count(t::pyroFired)}/${enabled.size} FIRED")
+                if (phase == DisplayPhase.DESCENT) {
+                    val fired = PadVerdict.firedChannels(t, relayed)
+                    return Slot("${enabled.count(fired::contains)}/${enabled.size} FIRED")
+                }
                 // Every one of them fired. That the board is locked too is not
                 // said here: LOCKED never stands without the charge words
                 // (docs/glossary.md).

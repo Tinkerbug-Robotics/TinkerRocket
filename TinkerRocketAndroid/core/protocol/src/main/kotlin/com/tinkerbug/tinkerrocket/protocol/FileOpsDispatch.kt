@@ -72,6 +72,10 @@ public object FileOpsDispatch {
                     reason = frame[3].toInt() and 0xFF,
                 )
             }
+            0xCF -> {
+                if (frame.size < 3 || frame[1].toInt() != BleCommandId.END_RESTORED_FLIGHT) return null
+                FileOpsMessage.RestoredFlightAnswer(frame[2].toInt() and 0xFF)
+            }
             0xD6 -> {
                 if (frame.size < 3) return null
                 FileOpsMessage.StartRefused(
@@ -166,6 +170,13 @@ public sealed interface FileOpsMessage {
         val channel: Int,
         val reason: Int,
     ) : FileOpsMessage
+
+    /**
+     * 0xCF — what came of the order to end a restored flight (69): 0 passed on
+     * to the flight computer, 1 it does not answer, 2 no restored flight runs,
+     * 3 ended, 4 not ended within 5 s.
+     */
+    public data class RestoredFlightAnswer(val result: Int) : FileOpsMessage
 
     /**
      * 0xD6 — the rocket did not start a simulation, a ground test or a servo
