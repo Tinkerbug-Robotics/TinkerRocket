@@ -225,7 +225,7 @@ extension RocketProfileStore {
         guard let board = waiting.lazy.compactMap(link).first else { return .waiting(PyroDelivery.saved(for: waiting.map(name))) }
         let state = syncer.state(of: board)
         switch state {
-        case .waitingForPower, .waitingInFlight, .waitingForDownload, .otherBoard, .failed:
+        case .waitingForPower, .waitingInFlight, .waitingForDownload, .otherBoard, .failed, .asksPyro:
             return state.text.map { .waiting($0) }
         case .idle, .reading, .needsRocket, .sending, .confirmingPyro, .synced:
             return .sending

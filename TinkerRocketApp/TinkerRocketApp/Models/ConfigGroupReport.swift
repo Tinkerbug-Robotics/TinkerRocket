@@ -359,6 +359,50 @@ extension RocketConfig {
     }
 }
 
+extension RocketConfig {
+    /// Whether a rocket's pyro settings are written to the board now.
+    enum PyroSend {
+        case send
+        /// An ascent channel's limits are still to come: they are part of what
+        /// the board holds.
+        case wait
+        /// The board holds pyro settings this phone neither read from it nor
+        /// sent it: a person says which stay.
+        case ask
+    }
+
+    /// The flight computer's own pyro config, which it says is stored.
+    private var storesPyro: Bool { pyroSource == .flightComputer && pyroStoredOnFlightComputer == true }
+
+    /// Whether the pyro settings of `settings`, which the board is owed, are
+    /// written to it over what it holds. They are when nothing says that
+    /// somebody else set the board since this phone and the board agreed:
+    ///  - pyro settings were written on this connection already, or a person
+    ///    said to send them (`PyroOver.any`);
+    ///  - the flight computer reports nothing of its own that is stored: there
+    ///    is nothing to replace, or nothing to go by;
+    ///  - it reports the rocket's, or settings it is known to hold (`over`).
+    /// Limits the flight computer does not report are no difference.
+    func pyroSend(of settings: RocketProfile, over: PyroOver?, link: SettingsLink) -> PyroSend {
+        if link.wrotePyro || over?.any == true || !storesPyro { return .send }
+        if link.limitsMissing && !link.limitsWaitUsedUp { return .wait }
+        if showsPyro(of: settings, link: link) == true { return .send }
+        let known = (over?.held ?? []).contains { channels in
+            var held = settings
+            held.setPyroChannels(channels.map(\.config))
+            return showsPyro(of: held, link: link) == true
+        }
+        return known ? .send : .ask
+    }
+
+    /// The pyro settings the flight computer reports as stored, with
+    /// `settings`' own for limits it does not report.
+    func storedPyro(over settings: RocketProfile, link: SettingsLink) -> [PyroChannelConfig]? {
+        guard storesPyro, let reported = reported(.pyro, over: settings, link: link) else { return nil }
+        return ActiveRocketSyncer.pyroChannels(reported)
+    }
+}
+
 extension RocketProfile {
     /// The four pyro channels, as `ActiveRocketSyncer.pyroChannels` gives them.
     mutating func setPyroChannels(_ ch: [PyroChannelConfig]) {

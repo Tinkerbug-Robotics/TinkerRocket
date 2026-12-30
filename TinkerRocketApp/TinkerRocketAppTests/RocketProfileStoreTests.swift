@@ -954,6 +954,111 @@ final class RocketProfileStoreTests: XCTestCase {
         XCTAssertNotNil(reloaded.rocketOfBoard("C"))
     }
 
+    // MARK: - Pyro settings the phone has not seen
+
+    private func held(_ settings: RocketProfile?...) -> [[StoredPyroChannel]] {
+        settings.compactMap { $0 }.map { ActiveRocketSyncer.pyroChannels($0).map(StoredPyroChannel.init) }
+    }
+
+    /// A pyro change notes what the rocket's boards held until then: that is
+    /// what one of them may be sent the change over without a question.
+    func testAPyroChangeNotesWhatTheRocketsBoardsHeld() throws {
+        let (store, id) = storeWithBoards()
+        XCTAssertEqual(store.pyroOver(of: "A"), .anything, "put in the rocket and never read")
+        store.pyroAgreed("A")
+        XCTAssertNil(store.pyroOver(of: "A"), "read since, and owed none")
+        let before = try XCTUnwrap(store.settings(of: id))
+        store.edit(id) { $0.pyro1Enabled = true; $0.pyro1TriggerValue = 2 }
+        let first = try XCTUnwrap(store.settings(of: id))
+        store.edit(id) { $0.pyro1TriggerValue = 3 }
+        for s in [store, makeStore()] {
+            XCTAssertEqual(s.pyroOver(of: "A"), PyroOver(held: held(before)), "not the change it was never sent")
+            XCTAssertEqual(s.pyroOver(of: "B"), .anything, "the move still says to send")
+            XCTAssertEqual(s.pyroOver(of: "C"), .anything, "another rocket's board")
+        }
+        // What it reported as a write went out, and what was written.
+        store.pyroHeld([before, first].map(ActiveRocketSyncer.pyroChannels), on: "A")
+        store.pyroHeld([ActiveRocketSyncer.pyroChannels(first)], on: "B")
+        XCTAssertEqual(store.pyroOver(of: "A"), PyroOver(held: held(before, first)))
+        XCTAssertEqual(store.pyroOver(of: "B"), .anything)
+        store.delivered([.pyro], to: "A")
+        store.pyroHeld([ActiveRocketSyncer.pyroChannels(first)], on: "A")
+        for s in [store, makeStore()] {
+            XCTAssertNil(s.pyroOver(of: "A"), "it has the rocket's, and only a board that is owed them holds others")
+            XCTAssertEqual(s.pyroOver(of: "B"), .anything)
+        }
+    }
+
+    /// The oldest go when there are too many, and one that is there already is
+    /// not there twice.
+    func testWhatABoardMayHoldIsKeptToTheLatest() {
+        let settings: [[PyroChannelConfig]] = (1...10).map { n in
+            var p = RocketProfile.makeDefault(name: "R")
+            p.pyro1Enabled = true
+            p.pyro1TriggerValue = Float(n)
+            return ActiveRocketSyncer.pyroChannels(p)
+        }
+        let latest = settings.suffix(PyroOver.mostHeld).map { $0.map(StoredPyroChannel.init) }
+        XCTAssertEqual(PyroOver().with(settings).held, latest)
+        XCTAssertEqual(PyroOver().with(settings).with(Array(settings.suffix(2))).held, latest)
+        XCTAssertEqual(PyroOver.anything.with(settings), .anything)
+    }
+
+    /// The board's pyro settings stay: it is owed none, and the rocket's other
+    /// boards still are.
+    func testKeepingTheBoardsPyroSettingsDropsTheChangeThatWaitedForIt() {
+        let (store, id) = storeWithBoards()
+        store.pyroAgreed("A")
+        store.edit(id) { $0.pyro1Enabled = true; $0.pidKp = 0.5 }
+        store.keepPyro(ofBoard: "A")
+        store.keepPyro(ofBoard: "nobody")
+        for s in [store, makeStore()] {
+            XCTAssertEqual(s.owed(to: "A"), [.pid])
+            XCTAssertNil(s.pyroOver(of: "A"))
+            XCTAssertEqual(s.owed(to: "B"), [.pid, .pyro])
+        }
+    }
+
+    func testSendAllSendsThePyroSettingsWhateverTheBoardHolds() {
+        let (store, id) = storeWithBoards()
+        store.pyroAgreed("A")
+        store.edit(id) { $0.pyro1Enabled = true }
+        XCTAssertEqual(store.pyroOver(of: "A")?.any, false)
+        _ = store.sendAll(to: "A", family: .mantis)
+        for s in [store, makeStore()] { XCTAssertEqual(s.pyroOver(of: "A"), .anything) }
+        // And taken out of the rocket, there is nothing to send it.
+        store.unassignBoard("A")
+        for s in [store, makeStore()] { XCTAssertNil(s.pyroOver(of: "A")) }
+    }
+
+    /// A pyro change that waited when a build from before 2026-12-29 was last
+    /// run has no word on what the board held: it is sent once more as that
+    /// build would have sent it. And what a board held means nothing once it is
+    /// owed no pyro settings.
+    func testAPyroChangeThatWaitedUnderAnOlderBuildIsSentWithoutAQuestion() throws {
+        let (store, id) = storeWithBoards()
+        store.pyroAgreed("A")
+        store.pyroAgreed("B")
+        store.edit(id) { $0.pyro1Enabled = true }
+        let url = tempDir.appendingPathComponent("Boards.json")
+        let written = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: [String: Any]])
+        XCTAssertNotNil((written["A"]?["pyroOver"] as? [String: Any])?["held"])
+
+        try JSONSerialization.data(withJSONObject: written.mapValues { $0.filter { $0.key != "pyroOver" } }).write(to: url)
+        var reloaded = makeStore()
+        XCTAssertEqual(reloaded.pyroOver(of: "A"), .anything)
+        XCTAssertEqual(reloaded.pyroOver(of: "B"), .anything)
+        XCTAssertNil(reloaded.pyroOver(of: "C"), "owed none")
+
+        var notOwed = written
+        notOwed["A"]?["owed"] = nil
+        try JSONSerialization.data(withJSONObject: notOwed).write(to: url)
+        reloaded = makeStore()
+        XCTAssertNil(reloaded.pyroOver(of: "A"))
+        XCTAssertEqual(reloaded.owed(to: "A"), [])
+        XCTAssertEqual(reloaded.pyroOver(of: "B")?.any, false)
+    }
+
     /// Loading a store that is whole writes nothing.
     func testLoadingChangesNothingOnDisk() throws {
         let (store, id) = storeWithBoards()
@@ -1027,6 +1132,41 @@ final class RocketProfileStoreTests: XCTestCase {
             XCTAssertEqual(try JSONDecoder().decode(BoardRecord.self, from: JSONSerialization.data(withJSONObject: json)),
                            r, "\(String(describing: unreadable))")
         }
+    }
+
+    /// What a board may be sent pyro settings over, under the names Android
+    /// stores a channel's fields by.
+    func testBoardRecordRoundTripsWhatPyroMayBeSentOver() throws {
+        let off: PyroChannelConfig = (false, PyroTriggerRule.modeTimeAfterApogee, 1, 20, 30, 15, 15, false, 10, 15)
+        let stage: PyroChannelConfig = (true, PyroTriggerRule.modeTimeAfterBurnout, 1.25, 25, 45, 15, 12.5, true, 12, 15.5)
+        let held = [[off, off, off, off], [off, off, stage, off]].map { $0.map(StoredPyroChannel.init) }
+        for over in [PyroOver.anything, PyroOver(held: held), PyroOver()] {
+            let record = BoardRecord(rocketId: UUID(), owed: [.pyro], pyroOver: over)
+            XCTAssertEqual(try JSONDecoder().decode(BoardRecord.self, from: JSONEncoder().encode(record)), record)
+        }
+        XCTAssertFalse(String(decoding: try JSONEncoder().encode(BoardRecord(rocketId: UUID())), as: UTF8.self)
+            .contains("pyroOver"))
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(PyroOver(held: held))) as? [String: Any])
+        let channel = try XCTUnwrap(((json["held"] as? [[Any]])?[1][2]) as? [String: Any])
+        XCTAssertEqual(Set(channel.keys), ["enabled", "mode", "value", "maxTiltDeg", "maxTiltEverDeg", "minHeightM",
+                                           "minClimbMps", "untilOn", "untilTiltDeg", "untilMaxDelayS"])
+        XCTAssertEqual(channel["untilOn"] as? Bool, true)
+        XCTAssertEqual(channel["untilMaxDelayS"] as? Double, 15.5)
+        XCTAssertEqual(try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(PyroOver.anything)) as? [String: Bool]),
+                       ["any": true])
+
+        // Settings that cannot be read are not known to be held: three channels,
+        // or one without its mode.
+        func read(_ over: Any) throws -> PyroOver? {
+            let record: [String: Any] = ["rocketId": UUID().uuidString, "owed": ["PYRO"], "pyroOver": over]
+            return try JSONDecoder().decode(BoardRecord.self, from: JSONSerialization.data(withJSONObject: record)).pyroOver
+        }
+        let one = try XCTUnwrap(((json["held"] as? [[Any]])?[0][0]) as? [String: Any])
+        XCTAssertEqual(try read(["held": [[one, one, one, one]]]), PyroOver(held: [held[0]]))
+        XCTAssertEqual(try read(["held": [[one, one, one]]]), PyroOver())
+        XCTAssertEqual(try read(["held": [[one, one, one, one.filter { $0.key != "mode" }], 7]]), PyroOver())
+        XCTAssertEqual(try read(["any": "yes", "held": 3]), PyroOver())
+        XCTAssertNil(try read(true), "not a record of it: read as none")
     }
 
     /// Pre-#156 profile JSON (no recovery fields) must still load — the

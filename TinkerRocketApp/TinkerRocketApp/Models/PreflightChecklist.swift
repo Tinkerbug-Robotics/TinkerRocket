@@ -797,7 +797,7 @@ enum PreflightChecklist {
         switch state {
         case .waitingForPower(let groups):
             return !groups.isEmpty
-        case .waitingInFlight, .waitingForDownload, .sending, .confirmingPyro, .failed:
+        case .waitingInFlight, .waitingForDownload, .sending, .confirmingPyro, .asksPyro, .failed:
             return true
         case .idle, .reading, .otherBoard, .needsRocket, .synced:
             return false

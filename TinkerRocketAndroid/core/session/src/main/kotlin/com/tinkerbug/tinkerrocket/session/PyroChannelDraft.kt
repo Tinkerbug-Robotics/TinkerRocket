@@ -424,7 +424,7 @@ public fun RocketProfileStore.pyroDelivery(
         ?: return PyroDelivery.Waiting(PyroDelivery.saved(waiting.map(name)))
     return when (state) {
         is SyncState.WaitingForPower, is SyncState.WaitingInFlight, is SyncState.WaitingForDownload,
-        is SyncState.OtherBoard, is SyncState.Failed,
+        is SyncState.OtherBoard, is SyncState.Failed, SyncState.AsksPyro,
         -> state.text?.let(PyroDelivery::Waiting)
         SyncState.Idle, SyncState.Reading, is SyncState.NeedsRocket, is SyncState.Sending,
         SyncState.ConfirmingPyro, SyncState.Synced,
