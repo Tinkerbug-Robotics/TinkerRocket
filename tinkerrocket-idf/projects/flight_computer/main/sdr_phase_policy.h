@@ -118,8 +118,8 @@ struct Flight
 // The IMU's own cue of an ignition, for the board's loops alone (the state
 // machine, the pyro and the launch detector never see it): kCount ticks in a
 // row with the specific force's magnitude over kMs2, the launch detector's
-// own first bar and count unit (TR_KinematicChecks: launch_count, one a
-// flight-logic tick at 1 kHz), then on for kHoldMs after the last tick of
+// own first bar (TR_KinematicChecks: LAUNCH_ACCEL_MS2), one a flight-logic
+// tick at 1 kHz, then on for kHoldMs after the last tick of
 // such a run. The hold bridges a boost's brief dips under the bar until the
 // launch flag latches (at most 394 ms after the first tick over 2 g on the 50
 // logged boosts, #2157). A motor that falls under 2 g for longer than kHoldMs

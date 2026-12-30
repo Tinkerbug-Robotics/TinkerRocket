@@ -25,15 +25,15 @@ tr::DeploymentConfig baseConfig()
 {
     tr::DeploymentConfig c{};
     c.shock_ms2         = 8.0f * G;
-    c.shock_count       = 3;
+    c.shock_hold_ms     = 3;
     c.baro_step_m       = 3.0f;
     c.coincidence_ms    = 250;
     c.ballistic_mps     = 18.0f;
     c.canopy_mps        = 10.0f;
-    c.canopy_count      = 200;
+    c.canopy_hold_ms    = 200;
     c.launch_lockout_ms = 1000;
     c.coast_quiet_ms2   = 2.0f * G;
-    c.coast_quiet_count = 100;
+    c.coast_quiet_hold_ms = 100;
     return c;
 }
 
@@ -240,10 +240,10 @@ TEST(DeploymentDetector, BaroStepThreshold_Swept)
     }
 }
 
-TEST(DeploymentDetector, ShockCount_RequiresConsecutiveSamples)
+TEST(DeploymentDetector, ShockHold_RequiresAnUnbrokenRun)
 {
     auto cfg = baseConfig();
-    cfg.shock_count = 5;
+    cfg.shock_hold_ms = 5;
     tr::DeploymentState st;
 
     auto s = coast(50, 300.0f, -5.0f);
@@ -269,7 +269,7 @@ TEST(DeploymentDetector, SlowPath_DescentCollapse_Latches)
     tr::DeploymentState st;
 
     auto s = coast(2000, 400.0f, -30.0f);              // ballistic drogue-less fall
-    auto under = coast(cfg.canopy_count + 50, 340.0f, -5.0f);   // canopy grabs
+    auto under = coast(cfg.canopy_hold_ms + 50, 340.0f, -5.0f);   // canopy grabs
     s.insert(s.end(), under.begin(), under.end());
 
     const uint32_t fired = run(st, cfg, 5000, s);
@@ -302,10 +302,10 @@ TEST(DeploymentDetector, SlowPath_BallisticOnly_DoesNotLatch)
     EXPECT_FALSE(st.detected);
 }
 
-TEST(DeploymentDetector, SlowPath_CanopyCount_RequiresSustained)
+TEST(DeploymentDetector, SlowPath_CanopyHold_RequiresSustained)
 {
     auto cfg = baseConfig();
-    cfg.canopy_count = 300;
+    cfg.canopy_hold_ms = 300;
     tr::DeploymentState st;
 
     auto s = coast(2000, 900.0f, -40.0f);
@@ -319,14 +319,14 @@ TEST(DeploymentDetector, SlowPath_CanopyCount_RequiresSustained)
     EXPECT_FALSE(st.detected);
 }
 
-// canopy_count is a real dwell requirement: the same 250 ms of canopy-rate
+// canopy_hold_ms is a real dwell requirement: the same 250 ms of canopy-rate
 // descent latches under a short dwell and does not under a long one.
-TEST(DeploymentDetector, SlowPath_CanopyCount_Swept)
+TEST(DeploymentDetector, SlowPath_CanopyHold_Swept)
 {
     constexpr size_t kSlowMs = 250;
-    for (uint16_t dwell : {uint16_t(50), uint16_t(200), uint16_t(400), uint16_t(1000)}) {
+    for (uint32_t dwell : {50u, 200u, 400u, 1000u}) {
         auto cfg = baseConfig();
-        cfg.canopy_count = dwell;
+        cfg.canopy_hold_ms = dwell;
         tr::DeploymentState st;
 
         auto s = coast(1500, 900.0f, -40.0f);
@@ -334,16 +334,16 @@ TEST(DeploymentDetector, SlowPath_CanopyCount_Swept)
         s.insert(s.end(), slow.begin(), slow.end());
 
         run(st, cfg, 5000, s);
-        EXPECT_EQ(st.detected, dwell <= kSlowMs) << "canopy_count=" << dwell;
+        EXPECT_EQ(st.detected, dwell <= kSlowMs) << "canopy_hold_ms=" << dwell;
     }
 }
 
-// A canopy_count of 0 must still mean "one slow sample", never "fire the
+// A canopy_hold_ms of 0 must still mean "one slow sample", never "fire the
 // instant the ballistic flag arms while still falling at full speed".
-TEST(DeploymentDetector, SlowPath_ZeroCanopyCount_StillNeedsASlowSample)
+TEST(DeploymentDetector, SlowPath_ZeroCanopyHold_StillNeedsASlowSample)
 {
     auto cfg = baseConfig();
-    cfg.canopy_count = 0;
+    cfg.canopy_hold_ms = 0;
     tr::DeploymentState st;
 
     auto s = coast(2000, 900.0f, -40.0f);      // ballistic arms, never slows
@@ -366,7 +366,7 @@ TEST(DeploymentDetector, SlowPath_ArmsOnlyFromTheApogeeCall_Swept)
         auto s = coast(kDipAt, 400.0f, -12.0f);
         auto dip = coast(kDipMs, s.back().palt_m, -20.0f);
         s.insert(s.end(), dip.begin(), dip.end());
-        auto under = coast(cfg.canopy_count + 300, s.back().palt_m, -5.0f);
+        auto under = coast(cfg.canopy_hold_ms + 300, s.back().palt_m, -5.0f);
         s.insert(s.end(), under.begin(), under.end());
         for (long i = 0; i < (long)s.size(); ++i)
             s[i].apogee = call_at >= 0 && i >= call_at;
@@ -420,12 +420,12 @@ TEST(DeploymentDetector, LaunchLockout_Swept)
     }
 }
 
-// Boost-phase shock must not carry a partial count across the gate: the very
+// Boost-phase shock must not carry a partial hold across the gate: the very
 // first armed iteration cannot inherit credit earned under thrust.
-TEST(DeploymentDetector, ShockCountDoesNotCarryAcrossTheGate)
+TEST(DeploymentDetector, ShockHoldDoesNotCarryAcrossTheGate)
 {
     auto cfg = baseConfig();
-    cfg.shock_count       = 50;
+    cfg.shock_hold_ms     = 50;
     cfg.launch_lockout_ms = 100;
     tr::DeploymentState st;
 
@@ -560,7 +560,7 @@ uint32_t runWatched(tr::DeploymentState& st, const tr::DeploymentConfig& cfg,
     for (size_t i = 0; i < samples.size(); ++i, ++t) {
         const Sample& e = samples[i];
         const bool apogee = apogee_at >= 0 && (long)i >= apogee_at;
-        const bool watch = tr::deploymentWatching(st, cfg, /*burnout*/ true, apogee,
+        const bool watch = tr::deploymentWatching(st, cfg, t, /*burnout*/ true, apogee,
                                                   ascent_channel, e.acc_ms2);
         if (tr::deploymentDetectStep(st, cfg, t, e.acc_ms2, e.palt_m, e.new_baro,
                                      e.palt_rate, watch, apogee) && fired_at == 0)
@@ -608,35 +608,37 @@ TEST(DeploymentDetector, Watching_NeverUnderThrust_AlwaysFromApogee)
 {
     const auto cfg = baseConfig();
     tr::DeploymentState st;
+    uint32_t t = 2000;
     for (bool apogee : {false, true})
         for (bool ascent : {false, true})
-            EXPECT_FALSE(tr::deploymentWatching(st, cfg, false, apogee, ascent, 0.0f));
-    EXPECT_TRUE(tr::deploymentWatching(st, cfg, true, true, false, 16.0f * G));
-    EXPECT_TRUE(tr::deploymentWatching(st, cfg, true, true, true, 16.0f * G));
+            EXPECT_FALSE(tr::deploymentWatching(st, cfg, ++t, false, apogee, ascent, 0.0f));
+    EXPECT_TRUE(tr::deploymentWatching(st, cfg, ++t, true, true, false, 16.0f * G));
+    EXPECT_TRUE(tr::deploymentWatching(st, cfg, ++t, true, true, true, 16.0f * G));
 }
 
 TEST(DeploymentDetector, Watching_OpensOnceTheCoastHasBeenQuiet_Swept)
 {
-    for (uint16_t count : {1, 50, 100, 400}) {
+    for (uint32_t hold : {1u, 50u, 100u, 400u}) {
         auto cfg = baseConfig();
-        cfg.coast_quiet_count = count;
+        cfg.coast_quiet_hold_ms = hold;
         tr::DeploymentState st;
-        // Loud, then quiet for one pass short of the count: still closed.
+        uint32_t t = 2000;
+        // Loud, then quiet for one pass short of the hold (1 ms a pass): still closed.
         for (int i = 0; i < 1000; ++i)
-            EXPECT_FALSE(tr::deploymentWatching(st, cfg, true, false, false, 3.0f * G));
-        for (int i = 0; i + 1 < count; ++i)
-            EXPECT_FALSE(tr::deploymentWatching(st, cfg, true, false, false, 1.0f * G)) << count;
-        // One loud pass restarts the count.
-        EXPECT_FALSE(tr::deploymentWatching(st, cfg, true, false, false, 2.5f * G));
-        for (int i = 0; i + 1 < count; ++i)
-            EXPECT_FALSE(tr::deploymentWatching(st, cfg, true, false, false, 1.0f * G)) << count;
-        EXPECT_TRUE(tr::deploymentWatching(st, cfg, true, false, false, 1.0f * G)) << count;
+            EXPECT_FALSE(tr::deploymentWatching(st, cfg, ++t, true, false, false, 3.0f * G));
+        for (int i = 0; i + 1 < (int)hold; ++i)
+            EXPECT_FALSE(tr::deploymentWatching(st, cfg, ++t, true, false, false, 1.0f * G)) << hold;
+        // One loud pass restarts the hold.
+        EXPECT_FALSE(tr::deploymentWatching(st, cfg, ++t, true, false, false, 2.5f * G));
+        for (int i = 0; i + 1 < (int)hold; ++i)
+            EXPECT_FALSE(tr::deploymentWatching(st, cfg, ++t, true, false, false, 1.0f * G)) << hold;
+        EXPECT_TRUE(tr::deploymentWatching(st, cfg, ++t, true, false, false, 1.0f * G)) << hold;
         // Latched for the flight: a later loud pass does not close it.
-        EXPECT_TRUE(tr::deploymentWatching(st, cfg, true, false, false, 20.0f * G));
+        EXPECT_TRUE(tr::deploymentWatching(st, cfg, ++t, true, false, false, 20.0f * G));
         // A new flight starts closed.
         tr::deploymentReset(st);
         EXPECT_FALSE(st.coast_quiet);
-        EXPECT_FALSE(tr::deploymentWatching(st, cfg, true, false, false, 3.0f * G));
+        EXPECT_FALSE(tr::deploymentWatching(st, cfg, ++t, true, false, false, 3.0f * G));
     }
 }
 
@@ -644,9 +646,10 @@ TEST(DeploymentDetector, Watching_AnAscentChannelWaitsForApogee)
 {
     const auto cfg = baseConfig();
     tr::DeploymentState st;
+    uint32_t t = 2000;
     for (int i = 0; i < 1000; ++i)
-        EXPECT_FALSE(tr::deploymentWatching(st, cfg, true, false, /*ascent*/ true, 0.5f * G));
-    EXPECT_TRUE(tr::deploymentWatching(st, cfg, true, true, /*ascent*/ true, 0.5f * G));
+        EXPECT_FALSE(tr::deploymentWatching(st, cfg, ++t, true, false, /*ascent*/ true, 0.5f * G));
+    EXPECT_TRUE(tr::deploymentWatching(st, cfg, ++t, true, true, /*ascent*/ true, 0.5f * G));
 }
 
 TEST(DeploymentDetector, HardSupersonicCoast_FromBurnoutAlone_LatchesAtBurnout)
@@ -791,6 +794,75 @@ TEST(DeploymentDetector, SlowPath_ADescentAfterTheCall_RightAfterBurnout_StillLa
     EXPECT_EQ(st.reason, tr::kDeployReasonDescentCollapse);
     EXPECT_GE(fired, 1300u);
     EXPECT_LE(fired, 1500u);
+}
+
+// --------------------------------------------------------------------------
+// The holds are time, whatever the flight loop's rate (PassHold.h).  A Beetle
+// V3's loop makes 420 to 500 passes a second with the navigation filter
+// running; the loop is built for 1,000.
+// --------------------------------------------------------------------------
+
+constexpr uint32_t kRatesHz[] = {1000, 957, 500, 422, 200};
+
+TEST(DeploymentDetector, CanopyHold_IsTwoHundredMilliseconds_WhateverTheLoopRate)
+{
+    const auto cfg = baseConfig();
+    for (uint32_t rate_hz : kRatesHz) {
+        tr::DeploymentState st;
+        const uint32_t canopy_at_ms = 6000;
+        for (uint32_t us = 5000000; us < 7000000 && !st.detected; us += 1000000 / rate_hz) {
+            const uint32_t t = us / 1000;
+            const float rate = t < canopy_at_ms ? -30.0f : -5.0f;
+            tr::deploymentDetectStep(st, cfg, t, 1.0f * G, 300.0f, true, rate, true, true);
+        }
+        ASSERT_TRUE(st.detected) << rate_hz;
+        const uint32_t pass_ms = 1000 / rate_hz + 1;
+        EXPECT_GE(st.detected_ms - canopy_at_ms, cfg.canopy_hold_ms - pass_ms) << rate_hz;
+        EXPECT_LE(st.detected_ms - canopy_at_ms, cfg.canopy_hold_ms + pass_ms) << rate_hz;
+    }
+}
+
+TEST(DeploymentDetector, CoastQuietHold_IsAHundredMilliseconds_WhateverTheLoopRate)
+{
+    const auto cfg = baseConfig();
+    for (uint32_t rate_hz : kRatesHz) {
+        tr::DeploymentState st;
+        const uint32_t quiet_at_ms = 3000;
+        uint32_t opened_ms = 0;
+        for (uint32_t us = 2000000; us < 4000000 && opened_ms == 0; us += 1000000 / rate_hz) {
+            const uint32_t t = us / 1000;
+            if (tr::deploymentWatching(st, cfg, t, true, false, false, t < quiet_at_ms ? 3.0f * G : 1.0f * G))
+                opened_ms = t;
+        }
+        ASSERT_NE(opened_ms, 0u) << rate_hz;
+        const uint32_t pass_ms = 1000 / rate_hz + 1;
+        EXPECT_GE(opened_ms - quiet_at_ms, cfg.coast_quiet_hold_ms - pass_ms) << rate_hz;
+        EXPECT_LE(opened_ms - quiet_at_ms, cfg.coast_quiet_hold_ms + pass_ms) << rate_hz;
+    }
+}
+
+// The charge's shock: a real one, 10 ms long, is taken at every rate, and one
+// reading over the bar at none, though on a slow loop that one pass is longer
+// than the 3 ms hold.
+TEST(DeploymentDetector, Shock_NeedsMoreThanOneReading_AtEveryLoopRate)
+{
+    const auto cfg = baseConfig();
+    for (uint32_t rate_hz : {1000u, 957u, 500u, 422u, 250u}) {
+        for (bool one_reading : {false, true}) {
+            tr::DeploymentState st;
+            const uint32_t shock_at_ms = 5500;
+            int over = 0;
+            for (uint32_t us = 5000000; us < 6000000; us += 1000000 / rate_hz) {
+                const uint32_t t = us / 1000;
+                const bool charge = t >= shock_at_ms;
+                const bool shock = charge && (one_reading ? over == 0 : t < shock_at_ms + 10);
+                over += shock;
+                tr::deploymentDetectStep(st, cfg, t, shock ? 40.0f * G : 1.0f * G,
+                                         charge ? 312.0f : 300.0f, true, -5.0f, true, true);
+            }
+            EXPECT_EQ(st.detected, !one_reading) << rate_hz << " passes a second, " << over << " over the bar";
+        }
+    }
 }
 
 }  // namespace

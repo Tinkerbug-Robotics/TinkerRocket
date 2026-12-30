@@ -1606,6 +1606,13 @@ target_include_directories(test_burnout_detector PRIVATE
 target_link_libraries(test_burnout_detector GTest::gtest_main)
 gtest_discover_tests(test_burnout_detector)
 
+# ---------- test_pass_hold ----------
+# The hold timer those checks share: components/TR_KinematicChecks/PassHold.h.
+add_executable(test_pass_hold test_pass_hold.cpp)
+target_include_directories(test_pass_hold PRIVATE ${LIB_DIR}/TR_KinematicChecks)
+target_link_libraries(test_pass_hold GTest::gtest_main)
+gtest_discover_tests(test_pass_hold)
+
 # ---------- test_deployment_detector ----------
 # Recovery-deployment detector shared with the firmware via
 # components/TR_KinematicChecks/DeploymentDetector.h — the test exercises the
