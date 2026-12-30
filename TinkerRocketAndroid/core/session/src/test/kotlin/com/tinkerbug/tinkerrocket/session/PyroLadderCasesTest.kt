@@ -123,8 +123,8 @@ class PyroLadderCasesTest {
     fun theWordsOfPowerOn() {
         val words = file.getValue("powerOn").jsonObject
         assertEquals(
-            listOf("button", "busy", "caption", "busyCaption").map { words.text(it) },
-            listOf(PowerOnText.BUTTON, PowerOnText.BUSY, PowerOnText.CAPTION, PowerOnText.BUSY_CAPTION),
+            listOf("caption", "busyCaption").map { words.text(it) },
+            listOf(PowerOnText.CAPTION, PowerOnText.BUSY_CAPTION),
         )
     }
 

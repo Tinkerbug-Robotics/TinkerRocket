@@ -71,10 +71,10 @@ import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.FlightSeen
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
-import com.tinkerbug.tinkerrocket.session.LinkLoss
 import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
+import com.tinkerbug.tinkerrocket.session.PyroLadder
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RocketPlateText
@@ -612,14 +612,23 @@ private fun StatusBadge(label: String, active: Boolean) {
 
 // ── After Power off ──────────────────────────────────────────────────────
 
-/** After a confirmed Power off, until live Bluetooth data says how it went. */
+/**
+ * After a confirmed Power off, until live Bluetooth data says how it went: the
+ * card without its tiles, since nobody has seen the board since.
+ */
 @Composable
-internal fun PyroNotKnownCard() = RocketCard("Pyro NOT KNOWN", spacing = 6.dp) {
-    Text(
-        LinkLoss.TREAT_AS_ARMED, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
-        color = TrTheme.colors.rowCaution,
-    )
-    QuietText(LinkLoss.NOT_SEEN_OFF)
+internal fun PyroNotKnownCard(ladder: PyroLadder) = RocketCard(ladder.title, spacing = 6.dp) { PyroLadderLines(ladder) }
+
+/** The lines under the pyro card's title: red and orange ones stand out, the rest is quiet. */
+@Composable
+internal fun PyroLadderLines(ladder: PyroLadder) = ladder.lines.forEach { line ->
+    when (line.level) {
+        StatusLevel.STOP, StatusLevel.CAUTION -> Text(
+            line.text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+            color = if (line.level == StatusLevel.STOP) TrTheme.colors.rowStop else TrTheme.colors.rowCaution,
+        )
+        StatusLevel.NEUTRAL, StatusLevel.OK -> QuietText(line.text)
+    }
 }
 
 // ── Details ──────────────────────────────────────────────────────────────

@@ -20,23 +20,15 @@ package com.tinkerbug.tinkerrocket.protocol
  * These are the display decisions that differ by link, pulled out of the
  * Compose tree so they can be pinned by a test — `:app` has no test source
  * set, which is how the gap survived.
+ *
+ * The card's title, the lines under it and what stands beside a channel's name
+ * are `PyroLadder`'s (core/session, #2157): "ARMED" is the board's pyro state
+ * there, no longer the 0.2 s of a pulse, and nothing reads "(via LoRa)".
  */
 public object PyroCardPolicy {
 
     /** The card is shown on BOTH link types. */
     public fun showCard(): Boolean = true
-
-    /**
-     * The LoRa downlink carries no `pyro_status`, so the armed bit does not
-     * exist on a relay. Render it false rather than let a zeroed field read
-     * as a measurement.
-     */
-    public fun armed(isBaseStation: Boolean, telemetryArmed: Boolean): Boolean =
-        !isBaseStation && telemetryArmed
-
-    /** Same reasoning as [armed] — fired is direct-link only. */
-    public fun fired(isBaseStation: Boolean, telemetryFired: Boolean): Boolean =
-        !isBaseStation && telemetryFired
 
     /**
      * Where the per-channel trigger config comes from.
@@ -49,19 +41,12 @@ public object PyroCardPolicy {
      * hold them. Never the active rocket's, which is the one last on
      * Bluetooth, with three rockets on one base station usually another one.
      * They are what the board last confirmed over Bluetooth rather than what
-     * the rocket echoes, which is why the card says "(via LoRa)".
+     * the rocket echoes.
      */
     public enum class ConfigSource { ROCKET_READBACK, BOUND_PROFILE }
 
     public fun configSource(isBaseStation: Boolean): ConfigSource =
         if (isBaseStation) ConfigSource.BOUND_PROFILE else ConfigSource.ROCKET_READBACK
-
-    /** Card title; the relay form says where the numbers came from. */
-    public fun title(isBaseStation: Boolean, armed: Boolean): String = when {
-        isBaseStation -> "Pyro Channels (via LoRa)"
-        armed -> "Pyro Channels — ARMED"
-        else -> "Pyro Channels"
-    }
 
     /**
      * #1231 provenance advisory under the tiles — iOS `pyroProvenanceNote`

@@ -204,7 +204,7 @@ public data class PyroLadder(
 }
 
 /**
- * What stands at the Power On button (#2157): that it arms, and how long it
+ * What stands under the Power On button (#2157): that it arms, and how long it
  * takes.  The start itself is measured (25.4 s to the end of the flight
  * computer's start-up); before it the out computer can be busy with a flight
  * log for up to about 90 s.
@@ -212,8 +212,6 @@ public data class PyroLadder(
  * iOS twin: PowerOnText in PyroLadder.swift.
  */
 public object PowerOnText {
-    public const val BUTTON: String = "Power On"
-    public const val BUSY: String = "Powering On…"
     public const val CAPTION: String =
         "Starts the flight computer and arms the pyro channels. The start takes about 25 seconds."
     public const val BUSY_CAPTION: String =
