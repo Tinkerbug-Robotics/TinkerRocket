@@ -315,7 +315,7 @@ public object PyroTriggerRule {
      *  channel's delay is the earliest it can fire (owner 2026-12-06: entered
      *  as a "Min time"). */
     public fun valueLabel(mode: Int, untilOn: Boolean): String = when {
-        !isTime(mode) -> "Altitude"
+        !isTime(mode) -> "Altitude AGL"
         isAscent(mode) && untilOn -> "Min time"
         else -> "Delay"
     }
@@ -394,13 +394,15 @@ public object PyroTriggerRule {
      * The dashboard tile's trigger line (iOS `triggerDescription`). Time
      * after apogee is [delayText]; an ascent delay has two decimals, as the
      * rocket reads it back. [altitude] formats a mode-1 height in the display
-     * unit, with no space before the unit ("150m"). A mode the rocket does
-     * not define reads as altitude, as it always has.
+     * unit, with no space before the unit ("150m"), and the line says AGL
+     * after it: every height of a pyro channel is above the pad
+     * (docs/glossary.md). A mode the rocket does not define reads as
+     * altitude, as it always has.
      */
     public fun triggerText(mode: Int, value: Float, altitude: (Float) -> String): String = when (mode) {
         MODE_TIME_AFTER_APOGEE -> "${delayText(value)}s after apogee"
         MODE_TIME_AFTER_LAUNCH -> String.format(Locale.ROOT, "%.2fs after launch", value)
         MODE_TIME_AFTER_BURNOUT -> String.format(Locale.ROOT, "%.2fs after burnout", value)
-        else -> "${altitude(value)} on descent"
+        else -> "${altitude(value)} AGL on descent"
     }
 }

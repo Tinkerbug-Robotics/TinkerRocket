@@ -420,7 +420,8 @@ fix; 3 it was left out of this boot, or this image only logs it. The code goes t
 Computer in `FC_STATUS_MSG` v7, over LoRa in bits 4-5 of the slow frame's status byte, and
 to the apps in bits 11-12 of the Bluetooth key `fs`. Bit 10 of `fs` is never sent: both
 apps keep their own past-apogee latch there. The code has no key of its own because a frame
-without a fix can be 2 bytes short of trimming.
+without a fix can be 2 bytes short of trimming. Bits 13 and 14 say that the board switched
+itself on ([protocols.md](protocols.md)).
 
 These gates are worth knowing:
 

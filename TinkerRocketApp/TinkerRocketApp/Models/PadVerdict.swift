@@ -100,9 +100,9 @@ struct PadVerdict: Equatable {
         var pyroSettings: PyroSettings = .onBoard
         /// The base station may be hearing two boards on its Board ID.
         var sharesID = false
-        /// A firmware update this phone started has yet to reach both of its
-        /// computers.
-        var updateUnfinished = false
+        /// Its two computers do not run one firmware, as after an update that
+        /// stopped half-way. Only its own link says which each one runs.
+        var firmware: BoardFirmware?
         /// Whether the board has a magnetometer calibration, nil while nobody
         /// has said.
         var magCalibrated: Bool?
@@ -127,8 +127,12 @@ struct PadVerdict: Equatable {
     /// The count beside the headline: reasons it does not name.
     var more: Int { max(0, reasons.count - 1) }
 
+    /// The short form of the pyro fault trip's reason, which the Attention list
+    /// then leaves out (`PadNotes`).
+    static let faultTrip = "pyro fault trip"
+
     /// Under the health dots of a relayed rocket: what no reason can name there.
-    static let notOverRadio = "Not checked over the radio: pyro fault protection, hold-up backup, calibration."
+    static let notOverRadio = "Not checked over the radio: pyro fault protection, hold-up capacitor, calibration."
 
     /// The health dots under the verdict. For a pyro channel the board's own
     /// word is only that a charge is connected, by the settings it has. While
@@ -291,10 +295,8 @@ struct PadVerdict: Equatable {
                  "Two boards may be using the same board ID, so these readings may come from either one.",
                  "Give one of them a different ID in My Devices.")
         }
-        if !relayed && known.updateUnfinished {
-            wait(nil, "update not finished",
-                 "A firmware update from this phone is not finished, so the board's two computers may not match.",
-                 "Finish it in Settings › Firmware.")
+        if !relayed, let firmware = known.firmware {
+            wait(nil, firmware.short, firmware.why, firmware.fix)
         }
 
         // Pyro. A channel is also bad when its stored trigger is not one the
@@ -319,7 +321,7 @@ struct PadVerdict: Equatable {
                 break
             }
         }
-        if !relayed, let fault = t.pyroFaultAdvisoryText { stop(nil, "pyro fault trip", fault) }
+        if !relayed, let fault = t.pyroFaultAdvisoryText { stop(nil, faultTrip, fault) }
         switch known.pyroSettings {
         case .onBoard:
             break

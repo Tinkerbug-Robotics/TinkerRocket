@@ -62,6 +62,7 @@ import com.tinkerbug.tinkerrocket.session.DeploymentWatcher
 import com.tinkerbug.tinkerrocket.session.FakeFirmware
 import com.tinkerbug.tinkerrocket.session.FilesText
 import com.tinkerbug.tinkerrocket.session.FlightWatch
+import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.PreflightItemKind
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
@@ -265,8 +266,19 @@ class TinkerRocketAppTest {
         return this
     }
 
+    /**
+     * A page greys its buttons while it waits for the board, which answers on
+     * the fleet's thread.  A tap in that moment does nothing, and what the test
+     * waits for after it would never come.
+     */
+    private fun SemanticsNodeInteraction.onceItTakesATap(text: String): SemanticsNodeInteraction {
+        fun isGreyed() = SemanticsProperties.Disabled in fetchSemanticsNode().config
+        if (isGreyed()) waitFor("\"$text\" can be tapped") { !isGreyed() }
+        return this
+    }
+
     private fun tap(text: String) {
-        compose.onNodeWithText(text).performScrollTo().performClick()
+        compose.onNodeWithText(text).onceItTakesATap(text).performScrollTo().performClick()
         settle()
         onFleet()
     }
@@ -412,7 +424,7 @@ class TinkerRocketAppTest {
             val board = connect("aa:01", "BOARD1")
             board.report(FakeFirmware.DEFAULT_CONFIG_JSON.replace(""""ltxd":false""", """"ltxd":true"""))
             onFleet()
-            tap("LoRa off — no telemetry downlink")
+            tap(LoraDot.SwitchedOff.detail.let { "${it.why} ${it.fix}" })
             assertEquals(listOf(1, 1), listOf(count("Settings"), count("Board ARD1")))
         }
         assertEquals("aa:01", container.fleet.activeDeviceId.value)
@@ -478,7 +490,7 @@ class TinkerRocketAppTest {
 
     /** A button of the lines that do not scroll. */
     private fun press(text: String) {
-        compose.onNodeWithText(text).performClick()
+        compose.onNodeWithText(text).onceItTakesATap(text).performClick()
         settle()
         onFleet()
         settle()
@@ -1240,7 +1252,8 @@ class TinkerRocketAppTest {
             waitFor("its chute is called") { chutesCalled().size > before }
         }
         for (boardId in listOf(2, 1, 3)) fall(boardId)
-        assertEquals(listOf("Main out.", "Drogue out.", "Chute out."), chutesCalled())
+        // And it says whose they are, now that there is more than one (T11-S8).
+        assertEquals(listOf("Comet. Main out.", "Atlas. Drogue out.", "Bench 3. Chute out."), chutesCalled())
     }
 
     /** The same two rockets, and the map's landing prediction. */

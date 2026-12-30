@@ -59,6 +59,7 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.PyroChannelDraft
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
@@ -194,6 +195,7 @@ private fun PyroChannelScreen(
     LaunchedEffect(units) { page.typed = page.typed?.let { (id, typed) -> id to typed.showIn(units) } }
 
     val focus = LocalFocusManager.current
+    val vibrate = rememberHaptics()
     // Whatever was typed in under the page.
     LaunchedEffect(Unit) { focus.clearFocus() }
     var asking by remember { mutableStateOf(false) }
@@ -206,6 +208,7 @@ private fun PyroChannelScreen(
     fun save() {
         val (rocket, edits) = page.typed ?: return
         val edited = edits.takeIf { rocket == rocketId && it.canSave }?.channel ?: return
+        vibrate(HapticTap.PYRO_SAVE)
         // Saving states all four channels, so they become the rocket's own.
         fleetScope.launch {
             store.edit(rocket, own = setOf(ConfigGroup.PYRO)) { s ->
@@ -324,7 +327,7 @@ private fun PyroChannelFields(draft: PyroChannelDraft, onEdit: (PyroChannelDraft
     // that is latched over the whole flight comes first.
     DraftField("Max tilt since launch (°)", draft.tiltEver, draft.tiltEverRange, whole = true) { onEdit(draft.tiltEver(it)) }
     DraftField("Max tilt when it fires (°)", draft.tilt, draft.tiltRange, whole = true) { onEdit(draft.tilt(it)) }
-    DraftField("Min height above pad ($altitude)", draft.minHeight, draft.minHeightRange) { onEdit(draft.minHeight(it)) }
+    DraftField("Min height AGL ($altitude)", draft.minHeight, draft.minHeightRange) { onEdit(draft.minHeight(it)) }
     DraftField("Min climb rate ($altitude/s)", draft.minClimb, draft.minClimbRange) { onEdit(draft.minClimb(it)) }
     ToggleRow("Delay until predicted tilt", draft.untilOn) { onEdit(draft.until(it)) }
     if (draft.untilOn) {
@@ -453,8 +456,22 @@ internal fun PyroChannelInfoScreen(session: DeviceSession, rocket: PyroRocket, c
                 Box(Modifier.semantics(mergeDescendants = true) {}) { InfoRow(label, value) }
             }
         }
-        SettingsCaption(rocket.note ?: PyroTestText.TO_CHANGE)
+        if (rocket.note != null) PyroRocketNote(rocket) else SettingsCaption(PyroTestText.TO_CHANGE)
         PyroTestControls(session, rocket, channel, onTest)
+    }
+}
+
+/** Why the triggers are not known: orange where the board would fire by other ones than its rocket's. */
+@Composable
+internal fun PyroRocketNote(rocket: PyroRocket) {
+    val note = rocket.note ?: return
+    if (rocket.noteWarns) {
+        Text(
+            note, color = TrTheme.colors.rowCaution, fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    } else {
+        SettingsCaption(note)
     }
 }
 

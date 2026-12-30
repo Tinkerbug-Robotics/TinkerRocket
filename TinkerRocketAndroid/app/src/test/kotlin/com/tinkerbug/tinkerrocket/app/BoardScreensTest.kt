@@ -29,6 +29,7 @@ import com.tinkerbug.tinkerrocket.session.ChecklistId
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.MagCalData
 import com.tinkerbug.tinkerrocket.session.ProfileRollWaypoint
+import com.tinkerbug.tinkerrocket.session.PyroRocket
 import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.SettingsLimits
 import com.tinkerbug.tinkerrocket.session.TransferLaunchRisk
@@ -851,8 +852,9 @@ class BoardScreensTest : BoardTestBench() {
         station.saysItIsABaseStation(NETWORK)
         station.hears(boardId = 1, name = "Bench 2")
         showDashboard(station)
-        fun said() = listOf("Trigger unknown", "1.0s after apogee", TRIGGERS_UNKNOWN, PYRO_1_NOT_SENT).map { count(it) }
+        fun said() = listOf("Trigger unknown", "1.0s after apogee", PyroRocket.OWED_NOTE, PYRO_1_NOT_SENT).map { count(it) }
         assertEquals(listOf(4, 0, 1, 0), said())
+        assertEquals("they are known, and wait on this phone", 0, count(TRIGGERS_UNKNOWN))
         store.edit(atlas) { it.copy(pyro1TriggerValue = 200f) }
         assertEquals("under them, and with how the settings stand", listOf(4, 0, 0, 2), said())
         store.edit(atlas) { it.copy(pyro1TriggerValue = 1f) }

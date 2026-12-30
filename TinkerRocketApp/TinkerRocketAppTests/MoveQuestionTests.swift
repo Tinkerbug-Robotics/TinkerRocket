@@ -64,8 +64,8 @@ final class MoveQuestionTests: XCTestCase {
             $0.pyro2TriggerMode = PyroTriggerRule.modeAltitudeOnDescent
             $0.pyro2TriggerValue = 150
         }
-        XCTAssertEqual(text(.existing(atlas), .beetle, units: .metric)?.contains("CH2 150m on descent"), true)
-        XCTAssertEqual(text(.existing(atlas), .beetle, units: .imperial)?.contains("CH2 492ft on descent"), true)
+        XCTAssertEqual(text(.existing(atlas), .beetle, units: .metric)?.contains("CH2 150m AGL on descent"), true)
+        XCTAssertEqual(text(.existing(atlas), .beetle, units: .imperial)?.contains("CH2 492ft AGL on descent"), true)
     }
 
     /// Its magnetometer calibration comes along, and was made with another

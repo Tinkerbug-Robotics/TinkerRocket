@@ -499,6 +499,12 @@ struct DashboardView: View {
         // descent rates, by the callouts and on the Flight card, and the
         // landing prediction is made with them.
         fleet.settingsOf = { [weak profileStore] in profileStore?.profile(boundToUnitID: $0) }
+        // #2157: what is said of a rocket goes by the row the dashboard shows
+        // of it, whether or not the dashboard is on screen.
+        fleet.alerts.rows = { [weak fleet, profileStore, syncer] now in
+            fleet?.namedRows(store: profileStore, syncer: syncer, phone: nil, now: now) ?? []
+        }
+        fleet.alerts.start()
 
         // Settings only go over a direct rocket link; the base station is a
         // read-only display and never receives any.
@@ -533,6 +539,7 @@ struct DisconnectQuestion: ViewModifier {
         content.alert(prompt.title, isPresented: $isAsking) {
             ForEach(Array(zip(boards, prompt.buttons)), id: \.0.id) { board, label in
                 Button(label, role: .destructive) {
+                    Haptics.play(.disconnect)
                     // The last one: the page closes, so nothing goes on looking
                     // for a board that dropped, either.
                     if boards.count == 1 { fleet.forgetLostLinks() }
@@ -543,7 +550,10 @@ struct DisconnectQuestion: ViewModifier {
                 }
             }
             if let all = prompt.all {
-                Button(all, role: .destructive) { fleet.disconnectAll() }
+                Button(all, role: .destructive) {
+                    Haptics.play(.disconnect)
+                    fleet.disconnectAll()
+                }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -567,6 +577,7 @@ struct PowerOffQuestion: ViewModifier {
         content.alert(asked?.prompt.title ?? "", isPresented: Binding { asked?.isUp ?? false } set: { asked?.isUp = $0 },
                       presenting: asked) { asked in
             Button("Power Off", role: .destructive) {
+                Haptics.play(.powerOff)
                 asked.device.beginPowerOff()
             }
             Button("Cancel", role: .cancel) {}
@@ -590,9 +601,8 @@ struct ConnectedFleetView: View {
     /// A Board ID that looks like two boards. Said of every rocket with a row:
     /// it blocks that one's pyro test, whichever is on screen.
     private var warnings: [AttentionNote] {
-        fleet.dashboardRockets.compactMap { RocketLink.duplicateIDWarning(for: $0) }.map {
-            AttentionNote(text: $0, icon: "exclamationmark.triangle.fill", level: .stop)
-        }
+        PadNotes.twoBoards(fleet.dashboardRockets.compactMap { RocketLink.duplicateIDWarning(for: $0) })
+            .map { AttentionNote($0) }
     }
 
     var body: some View {
@@ -803,7 +813,7 @@ struct ConnectedDashboardView: View {
         let known = PadVerdict.Known(
             pyroSettings: pyroSettings,
             sharesID: subject.map { RocketLink.sharesID($0, now: now) } ?? false,
-            updateUnfinished: syncer.settingsHold(device),
+            firmware: syncer.firmware(of: device),
             magCalibrated: magCalibrated,
             steers: device.features.finControl,
             family: family)
@@ -812,7 +822,7 @@ struct ConnectedDashboardView: View {
             known: known)
 
         let fade = opacity(now: now)
-        if phase != .powerOffSent { attention(phase).disabled(gone) }
+        if phase != .powerOffSent { attention(phase, verdict: verdict).disabled(gone) }
         ForEach(order, id: \.self) { card in
             switch card {
             case .rocket:
@@ -842,11 +852,14 @@ struct ConnectedDashboardView: View {
             case .signal:
                 signal(fix: fix, now: now, saysTheWay: away == nil || !order.contains(.recovery))
             case .pyro:
+                // One of the five state lines of docs/glossary.md, whatever the phase.
+                let ladder = PyroLadder.of(
+                    telemetry, relayed: relayed, freshness: subject?.shownFreshness(now: now) ?? .live, now: now,
+                    powerOffSent: phase == .powerOffSent, poweringOn: device.poweringOn, linkDown: gone)
                 if phase == .powerOffSent {
-                    PyroNotKnownCard()
+                    PyroNotKnownCard(ladder: ladder)
                 } else {
-                    pyro(phase, verdict: verdict,
-                         isLive: !gone && subject?.shownFreshness(now: now).staleAgeSec(now: now) == nil).greyed(gone)
+                    pyro(ladder).greyed(gone)
                 }
             case .position:
                 if DashboardVisibility.showValueViews(dataStatus) {
@@ -895,7 +908,7 @@ struct ConnectedDashboardView: View {
 
     /// What must be seen before the cards.
     @ViewBuilder
-    private func attention(_ phase: DisplayPhase) -> some View {
+    private func attention(_ phase: DisplayPhase, verdict: PadVerdict) -> some View {
         // A base station scanning for noise hears no rocket until it ends.
         if relayed, let scanDetail = BaseScanCopy.detail(secondsLeft: telemetry.bs_scan_s) {
             BaseScanBanner(detail: scanDetail)
@@ -912,8 +925,9 @@ struct ConnectedDashboardView: View {
         // local launch latch.  The latch alone dies on BLE reconnect
         // (BLEDevice is recreated), which made the Stop-sim control vanish
         // mid-sim; telemetry keeps the banner up as long as the sim runs.
-        if phase != .off, device.simLaunched || telemetry.sim_active {
-            SimModeBannerView {
+        if SimBanner.isShown(phase: phase, started: device.simLaunched, telemetry) {
+            SimModeBannerView(finished: SimBanner.isFinished(telemetry)) {
+                Haptics.play(.simStop)
                 // #390: stop the sim on the focused rocket only when the
                 // link is a BS relay (broadcast stop would also hit a
                 // neighboring rocket mid-sim).
@@ -928,6 +942,7 @@ struct ConnectedDashboardView: View {
 
         if device.groundTestActive {
             GroundTestBannerView {
+                Haptics.play(.groundTest)
                 device.sendCommand(16)
                 device.groundTestActive = false
             }
@@ -951,77 +966,34 @@ struct ConnectedDashboardView: View {
             GnssAbsentBannerView(reason: telemetry.noGnssReason)
         }
 
-        AttentionCard(notes: notes(phase))
+        AttentionCard(notes: notes(phase, verdict: verdict))
     }
 
     private var needsRocket: Bool {
         !device.unitID.isEmpty && profileStore.rocketOfBoard(device.unitID) == nil
     }
 
-    /// The quiet lines. On the pad the Readiness card gives the reasons of the
-    /// verdict, so what is one of them is not said twice.
-    private func notes(_ phase: DisplayPhase) -> [AttentionNote] {
-        var notes: [AttentionNote] = []
-        let reasonsShown = DashboardCard.order(in: phase).contains(.readiness) && telemetry.hasSensorHealth
-
-        // #1553: the pyro fault-current trip fired this boot — the OC dropped
-        // arm consent for 250 ms on > 30 A: a channel likely did not fire.
-        // The LoRa relay does not carry the direct link's keys.
-        if !relayed, !reasonsShown, let text = telemetry.pyroFaultAdvisoryText {
-            notes.append(AttentionNote(text: text, icon: "bolt.trianglebadge.exclamationmark", level: .stop))
+    /// The lines of the Attention list (`PadNotes`). What the verdict gives as a
+    /// reason is not said twice.
+    private func notes(_ phase: DisplayPhase, verdict: PadVerdict) -> [AttentionNote] {
+        let known = PadNotes.Known(
+            family: family,
+            firmware: relayed ? nil : syncer.firmware(of: device),
+            loraOff: device.rocketConfig?.loraTxDisabled == true,
+            // Of a relayed one the radio carries none of it, so the line says
+            // from when it is.
+            notCalibrated: relayed
+                ? subject.flatMap { RegistryCalibration.text(for: $0, in: fleet.knownDevices) }
+                : device.calibration.notCalibratedLine,
+            trimmed: device.showTrimAdvisory,
+            firmwareDiffers: FirmwareStamp.mismatchLine(
+                FirmwareMismatch.units(baseStation: fleet.foregroundBaseStation, rockets: fleet.dashboardRockets,
+                                       knownDevices: fleet.knownDevices)),
+            // Readiness says it on the pad.
+            pacing: DashboardCard.order(in: phase).contains(.readiness) ? nil : pacing)
+        return PadNotes.of(telemetry, relayed: relayed, phase: phase, verdict: verdict, known: known).map {
+            AttentionNote($0) { activeSheet = .settings(device) }
         }
-        // What the battery's color does not say. The best time for it: before
-        // the rocket is powered on, when nothing judges the pack. That the board
-        // had switched itself off is no reason of the verdict.
-        if let text = reasonsShown ? (telemetry.battery_slept ? BatteryText.slept : nil)
-            : telemetry.batteryAdvisoryText(family: family) {
-            notes.append(AttentionNote(text: text, level: .stop))
-        }
-        if !relayed {
-            let settings = { activeSheet = .settings(device) }
-            // A muted rocket looks exactly like a working one from a directly
-            // connected phone, right up until it flies and there is no downlink
-            // to follow it with.  A base station hears nothing from it at all.
-            if phase != .off, device.rocketConfig?.loraTxDisabled == true {
-                notes.append(AttentionNote(text: "LoRa off — no telemetry downlink",
-                                           icon: "antenna.radiowaves.left.and.right.slash", open: settings))
-            }
-            // #1166: the hold-up supercap never charged.  It looks exactly like
-            // one that did, right up until the pack bounces.
-            if let text = telemetry.holdupAdvisoryText {
-                notes.append(AttentionNote(text: text, icon: "bolt.slash"))
-            }
-            if let text = telemetry.pyroOverlapAdvisoryText {
-                notes.append(AttentionNote(text: text, icon: "bolt.horizontal"))
-            }
-            // #412: the LoRa daughterboard is absent or its firmware does not
-            // match.
-            if let text = telemetry.modemAdvisoryText {
-                notes.append(AttentionNote(text: text, icon: "antenna.radiowaves.left.and.right.slash"))
-            }
-            // #1629: what this board's flight computer lacks for calibration,
-            // as the board said it.  Settings lists each sensor.
-            if phase != .off, let text = device.calibration.notCalibratedLine {
-                notes.append(AttentionNote(text: text, open: settings))
-            }
-        } else if let subject, let text = RegistryCalibration.text(for: subject, in: fleet.knownDevices) {
-            notes.append(AttentionNote(text: text))
-        }
-        // Readiness says it on the pad.
-        if !DashboardCard.order(in: phase).contains(.readiness), let pacing {
-            notes.append(AttentionNote(text: pacing, icon: "timer", level: .neutral))
-        }
-        // #1085: the frame was cut short to fit the link: most values are
-        // missing, and it must not look like a dead rocket.
-        if device.showTrimAdvisory {
-            notes.append(AttentionNote(text: BLEDevice.trimAdvisoryText, icon: "chart.bar.doc.horizontal"))
-        }
-        if let text = FirmwareStamp.mismatchLine(
-            FirmwareMismatch.units(baseStation: fleet.foregroundBaseStation, rockets: fleet.dashboardRockets,
-                                   knownDevices: fleet.knownDevices)) {
-            notes.append(AttentionNote(text: text))
-        }
-        return notes
     }
 
     // MARK: Parts of the cards
@@ -1116,27 +1088,35 @@ struct ConnectedDashboardView: View {
     @ViewBuilder
     private func power(_ phase: DisplayPhase, now: Date) -> some View {
         if phase == .off {
-            Button {
-                device.beginPowerOn()
-            } label: {
-                HStack {
-                    if device.poweringOn {
-                        ProgressView()
-                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                        Text("Powering on…")
-                    } else {
-                        Image(systemName: "bolt.fill")
-                        Text("Power On")
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    Haptics.play(.powerOn)
+                    device.beginPowerOn()
+                } label: {
+                    HStack {
+                        if device.poweringOn {
+                            ProgressView()
+                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                            Text("Powering on…")
+                        } else {
+                            Image(systemName: "bolt.fill")
+                            Text("Power On")
+                        }
                     }
+                    .font(.system(.title2, design: .default).weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(device.poweringOn ? Color.gray : Color.green)
+                    .foregroundColor(.white)
+                    .cornerRadius(10)
                 }
-                .font(.system(.title2, design: .default).weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding()
-                .background(device.poweringOn ? Color.gray : Color.green)
-                .foregroundColor(.white)
-                .cornerRadius(10)
+                .disabled(device.poweringOn)
+                // What it does, and how long it takes (#2157).
+                Text(device.poweringOn ? PowerOnText.busyCaption : PowerOnText.caption)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .disabled(device.poweringOn)
         } else {
             let age = subject?.shownFreshness(now: now).staleAgeSec(now: now)
             let greyed = PowerOffPrompt.greyed(telemetry, staleAgeSec: age)
@@ -1182,24 +1162,11 @@ struct ConnectedDashboardView: View {
             .first { $0.rocket.id == subject?.id }?.shortName ?? device.displayName
     }
 
-    /// Coming down and on the ground: what to know before anyone touches it.
-    private func safing(_ phase: DisplayPhase, _ verdict: PadVerdict) -> String? {
-        guard phase == .descent || phase == .landed, !telemetry.sim_active else { return nil }
-        if PadVerdict.firedUnknown(telemetry, relayed: relayed) {
-            return "Cannot tell which charges fired. Treat all as live."
-        }
-        return verdict.reasons.first?.long
-    }
-
     @ViewBuilder
-    private func pyro(_ phase: DisplayPhase, verdict: PadVerdict, isLive: Bool) -> some View {
-        let title = phase == .descent || phase == .landed ? "Pyro & Safing" : nil
-        // Said only of live Bluetooth data (docs/glossary.md).
-        let safe = phase == .off && isLive && !relayed
+    private func pyro(_ ladder: PyroLadder) -> some View {
         let rocket = fleet.pyroRocket(on: device, store: profileStore, syncer: syncer)
         PyroChannelsView(
-            device: device, rocket: rocket, title: safe ? "Pyro SAFE" : title, note: safe ? LinkLoss.safe : nil,
-            safing: safing(phase, verdict),
+            device: device, rocket: rocket, ladder: ladder,
             open: {
                 activeSheet = relayed ? .relayedPyroChannel($0, device, rocket)
                     : .pyroChannel($0, device, unitID: device.unitID)
@@ -1329,13 +1296,11 @@ struct ConnectionStatusView: View {
 // #150: the three honest hop states the tile can report.  Derived from the
 // mode readback (lhd), the live-following signal (hch — only present while
 // the BS is actually walking the schedule), and the rocket state:
-//   armed    = mode on, rocket in READY/INIT — hopping starts at wire-state
+//   waiting  = mode on, rocket in READY/INIT — hopping starts at wire-state
 //              PRELAUNCH by design, nothing is wrong (this wait is usually
-//              GPS).  The label says "pad-ready" rather than "PRELAUNCH":
-//              #382 renders wire READY as "PRELAUNCH" on screen too, so
-//              naming the wire state here read as a contradiction ("in
-//              PRELAUNCH, starts at PRELAUNCH, not hopping") while the
-//              rocket was still acquiring GNSS.
+//              GNSS).  The label names the checks, as the pad verdict does
+//              ("finishing checks"), and no phase: wire READY shows as ON PAD
+//              too, so "starts at ON PAD" would contradict the row above it.
 //   engaging = mode on, rocket in a hop state, schedule not followed yet —
 //              the handoff is in flight (normally 1-3 s; a missed bootstrap
 //              self-heals within ~60 s)
@@ -1343,10 +1308,12 @@ struct ConnectionStatusView: View {
 //              hop state.  "hch" is the BS's own state: with two rockets it
 //              rides every relayed frame while the BS hops for either one,
 //              so a rocket still at READY on the session channel reads
-//              "armed", not "Frequency Hopping" (2026-12-11 bench: the V9 at
+//              "not started", not "Frequency Hopping" (2026-12-11 bench: the V9 at
 //              READY carried hch while the BS followed the V10).
 enum HopBadge {
-    case armed, engaging, active
+    /// Not hopping yet. Never called "armed", which is the pyro state's word
+    /// alone (docs/glossary.md).
+    case waiting, engaging, active
 }
 
 func hopBadge(isBaseStation: Bool, hopModeOn: Bool,
@@ -1354,7 +1321,7 @@ func hopBadge(isBaseStation: Bool, hopModeOn: Bool,
     guard isBaseStation, hopModeOn else { return nil }
     switch state {
     case "PRELAUNCH", "INFLIGHT", "LANDED": return hopChannel != nil ? .active : .engaging
-    default: return .armed
+    default: return .waiting
     }
 }
 
@@ -1510,6 +1477,8 @@ struct SearchingBanner: View {
 }
 
 struct SimModeBannerView: View {
+    /// The simulated flight has landed, and Stop is what ends it.
+    var finished = false
     var onStop: () -> Void
     @Environment(\.dynamicTypeSize) private var textSize
 
@@ -1518,10 +1487,11 @@ struct SimModeBannerView: View {
         let layout = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout())
         layout {
             VStack(spacing: 4) {
-                Text("SIM MODE")
+                Text(SimBanner.title(finished: finished))
                     .font(.system(.largeTitle, design: .monospaced, weight: .bold))
                     .foregroundColor(.orange)
-                Text("Simulated flight. The rocket is not moving.")
+                    .minimumScaleFactor(0.6)
+                Text(SimBanner.detail(finished: finished))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
@@ -1533,7 +1503,7 @@ struct SimModeBannerView: View {
                 VStack(spacing: 4) {
                     Image(systemName: "stop.fill")
                         .font(.title2)
-                    Text("Stop")
+                    Text(SimBanner.stop)
                         .font(.caption.bold())
                 }
                 .foregroundColor(.white)
@@ -1542,6 +1512,7 @@ struct SimModeBannerView: View {
                 .background(Color.red)
                 .cornerRadius(10)
             }
+            .accessibilityLabel(SimBanner.stopSpoken)
         }
         .padding()
         .frame(maxWidth: .infinity)
@@ -2654,36 +2625,30 @@ struct PyroChannelsView: View {
     @EnvironmentObject private var store: RocketProfileStore
     @EnvironmentObject private var syncer: ActiveRocketSyncer
     let rocket: PyroRocket
-    /// In place of "Pyro Channels", once the charges have had their chance.
-    var title: String? = nil
-    /// What that title means.
-    var note: String? = nil
-    /// What to know before anyone touches the rocket.
-    var safing: String? = nil
+    /// The title, the lines under it, the marks on the tiles and the footer (#2157).
+    let ladder: PyroLadder
     /// The page of a channel, from its tile.
     let open: (Int) -> Void
     /// The test fire, from the button under the tiles.
     let test: () -> Void
 
-    /// The LoRa downlink carries no pyro_status, so the armed/fired bits do not
-    /// exist on this path.
+    /// The LoRa downlink carries no pyro_status, so the pulse and fired bits do
+    /// not exist on this path.
     private var relayMode: Bool { device.isBaseStation }
+
+    /// The charges have had their chance: coming down, or on the ground.
+    private var landing: Bool {
+        let phase = DisplayPhase.of(device.telemetry, relayed: relayMode)
+        return phase == .descent || phase == .landed
+    }
 
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title ?? (relayMode ? "Pyro Channels (via LoRa)" : "Pyro Channels"))
+            Text(ladder.title)
                 .font(.headline)
-            if let note {
-                Text(note).font(.footnote).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if let safing {
-                Text(safing)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(TRColor.rowStop)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            PyroLadderLines(ladder: ladder)
 
             // 2x2 grid for the 4 channels.
             VStack(spacing: 10) {
@@ -2710,12 +2675,15 @@ struct PyroChannelsView: View {
             // The tiles show what the board has. After a Save on a channel's
             // page that is the old setting until the board reports the new one.
             if let pending { PyroDeliveryLine(delivery: pending).font(.caption) }
-            // Not once the charges have had their chance (`title`): nobody
-            // goes back to Bluetooth for a trigger then (owner, 2026-12-28).
-            if title == nil, let note = rocket.note {
-                Text(note)
+            // Not once the charges have had their chance: nobody goes back to
+            // Bluetooth for a trigger then (owner, 2026-12-28).
+            if !landing { PyroRocketNote(rocket: rocket) }
+            // What the radio does not carry: a fact, with nothing to tap.
+            if let footer = ladder.footer {
+                Text(footer)
                     .font(.caption2)
                     .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             let block = device.pyroTestBlock(of: rocket.boardID)
@@ -2777,8 +2745,9 @@ struct PyroChannelsView: View {
 
     private func pyroTileForChannel(_ ch: Int) -> some View {
         let set = rocket.channels?[ch - 1]
-        // Whether it fired is not sent over LoRa.
-        let fired = !relayMode && device.telemetry.pyroFired(channel: ch)
+        // A fill for what happened or did not; plain grey for what nobody can say.
+        let mark = ladder.mark(channel: ch)
+        let fill: Color? = mark == .fired ? .orange : mark == .notFired ? .red : nil
         // A board in no rocket has no channels to set: they are the rocket's.
         return Button {
             open(ch)
@@ -2789,13 +2758,13 @@ struct PyroChannelsView: View {
                         Text("CH \(ch)")
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(.primary)
-                        if fired {
-                            Text("FIRED")
+                        if let mark {
+                            Text(mark.text)
                                 .font(.caption2.weight(.bold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.orange)
+                                .foregroundColor(fill == nil ? .secondary : .white)
+                                .padding(.horizontal, fill == nil ? 0 : 6)
+                                .padding(.vertical, fill == nil ? 0 : 2)
+                                .background(fill ?? .clear)
                                 .cornerRadius(4)
                         }
                     }
@@ -2888,6 +2857,7 @@ struct RecordingCard: View {
             // Boards with a camera port only (AppFeatures.camera).
             if device.features.camera {
                 Button(action: {
+                    Haptics.play(.camera)
                     // #390: on a BS link, target the focused rocket explicitly
                     // (cmd 50 relay) with the desired state computed from ITS
                     // telemetry — the legacy BS camera toggle broadcast to every
@@ -2930,6 +2900,7 @@ struct RecordingCard: View {
             // auto-starts on first contact, so the old coupled cmd-23
             // toggle was always fighting one side's state.
             Button(action: {
+                Haptics.play(.logging)
                 if relayed, let rid = device.focusRocketID {
                     // Same targeted-relay pattern as the camera button.
                     let desired: UInt8 = telemetry.rocketLoggingActive ? 0 : 1
@@ -2963,6 +2934,7 @@ struct RecordingCard: View {
             // station's line (BaseLineView).
             if relayed {
                 Button(action: {
+                    Haptics.play(.logging)
                     device.sendSetBSLogging(!telemetry.bs_logging_active)
                 }) {
                     let active = telemetry.bs_logging_active
@@ -3159,7 +3131,7 @@ struct TestingControlsView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("The rocket flies on synthetic sensors. Pyro channels don't fire.")
+            Text("The rocket flies on synthetic sensors. Pyro channels don't fire. " + SimBanner.beforeStart)
         }
     }
 
@@ -3168,6 +3140,7 @@ struct TestingControlsView: View {
               let thrustN = Float(thrustNewtons),
               let burnS = Float(burnTimeSeconds),
               let descentR = Float(descentRateMps) else { return }
+        Haptics.play(.simLaunch)
 
         var payload = Data()
         var m = massG, t = thrustN, b = burnS, d = descentR
@@ -3197,6 +3170,7 @@ struct TestingControlsView: View {
     }
 
     private func toggleGroundTest() {
+        Haptics.play(.groundTest)
         if device.groundTestActive {
             device.sendCommand(16)
             device.groundTestActive = false

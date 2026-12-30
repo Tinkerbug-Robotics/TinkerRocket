@@ -47,10 +47,10 @@ import com.tinkerbug.tinkerrocket.session.FleetOwner
 import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LoraRegionSyncer
+import com.tinkerbug.tinkerrocket.session.PadNotes
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.RocketRoster
-import com.tinkerbug.tinkerrocket.session.StatusLevel
 import com.tinkerbug.tinkerrocket.session.showPair
 import kotlinx.coroutines.delay
 
@@ -187,8 +187,8 @@ internal fun FleetDashboardContent(
                     // whichever is on screen.
                     val now = rememberNowMs()
                     AttentionCard(
-                        displayed.mapNotNull { FleetDashboard.duplicateIdWarning(it, now) }
-                            .map { AttentionNote(it, level = StatusLevel.STOP) },
+                        PadNotes.twoBoards(displayed.mapNotNull { FleetDashboard.duplicateIdWarning(it, now) })
+                            .map { AttentionNote(it) },
                     )
                     val section = shown?.let { FleetDashboard.section(it, station, focus) }
                     when (section) {

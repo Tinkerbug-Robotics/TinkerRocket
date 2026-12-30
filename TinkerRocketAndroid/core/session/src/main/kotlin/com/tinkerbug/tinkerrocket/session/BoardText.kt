@@ -190,6 +190,12 @@ public object BoardText {
 
     private fun List<NotSent>.groups(): Set<ConfigGroup> = map { it.group }.toSet()
 
+    /**
+     * On a rocket's page, in place of its four channels: "Rocket Settings"
+     * above it says where they come from.
+     */
+    public const val PYRO_NOT_SET: String = "Not set yet."
+
     /** What each channel will be, in the words of the dashboard's pyro tiles. */
     private fun pyroLine(pyro: List<PyroChannelConfig>, units: UnitSystem): String {
         if (pyro.none { it.enabled }) return "Pyro: all channels off."
@@ -248,7 +254,7 @@ public object BoardText {
     private fun pyroChannel(ch: PyroChannelConfig, units: UnitSystem, detail: Boolean): String {
         fun shown(display: Double) = String.format(Locale.ROOT, if (detail) "%.1f" else "%.0f", display)
         val trigger = if (detail && ch.mode == PyroTriggerRule.MODE_ALTITUDE_ON_DESCENT) {
-            shown(UnitFormatter.altitudeValue(ch.value.toDouble(), units)) + UnitFormatter.altitudeUnit(units) + " on descent"
+            shown(UnitFormatter.altitudeValue(ch.value.toDouble(), units)) + UnitFormatter.altitudeUnit(units) + " AGL on descent"
         } else {
             UnitFormatter.pyroTrigger(ch.mode, ch.value, units)
         }
@@ -257,7 +263,7 @@ public object BoardText {
         return listOfNotNull(
             trigger,
             "max tilt ${ch.maxTiltDeg}\u00B0 (${ch.maxTiltEverDeg}\u00B0 since launch)",
-            "min height " + shown(UnitFormatter.altitudeValue(ch.minHeightM.toDouble(), units)) + UnitFormatter.altitudeUnit(units),
+            "min height " + shown(UnitFormatter.altitudeValue(ch.minHeightM.toDouble(), units)) + UnitFormatter.altitudeUnit(units) + " AGL",
             "min climb " + shown(UnitFormatter.speedValue(ch.minClimbMps.toDouble(), units)) + UnitFormatter.speedUnit(units),
             "delay until tilt ${ch.untilTiltDeg}\u00B0 or ${PyroTriggerRule.delayText(ch.untilMaxDelayS)}s"
                 .takeIf { ch.untilTiltOn },

@@ -37,7 +37,7 @@
                  ["Descent under Main", "18 ft/s"], ["Flight Time", "1 min 52 s"]],
         "headline": "Max Altitude 3694 ft · Max Speed 1480 ft/s (Mach 1.3)",
         "pyro": [["CH1 · 0.0s after apogee", "Fired T+14.3 s at 3680 ft", false],
-                 ["CH2 · 700ft on descent", "Fired T+71.0 s at 712 ft", false],
+                 ["CH2 · 700ft AGL on descent", "Fired T+71.0 s at 712 ft", false],
                  ["CH3 · Not Enabled", null, false],
                  ["CH4 · 2.5s after apogee", "No fire recorded in this log", true]]
       },
@@ -47,7 +47,7 @@
                  ["Descent under Main", "5.6 m/s"], ["Flight Time", "1 min 52 s"]],
         "headline": "Max Altitude 1.13 km · Max Speed 451 m/s (Mach 1.3)",
         "pyro": [["CH1 · 0.0s after apogee", "Fired T+14.3 s at 1.12 km", false],
-                 ["CH2 · 213m on descent", "Fired T+71.0 s at 217 m", false],
+                 ["CH2 · 213m AGL on descent", "Fired T+71.0 s at 217 m", false],
                  ["CH3 · Not Enabled", null, false],
                  ["CH4 · 2.5s after apogee", "No fire recorded in this log", true]]
       }

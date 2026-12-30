@@ -78,6 +78,7 @@ import com.tinkerbug.tinkerrocket.session.DisplayPhase
 import com.tinkerbug.tinkerrocket.session.DriftCast
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LinkLoss
 import com.tinkerbug.tinkerrocket.session.LostLink
@@ -88,6 +89,7 @@ import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.RocketSubject
 import com.tinkerbug.tinkerrocket.session.RowTap
+import com.tinkerbug.tinkerrocket.session.SimBanner
 import com.tinkerbug.tinkerrocket.session.StatusLevel
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import com.tinkerbug.tinkerrocket.session.UnitSystem
@@ -163,6 +165,8 @@ internal fun PinnedRows(
         )
     }
 
+    val vibrate = rememberHaptics()
+
     @Composable
     fun Look(link: LostLink<DeviceSession>) = LookButton(
         link, canAdd, onLook = { fleet.lookFor(link.deviceId) }, onStop = { fleet.stopLooking(link.deviceId) },
@@ -197,7 +201,7 @@ internal fun PinnedRows(
                         // Not the one in the air: its row is how it is followed down.
                         onHide = named.rocket.key?.takeIf { !isShown && !named.row.phase.inFlight }
                             ?.let { { fleet.hideRocket(it) } },
-                        onDisconnect = named.rocket.direct?.let { { fleet.disconnect(it.deviceId) } },
+                        onDisconnect = named.rocket.direct?.let { { vibrate(HapticTap.DISCONNECT); fleet.disconnect(it.deviceId) } },
                         onRemove = named.rocket.lost?.let { { fleet.forget(it.deviceId) } },
                     ) {
                         if (isShown) ShownRocketRow(named, heading, speaks, showsReasons)
@@ -240,6 +244,7 @@ internal fun PinnedRows(
             text = { Text(text) },
             confirmButton = {
                 TextButton(onClick = {
+                    vibrate(HapticTap.SWITCH_ROCKET)
                     fleet.scopedRockets().firstOrNull { it.id == target }?.let { fleet.show(it) }
                     asking = null
                 }) { Text("Switch") }
@@ -275,7 +280,13 @@ private fun rememberNamedRows(
     syncer?.attachedTo?.collectAsState()?.value
     syncer?.syncState?.collectAsState()?.value
     displayed.forEach { rocket ->
-        rocket.direct?.let { key(it.deviceId) { it.session.telemetry.collectAsState().value } }
+        rocket.direct?.let {
+            key(it.deviceId) {
+                it.session.telemetry.collectAsState().value
+                // Which firmware its two computers run (`BoardFirmware`).
+                it.session.identity.collectAsState().value
+            }
+        }
     }
     return NamedRow.of(
         displayed, station, known, rockets, syncer, fixes, phone?.let { it.lat to it.lon }, rememberNowMs(), lost,
@@ -341,6 +352,7 @@ private fun NamedRow.spoken(isShown: Boolean, speaks: Boolean, showsReasons: Boo
         add(name)
         board?.let(::add)
         if (row.phase != DisplayPhase.POWER_OFF_SENT) add(phase)
+        if (row.sim) add(SimBanner.TAG_SPOKEN)
         add(row.age.text)
         add(headline)
         if (rocket.lost != null) add("Bluetooth Lost")
@@ -480,6 +492,7 @@ private fun TitleLine(
     @Composable
     fun Phase() {
         Text(row.phase.word, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (row.sim) SimTag()
         if (speaks) Icon(Icons.AutoMirrored.Filled.VolumeUp, null, Modifier.size(14.dp), tint = quiet)
     }
 
@@ -519,6 +532,17 @@ private fun TitleLine(
         Age()
     }
 }
+
+/** Beside the phase of a rocket whose flight is a simulated one. */
+@Composable
+private fun SimTag() = Text(
+    SimBanner.TAG,
+    Modifier
+        .background(StatusLevel.CAUTION.fillColor(), RoundedCornerShape(4.dp))
+        .padding(horizontal = 5.dp, vertical = 1.dp),
+    color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Black, maxLines = 1,
+    softWrap = false,
+)
 
 /** Line 2, 32 dp tall: the verdict in its colour, the climb, or the way to the rocket. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -716,6 +740,7 @@ private fun BaseLine(
     buttons: @Composable () -> Unit,
 ) {
     val telemetry by station.session.telemetry.collectAsState()
+    val vibrate = rememberHaptics()
     // Its name comes with the identity.
     station.session.identity.collectAsState().value
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -736,7 +761,7 @@ private fun BaseLine(
             BaseStationName(
                 station.session.displayName, style.copy(fontWeight = FontWeight.Bold), icon, onPage,
                 logs = telemetry.bsLoggingActive,
-                onLog = { station.session.sendCommandFrame(Commands.bsLogging(it)) },
+                onLog = { vibrate(HapticTap.LOGGING); station.session.sendCommandFrame(Commands.bsLogging(it)) },
             )
         },
         says = { Says() }, buttons,
@@ -856,11 +881,16 @@ private fun LostLine(
 @Composable
 private fun LookButton(link: LostLink<DeviceSession>, canLook: Boolean, onLook: () -> Unit, onStop: () -> Unit) {
     val can = link.isLooking || canLook
+    val vibrate = rememberHaptics()
     RowButton(
         if (link.isLooking) LinkLoss.STOP else LinkLoss.RECONNECT,
         if (can) TrTheme.colors.accent else MaterialTheme.colorScheme.onSurfaceVariant,
         onClickLabel = if (link.isLooking) "Stop looking for this board" else "Look for this board until it is back",
-        enabled = can, onClick = if (link.isLooking) onStop else onLook,
+        enabled = can,
+        onClick = {
+            vibrate(if (link.isLooking) HapticTap.STOP_LOOKING else HapticTap.RECONNECT)
+            if (link.isLooking) onStop() else onLook()
+        },
     )
 }
 

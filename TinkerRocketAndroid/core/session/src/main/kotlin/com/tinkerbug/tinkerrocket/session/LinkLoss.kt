@@ -59,9 +59,6 @@ public object LinkLoss {
     /** Under "Pyro SAFE", from live Bluetooth data only. */
     public const val SAFE: String =
         "The flight computer is off, so no channel can fire. The battery is still connected."
-
-    public const val BASE_STATION_LOST_SPOKEN: String = "Base station disconnected"
-    public const val BASE_STATION_BACK_SPOKEN: String = "Base station connected"
 }
 
 /**

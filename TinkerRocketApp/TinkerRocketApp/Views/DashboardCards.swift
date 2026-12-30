@@ -37,8 +37,34 @@ struct AttentionNote: Identifiable {
     var id: String { text }
 }
 
-/// Every warning that is not a reason in the Readiness card, together. Notes:
-/// none of them changes the verdict or keeps a board from arming.
+extension AttentionNote {
+    /// One of the list's own lines (`PadNotes`). `settings`: what opens
+    /// Settings here, nil where nothing can.
+    init(_ note: PadNotes.Note, settings: (() -> Void)? = nil) {
+        self.init(text: note.text, icon: note.kind.icon, level: note.level,
+                  open: note.opensSettings ? settings : nil)
+    }
+}
+
+extension PadNotes.Kind {
+    var icon: String {
+        switch self {
+        case .pyroFault:            return "bolt.trianglebadge.exclamationmark"
+        case .twoBoards:            return "exclamationmark.triangle.fill"
+        case .firmware:             return "exclamationmark.arrow.triangle.2.circlepath"
+        case .loraOff, .radioBoard: return "antenna.radiowaves.left.and.right.slash"
+        case .holdup:               return "bolt.slash"
+        case .pyroOverlap:          return "bolt.horizontal"
+        case .trimmed:              return "chart.bar.doc.horizontal"
+        case .pacing:               return "timer"
+        case .battery, .notCalibrated, .firmwareDiffers: return "exclamationmark.triangle"
+        }
+    }
+}
+
+/// Every warning that is not a reason of the verdict, together (`PadNotes`).
+/// None of them changes the verdict or keeps a board from arming, and none is
+/// red while the verdict judges the board: what is red on the pad is a reason.
 struct AttentionCard: View {
     let notes: [AttentionNote]
 
@@ -83,16 +109,38 @@ extension View {
     }
 }
 
-/// After a confirmed Power Off, until live Bluetooth data says how it went.
+/// After a confirmed Power Off, until live Bluetooth data says how it went: the
+/// card without its tiles, since nobody has seen the board since.
 struct PyroNotKnownCard: View {
+    let ladder: PyroLadder
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Pyro NOT KNOWN").font(.headline)
-            Text(LinkLoss.treatAsArmed).font(.subheadline.weight(.semibold)).foregroundColor(TRColor.rowCaution)
-            Text(LinkLoss.notSeenOff).font(.footnote).foregroundColor(.secondary)
+            Text(ladder.title).font(.headline)
+            PyroLadderLines(ladder: ladder)
         }
         .fixedSize(horizontal: false, vertical: true)
         .dashboardCard()
+    }
+}
+
+/// The lines under the pyro card's title: red and orange ones stand out, the
+/// rest is quiet.
+struct PyroLadderLines: View {
+    let ladder: PyroLadder
+
+    var body: some View {
+        ForEach(Array(ladder.lines.enumerated()), id: \.offset) { _, line in
+            switch line.level {
+            case .stop, .caution:
+                Text(line.text)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(line.level == .stop ? TRColor.rowStop : TRColor.rowCaution)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .neutral, .ok:
+                Text(line.text).font(.footnote).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 
@@ -501,7 +549,7 @@ extension HopBadge {
         switch self {
         case .active:   return "Frequency Hopping"
         case .engaging: return "Hopping — engaging…"
-        case .armed:    return "Hopping armed — starts when pad-ready"
+        case .waiting:  return "Hopping not started — starts when the checks finish"
         }
     }
 }

@@ -40,7 +40,7 @@ final class PinnedRowCasesTests: XCTestCase {
                 known: .init(
                     pyroSettings: pyroSettings,
                     sharesID: one["sharesID"] as? Bool ?? false,
-                    updateUnfinished: one["updateUnfinished"] as? Bool ?? false,
+                    firmware: one["updateUnfinished"] as? Bool ?? false ? .unfinished : nil,
                     family: try family(one)),
                 powerOffSent: one["powerOffSent"] as? Bool ?? false)
 
@@ -272,7 +272,6 @@ final class PinnedRowCasesTests: XCTestCase {
                             "safe": LinkLoss.safe] {
             XCTAssertEqual(text, words[key] as? String, key)
         }
-        XCTAssertEqual([LinkLoss.baseStationLostSpoken, LinkLoss.baseStationBackSpoken], words["spoken"] as? [String])
     }
 
     // MARK: - Reading a case

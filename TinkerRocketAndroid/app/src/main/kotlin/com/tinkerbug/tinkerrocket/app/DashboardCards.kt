@@ -21,7 +21,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.SignalCellularAlt
+import androidx.compose.material.icons.filled.SignalCellularOff
+import androidx.compose.material.icons.filled.SyncProblem
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -70,11 +74,13 @@ import com.tinkerbug.tinkerrocket.session.FleetDashboard
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.FlightSeen
+import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
-import com.tinkerbug.tinkerrocket.session.LinkLoss
 import com.tinkerbug.tinkerrocket.session.LoraDot
+import com.tinkerbug.tinkerrocket.session.PadNotes
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
+import com.tinkerbug.tinkerrocket.session.PyroLadder
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RocketPlateText
@@ -131,8 +137,28 @@ internal class AttentionNote(
 )
 
 /**
- * Every warning that is not a reason in the Readiness card, together.  Notes:
- * none of them changes the verdict or keeps a board from arming.
+ * One of the list's own lines ([PadNotes]).  [settings]: what opens Settings
+ * here, null where nothing can.
+ */
+internal fun AttentionNote(note: PadNotes.Note, settings: (() -> Unit)? = null): AttentionNote =
+    AttentionNote(note.text, note.kind.icon, note.level, settings.takeIf { note.opensSettings })
+
+private val PadNotes.Kind.icon: ImageVector
+    get() = when (this) {
+        PadNotes.Kind.FIRMWARE -> Icons.Filled.SyncProblem
+        PadNotes.Kind.LORA_OFF, PadNotes.Kind.RADIO_BOARD -> Icons.Filled.SignalCellularOff
+        PadNotes.Kind.BATTERY, PadNotes.Kind.HOLDUP -> Icons.Filled.BatteryAlert
+        PadNotes.Kind.TRIMMED -> Icons.Filled.SignalCellularAlt
+        PadNotes.Kind.PACING -> Icons.Filled.Timer
+        PadNotes.Kind.PYRO_FAULT, PadNotes.Kind.TWO_BOARDS, PadNotes.Kind.PYRO_OVERLAP,
+        PadNotes.Kind.NOT_CALIBRATED, PadNotes.Kind.FIRMWARE_DIFFERS,
+        -> Icons.Filled.Warning
+    }
+
+/**
+ * Every warning that is not a reason of the verdict, together ([PadNotes]).
+ * None of them changes the verdict or keeps a board from arming, and none is
+ * red while the verdict judges the board: what is red on the pad is a reason.
  */
 @Composable
 internal fun AttentionCard(notes: List<AttentionNote>) {
@@ -528,6 +554,7 @@ internal fun PositionCard(
 internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, section: DashboardSection?) =
     RocketCard("Recording") {
         val tr = TrTheme.colors
+        val vibrate = rememberHaptics()
         val relayed = session.isBaseStation
         // A relayed rocket names no board, so on a base station link the
         // edition decides (AppFeatures with a null board).
@@ -570,13 +597,13 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
         // Boards with a camera port only (AppFeatures.camera).
         if (showsCamera) {
             Button(
-                onClick = { send?.invoke(Commands.cameraToggleWithState(!camera)) },
+                onClick = { vibrate(HapticTap.CAMERA); send?.invoke(Commands.cameraToggleWithState(!camera)) },
                 enabled = canSend,
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (camera) "Stop camera" else "Start camera") }
         }
         Button(
-            onClick = { send?.invoke(Commands.toggleLoggingWithState(!log)) },
+            onClick = { vibrate(HapticTap.LOGGING); send?.invoke(Commands.toggleLoggingWithState(!log)) },
             enabled = canSend,
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = tr.logging),
@@ -587,7 +614,7 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
         // station's line (BaseStationName).
         if (relayed) {
             Button(
-                onClick = { session.sendCommandFrame(Commands.bsLogging(!baseLog)) },
+                onClick = { vibrate(HapticTap.LOGGING); session.sendCommandFrame(Commands.bsLogging(!baseLog)) },
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !LocalLinkDropped.current,
             ) { Text(if (baseLog) "Stop base stn log" else "Start base stn log") }
@@ -612,14 +639,23 @@ private fun StatusBadge(label: String, active: Boolean) {
 
 // ── After Power off ──────────────────────────────────────────────────────
 
-/** After a confirmed Power off, until live Bluetooth data says how it went. */
+/**
+ * After a confirmed Power off, until live Bluetooth data says how it went: the
+ * card without its tiles, since nobody has seen the board since.
+ */
 @Composable
-internal fun PyroNotKnownCard() = RocketCard("Pyro NOT KNOWN", spacing = 6.dp) {
-    Text(
-        LinkLoss.TREAT_AS_ARMED, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
-        color = TrTheme.colors.rowCaution,
-    )
-    QuietText(LinkLoss.NOT_SEEN_OFF)
+internal fun PyroNotKnownCard(ladder: PyroLadder) = RocketCard(ladder.title, spacing = 6.dp) { PyroLadderLines(ladder) }
+
+/** The lines under the pyro card's title: red and orange ones stand out, the rest is quiet. */
+@Composable
+internal fun PyroLadderLines(ladder: PyroLadder) = ladder.lines.forEach { line ->
+    when (line.level) {
+        StatusLevel.STOP, StatusLevel.CAUTION -> Text(
+            line.text, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+            color = if (line.level == StatusLevel.STOP) TrTheme.colors.rowStop else TrTheme.colors.rowCaution,
+        )
+        StatusLevel.NEUTRAL, StatusLevel.OK -> QuietText(line.text)
+    }
 }
 
 // ── Details ──────────────────────────────────────────────────────────────
@@ -739,10 +775,19 @@ private fun LinkAndFirmware(
     versions.forEach { QuietText(it) }
 }
 
-/** What the hop schedule of a relayed rocket is doing; null while hopping is off (iOS `hopBadge`). */
+/**
+ * What the hop schedule of a relayed rocket is doing; null while hopping is off (iOS `hopBadge`).
+ * Never "armed": that word is the pyro state's alone (docs/glossary.md).
+ */
 internal fun hopText(relayed: Boolean, hopModeOn: Boolean, hopChannel: Int?, state: String): String? = when {
     !relayed || !hopModeOn -> null
-    state !in setOf("PRELAUNCH", "INFLIGHT", "LANDED") -> "Hopping armed — starts when pad-ready"
+    state !in setOf("PRELAUNCH", "INFLIGHT", "LANDED") -> HOP_WAITING
     hopChannel != null -> "Frequency Hopping"
     else -> "Hopping — engaging…"
 }
+
+/**
+ * READY, which the phase word shows as ON PAD too: the rocket starts to hop when it has finished its
+ * checks (the pad verdict's "finishing checks"), mostly a wait for GNSS.
+ */
+internal const val HOP_WAITING: String = "Hopping not started — starts when the checks finish"

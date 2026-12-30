@@ -84,12 +84,12 @@ final class PyroChannelViewTests: XCTestCase {
         let word: (_ ch2: Int) -> Int = { 1 << 10 | $0 << 14 | 1 << 24 | $0 << 26 | 3 << 28 }
         board.receive(#"{"st":"READY","fs":16,"vol":7.9,"h":\#(word(1))}"#)
         await settle(0.5)
-        XCTAssertTrue(root.labels.isSuperset(of: ["CH 1, CONT, Disabled", "CH 2, CONT, 300ft on descent",
+        XCTAssertTrue(root.labels.isSuperset(of: ["CH 1, CONT, Disabled", "CH 2, CONT, 300ft AGL on descent",
                                                   "CH 3, OPEN, Disabled", "CH 4, Not Read, Disabled"]), "\(root.labels)")
         // The lead comes off after a test fire.
         board.receive(#"{"st":"READY","fs":16,"vol":7.9,"ps":16,"h":\#(word(3))}"#)
         await settle(0.5)
-        XCTAssertTrue(root.labels.contains("CH 2, FIRED, OPEN, 300ft on descent"), "\(root.labels)")
+        XCTAssertTrue(root.labels.contains("CH 2, FIRED, OPEN, 300ft AGL on descent"), "\(root.labels)")
         XCTAssertFalse(root.labels.contains("Test Continuity"), "\(root.labels)")
 
         board.receive(#"{"st":"READY","fs":16,"vol":7.9,"h":\#(word(1))}"#)
@@ -105,7 +105,7 @@ final class PyroChannelViewTests: XCTestCase {
         let board = connect()
         let root = await dashboard()
         let page = try await openTile(on: root)
-        XCTAssertTrue(page.labels.isSuperset(of: ["CH2, Atlas", "The flight computer holds: 300ft on descent."]), "\(page.labels)")
+        XCTAssertTrue(page.labels.isSuperset(of: ["CH2, Atlas", "The flight computer holds: 300ft AGL on descent."]), "\(page.labels)")
         XCTAssertEqual(page.fields, ["300"])
 
         try await page.pick("Time after apogee")
@@ -123,7 +123,7 @@ final class PyroChannelViewTests: XCTestCase {
         XCTAssertTrue(channel2.enabled)
 
         // The tile has the board's setting until the board reports the new one.
-        XCTAssertTrue(root.labels.isSuperset(of: ["CH 2, Not Read, 300ft on descent", PyroDelivery.sending.text]), "\(root.labels)")
+        XCTAssertTrue(root.labels.isSuperset(of: ["CH 2, Not Read, 300ft AGL on descent", PyroDelivery.sending.text]), "\(root.labels)")
         await report(board)
         await settle(0.5)
         XCTAssertTrue(root.labels.contains("CH 2, Not Read, 1.5s after apogee"), "\(root.labels)")
@@ -144,7 +144,7 @@ final class PyroChannelViewTests: XCTestCase {
         try await page.tap("Cancel")
         var question = try await page.alert()
         XCTAssertEqual(question.title, "Save changes to CH2?")
-        XCTAssertEqual(question.message, "The flight computer still has 300ft on descent.")
+        XCTAssertEqual(question.message, "The flight computer still has 300ft AGL on descent.")
         XCTAssertEqual(question.actions.compactMap(\.title), ["Save", "Discard", "Keep Editing"])
         try await question.press("Keep Editing")
         XCTAssertTrue(channel2.enabled)
@@ -216,7 +216,7 @@ final class PyroChannelViewTests: XCTestCase {
         connect(link: link)
         await settle(0.5)
         XCTAssertEqual(page.fields, ["400"])
-        XCTAssertTrue(page.labels.contains("The flight computer holds: 300ft on descent."), "\(page.labels)")
+        XCTAssertTrue(page.labels.contains("The flight computer holds: 300ft AGL on descent."), "\(page.labels)")
 
         fleet.linkDidDrop(link, name: "Beetle") {}
         await settle(0.5)
@@ -253,7 +253,7 @@ final class PyroChannelViewTests: XCTestCase {
         XCTAssertFalse(root.labels.contains(PyroTestText.standBack), "nobody stands back by radio: \(root.labels)")
         let list = try await page(from: root, PyroTestText.button, showing: "Test Pyro Channel, Atlas")
         XCTAssertTrue(list.labels.isSuperset(of: [
-            "CH1, Not Read, Disabled, Test", "CH2, Not Read, 300ft on descent, Test", "CH3, Not Read, Disabled, Test",
+            "CH1, Not Read, Disabled, Test", "CH2, Not Read, 300ft AGL on descent, Test", "CH3, Not Read, Disabled, Test",
             "CH4, Not Read, Disabled, Test",
         ]), "\(list.labels)")
         let test = try await page(from: list, "CH3", showing: "Atlas, CH3")
@@ -296,7 +296,7 @@ final class PyroChannelViewTests: XCTestCase {
         let page = try await openTile(on: await dashboard())
         try await page.type("400", over: "300")
         let test = try await self.page(from: page, PyroChannelText.test, showing: "Atlas, CH2")
-        XCTAssertTrue(test.labels.contains("Set to 300ft on descent"), "\(test.labels)")
+        XCTAssertTrue(test.labels.contains("Set to 300ft AGL on descent"), "\(test.labels)")
         try await test.tap("Close")
         await page.waitForNoSheet()
         XCTAssertEqual(page.fields, ["400"])
@@ -310,12 +310,12 @@ final class PyroChannelViewTests: XCTestCase {
         let root = await dashboard()
         var page = try await page(from: root, "CH 2", showing: "CH2, Atlas")
         XCTAssertTrue(page.labels.isSuperset(of: [
-            "Enabled, Yes", "Trigger, Altitude on descent", "Altitude, 300 ft", PyroTestText.toChange, PyroTestText.standBack,
+            "Enabled, Yes", "Trigger, Altitude on descent", "Altitude AGL, 300 ft", PyroTestText.toChange, PyroTestText.standBack,
         ]), "\(page.labels)")
         XCTAssertFalse(page.labels.contains("Save"), "\(page.labels)")
         XCTAssertEqual(page.fields, [])
         let test = try await self.page(from: page, PyroChannelText.test, showing: "Atlas, CH2")
-        XCTAssertTrue(test.labels.isSuperset(of: ["Set to 300ft on descent", "VIA LoRa"]), "\(test.labels)")
+        XCTAssertTrue(test.labels.isSuperset(of: ["Set to 300ft AGL on descent", "VIA LoRa"]), "\(test.labels)")
         try await test.tap("Close")
         await page.waitForNoSheet()
         try await page.tap("Done")
@@ -348,7 +348,7 @@ final class PyroChannelViewTests: XCTestCase {
         let page = try await page(from: await dashboard(), "CH 2", showing: "CH2, Atlas")
         station.focusRocketID = 2
         await settle(0.5)
-        XCTAssertTrue(page.labels.isSuperset(of: ["CH2, Atlas", "Altitude, 300 ft", moved]), "\(page.labels)")
+        XCTAssertTrue(page.labels.isSuperset(of: ["CH2, Atlas", "Altitude AGL, 300 ft", moved]), "\(page.labels)")
         XCTAssertFalse(page.labels.contains { $0.hasPrefix("Continuity") }, "\(page.labels)")
         try await page.tap(PyroChannelText.test, disabled: true)
 
@@ -387,13 +387,13 @@ final class PyroChannelViewTests: XCTestCase {
         let board = connect()
         let root = await host(SettingsView(device: board))
         try await root.open(.pyro)
-        XCTAssertTrue(root.labels.isSuperset(of: ["CH1, Disabled", "CH2, 300ft on descent", "CH3, Disabled", "CH4, Disabled",
+        XCTAssertTrue(root.labels.isSuperset(of: ["CH1, Disabled", "CH2, 300ft AGL on descent", "CH3, Disabled", "CH4, Disabled",
                                                   "On the Flight Computer"]), "\(root.labels)")
         let page = try await root.openChannel(2)
         try await page.type("400", over: "300")
         try await page.tap("Save")
         await window!.rootViewController!.waitForNoSheet()
-        XCTAssertTrue(root.labels.isSuperset(of: ["CH2, 400ft on descent", PyroDelivery.sending.text]), "\(root.labels)")
+        XCTAssertTrue(root.labels.isSuperset(of: ["CH2, 400ft AGL on descent", PyroDelivery.sending.text]), "\(root.labels)")
         await report(board)
         await settle(0.5)
         XCTAssertTrue(root.labels.contains("On the Flight Computer"), "\(root.labels)")

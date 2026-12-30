@@ -52,12 +52,14 @@ import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.FrequencyScanSample
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LoraApplyRefusal
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.ScanChannelPick
 import com.tinkerbug.tinkerrocket.session.ScanStart
+import com.tinkerbug.tinkerrocket.session.SimBanner
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -245,6 +247,7 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
     }
     var launching by remember { mutableStateOf(false) }
     var confirmLaunch by remember { mutableStateOf(false) }
+    val vibrate = rememberHaptics()
 
     fun persist() {
         prefs.edit()
@@ -303,10 +306,11 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
                 onDismissRequest = { confirmLaunch = false },
                 title = { Text("Simulated flight") },
                 text = {
-                    Text("The rocket flies on synthetic sensors. Pyro channels don't fire.")
+                    Text("The rocket flies on synthetic sensors. Pyro channels don't fire. ${SimBanner.BEFORE_START}")
                 },
                 confirmButton = {
                     TextButton(onClick = {
+                        vibrate(HapticTap.SIM_LAUNCH)
                         confirmLaunch = false
                         launching = true
                         scope.launch {
@@ -350,7 +354,7 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
         }
         Text(
             "Runs a 1D flight model on the rocket with synthetic sensor data. " +
-                "Voice, LoRa, and logging all work. Pyro channels don't fire.",
+                "Voice, LoRa, and logging all work. Pyro channels don't fire. ${SimBanner.BEFORE_START}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

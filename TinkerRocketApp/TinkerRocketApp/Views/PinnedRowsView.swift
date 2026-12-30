@@ -70,6 +70,7 @@ struct PinnedRowsView: View {
         .alert(RowTap.confirmTitle, isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
                presenting: asking) { question in
             Button("Switch") {
+                Haptics.play(.switchRocket)
                 if let rocket = fleet.scopedRockets.first(where: { $0.id == question.target }) { fleet.show(rocket) }
             }
             Button("Cancel", role: .cancel) {}
@@ -152,7 +153,10 @@ struct PinnedRowsView: View {
                 Button { fleet.hiddenRocketKeys.insert(key) } label: { Label("Hide", systemImage: "eye.slash") }
             }
             if let direct = named.rocket.direct {
-                Button(role: .destructive) { fleet.disconnect(direct) } label: {
+                Button(role: .destructive) {
+                    Haptics.play(.disconnect)
+                    fleet.disconnect(direct)
+                } label: {
                     Label("Disconnect", systemImage: "xmark.circle")
                 }
             }
@@ -191,7 +195,7 @@ struct PinnedRowsView: View {
     private func spoken(_ named: NamedRow, isShown: Bool) -> String {
         let row = named.row
         var parts: [String?] = [named.name, named.board, row.phase == .powerOffSent ? nil : row.phase.word.capitalized,
-                                row.age.text, row.headline.spoken]
+                                row.sim ? SimBanner.tagSpoken : nil, row.age.text, row.headline.spoken]
         if named.rocket.lost != nil { parts.append("Bluetooth Lost") }
         if isShown {
             if showsReasons && row.opensReasons { parts += row.verdict.reasons.map(\.long) }
@@ -283,6 +287,7 @@ struct ShownRocketRow: View {
                     Text(board).font(.caption).foregroundColor(.secondary).lineLimit(1)
                 }
                 Text(row.phase.word).font(.footnote.weight(.semibold)).lineLimit(1).fixedSize()
+                if row.sim { SimTag() }
                 if speaks { SpeakerMark() }
                 Spacer(minLength: 0)
                 Text(row.age.text)
@@ -400,6 +405,7 @@ private struct OtherRocketRow: View {
         HStack(spacing: 8) {
             Text(named.shortName).font(.subheadline.weight(.bold)).lineLimit(1)
             Text(row.phase.word).font(.footnote.weight(.semibold)).lineLimit(1).fixedSize()
+            if row.sim { SimTag() }
             if speaks { SpeakerMark() }
             Spacer(minLength: 0)
             headline.font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
@@ -429,6 +435,20 @@ private struct OtherRocketRow: View {
         case .recovery(let away):
             Text(PinnedRow.Headline.awayText(away)).monospacedDigit()
         }
+    }
+}
+
+/// Beside the phase of a rocket whose flight is a simulated one.
+private struct SimTag: View {
+    var body: some View {
+        Text(SimBanner.tag)
+            .font(.caption2.weight(.heavy))
+            .foregroundColor(.white)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(TRColor.verdictCaution)
+            .cornerRadius(4)
+            .fixedSize()
     }
 }
 
@@ -538,6 +558,7 @@ private struct LookButton: View {
         // Bluetooth is off: Stop still works.
         let can = link.isLooking || fleet.bluetoothAvailability.canScan
         Button {
+            Haptics.play(link.isLooking ? .stopLooking : .reconnect)
             if link.isLooking { fleet.stopLooking(for: link.id) } else { fleet.look(for: link.id) }
         } label: {
             Text(link.isLooking ? LinkLoss.stop : LinkLoss.reconnect)
@@ -638,7 +659,10 @@ struct BaseLineView: View {
             Button { open(.settings) } label: { Label("Settings", systemImage: "gearshape") }
             Button { open(.files) } label: { Label("LoRa Logs", systemImage: "book") }
             let logs = bs.telemetry.bs_logging_active
-            Button { bs.sendSetBSLogging(!logs) } label: {
+            Button {
+                Haptics.play(.logging)
+                bs.sendSetBSLogging(!logs)
+            } label: {
                 Label(logs ? "Stop Base Stn Log" : "Start Base Stn Log",
                       systemImage: logs ? "stop.circle" : "record.circle")
             }

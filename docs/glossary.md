@@ -13,7 +13,7 @@ not a description of today's strings.
 ## The rule for the four safety words
 
 ARMED, SAFE, FIRING and LOCKED name the board's pyro state and nothing else.
-They are not used for radio hopping ("Hopping armed"), for a button (the green
+They are not used for radio hopping ("Hopping armed", now "Hopping not started"), for a button (the green
 SAFE that stops a test countdown becomes STOP), or for settings that are greyed
 out ("Locked while the rocket is flying"). Wherever the pyro state is shown,
 exactly one of the five lines in the first table shows.
@@ -35,6 +35,7 @@ exactly one of the five lines in the first table shows.
 | enabled | The channel has a trigger in the rocket's settings, so the flight computer fires it in flight. A test can fire a channel that is not enabled. | Disabled, off, "Pyro on / Pyro off" | Settings, tiles, checklist |
 | CONT / OPEN / not read | The channel measures a closed circuit / no circuit / has no fresh reading. True only on the flight battery. | NO CONT, NOT TESTED, NO DATA (badge), "Continuity gone" | Tiles, row, checklist |
 | FIRED / not fired | The flight computer sent that channel's pulse / the flight ended without it. FIRED is not proof the charge burned. | "did not fire" | Tiles, row |
+| Sim | On the tile of a channel that a simulated flight "fired": the flight computer marks it and gives no pulse, so the charge is still live. | FIRED for it | Tiles, row |
 | live, treat as live | A charge that can still go off. "Treat as live" when the app cannot tell. | LIVE | Row, pyro card, test results, guides |
 | NOT SENT | The radio does not carry this value. Connect by Bluetooth to read it. | "(via LoRa)"; "not sent" used for settings | Tiles and row through a base station |
 | charge; CH1 to CH4 | Whatever is wired to a pyro channel; "igniter" only for a motor. Channels are written CH1 to CH4. | e-match; Pyro 1, Ch 1, Pyro CH 1 | Everywhere |
@@ -60,6 +61,7 @@ exactly one of the five lines in the first table shows.
 | radio | The long-range link between a rocket and a base station. "LoRa" only where a setting is named, and as the label of the bar on the Signal card and of the health dot (user, 2026-12-28), where there is room for one short word. | via LoRa, VIA LoRa, relay | Row, pyro card, guides |
 | connected | This phone has a Bluetooth connection to it. | linked, "Direct" | My Devices, row |
 | Lost 8 s / Looking… | The Bluetooth connection to a board dropped by itself, that long ago; the app is trying to connect again. The time is the connection's, the row's age is the data's. | disconnected, link lost, Reconnecting | Row |
+| Rocket link lost / Rocket link back | Said by the voice only: no base station hears the rocket over the radio any more / one hears it again. Never of a Bluetooth connection. | (new) | Voice |
 | hears | The base station is receiving that rocket's radio packets. | tracked; "follows up to three" | Row, guides |
 | followed | The one rocket the base station's radio is pointed at. Commands go only to it. | Follow, Focus, focused, selected, "Current Rocket" in that sense | Row-tap question, pyro test, guides |
 | meeting channel | The fixed radio channel where a rocket and a base station find each other before hopping starts. | factory channel | Settings, guides |

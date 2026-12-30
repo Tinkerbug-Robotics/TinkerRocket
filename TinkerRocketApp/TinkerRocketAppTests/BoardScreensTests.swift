@@ -592,8 +592,13 @@ final class BoardScreensTests: XCTestCase {
         syncer.attach(device: board, store: store)
         await settle()
         let shown = root.labels.joined(separator: "\n")
-        XCTAssertTrue(shown.contains("Flight Stabilization • RunCam • Pyro off • Uncalibrated"), shown)
+        XCTAssertTrue(shown.contains("Flight Stabilization • RunCam • Pyro: None Enabled • Uncalibrated"), shown)
         XCTAssertFalse(shown.contains("Flight stabilization is"), shown)
+
+        // The channels that are on, by name (#2157).
+        store.edit(try XCTUnwrap(store.rocketOfBoard("BOARD1"))) { $0.pyro1Enabled = true; $0.pyro3Enabled = true }
+        await settle()
+        XCTAssertTrue(root.labels.joined(separator: "\n").contains("RunCam • Pyro: CH1, CH3 • Uncalibrated"), "\(root.labels)")
     }
 
     // MARK: - A connected board's settings
@@ -1500,6 +1505,7 @@ final class BoardScreensTests: XCTestCase {
         report(board)
         let root = await host(ScrollView {
             PyroChannelsView(device: board, rocket: PyroRocket(name: "Atlas", boardID: nil, channels: nil),
+                             ladder: PyroLadder.of(board.telemetry, relayed: false, freshness: .live),
                              open: { opened.append($0) }, test: {})
             TestingControlsView(device: board, activeSheet: .constant(nil))
         })
@@ -1555,11 +1561,20 @@ final class BoardScreensTests: XCTestCase {
         })
         func firstTile() -> String? { root.labels.first { $0.hasPrefix("CH 1") } }
         XCTAssertTrue(firstTile()?.hasSuffix("Trigger unknown") == true, "\(root.labels)")
-        XCTAssertTrue(root.labels.contains(PyroRocket.unknownNote), "\(root.labels)")
+        // The change waits on this phone, so the board would fire by its old ones (#2157 GAP-B2).
+        XCTAssertTrue(root.labels.contains(PyroRocket.owedNote), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains(PyroRocket.unknownNote), "\(root.labels)")
+        func warns() -> Bool { fleet.pyroRocket(on: station, store: store, syncer: syncer).noteWarns }
+        XCTAssertTrue(warns())
+        // With no channel on, there is nothing to warn of.
+        store.edit(atlas) { $0.pyro1Enabled = false }
+        XCTAssertFalse(warns())
+        store.edit(atlas) { $0.pyro1Enabled = true }
         store.delivered([.pyro], to: "BOARD1")
         await settle()
         XCTAssertTrue(firstTile()?.hasSuffix("2.0s after apogee") == true, "\(root.labels)")
         XCTAssertFalse(root.labels.contains(PyroRocket.unknownNote), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains(PyroRocket.owedNote), "\(root.labels)")
 
         // What the rocket would refuse does not get to the board, however often
         // it is connected.
@@ -1618,25 +1633,33 @@ final class BoardScreensTests: XCTestCase {
     }
 
     /// After landing the radio is the only link: the card says what to do with
-    /// the charges, and sends nobody back to Bluetooth for a trigger.
+    /// the charges and sends nobody back to Bluetooth for a trigger. What the
+    /// radio does not carry is said once, as a fact with nothing to tap (#2157).
     func testALandedRocketOverTheRadioAsksForNoBluetooth() async throws {
         let fleet = fleet(knowing: ["BOARD1"])
         rocket("Atlas", board: "BOARD1")
         let station = try baseStationHearingBoardA(fleet)
-        let live = "Cannot tell which charges fired. Treat all as live."
         let twoCharges = 5 << 12, noCharge = 1   // the health word: channels 1 and 2 enabled, or none
-        for (state, flags, health, said, asks) in [("PRELAUNCH", 0, twoCharges, false, true),
-                                                   ("INFLIGHT", 1601, twoCharges, true, false),
-                                                   ("LANDED", 1601, twoCharges, true, false),
-                                                   ("LANDED", 1601, noCharge, false, false)] {
+        for (state, flags, health, title, said, notSent, footer) in [
+            ("PRELAUNCH", 0, twoCharges, "Pyro ARMED", false, 0, PyroLadder.radioNoPowerOff),
+            ("INFLIGHT", 1601, twoCharges, "Pyro ARMED", false, 2, PyroLadder.radioNoFired),
+            ("LANDED", 1601, twoCharges, "Pyro LOCKED", true, 2, PyroLadder.radioNoFired),
+            ("LANDED", 1601, noCharge, "Pyro LOCKED", false, 0, PyroLadder.radioNoPowerOff),
+        ] {
             station.receive(#"{"rid":1,"run":"Board A","st":"\#(state)","fs":\#(flags),"h":\#(health)}"#)
             let root = await host(ScrollView {
                 ConnectedDashboardView(device: station, fleet: fleet, locationManager: LocationManager(),
                                        activeSheet: .constant(nil))
             }, height: 2400)
             let labels = root.labels
-            XCTAssertEqual(labels.contains(live), said, "\(state) \(health): \(labels)")
-            XCTAssertEqual(labels.contains { $0.contains("Bluetooth") }, asks, "\(state) \(health): \(labels)")
+            let what = "\(state) \(health): \(labels)"
+            XCTAssertTrue(labels.contains(title), what)
+            XCTAssertEqual(labels.contains(PyroLadder.firedUnknown), said, what)
+            XCTAssertEqual(labels.filter { $0.hasPrefix("CH ") && $0.contains("Not Sent") }.count, notSent, what)
+            XCTAssertEqual(labels.filter { $0 == footer }.count, 1, what)
+            // The triggers of a board this phone holds no settings of: asked for on the pad only.
+            XCTAssertFalse(state != "PRELAUNCH" && labels.contains(PyroRocket.unknownNote), what)
+            XCTAssertFalse(labels.contains { $0.contains("FIRED") || $0.contains("Not Fired") || $0 == "Pyro SAFE" }, what)
         }
     }
 
@@ -1945,13 +1968,68 @@ final class BoardScreensTests: XCTestCase {
         }
     }
 
+    /// The pyro card in each of its states, on the narrowest phone (375 pt, less
+    /// the dashboard's padding): test pictures, kept with the results (#2157).
+    func testPicturesOfThePyroCard() async throws {
+        let fleet = fleet(knowing: ["BOARD1"])
+        let atlas = rocket("Atlas", board: "BOARD1")
+        store.edit(atlas) {
+            $0.pyro1Enabled = true; $0.pyro1TriggerMode = 0; $0.pyro1TriggerValue = 1
+            $0.pyro2Enabled = true; $0.pyro2TriggerMode = 1; $0.pyro2TriggerValue = 213.36
+        }
+        let station = try baseStationHearingBoardA(fleet)
+        let direct = board()
+        report(direct, pyro: ["p1e": true, "p1m": 0, "p1v": 1.0, "p2e": true, "p2m": 1, "p2v": 213.36])
+        // CH1 and CH2 with a charge on each, CH3 and CH4 not read.
+        let h = 5 << 12 | 5 << 24 | 0x100555
+        func picture(_ name: String, _ device: BLEDevice, _ frame: String, silent: TimeInterval? = nil) throws {
+            device.receive(frame)
+            let seen = Date()
+            if let silent { now = now.addingTimeInterval(silent) }
+            let ladder = PyroLadder.of(
+                device.telemetry, relayed: device.isBaseStation,
+                freshness: silent == nil ? .live : .lost(lastSeen: seen.addingTimeInterval(-silent!)))
+            var rocket = fleet.pyroRocket(on: device, store: store, syncer: syncer)
+            if !device.isBaseStation {
+                rocket = PyroRocket(name: "Atlas", boardID: nil,
+                                    channels: ActiveRocketSyncer.pyroChannels(try XCTUnwrap(store.settings(of: atlas))))
+            }
+            let renderer = ImageRenderer(content: PyroChannelsView(
+                device: device, rocket: rocket, ladder: ladder, open: { _ in }, test: {})
+                .environmentObject(store)
+                .environmentObject(syncer)
+                .defaultAppStorage(defaults)
+                .frame(width: 343)
+                .background(Color(.systemBackground)))
+            renderer.scale = 2
+            let image = try XCTUnwrap(renderer.uiImage, name)
+            XCTAssertGreaterThan(image.size.height, 200, name)
+            let attachment = XCTAttachment(image: image)
+            attachment.name = "pyro_card_\(name)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+        try picture("g_radio_owed", station, #"{"rid":1,"run":"Board A","st":"PRELAUNCH","fs":16,"h":\#(h)}"#)
+        store.delivered([.pyro], to: "BOARD1")
+        try picture("a_safe", direct, #"{"st":"READY","fs":0,"h":\#(h)}"#)
+        try picture("b_armed", direct, #"{"st":"PRELAUNCH","fs":16,"h":\#(h)}"#)
+        try picture("c_firing", direct, #"{"st":"PRELAUNCH","fs":16,"ps":1,"h":\#(h)}"#)
+        try picture("d_descent", direct, #"{"st":"INFLIGHT","fs":1617,"ps":4,"h":\#(h)}"#)
+        try picture("e_locked", direct, #"{"st":"LANDED","fs":1617,"ps":4,"h":\#(h)}"#)
+        try picture("f_locked_sim", direct, #"{"st":"LANDED","fs":1873,"ps":20,"h":\#(h)}"#)
+        try picture("h_radio_pad", station, #"{"rid":1,"run":"Board A","st":"PRELAUNCH","fs":16,"h":\#(h)}"#)
+        try picture("i_radio_landed", station, #"{"rid":1,"run":"Board A","st":"LANDED","fs":1601,"h":\#(h)}"#)
+        try picture("j_not_known", direct, #"{"st":"PRELAUNCH","fs":16,"h":\#(h)}"#, silent: 90)
+    }
+
     /// Not while its board is in no rocket: the channels are the rocket's, and
     /// the tiles open nothing.
     func testTheNoteOfAFlightComputerWithNoPyroConfig() async throws {
         let board = board()
         report(board, pyro: ["fnv": false])
         let root = await host(PyroChannelsView(
-            device: board, rocket: PyroRocket(name: "Atlas", boardID: nil, channels: nil), open: { _ in }, test: {}))
+            device: board, rocket: PyroRocket(name: "Atlas", boardID: nil, channels: nil),
+            ladder: PyroLadder.of(board.telemetry, relayed: false, freshness: .live), open: { _ in }, test: {}))
         let note = "Flight computer has no deployment settings. Set a channel to store them."
         XCTAssertFalse(root.labels.contains(note), "\(root.labels)")
         rocket("Atlas", board: "BOARD1")

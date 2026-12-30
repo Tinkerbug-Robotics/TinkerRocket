@@ -104,6 +104,7 @@ struct PyroChannelView: View {
         channels[channel - 1] = edited
         // Saving states all four channels, so they become the rocket's own.
         store.edit(rocketId, own: [.pyro]) { $0.setPyroChannels(channels) }
+        Haptics.play(.pyroSave)
         onSaved()
         dismiss()
     }
@@ -206,7 +207,7 @@ private struct PyroChannelFields: View {
             Section {
                 row("Max tilt since launch", $draft.tiltEver, draft.tiltEverRange, unit: "\u{00B0}", whole: true)
                 row("Max tilt when it fires", $draft.tilt, draft.tiltRange, unit: "\u{00B0}", whole: true)
-                row("Min height above pad", $draft.minHeight, draft.minHeightRange,
+                row("Min height AGL", $draft.minHeight, draft.minHeightRange,
                     unit: UnitFormatter.altitudeUnit(draft.units))
                 row("Min climb rate", $draft.minClimb, draft.minClimbRange, unit: UnitFormatter.speedUnit(draft.units))
                 Toggle("Delay until predicted tilt", isOn: Binding(get: { draft.untilOn }, set: { draft.setUntil($0) }))
@@ -261,7 +262,6 @@ struct PyroChannelRows: View {
     let channels: [PyroChannelConfig]
     let delivery: PyroDelivery?
     let open: (Int) -> Void
-    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     var body: some View {
         Section {
@@ -269,11 +269,7 @@ struct PyroChannelRows: View {
                 let c = channels[ch - 1]
                 Button { open(ch) } label: {
                     HStack {
-                        SideBySide { Text(PyroChannelText.title(ch)).foregroundColor(.primary) } trailing: {
-                            Text(c.enabled ? PyroTriggerRule.triggerDescription(mode: c.mode, value: c.value, unitSystem: unitSystem)
-                                 : PyroHeld.disabled)
-                                .foregroundColor(PyroTriggerRule.anyRefused([c]) ? .red : .secondary)
-                        }
+                        PyroChannelRow(channel: ch, config: c)
                         Image(systemName: "chevron.right")
                             .font(.footnote.weight(.semibold)).foregroundColor(Color(.tertiaryLabel))
                             .accessibilityHidden(true)
@@ -283,6 +279,21 @@ struct PyroChannelRows: View {
             }
         } footer: {
             if let delivery { PyroDeliveryLine(delivery: delivery) }
+        }
+    }
+}
+
+/// One channel and its trigger, as on its tile; red where the rocket would
+/// refuse it.
+struct PyroChannelRow: View {
+    let channel: Int
+    let config: PyroChannelConfig
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
+
+    var body: some View {
+        SideBySide { Text(PyroChannelText.title(channel)).foregroundColor(.primary) } trailing: {
+            Text(PyroTestText.trigger(config, unitSystem))
+                .foregroundColor(PyroTriggerRule.anyRefused([config]) ? .red : .secondary)
         }
     }
 }
@@ -300,6 +311,21 @@ struct PyroDeliveryLine: View {
 }
 
 // MARK: - Through a base station
+
+/// Why the triggers are not known, under the tiles: orange where the board would
+/// fire by other ones than its rocket's.
+struct PyroRocketNote: View {
+    let rocket: PyroRocket
+
+    var body: some View {
+        if let note = rocket.note {
+            Text(note)
+                .font(rocket.noteWarns ? .subheadline.weight(.semibold) : .caption2)
+                .foregroundColor(rocket.noteWarns ? TRColor.rowCaution : .secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
 
 /// The page of a channel whose rocket is on the radio, where nothing can be
 /// changed: what the board holds as far as the app knows, and the test (owner,
@@ -326,6 +352,8 @@ struct PyroChannelInfoView: View {
                     }
                 } footer: {
                     Text(rocket.note ?? PyroTestText.toChange)
+                        .fontWeight(rocket.noteWarns ? .semibold : nil)
+                        .foregroundColor(rocket.noteWarns ? TRColor.rowCaution : .secondary)
                 }
                 PyroChannelTestControls(device: device, rocket: rocket, channel: channel, test: $test)
             }

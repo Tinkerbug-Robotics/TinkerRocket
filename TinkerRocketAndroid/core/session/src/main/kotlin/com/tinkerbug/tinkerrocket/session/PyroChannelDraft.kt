@@ -352,6 +352,11 @@ public object PyroChannelText {
     public const val KEEP_EDITING: String = "Keep Editing"
     public const val TEST: String = "Test This Channel…"
 
+    /** Under the four channels in Settings. */
+    public const val SHARED_SWITCH: String =
+        "One switch shared by all four channels closes briefly for each firing pulse. " +
+            "Check continuity and test-fire before flight."
+
     public fun leaveMessage(channel: Int, held: PyroHeld?): String = when (held) {
         PyroHeld.Holds(PyroHeld.DISABLED) -> "The flight computer still has ${title(channel)} disabled."
         is PyroHeld.Holds -> "The flight computer still has ${held.what}."

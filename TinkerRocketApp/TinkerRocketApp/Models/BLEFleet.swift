@@ -145,6 +145,10 @@ class BLEFleet: NSObject, ObservableObject {
         return recovery(ofBoard: rid, on: bs)
     }
 
+    /// What the app says of its rockets with no screen asking: a rocket that
+    /// turned red on the pad, and the radio link (`FleetAlerts`).
+    private(set) lazy var alerts = FleetAlerts(fleet: self)
+
     func flightSeen(of key: RocketKey?) -> FlightSeen? {
         key.flatMap { flightWatches[watchKey(of: $0)] }?.seen
     }
@@ -171,6 +175,7 @@ class BLEFleet: NSObject, ObservableObject {
     func noteRocketFrame(_ telemetry: TelemetryData, key: RocketKey, from device: BLEDevice) {
         noteFlightProgress(telemetry, key: key)
         watchFlight(telemetry, key: key, from: device)
+        alerts.noteFrame(telemetry, key: key, from: device)
         if device.peripheralID != VirtualRocketDriver.peripheralID {
             landingLog.noteFrame(telemetry, key: key)
         }
@@ -582,6 +587,7 @@ class BLEFleet: NSObject, ObservableObject {
     var flightAnnouncer: (any TelemetryAnnouncer)? {
         didSet {
             flightAnnouncer?.recovery = { [weak self] in self?.voiceRecovery }
+            flightAnnouncer?.voiceRocket = { [weak self] in self?.alerts.voiceRocket() }
             routeDeviceBindings()
         }
     }
@@ -1406,7 +1412,6 @@ extension BLEFleet {
         }
 
         statusMessage = "Connected to \(name)"
-        if lost != nil, device === voiceDevice { flightAnnouncer?.baseStation(isConnected: true) }
     }
 
     /// A link ended. A board that dropped stays disconnected until the user
@@ -1472,11 +1477,11 @@ extension BLEFleet {
         statusMessage = "Disconnected from \(name)"
         keep(dropped, link: id, at: now, wasOnScreen: wasOnScreen, wasBaseOfPage: wasBaseOfPage,
              wasPoweringOff: wasPoweringOff)
-        if wasVoice {
-            // Another base station speaks from here on, of another flight.
-            if voiceDevice != nil { flightAnnouncer?.reset() }
-            flightAnnouncer?.baseStation(isConnected: false)
-        }
+        // Another base station speaks from here on, of another flight. With
+        // none, the flight's own state stays: the callouts go on where they
+        // were once the link is back. The drop itself is on the screen and is
+        // never spoken (owner, 2026-12-29: a Bluetooth link is not called out).
+        if wasVoice, voiceDevice != nil { flightAnnouncer?.reset() }
     }
 
     /// A connect attempt failed. Only a running reboot reconnect tries again;

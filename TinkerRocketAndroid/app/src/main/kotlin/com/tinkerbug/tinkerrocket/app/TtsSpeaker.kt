@@ -49,11 +49,12 @@ class TtsSpeaker(context: Context) : AnnouncerSpeech {
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
     /**
-     * Set eagerly in [speak], not in onStart: engine callbacks arrive on a
-     * binder thread a beat later, and the policy's isBusy check must not see
-     * "idle" in that gap and stack a second utterance.
+     * The utterances handed to the engine and not yet finished: one playing, and
+     * any that wait behind it.  Filled in [speak], not in onStart: engine
+     * callbacks arrive on a binder thread a beat later, and the policy's isBusy
+     * check must not see "idle" in that gap and stack a second utterance.
      */
-    @Volatile private var busy = false
+    private val outstanding = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     /** One utterance queued before engine init — covers the enable-toggle's
      *  "Voice ready" racing a cold TTS engine at first launch. */
@@ -78,22 +79,17 @@ class TtsSpeaker(context: Context) : AnnouncerSpeech {
         }
         tts.setAudioAttributes(attrs)
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {
-                busy = true
-            }
-            override fun onDone(utteranceId: String?) {
-                busy = false
-                audioManager.abandonAudioFocusRequest(focusRequest)
-            }
+            override fun onStart(utteranceId: String?) = Unit
+            override fun onDone(utteranceId: String?) = finished(utteranceId)
+
+            /** Cut off by a callout that could not wait, or by [stop]. */
+            override fun onStop(utteranceId: String?, interrupted: Boolean) = finished(utteranceId)
+
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {
-                busy = false
-                audioManager.abandonAudioFocusRequest(focusRequest)
-            }
+            override fun onError(utteranceId: String?) = finished(utteranceId)
             override fun onError(utteranceId: String?, errorCode: Int) {
-                busy = false
                 _lastError.value = "TTS error $errorCode"
-                audioManager.abandonAudioFocusRequest(focusRequest)
+                finished(utteranceId)
             }
         })
         _ready.value = true
@@ -103,9 +99,16 @@ class TtsSpeaker(context: Context) : AnnouncerSpeech {
         }
     }
 
+    /** Another app's audio comes back up once nothing plays and nothing waits. */
+    private fun finished(utteranceId: String?) {
+        if (utteranceId != null && outstanding.remove(utteranceId) && outstanding.isEmpty()) {
+            audioManager.abandonAudioFocusRequest(focusRequest)
+        }
+    }
+
     // ── AnnouncerSpeech ──────────────────────────────────────────────────
 
-    override val isBusy: Boolean get() = busy
+    override val isBusy: Boolean get() = outstanding.isNotEmpty()
 
     override fun speak(text: String, interrupt: Boolean) {
         if (!_ready.value) {
@@ -115,17 +118,20 @@ class TtsSpeaker(context: Context) : AnnouncerSpeech {
         }
         // Ducks other audio; the OS restores it on abandon (in onDone).
         audioManager.requestAudioFocus(focusRequest)
-        busy = true
         android.util.Log.d(TAG, "Speak: $text")
-        // QUEUE_FLUSH in both modes: on interrupt it's the cancel; otherwise
-        // the policy has already verified the engine is idle, so there is
-        // nothing to flush — and never anything stale to queue behind.
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "tr-${utteranceSeq.incrementAndGet()}")
+        // An interrupt cancels what plays and what waits.  Without it the text
+        // comes after them: the policy has checked isBusy for a readout, and a
+        // line that is not the flight's own waits its turn.
+        if (interrupt) outstanding.clear()
+        val id = "tr-${utteranceSeq.incrementAndGet()}"
+        outstanding += id
+        val mode = if (interrupt) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        if (tts.speak(text, mode, null, id) == TextToSpeech.ERROR) finished(id)
     }
 
     override fun stop() {
         tts.stop()
-        busy = false
+        outstanding.clear()
         audioManager.abandonAudioFocusRequest(focusRequest)
     }
 

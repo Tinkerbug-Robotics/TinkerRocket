@@ -289,7 +289,7 @@ nonisolated enum PyroTriggerRule {
     /// channel's delay is the earliest it can fire (owner 2026-12-06: entered
     /// as a "Min time").
     static func valueLabel(mode: UInt8, untilOn: Bool) -> String {
-        if isAltitude(mode) { return "Altitude" }
+        if isAltitude(mode) { return "Altitude AGL" }
         return isAscent(mode) && untilOn ? "Min time" : "Delay"
     }
 
@@ -484,7 +484,8 @@ nonisolated enum PyroTriggerRule {
         case modeAltitudeOnDescent:
             // Stored in meters, shown in the display unit.
             let alt = UnitFormatter.metersToDisplay(Double(value), system: unitSystem)
-            return String(format: "%.0f%@ on descent", alt, UnitFormatter.altitudeUnit(unitSystem))
+            // AGL: every height of a pyro channel is above the pad (docs/glossary.md).
+            return String(format: "%.0f%@ AGL on descent", alt, UnitFormatter.altitudeUnit(unitSystem))
         case modeTimeAfterLaunch:
             return String(format: "%.2fs after launch", value)
         case modeTimeAfterBurnout:
