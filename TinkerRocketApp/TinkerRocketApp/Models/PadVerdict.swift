@@ -133,8 +133,8 @@ struct PadVerdict: Equatable {
 
     /// Under the health dots of a relayed rocket: what no reason can name there.
     static func notOverRadio(_ t: TelemetryData) -> String {
-        t.radioPyro == nil ? "Not checked over the radio: pyro fault protection, hold-up backup, calibration."
-            : "Not checked over the radio: hold-up backup, calibration."
+        t.radioPyro == nil ? "Not checked over the radio: pyro fault protection, hold-up capacitor, calibration."
+            : "Not checked over the radio: hold-up capacitor, calibration."
     }
 
     /// The health dots under the verdict. For a pyro channel the board's own

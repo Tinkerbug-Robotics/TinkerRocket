@@ -144,8 +144,8 @@ public data class PadVerdict(
     public companion object {
         /** Under the health dots of a relayed rocket: what no reason can name there. */
         public fun notOverRadio(t: TelemetryData): String =
-            if (t.radioPyro == null) "Not checked over the radio: pyro fault protection, hold-up backup, calibration."
-            else "Not checked over the radio: hold-up backup, calibration."
+            if (t.radioPyro == null) "Not checked over the radio: pyro fault protection, hold-up capacitor, calibration."
+            else "Not checked over the radio: hold-up capacitor, calibration."
 
         /** The short form of the reason for a pyro fault trip, which the Attention list does not repeat. */
         public const val FAULT_TRIP: String = "pyro fault trip"
