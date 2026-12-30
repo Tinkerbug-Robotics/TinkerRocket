@@ -277,6 +277,7 @@ fun DashboardScreen(
         rockets = profileStore,
         activeDevice = device,
         phoneLocation = phoneLocation,
+        owner = LocalFleetOwner.current.takeUnless { demo },
         voiceOn = voiceOn,
         checklists = checklists,
         syncer = syncer,
@@ -1141,8 +1142,9 @@ private fun ToolsCard(
 
 /**
  * The top of a flight computer's dashboard (iOS `ActiveRocketHeader`): the
- * [rocket] it flies in, which opens the Rockets screen to change it, then the
- * board itself, and how its settings stand (docs/plans/rockets-and-devices.md).
+ * [rocket] it flies in, which opens the Rockets screen to change it, or asks
+ * which one it is when it is in none ([BoardQuestions]), then the board itself,
+ * and how its settings stand (docs/plans/rockets-and-devices.md).
  */
 @Composable
 private fun BoardHeader(
@@ -1162,7 +1164,9 @@ private fun BoardHeader(
         Column(
             Modifier
                 .fillMaxWidth()
-                .clickable(enabled = !dropped, onClick = onOpenRocket)
+                .clickable(enabled = !dropped) {
+                    if (identified && rocket == null) session.openRocketChoice() else onOpenRocket()
+                }
                 .heightIn(min = 48.dp),
             verticalArrangement = Arrangement.Center,
         ) {
@@ -1205,6 +1209,15 @@ private class LocationAsk(val text: String, val button: String, val ask: () -> U
 private fun rememberLocationAsk(phoneLocation: PhoneLocationManager): LocationAsk? {
     var permission by remember { mutableStateOf(phoneLocation.hasPermission()) }
     var approximateOnly by remember { mutableStateOf(phoneLocation.hasApproximateOnly()) }
+    // Android refuses without asking: Settings is the only way left.
+    var refusedForGood by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val activity = androidx.activity.compose.LocalActivity.current
+    fun reread() {
+        permission = phoneLocation.hasPermission()
+        approximateOnly = phoneLocation.hasApproximateOnly()
+        if (permission) phoneLocation.restartIfHeld()
+    }
     // FINE and COARSE go as one request, so this takes the multiple-permission
     // contract.  Its result is re-read from the manager rather than from the
     // map: an Approximate answer grants COARSE only, which still leaves the
@@ -1212,18 +1225,30 @@ private fun rememberLocationAsk(phoneLocation: PhoneLocationManager): LocationAs
     val launcher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
     ) {
-        permission = phoneLocation.hasPermission()
-        approximateOnly = phoneLocation.hasApproximateOnly()
-        if (permission) phoneLocation.restartIfHeld()
+        val was = approximateOnly
+        reread()
+        // Approximate, just now, is an answer: precise can be asked for next.
+        refusedForGood = !permission && approximateOnly == was &&
+            activity?.shouldShowRequestPermissionRationale(android.Manifest.permission.ACCESS_FINE_LOCATION) != true
     }
-    val ask = { launcher.launch(PhoneLocationManager.PERMISSIONS) }
+    // Allowed in Settings, or by another page's question.
+    androidx.lifecycle.compose.LifecycleResumeEffect(phoneLocation) {
+        reread()
+        onPauseOrDispose {}
+    }
+    val ask = {
+        if (refusedForGood) context.openAppSettings() else launcher.launch(PhoneLocationManager.PERMISSIONS)
+    }
+    val settings = "Open Settings".takeIf { refusedForGood }
     return when {
         permission -> null
         approximateOnly -> LocationAsk(
             "Precise location is off. Approximate location can be ~1 km out, too far to find the rocket.",
-            "Use precise location", ask,
+            settings ?: "Use precise location", ask,
         )
-        else -> LocationAsk("Allow location to show direction and distance to the rocket.", "Grant location", ask)
+        else -> LocationAsk(
+            "Allow location to show direction and distance to the rocket.", settings ?: "Grant location", ask,
+        )
     }
 }
 

@@ -3,25 +3,21 @@
 //  TinkerRocketApp
 //
 //  What the app asks about a connected board, over whatever the dashboard
-//  shows (docs/plans/rockets-and-devices.md): to set it up, when this phone has
-//  not done so, and which rocket it flies in, when it is in none. Each once per
-//  connection: put off, it stays away until the board disconnects
-//  (`BLEDevice.asked`), or loses a rocket that it was given since. And what
-//  there is to say about its owner code (OwnerNotices). And which pyro settings
-//  stay, when the board holds others than this phone left on it and its rocket
-//  has a change waiting (PyroQuestionSheet).
+//  shows (docs/plans/rockets-and-devices.md). By itself only to set it up, when
+//  this phone has not done so: once per connection, and put off, it stays away
+//  until the board disconnects (`BLEDevice.asked`). Everything else opens for a
+//  tap (user, 2026-12-30): which rocket it flies in (ActiveRocketHeader), what
+//  there is about its owner code (OwnerLines, OwnerNotices), and which pyro
+//  settings stay (PyroQuestionLink).
 //
 
 import SwiftUI
 
 struct BoardPrompts: ViewModifier {
     @ObservedObject var fleet: BLEFleet
-    @EnvironmentObject private var syncer: ActiveRocketSyncer
     @EnvironmentObject private var store: RocketProfileStore
     /// The board the setup sheet is about.
     @State private var settingUp: BLEDevice?
-    /// The board the other one is about, while it is up.
-    @State private var asking: BLEDevice?
 
     func body(content: Content) -> some View {
         content
@@ -36,43 +32,27 @@ struct BoardPrompts: ViewModifier {
                 next.noteAsked(.setUp)
                 settingUp = next
             }
-            // Its owner code: asked for, or shown, once the other sheets are gone.
-            .modifier(OwnerNotices(fleet: fleet, isHeld: settingUp != nil || inNoRocket != nil || withOtherPyro != nil))
+            // Its owner code: shown, or asked for, once the setup sheet is gone.
+            .modifier(OwnerNotices(fleet: fleet, isHeld: settingUp != nil))
             .sheet(item: $fleet.codeRequest) { EnterOwnerCodeView(request: $0, fleet: fleet) }
             // The sheet closes with its board's link.
             .onChange(of: fleet.devices) { _ in
                 if settingUp?.isConnected == false { settingUp = nil }
             }
-            // It closes by itself once a rocket is picked. Put off, the choice
-            // is still on the Rockets page.
+            // It closes by itself once a rocket is picked, and with the link.
             .sheet(isPresented: Binding(
-                get: { inNoRocket != nil },
-                set: { if !$0 { asking?.noteAsked(.whichRocket) } }
+                get: { choosing != nil },
+                set: { if !$0 { choosing?.isChoosingRocket = false } }
             )) {
-                if let device = fleet.directRocket {
+                if let device = choosing {
                     // By board: what was picked for one is not for the next.
-                    Form { WhichRocketSection(device: device, notNow: { device.noteAsked(.whichRocket) }) }
-                        .onAppear { asking = device }
+                    Form { WhichRocketSection(device: device, notNow: { device.isChoosingRocket = false }) }
                         .id(device.id)
                 }
             }
-            // Nothing is sent until it is answered. Put off, it stays on the
-            // board's settings line (PyroQuestionLink).
-            .sheet(isPresented: Binding(
-                get: { withOtherPyro != nil },
-                set: { if !$0 { withOtherPyro?.noteAsked(.whichPyro) } }
-            )) {
-                if let device = fleet.directRocket {
-                    PyroQuestionSheet(device: device, notNow: { device.noteAsked(.whichPyro) })
-                }
-            }
-            // When the app closes it, no board was put off: neither its own nor
-            // the one that is due by the time the sheet is gone.
-            .onChange(of: inNoRocket) { if $0 !== asking { asking = nil } }
-            // Put off, and then put in a rocket on another screen: when it
-            // loses that, it is asked about again.
+            // Should it lose that rocket, the question waits for its own tap.
             .onChange(of: inRockets) { boards in
-                for device in fleet.devices where boards.contains(device.unitID) { device.forgetAsked(.whichRocket) }
+                for device in fleet.devices where boards.contains(device.unitID) { device.isChoosingRocket = false }
             }
     }
 
@@ -83,24 +63,10 @@ struct BoardPrompts: ViewModifier {
         Set(fleet.devices.map(\.unitID).filter { store.rocketOfBoard($0) != nil })
     }
 
-    /// The board to ask which pyro settings stay: the attached one, when the
-    /// sync asks and no other sheet is up.
-    private var withOtherPyro: BLEDevice? {
-        guard syncer.pyroQuestion != nil, settingUp == nil, inNoRocket == nil,
-              let device = fleet.directRocket, syncer.isAttached(device), !device.asked.contains(.whichPyro)
-        else { return nil }
-        return device
-    }
-
-    /// The board to ask about its rocket: the attached one, set up and in none
-    /// (its rocket was deleted, or the app took the board out of it). The store
-    /// is asked, too: the sync sees a turn later that a board was put in one.
-    private var inNoRocket: BLEDevice? {
-        guard case .needsRocket = syncer.syncState, settingUp == nil,
-              let device = fleet.directRocket, syncer.isAttached(device), !device.asked.contains(.whichRocket),
-              fleet.knownDevices.isProvisioned(device.unitID), store.rocketOfBoard(device.unitID) == nil
-        else { return nil }
-        return device
+    /// The board whose rocket somebody is about to say.
+    private var choosing: BLEDevice? {
+        guard settingUp == nil else { return nil }
+        return fleet.devices.first { $0.isChoosingRocket && store.rocketOfBoard($0.unitID) == nil }
     }
 }
 

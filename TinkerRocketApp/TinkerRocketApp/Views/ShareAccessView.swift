@@ -172,33 +172,70 @@ struct NewOwnerCodeView: View {
     }
 }
 
-/// What the fleet says or asks about owner codes, over the page it is on.
+/// What there is to say or ask about owner codes that nobody tapped for: lines
+/// at the top of the page. What they open, OwnerNotices and BoardPrompts show.
+struct OwnerLines: View {
+    @ObservedObject var fleet: BLEFleet
+
+    var body: some View {
+        if let request = fleet.codeNeeded {
+            line(request.changed ? OwnerCopy.changedIntro(board: request.name) : OwnerCopy.enterIntro(board: request.name)) {
+                Button(OwnerCopy.enterCode) { fleet.askForCode(request) }
+                Button(OwnerCopy.notNow) { fleet.codeNeeded = nil }.foregroundColor(.secondary)
+            }
+        }
+        switch fleet.ownerLine {
+        case nil:
+            EmptyView()
+        case .askToProtect?:
+            line(OwnerCopy.protectTitle, OwnerCopy.protectMessage) {
+                Button(OwnerCopy.protect) { fleet.protectBoards() }
+                Button(OwnerCopy.notNow) { fleet.doNotProtectBoards() }.foregroundColor(.secondary)
+            }
+        case .newCode?:
+            line(OwnerCopy.newCodeLine) { Button(OwnerCopy.showCode) { fleet.showNewOwnerCode() } }
+        case .notSaved?:
+            line(OwnerCopy.notSaved) { Button("OK") { fleet.ownerLine = nil } }
+        case .damaged(let board, let givenAgain)?:
+            line(OwnerCopy.damagedTitle, OwnerCopy.damaged(board: board, givenAgain: givenAgain)) {
+                Button("OK") { fleet.ownerLine = nil }
+            }
+        }
+    }
+
+    private func line<Buttons: View>(_ title: String, _ message: String? = nil,
+                                     @ViewBuilder buttons: () -> Buttons) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.footnote.weight(.semibold))
+            if let message { Text(message).font(.footnote).foregroundColor(.secondary) }
+            HStack(spacing: 24) { buttons() }
+                .font(.footnote.weight(.semibold))
+                .buttonStyle(.borderless)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemBackground))
+        .cornerRadius(10)
+    }
+}
+
+/// What a tap about owner codes opens, over the page it is on.
 struct OwnerNotices: ViewModifier {
     @ObservedObject var fleet: BLEFleet
     /// Another sheet is up: this waits.
     var isHeld = false
 
-    private func isShown(_ notice: @escaping (OwnerNotice) -> Bool) -> Binding<Bool> {
-        Binding(get: { !isHeld && fleet.ownerNotice.map(notice) == true },
-                set: { if !$0, fleet.ownerNotice.map(notice) == true { fleet.ownerNotice = nil } })
-    }
-
-    private var damagedText: String {
-        guard case .damaged(let board, let givenAgain) = fleet.ownerNotice else { return "" }
-        return OwnerCopy.damaged(board: board, givenAgain: givenAgain)
+    private func isShown(_ notice: OwnerNotice) -> Binding<Bool> {
+        Binding(get: { !isHeld && fleet.ownerNotice == notice },
+                set: { if !$0, fleet.ownerNotice == notice { fleet.ownerNotice = nil } })
     }
 
     func body(content: Content) -> some View {
         content
-            .alert(OwnerCopy.protectTitle, isPresented: isShown { $0 == .askToProtect }) {
-                Button(OwnerCopy.notNow, role: .cancel) { fleet.doNotProtectBoards() }
-                Button(OwnerCopy.protect) { fleet.protectBoards() }
-            } message: { Text(OwnerCopy.protectMessage) }
-            .alert(OwnerCopy.notSaved, isPresented: isShown { $0 == .notSaved }) { Button("OK") {} }
-            .alert(OwnerCopy.damagedTitle, isPresented: isShown { if case .damaged = $0 { true } else { false } }) {
-                Button("OK") {}
-            } message: { Text(damagedText) }
-            .sheet(isPresented: isShown { $0 == .newCode }) {
+            .alert(OwnerCopy.notSaved, isPresented: isShown(.notSaved)) { Button("OK") {} }
+            .sheet(isPresented: isShown(.newCode)) {
                 if let own = fleet.owners.own { NewOwnerCodeView(code: own.code) }
             }
     }

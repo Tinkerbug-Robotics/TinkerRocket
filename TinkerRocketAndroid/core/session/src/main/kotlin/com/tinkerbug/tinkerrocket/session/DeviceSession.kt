@@ -314,9 +314,38 @@ public class DeviceSession(
         _asked.update { it + question }
     }
 
-    /** What [question] asked for is done since: should it come up anew, it is asked again. */
-    public fun forgetAsked(question: BoardQuestion) {
-        _asked.update { it - question }
+    private val _choosingRocket = MutableStateFlow(false)
+
+    /**
+     * Somebody tapped to say which rocket this board is in, and the question is
+     * up.  It never opens by itself (user, 2026-12-30).
+     */
+    public val choosingRocket: StateFlow<Boolean> = _choosingRocket.asStateFlow()
+
+    public fun openRocketChoice() {
+        _choosingRocket.value = true
+    }
+
+    /** Answered, put off, or the board is in a rocket. */
+    public fun closeRocketChoice() {
+        _choosingRocket.value = false
+    }
+
+    private val _choosingPyro = MutableStateFlow(false)
+
+    /**
+     * Somebody tapped "Choose Pyro Settings", and the question which of them
+     * stay ([ActiveRocketSyncer.pyroQuestion]) is up.  It never opens by itself.
+     */
+    public val choosingPyro: StateFlow<Boolean> = _choosingPyro.asStateFlow()
+
+    public fun openPyroChoice() {
+        _choosingPyro.value = true
+    }
+
+    /** Answered, put off, or there is nothing left to choose. */
+    public fun closePyroChoice() {
+        _choosingPyro.value = false
     }
 
     public val isBaseStation: Boolean
@@ -3147,15 +3176,6 @@ public class DeviceSession(
 public enum class BoardQuestion {
     /** To set it up: its name, its IDs and its rocket. */
     SET_UP,
-
-    /** Which rocket it is in, when it is in none. */
-    WHICH_ROCKET,
-
-    /**
-     * Which pyro settings stay, when it holds others than the phone left on it
-     * and its rocket has a change waiting ([ActiveRocketSyncer.pyroQuestion]).
-     */
-    WHICH_PYRO,
 }
 
 /** Identity readback mirror (iOS: the @Published identity fields). */

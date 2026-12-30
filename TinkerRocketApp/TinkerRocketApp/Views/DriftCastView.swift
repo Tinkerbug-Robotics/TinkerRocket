@@ -653,6 +653,7 @@ struct DriftCastView: View {
                 }
             }
             .onAppear {
+                locationManager.ask()
                 locationManager.startUpdates()
                 seedFromRocket()
                 layer.isAbout(launchCoord)

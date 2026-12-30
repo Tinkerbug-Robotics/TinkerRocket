@@ -18,12 +18,17 @@ Owner, 2026-12-28:
 4. **Code lost for good:** reconnect the battery (on a Tinker Base, switch it off and on), then take the board back in the
    app. Refused while the flight computer is on.
 5. **Radio:** a rocket ignores commands that do not carry its owner's mark, four bytes made from the code.
-6. **First setup** makes the code without a question and shows it once, with "Print" and "Share". "Remove Owner" is there
-   for anyone who does not want it.
+6. **First setup** makes the code without a question. A line on the page says so, and "Show Owner Code" there shows it,
+   with "Print" and "Share". "Remove Owner" is there for anyone who does not want it.
 7. **Boards that are already set up:** the app asks once, "Protect your boards with an owner code?", and then gives each
    board the code at its next connection. Never without asking: that could shut out a second phone the owner already uses.
 8. **A phone the code was shared with** can do everything except make a new code, remove the owner or share the code on.
    The apps enforce this, not the board.
+
+**Nothing about it opens by itself** (user, 2026-12-30: no pop-ups). What nobody tapped for is a line with its buttons on
+the front page and at the top of the dashboard: the question of 7, the new code of 6, a code that could not be saved or
+was damaged, and a board that turned the phone away ("Enter Code", "Not Now"). The page that a tap opens is over the
+others as before: a board in the scan list that needs a code, "Protect", "Make It Mine".
 
 Turned down: Bluetooth pairing with a passkey, look only without the code, a button on the board for a lost code, and a
 signature with a counter on radio commands (it stops deliberate copying, which is not the aim).

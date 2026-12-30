@@ -44,11 +44,6 @@ extension CBPeripheral: CommandPeripheral {}
 enum BoardQuestion {
     /// To set it up: its name, its IDs and its rocket.
     case setUp
-    /// Which rocket it is in, when it is in none.
-    case whichRocket
-    /// Which pyro settings stay, when it holds others than the phone left on it
-    /// and its rocket has a change waiting (`ActiveRocketSyncer.pyroQuestion`).
-    case whichPyro
 }
 
 class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
@@ -294,9 +289,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// `question` was asked, and is not to come back on this connection.
     func noteAsked(_ question: BoardQuestion) { asked.insert(question) }
 
-    /// What `question` asked for is done since: should it come up anew, it is
-    /// asked again.
-    func forgetAsked(_ question: BoardQuestion) { asked.remove(question) }
+    /// Somebody tapped to say which rocket this board is in, and the sheet for
+    /// it is up. It never opens by itself (user, 2026-12-30).
+    @Published var isChoosingRocket = false
 
     /// Firmware version stamp from config_identity "fw" field (#8).
     /// Format: `<git_short_sha>+<build_yyyymmdd-hhmm>`, optionally with

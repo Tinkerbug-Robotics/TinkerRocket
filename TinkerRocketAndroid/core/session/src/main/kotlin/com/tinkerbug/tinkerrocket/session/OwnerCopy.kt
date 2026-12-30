@@ -85,6 +85,11 @@ public object OwnerCopy {
     public const val PROTECT: String = "Protect"
     public const val NOT_NOW: String = "Not Now"
 
+    /** On the page, once the app has made a code for the first board. */
+    public const val NEW_CODE_LINE: String = "Your boards have an owner code now. Other phones need it to connect."
+    public const val SHOW_CODE: String = "Show Owner Code"
+    public const val ENTER_CODE: String = "Enter Code"
+
     public const val NEW_CODE_TITLE: String = "Your Owner Code"
     public const val NEW_CODE_BODY: String = "Other phones need this code to connect to your boards. " +
         "Print it and keep it in your flight box. The code is also in $SHARE_ACCESS."
