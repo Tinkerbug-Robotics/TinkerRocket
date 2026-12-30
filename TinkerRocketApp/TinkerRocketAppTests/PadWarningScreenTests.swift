@@ -177,14 +177,14 @@ final class PadWarningScreenTests: XCTestCase {
         let radioOff = LoraDot.switchedOff.detail.why + " " + LoraDot.switchedOff.detail.fix
         let frame = #"{"st":"PRELAUNCH","fs":16,"hu":3,"scap":0.42,"mst":2,\#(Self.good)}"#
         try await says(board, frame, on: root) { root.labels.contains(radioOff) }
-        for line in ["Hold-up backup not charged — 0.42 V. " + PadNotes.holdupFix,
+        for line in ["Hold-up capacitor not detected. " + PadNotes.holdupFix,
                      "Radio daughterboard not answering — no LoRa. " + PadNotes.radioBoardFix] {
             XCTAssertTrue(root.labels.contains(line), "\(line): \(root.labels)")
         }
         // Orange under a green verdict: none of them is a reason of it.
         XCTAssertTrue(root.labels.contains { $0.hasPrefix("Atlas") && $0.contains("Ready to fly") }, "\(root.labels)")
         XCTAssertTrue(root.buttons.contains(radioOff), "it opens Settings: \(root.buttons)")
-        XCTAssertFalse(root.buttons.contains { $0.hasPrefix("Hold-up backup") }, "nothing in Settings mends it")
+        XCTAssertFalse(root.buttons.contains { $0.hasPrefix("Hold-up capacitor") }, "nothing in Settings mends it")
     }
 
     // MARK: - Setup

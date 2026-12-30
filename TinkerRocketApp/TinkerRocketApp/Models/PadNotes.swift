@@ -55,9 +55,9 @@ enum PadNotes {
     }
 
     static let calibrate = "Calibrate in Settings › Calibration."
-    /// The hold-up backup carries the board over a break in battery power.
-    static let holdupFix = "A break in battery power would restart the board. Unplug the battery and plug it in"
-        + " again. If this stays, the board needs repair."
+    /// The hold-up capacitor carries the board over a break in battery power.
+    static let holdupFix = "A break in battery power would restart the board. Contact support if the problem"
+        + " persists after a restart."
     static let radioBoardFix = "Check its cable, then unplug the battery and plug it in again."
     static let radioBoardFirmwareFix = "Update the daughterboard's firmware."
 
@@ -101,7 +101,7 @@ enum PadNotes {
                 notes.append(Note(kind: .loraOff, level: .caution, text: words.why + " " + words.fix,
                                   opensSettings: true))
             }
-            // #1166: the hold-up backup never charged.  It looks like one
+            // #1166: the hold-up capacitor never charged.  It looks like one
             // that did, until the pack loses contact.
             if let text = t.holdupAdvisoryText {
                 notes.append(Note(kind: .holdup, level: .caution, text: text + ". " + holdupFix))

@@ -208,7 +208,7 @@ class PadWarningsScreenTest : BoardTestBench() {
         val radioOff = LoraDot.SwitchedOff.detail.let { "${it.why} ${it.fix}" }
         for (line in listOf(
             radioOff,
-            "Hold-up backup not charged — 0.42 V. ${PadNotes.HOLDUP_FIX}",
+            "Hold-up capacitor not detected. ${PadNotes.HOLDUP_FIX}",
             "Radio daughterboard not answering — no LoRa. ${PadNotes.RADIO_BOARD_FIX}",
         )) assertEquals(line, 1, count(line))
         assertEquals(1, count(PadNotes.CALIBRATE, substring = true))

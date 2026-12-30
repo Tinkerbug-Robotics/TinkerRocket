@@ -70,9 +70,9 @@ public object PadNotes {
 
     public const val CALIBRATE: String = "Calibrate in Settings › Calibration."
 
-    /** The hold-up backup carries the board over a break in battery power. */
-    public const val HOLDUP_FIX: String = "A break in battery power would restart the board. Unplug the battery and" +
-        " plug it in again. If this stays, the board needs repair."
+    /** The hold-up capacitor carries the board over a break in battery power. */
+    public const val HOLDUP_FIX: String = "A break in battery power would restart the board. Contact support if the" +
+        " problem persists after a restart."
     public const val RADIO_BOARD_FIX: String = "Check its cable, then unplug the battery and plug it in again."
     public const val RADIO_BOARD_FIRMWARE_FIX: String = "Update the daughterboard's firmware."
 
@@ -126,7 +126,7 @@ public object PadNotes {
                 val words = LoraDot.SwitchedOff.detail
                 notes += Note(Kind.LORA_OFF, StatusLevel.CAUTION, "${words.why} ${words.fix}", opensSettings = true)
             }
-            // #1166: the hold-up backup never charged.  It looks like one
+            // #1166: the hold-up capacitor never charged.  It looks like one
             // that did, until the pack loses contact.
             t.holdupAdvisoryText?.let { notes += Note(Kind.HOLDUP, StatusLevel.CAUTION, "$it. $HOLDUP_FIX") }
             t.pyroOverlapAdvisoryText?.let { notes += Note(Kind.PYRO_OVERLAP, StatusLevel.CAUTION, it) }

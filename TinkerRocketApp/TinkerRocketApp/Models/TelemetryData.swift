@@ -528,7 +528,7 @@ struct TelemetryData: Codable {
     /// The one quiet advisory line, or nil when there is nothing to say: a
     /// cap that never charged speaks, and so does a sense that exists but
     /// does not answer — a dead ADC must not be silence either.  Charging and
-    /// charged stay quiet.  Android twin: `holdupAdvisoryText(Int?, Float?)`.
+    /// charged stay quiet.  Android twin: `holdupAdvisoryText(Int?)`.
     // #412: the out computer's verdict on the LoRa daughterboard ("mst").
     // Absent entirely on boards with no daughterboard, so nil means "not
     // applicable", never "fine".
@@ -549,17 +549,12 @@ struct TelemetryData: Codable {
 
     var holdupAdvisoryText: String? {
         switch holdupState {
-        case .notCharging:
-            if let v = scap_voltage {
-                return String(format: "Hold-up backup not charged — %.2f V", v)
-            }
-            return "Hold-up backup not charged"
-        case .noReading:
-            return "Hold-up backup sense — no reading"
-        case .notFitted:
-            // #1485: the sense line jumps faster than a capacitor can move —
-            // no cap, or an open joint. It used to read "charged".
-            return "Hold-up backup capacitor not detected"
+        case .notCharging, .noReading, .notFitted:
+            // One line for all three (user, 2026-12-30): what it means for the
+            // flight and what to do is the same.  Not fitted (#1485): the
+            // sense line jumps faster than a capacitor can move, so there is
+            // none, or an open joint.
+            return "Hold-up capacitor not detected"
         default:
             return nil
         }
