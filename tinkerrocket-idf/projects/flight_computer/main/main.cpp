@@ -87,6 +87,7 @@
 #include "pad_cont_policy.h"        // #1716: pad continuity read once a second (host-tested)
 #include "oc_poll_hold.h"           // #1730: no OC poll while launch is counting (host-tested)
 #include "restore_control_policy.h" // #1769: roll control after a restore waits for a trusted velocity
+#include "record_schedule.h"        // when the 500 Hz flight record is due (host-tested)
 #include "restore_clock_policy.h"   // #1777: the restored flight clock counts this boot from its start
 #include "landed_sends_policy.h"    // #1779: the LANDED clear, retried and repeated, and END_FLIGHT
 #include "mount_health_policy.h"    // #1755: the apps' "Mounting" dot: an AUTO frame confirmed on the pad lately
@@ -453,7 +454,7 @@ static size_t   cfg_read_cache_len = 0;
 // Flight loop parameters
 uint32_t last_flight_loop_update_time = 0;
 uint32_t flight_loop_period = (uint32_t)(1000000/config::FLIGHT_LOOP_UPDATE_RATE);
-uint32_t last_non_sensor_tx_time_us = 0;
+static RecordSchedule non_sensor_schedule;
 uint32_t non_sensor_tx_period_us = (uint32_t)(1000000UL / config::NON_SENSOR_UPDATE_RATE);
 
 uint32_t i2s_tx_ok = 0;
@@ -19357,9 +19358,8 @@ static void loop_fc()
             non_sensor_data.sensor_health = sh;
         }
 
-        if ((logic_now_us - last_non_sensor_tx_time_us) >= non_sensor_tx_period_us)
+        if (non_sensor_schedule.due(logic_now_us, non_sensor_tx_period_us))
         {
-            last_non_sensor_tx_time_us = logic_now_us;
             memcpy(non_sensor_data_buffer, &non_sensor_data, SIZE_OF_NON_SENSOR_DATA);
             (void)enqueueI2STx(NON_SENSOR_MSG,
                                non_sensor_data_buffer,
@@ -19741,16 +19741,23 @@ static void loop_fc()
             i2c_gor_max_us = 0;
             sensor_collector.resetPollTimingSnapshot();
 
-            // Loop timing instrumentation
+            // Loop timing instrumentation. records: the NonSensorData frames the
+            // link took in the last second (config::NON_SENSOR_UPDATE_RATE, or
+            // the loop's own rate where that is lower).
+            static uint32_t lt_records_seen = 0;
+            const uint32_t lt_records = i2s_tx_ns_ok - lt_records_seen;
+            lt_records_seen += lt_records;
             if (lt_ekf_count > 0) {
-                ESP_LOGI(TAG, "[TIMING] ekf: avg=%lu max=%lu us cnt=%lu | loop: cnt=%lu/s",
+                ESP_LOGI(TAG, "[TIMING] ekf: avg=%lu max=%lu us cnt=%lu | loop: cnt=%lu/s records=%lu/s",
                               (unsigned long)(lt_ekf_total_us / lt_ekf_count),
                               (unsigned long)lt_ekf_max_us,
                               (unsigned long)lt_ekf_count,
-                              (unsigned long)lt_loop_count);
+                              (unsigned long)lt_loop_count,
+                              (unsigned long)lt_records);
             } else {
-                ESP_LOGI(TAG, "[TIMING] ekf: not running | loop: cnt=%lu/s",
-                              (unsigned long)lt_loop_count);
+                ESP_LOGI(TAG, "[TIMING] ekf: not running | loop: cnt=%lu/s records=%lu/s",
+                              (unsigned long)lt_loop_count,
+                              (unsigned long)lt_records);
             }
             lt_ekf_total_us = 0;
             lt_ekf_max_us = 0;
