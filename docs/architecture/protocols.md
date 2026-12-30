@@ -200,7 +200,53 @@ a number from 1 to 65535, low byte first. 0 means none.
   summary's `source.flight_id`), with each flight heard in a base station's log (`flight_ids`, from
   the rows), and with a saved landing (from `"fid"`). It is one of the things that decide whether a
   base station's log is of a flight, and never the only one: see "One flight, both logs" in
-  [ios-app.md](ios-app.md). `bs_log.py` has it as `flight_id` and does nothing with it yet.
+  [ios-app.md](ios-app.md).
+- **What the analysis does with it.** `bs_log.py` has it as `flight_id` on every row, and the
+  report reads the rocket's own from the frames in its log. A base station log lying beside a
+  flight is that flight's where it has frames of this rocket with this flight's ID, and not where
+  its frames of this rocket all carry others; only the rows with this flight's ID are charted, so
+  one log of a day's flights serves each of them. With no ID on either side it goes by the highest
+  altitude heard, as before (`flight_report/radio_logs.py`).
+
+**One flight file (`.trflight`, #2210).** The apps share a rocket's flight as one file, and the
+analysis page and `flight_report` take it wherever they take a `.bin`. It is a zip with no
+compression, as `.trfw` is, holding `manifest.json`, the rocket's log, its summary where there is
+one, and the logs of the base stations that heard the flight, in that order. The tables (CSV) are
+left out, since they are made from the logs. Named `.zip`, it opens on any computer.
+
+```json
+{
+  "format": "tinkerrocket.flight",
+  "version": 1,
+  "made_by": "TinkerRocket iOS 1.0 (d7017c0)",
+  "flight": {
+    "log": "flight_20261230_101500__a1cae150.bin",
+    "summary": "flight_20261230_101500__a1cae150.json",
+    "rocket": "Rolly Polly",
+    "network_id": 7,
+    "rocket_id": 2,
+    "flight_id": 41
+  },
+  "base_logs": [
+    {"log": "lora_20261230_101000.bin", "basis": "frames"}
+  ]
+}
+```
+
+- What the app does not know is `null`. `basis` is how the app came to put the log on the flight:
+  `frames`, `id`, `times` or `hand` (`FlightPairing.Basis`). The report takes the manifest's logs
+  at its word and says the reason beside the log's name.
+- **The same flight makes the same bytes** on either phone and in the reference
+  (`flight_report/flight_file.py`): the manifest is written one way, and every entry is dated
+  1980-01-01. So the file a flier gets back from the page is the one they gave it. Shared cases,
+  with the files themselves: `tests_cpp/fixtures/app_behavior/flight_file.json`, written by
+  `flight_file/make_fixtures.py`.
+- A reader takes any `version` whose keys it knows, since later versions only add. A change that
+  an older reader must not read gets another `format`.
+- A file name in it is a plain one: ASCII, no folder, not hidden, not `manifest.json`. The
+  report's reader also takes a flight file that somebody zipped again with compression; the
+  page's own small reader (`webtool/flightfile.js`), which says what was dropped before the
+  analysis runs, leaves such a file to it.
 
 **Where the rocket last had a fix** (#2157) comes from the base station's memory: `"fla"` and
 `"flo"` in degrees and `"fag"`, its age in seconds. They are sent only on a relayed frame whose own

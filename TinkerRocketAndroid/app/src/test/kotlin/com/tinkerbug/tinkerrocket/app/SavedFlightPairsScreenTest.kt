@@ -1,6 +1,8 @@
 package com.tinkerbug.tinkerrocket.app
 
 import android.app.Application
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
@@ -16,8 +18,10 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -33,9 +37,12 @@ class SavedFlightPairsScreenTest : BoardTestBench() {
 
     private val context = ApplicationProvider.getApplicationContext<Application>()
 
+    @Before fun files() = installFileProvider(context)
+
     @After fun forget() {
         FlightCache.binDir(context).deleteRecursively()
         FlightCache.csvDir(context).deleteRecursively()
+        FlightCache.sharesDir(context).deleteRecursively()
     }
 
     private companion object {
@@ -87,6 +94,48 @@ class SavedFlightPairsScreenTest : BoardTestBench() {
 
     private fun listedNames(): List<String> =
         FlightCache.listSavedFlights(context).filter { it.isListed }.map { it.name }
+
+    /** What the chooser was started with, and the names of the files in it. */
+    private fun sent(): Pair<String?, List<String>> {
+        val send = shadowOf(context).nextStartedActivity.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+        val files = if (send.action == Intent.ACTION_SEND) {
+            listOfNotNull(send.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java))
+        } else {
+            send.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+        }
+        return send.action to files.map { it.lastPathSegment!!.substringAfterLast("/") }
+    }
+
+    /**
+     * #2210 part 3: a flight is shared as one flight file, and that as one
+     * file; its tables go by a button of their own. A base station's log has
+     * no flight file, so its page has one Share, of the files it is.
+     */
+    @Test
+    fun aFlight_isSharedAsOneFlightFile_andItsTablesByTheirOwnButton() {
+        saveLog()
+        val flight = saveFlight()
+        val other = saveLog("lora_20261214_152000.bin", marks = 500..530)
+        showSavedFlights()
+        press(flight.title)
+
+        pressOnPage("Share")
+        assertEquals(Intent.ACTION_SEND to listOf("flight_20261214_142530.trflight"), sent())
+        pressOnPage("Share CSV")
+        assertEquals(
+            Intent.ACTION_SEND_MULTIPLE to listOf("flight_20261214_142530.csv", "lora_20261214_142000.csv"), sent(),
+        )
+
+        press("← Back")
+        press(other.title)
+        assertEquals(0, count("Share CSV"))
+        pressOnPage("Share")
+        assertEquals(
+            Intent.ACTION_SEND_MULTIPLE to
+                listOf("lora_20261214_152000.bin", "lora_20261214_152000.csv", "lora_20261214_152000.json"),
+            sent(),
+        )
+    }
 
     @Test
     fun aFlightsLog_isOnItsPage_andNoEntryOfItsOwn() {

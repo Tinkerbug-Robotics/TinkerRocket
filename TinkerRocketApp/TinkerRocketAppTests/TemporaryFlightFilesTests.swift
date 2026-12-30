@@ -124,7 +124,49 @@ final class TemporaryFlightFilesTests: XCTestCase {
         XCTAssertEqual(shared(), ["\(saved).bin", "\(saved).csv"])
     }
 
+    /// #2210: a rocket's flight goes as one flight file, written for the
+    /// share; a base station's log goes as the files it is.
+    func testAFlightIsHandedOutAsOneFlightFile() throws {
+        try put("flight", "BinaryCache/\(saved).bin")
+        try put("table", "CSVCache/\(saved).csv")
+        try put("heard", "BinaryCache/lora_\(flight).bin")
+        try put("table", "CSVCache/lora_\(flight).csv")
+        let flights = cache.listCachedFlights()
+        XCTAssertEqual(flights.count, 2)
+
+        _ = ShareHelper.sheet(forFlights: flights.filter { $0.type == .rocket })
+        XCTAssertEqual(shared(), ["\(saved).trflight"])
+        let folders = workingCopies().filter { $0.hasSuffix(".trflight") }
+        let made = try Data(contentsOf: temporary.appendingPathComponent(try XCTUnwrap(folders.first)))
+        let entries = try StoredZip.entries(made).get()
+        XCTAssertEqual(entries["\(saved).bin"], Data("flight".utf8))
+        XCTAssertNotNil(entries[FlightFile.manifestName])
+        XCTAssertEqual(entries.count, 2)
+
+        _ = ShareHelper.sheet(forFlights: flights.filter { $0.type == .loraLog })
+        let all = workingCopies().map { ($0 as NSString).lastPathComponent }
+        XCTAssertTrue(all.contains("lora_\(flight).bin"))
+        XCTAssertTrue(all.contains("lora_\(flight).csv"))
+        XCTAssertEqual(all.filter { $0.hasSuffix(".trflight") }.count, 1)
+    }
+
     // MARK: - The clean-up at the start
+
+    /// #2210: a flight file left by a share is made from the saved logs, so
+    /// no saved file has its bytes. It goes when its flight is saved, and
+    /// stays when it may be all there is of the flight.
+    func testTheCleanUpRemovesAFlightFileOfASavedFlight() throws {
+        try put("flight", "BinaryCache/flight_3__a1cae150.bin")
+        try put("a zip", "tmp/Flights-1/share-1/flight_3__a1cae150.trflight")
+        try put("a zip", "tmp/Flights-1/share-2/flight_4__a1cae150.trflight")
+        try put("a zip", "tmp/Flights-1/download-1/flight_3__a1cae150.trflight")
+        cleanUp()
+        XCTAssertEqual(paths(in: documents.appendingPathComponent("tmp")), [
+            "Flights-1",
+            "Flights-1/download-1", "Flights-1/download-1/flight_3__a1cae150.trflight",
+            "Flights-1/share-2", "Flights-1/share-2/flight_4__a1cae150.trflight",
+        ])
+    }
 
     /// What versions of the app from before left: straight in the temporary
     /// folder, a download under the board's name for it, which has no unit ID.

@@ -125,11 +125,24 @@ struct FlightDetailView: View {
             // Actions
             Section {
                 Button {
-                    ShareHelper.share(items: flight.files)
+                    ShareHelper.share(flights: [flight])
                 } label: {
                     HStack {
                         Image(systemName: "square.and.arrow.up")
                         Text("Share Flight Data")
+                    }
+                }
+
+                // #2210: a rocket's flight is shared as one flight file, which
+                // has the logs and not the tables made from them.
+                if flight.flightFile != nil {
+                    Button {
+                        ShareHelper.share(items: flight.tables)
+                    } label: {
+                        HStack {
+                            Image(systemName: "tablecells")
+                            Text("Share CSV")
+                        }
                     }
                 }
 

@@ -148,6 +148,100 @@ final class SavedFlightPairsTests: XCTestCase {
                         "lora_20261230_101000.bin", "lora_20261230_101000.json"])
     }
 
+    // MARK: - One flight file (#2210 part 3)
+
+    /// Sharing a flight sends one file with both logs in it, and says in it
+    /// whose flight it is and how the base station's log came to be on it.
+    func testAFlightIsSharedAsOneFlightFile() throws {
+        let frames = flightFrames(first: 100)
+        let heard = baseLog(frames)
+        let flown = rocketLog(frames)
+        try saveBaseLog(heard, as: "lora_20261230_101000.bin")
+        try saveRocketFlight(flown, as: "flight_20261230_101500__a1cae150.bin")
+        let saved = try flight("flight_20261230_101500__a1cae150.csv")
+
+        let parts = try XCTUnwrap(saved.flightFile)
+        XCTAssertEqual(parts.files.map(\.lastPathComponent),
+                       ["flight_20261230_101500__a1cae150.bin", "flight_20261230_101500__a1cae150.json",
+                        "lora_20261230_101000.bin"],
+                       "the logs and the summary; the CSVs are made from them")
+        XCTAssertEqual(parts.baseLogs.map(\.basis), [.frames])
+        XCTAssertEqual(parts.networkID, 3)
+        XCTAssertEqual(parts.rocketID, 2)
+        XCTAssertEqual(parts.flightID, 529)
+        XCTAssertNil(parts.rocket, "this flight's summary names no rocket")
+
+        let out = tempDir.appendingPathComponent(FlightFile.name(forLog: parts.log))
+        XCTAssertEqual(out.lastPathComponent, "flight_20261230_101500__a1cae150.trflight")
+        try FlightFile.write(parts, madeBy: "test", to: out)
+        let entries = try StoredZip.entries(Data(contentsOf: out)).get()
+        XCTAssertEqual(entries.count, 4)
+        XCTAssertEqual(entries["flight_20261230_101500__a1cae150.bin"], Data(flown))
+        XCTAssertEqual(entries["lora_20261230_101000.bin"], Data(heard))
+        let manifest = try XCTUnwrap(entries[FlightFile.manifestName])
+        let said = try XCTUnwrap(JSONSerialization.jsonObject(with: manifest) as? [String: Any])
+        XCTAssertEqual(said["format"] as? String, "tinkerrocket.flight")
+        let logs = try XCTUnwrap(said["base_logs"] as? [[String: Any]])
+        XCTAssertEqual(logs.first?["log"] as? String, "lora_20261230_101000.bin")
+        XCTAssertEqual(logs.first?["basis"] as? String, "frames")
+
+        // The tables still go, by their own button.
+        XCTAssertEqual(saved.tables.map(\.lastPathComponent),
+                       ["flight_20261230_101500__a1cae150.csv", "lora_20261230_101000.csv"])
+        // The base station's log alone is no flight: it goes as its files.
+        XCTAssertNil(try flight("lora_20261230_101000.csv").flightFile)
+    }
+
+    /// A log of several rockets goes in whole, once: the report charts this
+    /// flight's rocket from it. The table is this rocket's.
+    func testALogOfSeveralRocketsGoesInWhole() throws {
+        let two = flightFrames(first: 100), three = flightFrames(first: 5000, flightID: 7, rocket: 3)
+        try saveBaseLog(baseLog(zip(two, three).flatMap { [$0, $1] }), as: "lora_20261230_101000.bin")
+        try saveRocketFlight(rocketLog(two), as: "flight_20261230_101500__a1cae150.bin")
+        let parts = try XCTUnwrap(try flight("flight_20261230_101500__a1cae150.csv").flightFile)
+        XCTAssertEqual(parts.baseLogs.map(\.file.lastPathComponent), ["lora_20261230_101000.bin"])
+        XCTAssertEqual(try flight("flight_20261230_101500__a1cae150.csv").tables.map(\.lastPathComponent),
+                       ["flight_20261230_101500__a1cae150.csv", "lora_20261230_101000_rocket2.csv"])
+    }
+
+    /// A flight saved by an app from before it kept the log has no log to put
+    /// in a flight file, and a base station's log from before #850 is its CSV.
+    func testOlderFlightsAndLogsInAFlightFile() throws {
+        try saveOld("flight_20260705_174532", summary: nil)
+        try saveOld("lora_20260705_173025", summary: nil)
+        XCTAssertNil(try flight("flight_20260705_174532.csv").flightFile, "it is shared as its files")
+
+        try saveRocketFlight(rocketLog(flightFrames(first: 100)), as: "flight_20261230_101500__a1cae150.bin")
+        XCTAssertTrue(cache.setBaseLog("lora_20260705_173025.csv", on: true, for: try flight("flight_20261230_101500__a1cae150.csv")))
+        let parts = try XCTUnwrap(try flight("flight_20261230_101500__a1cae150.csv").flightFile)
+        XCTAssertEqual(parts.baseLogs.map(\.file.lastPathComponent), ["lora_20260705_173025.csv"])
+        XCTAssertEqual(parts.baseLogs.map(\.basis), [.hand])
+    }
+
+    /// The rocket's name and the flight ID its rocket listed it with, from
+    /// the summary's `source`.
+    func testTheFlightFileNamesTheRocket() throws {
+        try saveRocketFlight(rocketLog([]), as: "flight_20261230_101500__a1cae150.bin")
+        var saved = try flight("flight_20261230_101500__a1cae150.csv")
+        XCTAssertNil(saved.flightFile?.flightID, "no frame sent, and nothing listed")
+        var source = FlightSource()
+        source.rocket_profile = "  Rolly Polly "
+        source.network_id = 7
+        source.rocket_id = 2
+        source.flight_id = 41
+        saved.source = source
+        let parts = try XCTUnwrap(saved.flightFile)
+        XCTAssertEqual(parts.rocket, "Rolly Polly")
+        XCTAssertEqual(parts.networkID, 7)
+        XCTAssertEqual(parts.rocketID, 2)
+        XCTAssertEqual(parts.flightID, 41)
+        source.rocket_profile = " "
+        source.flight_id = 0
+        saved.source = source
+        XCTAssertNil(saved.flightFile?.rocket)
+        XCTAssertNil(saved.flightFile?.flightID, "0 is no flight ID")
+    }
+
     /// The same rocket and flight ID a month later, after its storage was
     /// cleared: the frames are others, so the log is not that flight's.
     func testTheSameFlightIDAgain_isNotTheSameFlight() throws {

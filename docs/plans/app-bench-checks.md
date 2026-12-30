@@ -364,11 +364,26 @@ Setup: a rocket and a base station on firmware with the flight ID (#2214), both 
 - [ ] **One at a time.** With only the rocket connected, download another flight. Later, with only the base station connected, download its log of that flight: Saved Flights has one entry for the two.
 - [ ] **The base station out of reach.** Both connected, then carry the base station away until its link drops, and download a flight: it comes after at most 5 s, and its row says that the base station's log was not downloaded and where to get it.
 - [ ] **By hand.** Remove from This Flight: the log is an entry of its own again, and stays one after the app is closed and opened. Add a Base Station Log puts it back.
-- [ ] **Sharing and deleting.** Share the flight to a computer: the files of both logs arrive, each once. Delete the flight: the question says that its base station log is deleted with it, and both are gone.
+- [ ] **Sharing and deleting.** Share the flight to a computer: one flight file arrives with both logs in it (see "One flight file" below). Delete the flight: the question says that its base station log is deleted with it, and both are gone.
 - [ ] **Two rockets.** Two rockets flown on one base station log: each flight's page has that log, a tap on it opens that rocket's part of it ("… · Rocket N"), and the log goes with the second flight that is deleted, not the first.
 - [ ] **Two rockets, one flight.** The same log on a phone that has only one of the two flights: Saved Flights has that flight and an entry for the other rocket's part of the log. Delete the flight: the question does not say that a log is deleted, and afterwards the log is an entry again, beside the other rocket's part.
 - [ ] **Flights from before.** Open Saved Flights on the phone with older flights: those that a base station heard are one entry each, with "Recorded at the same time, with no flight ID to go by." Write down every pair that is wrong and every one that is missing, with both file names: the limits are set from these.
 - [ ] **The same flight ID again.** If a rocket's storage was cleared between two flights: the newer flight's page does not have the older flight's log, or names it with "Not added: …".
+
+## One flight file (2026-12-30, #2210)
+
+Tests only. Both apps make the same bytes as the reference for the cases they share, and the page has made a full report from a flight file in a browser on a computer, saved it, and made the report again from the saved file. No phone has shared one, and no browser on a phone has taken one.
+
+Setup: an iPhone and a Pixel, each with a saved flight that has a base station's log on its page; a computer with a browser.
+
+- [ ] **One file.** On the flight's page, Share Flight Data (Android: Share), to the computer: one file arrives, `flight_….trflight`, about the size of the two logs together. Write down how long the phone took before the share sheet opened, for the longest flight on it.
+- [ ] **The page takes it.** Drop it on the analysis page. The list under the box says "flight file: the flight log, its details and 1 base station log", and Rocket name has the rocket's name. Generate: the report's Radio Link section names the base station's log, with the same reason that the flight's page gave.
+- [ ] **The same file back.** Save the flight on the page and press Download flight files: one file comes, with the same bytes as the one that was dropped (`shasum` both).
+- [ ] **By mail, and from a phone's browser.** Mail the file to yourself and save it from Mail, and from Safari and Chrome on a phone: it is still one `.trflight`, not unpacked and not renamed, and the page takes it.
+- [ ] **As a zip.** Name a copy `.zip` on the computer: it opens, with `manifest.json` and the logs.
+- [ ] **Share CSV.** It sends the flight's table and the base station log's.
+- [ ] **What is no flight file.** A base station's log with no flight, and a flight from before the app kept the log: Share sends their files as before.
+- [ ] **A log added later.** Drop a flight file with no base station log in it together with the base station's `lora_….bin` of that flight: the report has the Radio Link section, and says that the log was taken by the flight ID (or by the altitude, for logs without one).
 
 ## Front page (2026-12-30, #2157 T10-S11)
 

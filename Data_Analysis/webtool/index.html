@@ -292,7 +292,7 @@
     <h2>Flight data</h2>
     <div id="dropzone" class="disabled">
       <p><strong>Drop your flight files here</strong> or <label for="file-input">browse…</label></p>
-      <p class="hint">flight_YYYYMMDD_HHMMSS.bin (required) — plus the matching .json / .csv and any lora_*.bin (or legacy lora_*.csv) for the full report, and the rocket's OpenRocket .ork to draw it in the replay</p>
+      <p class="hint">The flight file the app shares (.trflight), or flight_YYYYMMDD_HHMMSS.bin with the matching .json / .csv and any lora_*.bin (or legacy lora_*.csv) for the full report. Add the rocket's OpenRocket .ork to draw it in the replay.</p>
       <input type="file" id="file-input" multiple disabled>
     </div>
     <!-- What was dropped, before anything is done with it. Dropping used to
@@ -410,7 +410,7 @@
     <section class="panel" id="help-analyze">
       <h2>Analyze a flight</h2>
       <ol>
-        <li>Copy the flight from the app or the flight computer: <code>flight_YYYYMMDD_HHMMSS.bin</code>, plus its <code>.json</code> and the base station's <code>lora_*</code> log if you have them. Add the rocket's OpenRocket design (<code>.ork</code>) to see the rocket itself in the Flight Replay.</li>
+        <li>Share the flight from the app. It arrives as one flight file (<code>.trflight</code>) that holds the rocket's log, its details and the base station's log of the flight. A flight copied as separate files works too: <code>flight_YYYYMMDD_HHMMSS.bin</code>, plus its <code>.json</code> and the base station's <code>lora_*</code> log if you have them. Add the rocket's OpenRocket design (<code>.ork</code>) to see the rocket itself in the Flight Replay.</li>
         <li>On <a href="#/">Analyze a flight</a>, drop the files in (one flight at a time; they can come from different folders, in as many drops as you like), check the list under the box, type the rocket's name, and press <b>Generate report</b>.</li>
         <li>The report appears below in under a minute. <b>Download report</b> saves it as one file that opens anywhere, offline included.</li>
       </ol>

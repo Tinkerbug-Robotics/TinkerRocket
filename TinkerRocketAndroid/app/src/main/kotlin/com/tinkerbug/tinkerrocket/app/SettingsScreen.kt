@@ -1222,7 +1222,8 @@ private sealed interface SettingsPlace {
     }
 }
 
-private val APP_BUILD = "${BuildConfig.VERSION_NAME} (${BuildConfig.TR_GIT_SHA})"
+/** "1.0.3 (d7017c0)": the version and the commit that built it (#974). A flight file says it too. */
+internal val APP_BUILD = "${BuildConfig.VERSION_NAME} (${BuildConfig.TR_GIT_SHA})"
 
 
 /** A board's version, and the way to its update. */

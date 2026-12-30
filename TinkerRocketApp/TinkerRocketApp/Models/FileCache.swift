@@ -126,11 +126,46 @@ struct CachedFlight: Identifiable {
             : radioFlights == nil || (radioVersion ?? 1) < FlightSummary.currentVersion
     }
 
-    /// What sharing it sends: its CSV, its log and its summary, and those of
-    /// the base station logs on it.
+    /// Its files as they are: its CSV, its log and its summary, and those of
+    /// the base station logs on it. What sharing sends of a base station's
+    /// log, and of a flight saved without its log.
     var files: [URL] {
         [csvURL, binaryURL, summaryURL].compactMap { $0 }
             + baseLogs.flatMap { $0.log.files + ($0.split.map { [$0.csvURL] } ?? []) }
+    }
+
+    /// #2210: the flight as one flight file, which is what sharing sends of a
+    /// rocket's flight: its log, its summary and the logs of the base stations
+    /// that heard it. nil for a base station's log and for a flight saved
+    /// without its log, which go as the files they are.
+    var flightFile: FlightFile.Flight? {
+        guard type == .rocket, let binaryURL else { return nil }
+        // The ID the rocket listed the flight with; else the one its frames
+        // carry, where they carry one and no other.
+        let listed = source?.flight_id ?? 0
+        let sent = figures.radio?.flight_ids ?? []
+        let flightID: Int? = listed != 0 ? listed : (sent.count == 1 ? sent[0] : nil)
+        let rocket = source?.rocket_profile?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var logs: [FlightFile.BaseLog] = []
+        var names: Set<String> = []
+        for link in baseLogs {
+            // A log from before #850 is its CSV.
+            let file = link.log.binaryURL ?? link.log.csvURL
+            if names.insert(file.lastPathComponent).inserted {
+                logs.append(FlightFile.BaseLog(file: file, basis: link.basis))
+            }
+        }
+        return FlightFile.Flight(
+            log: binaryURL, summary: summaryURL, rocket: rocket.isEmpty ? nil : rocket,
+            networkID: figures.radio?.network_id ?? source?.network_id,
+            rocketID: figures.radio?.rocket_id ?? source?.rocket_id,
+            flightID: flightID, baseLogs: logs)
+    }
+
+    /// The tables of the flight, for a spreadsheet: its CSV and those of the
+    /// base station logs on it. The flight file leaves them out.
+    var tables: [URL] {
+        [csvURL] + baseLogs.map { $0.shown.csvURL }
     }
 
     /// What FlightPairing goes by for a rocket's flight.

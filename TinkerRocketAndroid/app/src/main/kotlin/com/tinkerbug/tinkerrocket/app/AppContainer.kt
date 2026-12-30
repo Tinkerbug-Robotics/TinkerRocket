@@ -736,5 +736,7 @@ class TinkerRocketApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        // #2210: the flight files written for shares of more than a day ago.
+        container.fleetScope.launch(Dispatchers.IO) { FlightCache.removeOldShares(this@TinkerRocketApp) }
     }
 }

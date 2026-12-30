@@ -2,14 +2,17 @@ package com.tinkerbug.tinkerrocket.app
 
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import androidx.core.content.FileProvider
 import java.io.File
 import java.time.Instant
+import java.util.UUID
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.BsLogCsvGenerator
 import com.tinkerbug.tinkerrocket.protocol.CsvGenerator
 import com.tinkerbug.tinkerrocket.protocol.FlightBaseLogs
 import com.tinkerbug.tinkerrocket.protocol.FlightFigures
+import com.tinkerbug.tinkerrocket.protocol.FlightFile
 import com.tinkerbug.tinkerrocket.protocol.FlightFiles
 import com.tinkerbug.tinkerrocket.protocol.FlightPairing
 import com.tinkerbug.tinkerrocket.protocol.FlightSettingsData
@@ -19,6 +22,7 @@ import com.tinkerbug.tinkerrocket.protocol.MessageParser
 import com.tinkerbug.tinkerrocket.protocol.MsgType
 import com.tinkerbug.tinkerrocket.session.SavedFlightText
 import com.tinkerbug.tinkerrocket.session.UnitSystem
+import kotlin.math.abs
 import kotlin.math.roundToLong
 
 /**
@@ -305,6 +309,20 @@ internal object FlightCache {
         val hasCsv: Boolean get() = csv != null
         /** #1067: a bin-only flight (converter failed) is still exportable. */
         val hasAnyFile: Boolean get() = bin != null || csv != null
+
+        /**
+         * #2210: shared as one flight file ([flightFile]): a rocket's flight
+         * that has its log. A base station's log, and a flight saved without
+         * its log, go as the files they are.
+         */
+        val goesAsFlightFile: Boolean get() = !isLoraLog && bin != null
+
+        /**
+         * The tables of the flight, for a spreadsheet: its CSV and those of
+         * the base station logs on it, this rocket's part of a log that has
+         * parts. The flight file leaves them out. iOS `CachedFlight.tables`.
+         */
+        val tables: List<File> get() = (listOfNotNull(csv) + baseLogs.mapNotNull { it.shown.csv }).distinct()
     }
 
     /**
@@ -623,10 +641,11 @@ internal object FlightCache {
     }
 
     /**
-     * What sharing them sends: each one's CSV, log and summary, and those of
+     * Their files as they are: each one's CSV, log and summary, and those of
      * the base station logs on it with its own rocket's CSV of each (#2210),
      * once: the rockets of one base station log share its .bin and its
-     * summary, and two flights may share a log.
+     * summary, and two flights may share a log. What sharing sends of a base
+     * station's log, and of a flight saved without its log.
      */
     fun files(context: Context, flights: List<SavedFlight>): List<File> = flights
         .flatMap { flight -> listOf(flight) + flight.baseLogs.flatMap { listOfNotNull(it.log, it.split) } }
@@ -634,31 +653,139 @@ internal object FlightCache {
         .filter { it.exists() }.distinct()
 
     /**
-     * #1067: share a flight as every file that exists for it — the raw `.bin`,
-     * the converted `.csv` and the `.json` summary — through the app's
-     * FileProvider, as iOS does. The post-flight tools take the `.bin` as
-     * their only input; sharing the CSV alone stranded every Android log on
-     * the phone, and once the board copy was deleted that was the only copy.
-     * No-op if none of the files exist. `file_paths.xml` already exposes all
-     * of filesDir, so BinaryCache needs no manifest change.
+     * As iOS trims a rocket's name, so both phones write the same name in a
+     * flight file. The characters are those of iOS's `whitespacesAndNewlines`,
+     * each by its number: Kotlin's `trim` takes U+001C to U+001F as well and
+     * leaves U+0085 and U+200B.
+     */
+    private fun trimmed(text: String): String = text.trim {
+        it in '\u0009'..'\u000D' || it == ' ' || it == '\u0085' || it == '\u00A0' || it == '\u1680' ||
+            it in '\u2000'..'\u200B' || it == '\u2028' || it == '\u2029' || it == '\u202F' || it == '\u205F' ||
+            it == '\u3000'
+    }
+
+    /**
+     * #2210: the flight as one flight file, which is what sharing sends of a
+     * rocket's flight: its log, its summary and the logs of the base stations
+     * that heard it. null for a base station's log and for a flight saved
+     * without its log, which go as the files they are. iOS
+     * `CachedFlight.flightFile`.
+     */
+    fun flightFile(context: Context, flight: SavedFlight): FlightFile.Flight? {
+        val log = flight.bin?.takeIf { flight.goesAsFlightFile } ?: return null
+        // The ID the rocket listed the flight with; else the one its frames
+        // carry, where they carry one and no other.
+        val listed = flight.source?.flightId ?: 0
+        val sent = flight.figures.radio?.flightIds.orEmpty()
+        return FlightFile.Flight(
+            log = log,
+            summary = summaryFileFor(context, flight.name).takeIf { it.exists() },
+            rocket = flight.source?.rocketProfile?.let(::trimmed)?.takeIf { it.isNotEmpty() },
+            networkId = flight.figures.radio?.networkId ?: flight.source?.networkId,
+            rocketId = flight.figures.radio?.rocketId ?: flight.source?.rocketId,
+            flightId = if (listed != 0) listed else sent.singleOrNull(),
+            // The log whole, once, and not this rocket's CSV of it. A log from
+            // before #850 is its CSV.
+            baseLogs = flight.baseLogs
+                .mapNotNull { on -> (on.log.bin ?: on.log.csv)?.let { FlightFile.BaseLog(it, on.basis) } }
+                .distinctBy { it.file.name },
+        )
+    }
+
+    /** Who wrote a flight file, for its manifest: "TinkerRocket Android 1.0.3 (d7017c0)". */
+    val flightFileMadeBy: String get() = "TinkerRocket Android $APP_BUILD"
+
+    /**
+     * Where the flight files written for shares are, a folder for each share
+     * ([ShareFolders]). The cache folder: each is made again from the saved
+     * logs when it is shared again, so Android may clear it.
+     * `file_paths.xml` hands it to the FileProvider.
+     */
+    fun sharesDir(context: Context): File = File(context.cacheDir, "Shares")
+
+    /**
+     * Removes the folders of earlier shares that are more than a day old
+     * ([ShareFolders.isLeftOver]). Android never says when a share is over,
+     * and a mail app may read the file long after the chooser closed, so a
+     * share's folder is not removed when the chooser has started: it goes when
+     * the next share starts, and at the app's start.
+     */
+    fun removeOldShares(context: Context, nowMs: Long = System.currentTimeMillis()) {
+        sharesDir(context).listFiles()
+            ?.filter { it.isDirectory && ShareFolders.isLeftOver(it.name, nowMs) }
+            ?.forEach { runCatching { it.deleteRecursively() } }
+    }
+
+    /**
+     * #2210: what a share of saved flights hands out. A rocket's flight goes
+     * as one flight file (.trflight), written for this share, with its log,
+     * its summary and its base station logs in it. A base station's log, a
+     * flight saved without its log, and a flight whose file could not be
+     * written go as the files they are, each once. Writes the flight files,
+     * so it takes as long as copying the logs does. iOS
+     * `ShareHelper.sheet(forFlights:)`.
+     */
+    fun shared(context: Context, flights: List<SavedFlight>, nowMs: Long = System.currentTimeMillis()): List<File> {
+        removeOldShares(context, nowMs)
+        val folder = File(sharesDir(context), ShareFolders.name(nowMs))
+        val asFiles = mutableListOf<SavedFlight>()
+        val flightFiles = flights.mapNotNull { flight ->
+            writeFlightFile(context, flight, folder) ?: run { asFiles += flight; null }
+        }
+        return flightFiles + files(context, asFiles)
+    }
+
+    /**
+     * The flight's file, written in [folder]; null where the flight does not
+     * go as one ([flightFile]) or the file could not be written.
+     */
+    private fun writeFlightFile(context: Context, flight: SavedFlight, folder: File): File? {
+        val parts = flightFile(context, flight) ?: return null
+        return runCatching {
+            folder.mkdirs()
+            File(folder, FlightFile.nameFor(parts.log)).also { FlightFile.write(parts, flightFileMadeBy, it) }
+        }.onFailure { Log.w("FlightCache", "no flight file for ${flight.name}", it) }.getOrNull()
+    }
+
+    /**
+     * Share saved flights through the app's FileProvider ([shared]): a
+     * rocket's flight as one flight file (#2210), anything else as every file
+     * that exists for it (#1067: the raw `.bin`, the converted `.csv` and the
+     * `.json` summary). The post-flight tools take the flight file or the
+     * `.bin`; sharing the CSV alone stranded every Android log on the phone,
+     * and once the board copy was deleted that was the only copy. No-op if
+     * there is nothing to send.
      */
     fun share(context: Context, flights: List<SavedFlight>) {
-        val present = files(context, flights)
+        val present = shared(context, flights)
         if (present.isEmpty()) return
-        val uris = ArrayList(present.map {
-            FileProvider.getUriForFile(context, "${context.packageName}.files", it)
-        })
-        val label = present.firstOrNull { it.name.endsWith(".bin") }?.name ?: present.first().name
-        context.startActivity(
-            Intent.createChooser(
-                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                    type = "*/*"
-                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                },
-                "Share ${if (flights.size > 1) "${flights.size} flights" else label.removeSuffix(".bin")}",
-            ),
-        )
+        val label = present.firstOrNull { it.extension == FlightFile.FILE_EXTENSION || it.extension == "bin" }
+            ?.nameWithoutExtension ?: present.first().name
+        send(context, present, "Share ${if (flights.size > 1) "${flights.size} flights" else label}")
+    }
+
+    /** #2210: share the flight's tables ([SavedFlight.tables]), which its flight file leaves out. */
+    fun shareTables(context: Context, flight: SavedFlight) {
+        send(context, flight.tables.filter { it.exists() }, "Share ${flight.name.removeSuffix(".bin")} CSV")
+    }
+
+    /**
+     * Hands [files] to the chooser. One file is sent as one, which more apps
+     * take than a list of one. Any type, as before: the chooser then offers
+     * every app that takes a file, and Android has no type of its own for a
+     * `.trflight`.
+     */
+    private fun send(context: Context, files: List<File>, title: String) {
+        if (files.isEmpty()) return
+        val uris = ArrayList(files.map { FileProvider.getUriForFile(context, "${context.packageName}.files", it) })
+        val send = if (uris.size == 1) {
+            Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris.first())
+        } else {
+            Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        }
+        send.type = "*/*"
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        context.startActivity(Intent.createChooser(send, title))
     }
 
     /**
@@ -698,5 +825,36 @@ internal object FlightCache {
         val listed = parts.getOrNull(0)?.toLongOrNull() ?: return null
         val received = parts.getOrNull(1)?.toLongOrNull() ?: return null
         return FlightFiles.ShortDownload(listed, received)
+    }
+}
+
+/**
+ * The folders of the flight files written for shares (#2210), one for each
+ * share: "share-<when it was made, in ms>-<a random ID>". The time is in the
+ * name so that how old a folder is does not depend on what the file system
+ * says of it.
+ */
+internal object ShareFolders {
+
+    private const val PREFIX = "share-"
+
+    /** How long a share's folder stays: whoever was handed the file has read it by then. */
+    const val KEEP_MS: Long = 24 * 60 * 60 * 1000L
+
+    fun name(nowMs: Long, id: String = UUID.randomUUID().toString()): String = "$PREFIX$nowMs-$id"
+
+    /** When the folder was made; null: it is no share's folder. */
+    fun madeAt(name: String): Long? =
+        name.takeIf { it.startsWith(PREFIX) }?.removePrefix(PREFIX)?.substringBefore('-')?.toLongOrNull()
+
+    /**
+     * Left by a share of more than a day ago, so it can go. One dated more
+     * than a day ahead goes too: the phone's clock was set back, and it would
+     * else stay until the clock has caught up. Anything that is not a share's
+     * folder stays.
+     */
+    fun isLeftOver(name: String, nowMs: Long): Boolean {
+        val made = madeAt(name) ?: return false
+        return abs(nowMs - made) > KEEP_MS
     }
 }

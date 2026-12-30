@@ -297,6 +297,9 @@ Point it at a directory and it processes every flight it finds. A report lands n
 `.bin` unless `--out` says otherwise, and a matching `.csv` or `.json` sidecar is picked up
 automatically when present.
 
+It takes a flight file (`.trflight`) wherever it takes a `.bin`: the one file the apps share a
+flight as, with the rocket's log, its summary and the base station's log of the flight in it.
+
 Both subcommands take a path. Omit it and they scan a default local flight archive
 (`~/Documents/Hobbies/ModelRockets/TestFlights`), which finds nothing on a fresh clone — so
 pass the path explicitly.

@@ -69,7 +69,14 @@ nonisolated enum TemporaryFlightFiles {
             // iOS can end the app while it writes a CSV. That unfinished one
             // goes if the flight it was made from is saved.
             let isConversion = folder.lastPathComponent.hasPrefix(Use.conversion.rawValue)
-            for file in contents(of: folder) where isSaved(file) || (isConversion && cache.hasFlight(of: file)) {
+            // #2210: a flight file is written for a share from the saved logs,
+            // so it is no saved file's copy. It goes on the same condition.
+            let isShare = folder.lastPathComponent.hasPrefix(Use.share.rawValue)
+            func isMadeFromSaved(_ file: URL) -> Bool {
+                let isFlightFile = file.pathExtension.lowercased() == FlightFile.fileExtension
+                return (isConversion || (isShare && isFlightFile)) && cache.hasFlight(of: file)
+            }
+            for file in contents(of: folder) where isSaved(file) || isMadeFromSaved(file) {
                 try? FileManager.default.removeItem(at: file)
             }
             removeIfEmpty(folder)

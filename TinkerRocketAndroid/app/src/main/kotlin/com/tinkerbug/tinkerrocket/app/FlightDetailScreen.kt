@@ -132,6 +132,14 @@ internal fun FlightDetailScreen(
                 TrCompactButton(
                     "Share", color, { FlightCache.share(context, listOf(shown)) }, enabled = shown.hasAnyFile, needsLink = false,
                 )
+                // #2210: a rocket's flight is shared as one flight file, which
+                // has the logs and not the tables made from them.
+                if (shown.goesAsFlightFile) {
+                    TrCompactButton(
+                        "Share CSV", color, { FlightCache.shareTables(context, shown) },
+                        enabled = shown.tables.isNotEmpty(), needsLink = false,
+                    )
+                }
                 if (onDelete != null) {
                     TrCompactButton("Delete", TrTheme.colors.statusBad, { askingToDelete = true }, needsLink = false)
                 }

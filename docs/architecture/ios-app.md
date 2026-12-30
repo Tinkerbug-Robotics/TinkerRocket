@@ -233,6 +233,24 @@ whose name has no time, the flight comes anyway and its row says what happened. 
 on another network is not asked. With only one of the two connected, that one is downloaded, and
 the two are put together when the other is. Shared cases: `joint_download.json`.
 
+**One flight file** (`FlightFile`, #2210). Sharing a rocket's flight sends one file,
+`flight_….trflight`: the log, its summary and the logs of the base stations on the flight, with a
+manifest that says which is which, whose flight it is on the radio, and how each log came to be
+on it (`CachedFlight.flightFile`). The analysis page takes it as it is. The format and why its
+bytes are the same on both phones are in [protocols.md](protocols.md), "One flight file".
+
+- `ShareHelper.share(flights:)` writes the file into the share's own temporary folder, one log
+  at a time through the file system, so a long flight's log is never held in memory. A flight
+  file left there by an AirDrop goes at the app's next start if its flight is still saved
+  (`TemporaryFlightFiles.removeLeftovers`): it is made from the saved logs, so it is the copy of
+  no saved file.
+- The tables are not in it. "Share CSV", under "Share Flight Data" on the flight's page, sends
+  the flight's CSV and the CSV of each base station log on it (`CachedFlight.tables`).
+- A base station's log with no flight, and a flight saved by an app from before it kept the
+  log, go as the files they are. So does a flight whose file could not be written.
+- The app does not open flight files. The type is declared in Info.plist
+  (`com.tinkerbug.tinkerrocket.trflight`) so that iOS names it and keeps its extension.
+
 `CSVParser` reads them back for the chart and trajectory views, and is one of the more
 heavily tested pieces in the app.
 `FlightTimeline` finds in a parsed log what the chart marks (launch, burnout, apogee, pyro

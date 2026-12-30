@@ -834,16 +834,66 @@ struct ShareHelper {
         topVC.present(sheet(for: items), animated: true)
     }
 
+    /// #2210: share saved flights. A rocket's flight goes as one flight file
+    /// (.trflight) with its log, its summary and its base station logs in it;
+    /// a base station's log, and a flight saved without its log, go as the
+    /// files they are.
+    static func share(flights: [CachedFlight]) {
+        guard let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+              let rootVC = windowScene.windows.first?.rootViewController else { return }
+        var topVC = rootVC
+        while let presented = topVC.presentedViewController {
+            topVC = presented
+        }
+        topVC.present(sheet(forFlights: flights), animated: true)
+    }
+
+    /// The sheet for saved flights, with each flight file written.
+    static func sheet(forFlights flights: [CachedFlight]) -> UIActivityViewController {
+        let folder = try? TemporaryFlightFiles.makeFolder(for: .share)
+        var sources: [Any] = []
+        var asFiles: [CachedFlight] = []
+        for flight in flights {
+            if let folder, let url = flightFile(of: flight, in: folder) {
+                sources.append(FlightFileItemSource(fileURL: url, utType: utType(for: url.pathExtension)))
+            } else {
+                asFiles.append(flight)
+            }
+        }
+        return sheet(of: sources + prepared(asFiles.files, in: folder), cleaning: folder)
+    }
+
+    /// The flight's file, written in `folder`; nil where the flight does not
+    /// go as one (CachedFlight.flightFile) or the file could not be written.
+    private static func flightFile(of flight: CachedFlight, in folder: URL) -> URL? {
+        guard let parts = flight.flightFile else { return nil }
+        let url = folder.appendingPathComponent(FlightFile.name(forLog: parts.log))
+        do {
+            try FlightFile.write(parts, madeBy: FlightFile.madeBy, to: url)
+            return url
+        } catch {
+            print("ShareHelper: no flight file for \(flight.name): \(error)")
+            return nil
+        }
+    }
+
     /// The sheet, with the copies it hands out made.
     static func sheet(for items: [Any]) -> UIActivityViewController {
         let folder = try? TemporaryFlightFiles.makeFolder(for: .share)
-        let preparedItems: [Any] = items.map { item -> Any in
+        return sheet(of: prepared(items, in: folder), cleaning: folder)
+    }
+
+    /// File URLs as copies in `folder`, each with its type declared.
+    private static func prepared(_ items: [Any], in folder: URL?) -> [Any] {
+        items.map { item -> Any in
             guard let url = item as? URL, url.isFileURL else { return item }
             let shareURL = folder.flatMap { copy(url, to: $0) } ?? url
             return FlightFileItemSource(fileURL: shareURL,
                                         utType: utType(for: shareURL.pathExtension))
         }
+    }
 
+    private static func sheet(of preparedItems: [Any], cleaning folder: URL?) -> UIActivityViewController {
         let activityVC = UIActivityViewController(
             activityItems: preparedItems,
             applicationActivities: nil
@@ -883,6 +933,8 @@ struct ShareHelper {
         case "csv":  return .commaSeparatedText
         case "json": return .json
         case "bin":  return .data
+        case FlightFile.fileExtension:
+            return UTType(exportedAs: FlightFile.typeIdentifier, conformingTo: .data)
         default:     return UTType(filenameExtension: pathExtension) ?? .data
         }
     }

@@ -90,7 +90,7 @@ struct FlightLogsView: View {
                     if isSelecting {
                         HStack {
                             bulkButton("Share", icon: "square.and.arrow.up", color: .blue) {
-                                ShareHelper.share(items: selected.files)
+                                ShareHelper.share(flights: selected)
                             }
                             Spacer()
                             bulkButton("Delete", icon: "trash", color: .red) { showBulkDeleteConfirm = true }

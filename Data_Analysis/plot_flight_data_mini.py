@@ -2008,6 +2008,12 @@ def parse_binary_file(filepath):
         # full FlightStabilizationConfigData that FlightSettingsData does not.  Decoded by
         # flight_report/config_report.py.  Empty on logs before this record.
         "config_report_frames": [],
+        # #2210: every radio frame the rocket recorded as sent (LORA_MSG),
+        # verbatim and in log order.  Their headers say which rocket on which
+        # network this is, and a v8 SLOW frame its flight ID, which is how the
+        # report tells which base station log is of this flight
+        # (flight_report/radio_logs.py).  Empty on logs before the record.
+        "lora_frames": [],
         # #1553: decoded PYRO_FAULT_TRIP_MSG records, in log order (OC clock).
         "pyro_fault_trips": [],
         # Staging / air start: what the ascent channels flew with (the first
@@ -2095,6 +2101,8 @@ def parse_binary_file(filepath):
             config["flight_settings_frames"].append(bytes(payload))
         if msg_type == MSG_CONFIG_REPORT:
             config["config_report_frames"].append(bytes(payload))
+        if msg_type == MSG_LORA:
+            config["lora_frames"].append(bytes(payload))
         if msg_type == MSG_FLIGHT_SETTINGS and msg_len >= 220:
             fs_version = payload[4]
             if fs_version >= 7:

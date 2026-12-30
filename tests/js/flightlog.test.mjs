@@ -121,6 +121,9 @@ test("a regenerated report never loses the date or pad that say which flight it 
 test("only a flight saved with its own log can be regenerated", () => {
   assert.equal(canRegenerate({ files: { data: ["flight_20261024_144610.bin", "flight_20261024_144610.json"] } }), true);
   assert.equal(canRegenerate({ files: { data: ["lora_20261024_140000.bin"] } }), false, "a base-station log is not the flight");
+  // #2210: the one flight file the apps share holds the log.
+  assert.equal(canRegenerate({ files: { data: ["flight_20261024_144610__a1cae150.trflight"] } }), true);
+  assert.equal(canRegenerate({ files: { data: ["flight_20261024_144610.json", "lora_20261024_140000.bin"] } }), false);
   assert.equal(canRegenerate({ files: { report: "report.html", data: [] } }), false);
   assert.equal(canRegenerate({}), false);
 });

@@ -9,6 +9,7 @@
  *   {type:"error", message}                 startup or run failure
  * (main -> worker):
  *   {type:"run", files:[{name, buffer}], rocketName, binName, level}
+ *       binName is the flight's .bin or its flight file (.trflight, #2210).
  * `metadata` is accepted but no longer sent — see the note on Flight.metadata.
  */
 
@@ -24,13 +25,17 @@ const RUNNER_PY = `
 import json
 import time
 
-def run_flight(bin_path, level, metadata_json, progress):
+def run_flight(bin_path, level, metadata_json, progress, rocket_name=""):
     from flight_report.flight import Flight
     from flight_report.registry import modules_for, run_module
     from flight_report.render import render_report
 
-    flight = Flight.from_bin(bin_path)
-    flight.metadata = json.loads(metadata_json or "{}")
+    # A .bin, or a flight file with the base station logs in it (#2210).
+    flight = Flight.from_path(bin_path)
+    flight.metadata.update(json.loads(metadata_json or "{}"))
+    # A name the reader typed stands over the one the flight file carries.
+    if rocket_name:
+        flight.rocket_label = rocket_name
     progress("parse_start", 0, 0, "")
     t0 = time.time()
     flight.load()
@@ -125,9 +130,10 @@ self.onmessage = async (ev) => {
 
   const { files, rocketName, binName, level, metadata } = ev.data;
   try {
-    if (!binName) throw new Error("No .bin flight log among the selected files.");
+    if (!binName) throw new Error("No .bin flight log or flight file among the selected files.");
 
-    let safeName = String(rocketName || "").replace(/[/\0]/g, "-").trim();
+    const typedName = String(rocketName || "").replace(/[/\0]/g, "-").trim();
+    let safeName = typedName;
     if (!safeName || /^\.+$/.test(safeName)) safeName = "My Rocket";
 
     // Fresh directory per run: the analysis discovers sidecars and lora_*.csv by
@@ -147,7 +153,8 @@ self.onmessage = async (ev) => {
     const runFlight = pyodide.runPython(RUNNER_PY);
     try {
       const html = runFlight(dir + "/" + binName, level || "flight",
-                             JSON.stringify(metadata || {}), progress);
+                             JSON.stringify(metadata || {}), progress,
+                             /^\.*$/.test(typedName) ? "" : typedName);
       post({ type: "done", html, level: level || "flight" });
     } finally {
       runFlight.destroy();
@@ -156,8 +163,8 @@ self.onmessage = async (ev) => {
     // Expected validation failures (a file that isn't a flight log) get the plain
     // message; genuine crashes keep their full Python traceback.
     let message = String(err.message || err);
-    if (err && err.type === "ValueError") {
-      message = message.trim().split("\n").pop().replace(/^ValueError:\s*/, "");
+    if (err && (err.type === "ValueError" || err.type === "FlightFileError")) {
+      message = message.trim().split("\n").pop().replace(/^(\w+\.)*(ValueError|FlightFileError):\s*/, "");
     }
     post({ type: "error", message });
   }
