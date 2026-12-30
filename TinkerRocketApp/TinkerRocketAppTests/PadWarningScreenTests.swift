@@ -265,6 +265,23 @@ final class PadWarningScreenTests: XCTestCase {
         XCTAssertFalse(root.buttons.contains { $0.hasPrefix("Hold-up capacitor") }, "nothing in Settings mends it")
     }
 
+    /// `T10-S6`: a new rocket has no LoRa region, and its radio is off until it
+    /// gets one. The list says so and opens Settings; with a region it is gone.
+    func testARocketWithNoRegionSaysThatItsRadioIsOff() async throws {
+        provision("BOARD1", in: store.addRocket(name: "Atlas").id)
+        let root = await host()
+        let board = connect("TR-R-Test")
+        board.commandTap = { _, _ in }
+        report(board)
+        let line = LoraDot.noRegion.detail.why + " " + LoraDot.noRegion.detail.fix
+        let frame = #"{"st":"PRELAUNCH","fs":16,\#(Self.good)}"#
+        board.receive(report: "config_region", ["lrg": 0])
+        try await says(board, frame, on: root) { root.labels.contains(line) }
+        XCTAssertTrue(root.buttons.contains(line), "it opens Settings: \(root.buttons)")
+        board.receive(report: "config_region", ["lrg": 1])
+        try await says(board, frame, on: root) { !root.labels.contains(line) }
+    }
+
     // MARK: - Setup
 
     /// The frame, again until the screen shows what it brings: old data has

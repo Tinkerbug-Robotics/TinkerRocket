@@ -21,6 +21,9 @@ public sealed interface LoraDot {
     /** LoRa Telemetry is switched off on the rocket. */
     public data object SwitchedOff : LoraDot
 
+    /** It reports that it has no LoRa region, and then sends nothing. */
+    public data object NoRegion : LoraDot
+
     /** The base station looks for radio noise and hears no rocket meanwhile. */
     public data object Scanning : LoraDot
     public data object FlightComputerOff : LoraDot
@@ -34,7 +37,7 @@ public sealed interface LoraDot {
     public val state: SensorHealth
         get() = when (this) {
             Hears -> SensorHealth.OK
-            is LastHeard, NeverHeard, SwitchedOff -> SensorHealth.DEGRADED
+            is LastHeard, NeverHeard, SwitchedOff, NoRegion -> SensorHealth.DEGRADED
             Scanning, FlightComputerOff, NotIdentified, NoBaseStation -> SensorHealth.NA
         }
 
@@ -60,6 +63,9 @@ public sealed interface LoraDot {
                 "$LOOK If that does not help, check the network and the frequency in Settings."
             SwitchedOff -> "LoRa Telemetry is switched off, so the rocket sends nothing over the radio." to
                 "Switch it on in Settings › Radio Link."
+            NoRegion -> "The rocket has no LoRa region yet, so its radio is off and it sends nothing." to
+                "It gets one when its GNSS finds its position, or from this phone's location. You can also pick one in" +
+                " Settings › Radio Link."
             Scanning -> "The base station is checking the band for radio noise, and hears no rocket until it is done." to
                 "Wait for it to finish."
             FlightComputerOff -> "The flight computer is off, so the rocket sends no telemetry." to
@@ -94,6 +100,7 @@ public fun RocketSubject.loraDot(baseStation: FleetDevice<DeviceSession>, nowMs:
     if (key == null) return LoraDot.NotIdentified
     if (radioFrame(baseStation, nowMs) != null) return LoraDot.Hears
     if (own?.rocketConfig?.value?.loraTxDisabled == true) return LoraDot.SwitchedOff
+    if (own?.rocketConfig?.value?.loraRegion == LoraRegion.NONE) return LoraDot.NoRegion
     if ((baseStation.session.telemetry.value.bsScanS ?: 0) > 0) return LoraDot.Scanning
     val remote = relays.firstOrNull { it.baseStation.deviceId == baseStation.deviceId }?.remote
         ?: return LoraDot.NeverHeard

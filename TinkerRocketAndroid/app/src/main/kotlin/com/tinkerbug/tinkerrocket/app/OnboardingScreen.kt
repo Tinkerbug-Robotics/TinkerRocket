@@ -10,8 +10,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -199,13 +202,14 @@ fun DeviceProvisioningDialog(
     AlertDialog(
         onDismissRequest = { /* deliberate: Skip or Save, so the choice is recorded */ },
         title = {
-            if (isBaseStation) {
-                Text("Set up this device")
-            } else {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (isBaseStation) {
+                    Icon(Icons.Filled.CellTower, contentDescription = null, modifier = Modifier.size(28.dp))
+                    Text("New Base Station")
+                } else {
                     BoardIcon(Modifier.size(28.dp))
                     Text(BoardText.setupTitle(family))
                 }
@@ -293,7 +297,7 @@ fun DeviceProvisioningDialog(
                     rocketChoice?.takeIf { choosesRocket }?.let { putInRocket(it, newRocketName.trim(), nameInput.trim()) }
                     onDone()
                 },
-            ) { Text("Save") }
+            ) { Text("Save & Connect") }
         },
         dismissButton = {
             TextButton(onClick = {

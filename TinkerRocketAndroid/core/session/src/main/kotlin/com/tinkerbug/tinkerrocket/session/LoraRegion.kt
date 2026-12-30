@@ -284,6 +284,15 @@ public object LoraRegion {
     }
 
     /**
+     * How many fixed channels lie side by side in the region's bands at a
+     * bandwidth; 0 at one that the region does not allow.
+     */
+    public fun fixedChannelRoom(p: LoraRegionProfile, bwKHz: Double): Int {
+        if (!(bwKHz > 0.0) || bwKHz > p.maxBwKHz + 0.5 || bwKHz < p.minBwKHz - 0.5) return 0
+        return p.fixedBands.sumOf { ((it.hiMHz - it.loMHz + EDGE_SLACK_MHZ) / (bwKHz / 1000)).toInt() }
+    }
+
+    /**
      * The byte cmd 85 (override; 0 = Automatic) and cmd 86 (the phone's
      * region) carry. A code the table doesn't know goes as 0.
      */
@@ -317,10 +326,7 @@ public object LoraRegionText {
     public const val LIMITS_TITLE: String = "Limits"
     public const val AUTOMATIC: String = "Automatic"
 
-    public const val ROW_IN_USE: String = "In Use"
     public const val ROW_AIRTIME: String = "Airtime Used"
-
-    public const val NONE_IN_USE: String = "None"
 
     public fun optionName(code: Int): String =
         if (code == LoraRegion.NONE) AUTOMATIC else (LoraRegion.name(code) ?: "Region $code")
@@ -415,8 +421,7 @@ public object LoraRegionText {
                 "To go back to ${mhz(p.rendezvousMHz)} MHz, pick Automatic, then ${p.name}."
         }
 
-    public const val FOOTER: String =
-        "Automatic picks the region by location. The limits are those of the region in use."
+    public const val FOOTER: String = "Automatic picks the region by location."
 
     // The rows beside the region's on the Settings page, Radio Link (user
     // 2026-12-28).
@@ -477,9 +482,6 @@ public object LoraRegionText {
     /** A base station whose rocket reports another region (#2034). */
     public fun rocketRegionDiffers(rocketRegionName: String): String =
         "A rocket uses $rocketRegionName. Use one region for the base station and every rocket."
-
-    /** "In use" for a region code from newer firmware (#2035). */
-    public const val NEWER_REGION: String = "Unknown (update the app)"
 
     // Transmit power (decided 2026-12-11: the boards run at the most the
     // region allows for the link mode; the user may set more, and the app

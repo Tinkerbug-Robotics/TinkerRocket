@@ -251,6 +251,13 @@ enum LoraRegion {
         return (lo, hi)
     }
 
+    /// How many fixed channels lie side by side in the region's bands at a
+    /// bandwidth; 0 at one that the region does not allow.
+    static func fixedChannelRoom(_ p: LoraRegionProfile, bwKHz: Double) -> Int {
+        guard bwKHz > 0, bwKHz <= Double(p.maxBwKHz) + 0.5, bwKHz >= Double(p.minBwKHz) - 0.5 else { return 0 }
+        return p.fixedBands.reduce(0) { $0 + Int(($1.hiMHz - $1.loMHz + edgeSlackMHz) / (bwKHz / 1000)) }
+    }
+
     // MARK: - Commands
 
     /// Payload for cmd 85 (the override: 0 = Automatic) and cmd 86 (the
@@ -270,10 +277,7 @@ enum LoraRegionText {
     static let limitsTitle = "Limits"
     static let automatic = "Automatic"
 
-    static let rowInUse = "In Use"
     static let rowAirtime = "Airtime Used"
-
-    static let noneInUse = "None"
 
     static func optionName(_ code: UInt8) -> String {
         code == LoraRegion.none ? automatic : (LoraRegion.name(code) ?? "Region \(code)")
@@ -372,8 +376,7 @@ enum LoraRegionText {
             : "This board keeps its channel when it is switched off. To go back to \(mhz(p.rendezvousMHz)) MHz, pick Automatic, then \(p.name)."
     }
 
-    static let footer =
-        "Automatic picks the region by location. The limits are those of the region in use."
+    static let footer = "Automatic picks the region by location."
 
     // The rows beside the region's on the Settings page, Radio Link (user
     // 2026-12-28).
@@ -430,9 +433,6 @@ enum LoraRegionText {
     static func rocketRegionDiffers(rocketRegionName: String) -> String {
         "A rocket uses \(rocketRegionName). Use one region for the base station and every rocket."
     }
-
-    /// "In use" for a region code from newer firmware (#2035).
-    static let newerRegion = "Unknown (update the app)"
 
     // Transmit power (decided 2026-12-11: the boards run at the most the
     // region allows for the link mode; the user may set more, and the app

@@ -681,6 +681,27 @@ public class DeviceSession(
     private val _scanSamples = MutableStateFlow<List<FrequencyScanSample>>(emptyList())
     public val scanSamples: StateFlow<List<FrequencyScanSample>> = _scanSamples.asStateFlow()
 
+    /**
+     * The channel on which a rocket of this base station was sending when the
+     * scan started.
+     */
+    public var scanOwnOnMHz: Float? = null
+        private set
+
+    /**
+     * The channel on which another network was heard then: one that is quiet
+     * between two packets is still no good one.
+     */
+    public var scanOthersOnMHz: Float? = null
+        private set
+
+    private var othersOnChannel = RadioLines.OthersOnChannel()
+    private val othersChannel: RadioLines.OthersOnChannel.Channel
+        get() = _rocketConfig.value.let { RadioLines.OthersOnChannel.Channel(it?.loraFreqMHz, it?.loraHopDisabled) }
+
+    /** Another network is on this base station's channel now. */
+    public fun hearsOthersOnChannel(): Boolean = othersOnChannel.isHeard(othersChannel, clock() / 1000.0)
+
     private val _isScanning = MutableStateFlow(false)
     public val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
@@ -1019,6 +1040,7 @@ public class DeviceSession(
         clearPoweringOnNow()
         _powerOff.value = PowerOffWatch()
         _rocketConfig.value = null
+        othersOnChannel = RadioLines.OthersOnChannel()
         endFrequencyMove()
         transmitSlotsTurnedOn = false
         _settingsLink.value = SettingsLink()
@@ -1185,6 +1207,7 @@ public class DeviceSession(
         // Relayed via base station → route to the roster; only the FOCUSED
         // rocket mirrors into this session's own telemetry (#390).
         val rid = data.sourceRocketId
+        othersOnChannel.report(data.netidDrops, othersChannel, clock() / 1000.0)
         if (rid != null && rid > 0 && isBaseStation) {
             val now = clock()
             // #1036: the base station re-pushes the focused rocket's CACHED
@@ -2928,19 +2951,28 @@ public class DeviceSession(
     }
 
     /**
-     * Kick off a base-station frequency scan (cmd 60).  #385: a 75 s wedge
-     * timeout (generation-guarded) clears the spinner if the 0xAA result
-     * notification is lost — the BS runs 5 passes, ~10-45 s.
+     * Kick off a base-station frequency scan (cmd 60).  #385: a wedge timeout
+     * ([ScanStart.resultWaitSec], generation-guarded) clears the spinner if the
+     * 0xAA result notification is lost.
      */
     public fun startFrequencyScan(startMHz: Float, stopMHz: Float, stepKHz: Int, dwellMs: Int) {
         sessionScope.launch {
             _scanSamples.value = emptyList()
             _scanProblem.value = null
             _isScanning.value = true
+            val now = clock()
+            val hearsOwn = _remoteRockets.value.any { now - it.lastSeenMs <= RadioLines.BASE_LOOKS_AFTER_SEC * 1000 }
+            val channel = _rocketConfig.value?.loraFreqMHz
+            scanOwnOnMHz = channel.takeIf { hearsOwn }
+            // Without a rocket of its own the others may well be the rocket's
+            // own packets, on another network ID ([RadioLines.otherNetwork]).
+            scanOthersOnMHz = channel.takeIf { hearsOwn && hearsOthersOnChannel() }
+            val range = ScanRange(startMHz.toDouble(), stopMHz.toDouble(), stepKHz.toDouble(), dwellMs.toDouble())
+            val wait = ScanStart.resultWaitSec(minOf(range.channels, ScanRange.MOST_CHANNELS), range.dwellMs)
             scanGeneration += 1
             val gen = scanGeneration
             sessionScope.launch {
-                delay(SCAN_RESULT_TIMEOUT_MS)
+                delay((wait * 1000).toLong())
                 if (_isScanning.value && scanGeneration == gen) {
                     _isScanning.value = false
                     _scanProblem.value = ScanStart.NO_RESULT

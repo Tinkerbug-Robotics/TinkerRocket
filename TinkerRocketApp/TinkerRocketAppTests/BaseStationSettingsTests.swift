@@ -63,9 +63,30 @@ final class BaseStationSettingsTests: XCTestCase {
         let root = await host(station(region: "US", automatic: true))
         try await root.tap("Region, Automatic (United States)")
         await settle(0.6)
-        XCTAssertTrue(root.labels.isSuperset(of: ["In Use", "United States", "Band", "902\u{2013}928 MHz",
+        XCTAssertTrue(root.labels.contains { $0.contains("United States rules") }, "\(root.labels)")
+        XCTAssertTrue(root.labels.isSuperset(of: ["Region, Automatic", "Band", "902\u{2013}928 MHz",
                                                   "Power, One Channel", "Up to -4 dBm", "Power, Hopping", "Up to 22 dBm"]),
                       "\(root.labels)")
+    }
+
+    /// The page opens with how the region stands, by what the base station
+    /// says of itself and of the rocket it heard (`GAP-U22`).
+    func testTheRegionsPageSaysHowItStands() async throws {
+        let station = station(region: "US")
+        let root = await host(station)
+        try await root.tap("Region, United States")
+        await settle(0.6)
+        func says(_ title: String, _ detail: String, line: UInt = #line) {
+            XCTAssertTrue(root.labels.contains { $0.contains(title) && $0.contains(detail) }, "\(root.labels)", line: line)
+        }
+        says("United States rules", "The base station uses this region.")
+        station.parseTelemetryData(Data(#"{"type":"config_region","lrg":1,"lro":1,"lrr":2}"#.utf8))
+        await settle()
+        says("Two regions in use", "The base station uses United States and a rocket uses Canada.")
+        station.parseTelemetryData(Data(#"{"type":"config_region","lrg":0,"lro":0,"lrr":0}"#.utf8))
+        await settle()
+        says(RegionStatus.off, "The base station has no region yet.")
+        XCTAssertFalse(root.labels.contains(LoraRegionText.limitsTitle), "nothing is limited: \(root.labels)")
     }
 
     /// IREC keeps the channel through power-off, on both boards.

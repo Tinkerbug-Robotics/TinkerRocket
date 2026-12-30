@@ -409,8 +409,7 @@ final class LoraRegionTests: XCTestCase {
         XCTAssertEqual(LoraRegionText.rowText(picked: 0, inUse: code("US")), "Automatic (United States)")
         XCTAssertEqual(LoraRegionText.rowText(picked: nil, inUse: 0), "Automatic", "no region in use")
         XCTAssertEqual(LoraRegionText.rowText(picked: code("IC"), inUse: code("IC")), "IREC")
-        XCTAssertEqual(LoraRegionText.footer,
-                       "Automatic picks the region by location. The limits are those of the region in use.")
+        XCTAssertEqual(LoraRegionText.footer, "Automatic picks the region by location.")
         XCTAssertEqual(LoraRegionText.airtimeText(usedMs: 42_500, dutyPermille: 100), "42 s of 360 s this hour")
         XCTAssertEqual(LoraRegionText.transmitterOff,
                        "LoRa transmit is off until a region is set. Wait for the rocket\u{2019}s GNSS fix, allow location for this app, or pick a region.")
@@ -534,10 +533,7 @@ final class LoraRegionTests: XCTestCase {
         XCTAssertFalse(jpOffer.isEmpty)
         XCTAssertTrue(jpOffer.allSatisfy { LoraRegion.channelAllowed(code: code("JP"), freqMHz: $0.freqMHz, bwKHz: 250) })
         XCTAssertFalse(jpOffer.contains { abs($0.freqMHz - 922.6) < 0.001 })
-        let rec = ScanChannelPick.recommended(jp, bwKHz: 250, region: code("JP"))
-        XCTAssertNotNil(rec)
-        XCTAssertEqual(ScanChannelPick.resolve(pickMHz: 922.6, samples: jp, bwKHz: 250, region: code("JP"))?.id,
-                       rec?.id, "an off-grid pick falls back")
+        XCTAssertNotNil(ScanChannelPick.recommended(jp, bwKHz: 250, region: code("JP")))
     }
 
     func testScanPickNoRegionKeepsThe902To928Rule() {

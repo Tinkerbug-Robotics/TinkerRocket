@@ -33,16 +33,6 @@ enum ScanChannelPick {
     /// whole kHz, so neighbouring samples never merge.
     static let sameChannelToleranceMHz: Double = 0.001
 
-    /// Converts dBm into a "noise margin" that grows as a channel gets
-    /// quieter: margin = referenceDbm − rssi. −40 dBm is stronger than any
-    /// real traffic in free air, so the margin stays ≥ 0 in practice.
-    static let referenceDbm: Int = -40
-
-    /// At or above this margin a channel counts as comfortable (rssi ≤ −110 dBm).
-    static let quietMarginDb: Int = 70
-
-    static func marginDb(_ rssiDbm: Int) -> Int { referenceDbm - rssiDbm }
-
     // MARK: - Which channels are on offer
 
     /// Centre frequencies whose whole bandwidth stays inside the band:
@@ -90,21 +80,6 @@ enum ScanChannelPick {
         quietest(choices(samples, bwKHz: bwKHz, region: region))
     }
 
-    /// What the screen acts on: the user's pick while it is still on offer,
-    /// otherwise the recommendation. A pick that a new scan or a bandwidth
-    /// change has taken off the list falls back rather than going stale.
-    static func resolve(pickMHz: Float?,
-                        samples: [FrequencyScanSample],
-                        bwKHz: Float,
-                        region: UInt8 = 0) -> FrequencyScanSample? {
-        let offer = choices(samples, bwKHz: bwKHz, region: region)
-        if let pick = pickMHz,
-           let hit = offer.first(where: { sameChannel($0.freqMHz, pick) }) {
-            return hit
-        }
-        return quietest(offer)
-    }
-
     /// The channel on offer nearest a frequency, for a tap on the chart.
     static func nearest(toMHz mhz: Double, in offer: [FrequencyScanSample]) -> FrequencyScanSample? {
         offer.min { abs(Double($0.freqMHz) - mhz) < abs(Double($1.freqMHz) - mhz) }
@@ -133,33 +108,27 @@ enum ScanChannelPick {
         return String(format: "%.2f", d)
     }
 
-    /// One line per channel in the list: "915.00 MHz · 82 dB · Recommended".
-    static func rowText(freqMHz: Float, rssiDbm: Int,
-                        isRecommended: Bool, isCurrent: Bool) -> String {
-        var parts = ["\(mhzText(freqMHz)) MHz", "\(marginDb(rssiDbm)) dB"]
-        if isRecommended { parts.append("Recommended") }
-        if isCurrent { parts.append("Current") }
-        return parts.joined(separator: " \u{00B7} ")
+    /// One line per channel in the list: "911.50 MHz, Quietest".
+    static func rowText(freqMHz: Float, isQuietest: Bool, isNow: Bool, isNoisy: Bool) -> String {
+        var parts = ["\(mhzText(freqMHz)) MHz"]
+        if isQuietest { parts.append("Quietest") }
+        if isNow { parts.append("Now") }
+        if isNoisy { parts.append("Noisy") }
+        return parts.joined(separator: ", ")
     }
 
-    static func applyLabel(_ freqMHz: Float) -> String {
-        "Apply \(mhzText(freqMHz)) MHz to Rocket + Base"
-    }
+    static func changeLabel(_ freqMHz: Float) -> String { "Change to \(mhzText(freqMHz)) MHz" }
 
-    static let confirmTitle = "Switch frequency?"
+    static func confirmTitle(_ freqMHz: Float) -> String { changeLabel(freqMHz) + "?" }
 
-    static func confirmMessage(_ freqMHz: Float) -> String {
-        "The rocket and base station switch to \(mhzText(freqMHz)) MHz. Both roll back if the rocket doesn't join."
-    }
+    static let confirmMessage =
+        "The rocket and base station change together. Both go back if the rocket doesn't follow."
 
     static func applyingText(_ freqMHz: Float) -> String {
         "Applying \(mhzText(freqMHz)) MHz…"
     }
 
     static let alreadyOnChannel = "The link is already on this channel."
-
-    static let applyHelp =
-        "Moves every tracked rocket and the base station to this channel. Rolls back if a rocket doesn't follow."
 
     static func bandNote(bwKHz: Float, region: UInt8 = 0) -> String {
         if let p = LoraRegion.profile(region) {

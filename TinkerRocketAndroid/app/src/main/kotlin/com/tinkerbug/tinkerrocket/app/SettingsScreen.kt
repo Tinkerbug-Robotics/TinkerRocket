@@ -25,6 +25,8 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined._3dRotation
 import androidx.compose.material.icons.outlined.ViewInAr
@@ -50,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,6 +98,7 @@ import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.MagCalNote
 import com.tinkerbug.tinkerrocket.session.ProfileRollWaypoint
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
+import com.tinkerbug.tinkerrocket.session.RegionStatus
 import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.FlightComputerNotice
@@ -478,7 +482,7 @@ fun SettingsScreen(
                 // and the user found the fix only by scrolling past every LoRa
                 // section.
                 if (network != null && knownDevices != null && (board != null || station != null)) {
-                    NetworkSection(board, station, network, knownDevices, store)
+                    NetworkSection(board, station, network, knownDevices, store, fleetScope)
                     LocalFleetOwner.current?.let { OwnerCodeSection(it, network, knownDevices, store) }
                 }
                 key(station) {
@@ -1675,8 +1679,9 @@ private fun RegionRow(station: DeviceSession?, board: DeviceSession?, onOpen: ()
 }
 
 /**
- * What is wrong with the region or the transmitter: beside the region on the
- * Settings page and on its own.  iOS `LoraRegionWarnings`.
+ * What is wrong with the region or the transmitter, beside the region on the
+ * Settings page.  On the region's own page [RegionStatus] says it.  iOS
+ * `LoraRegionWarnings`.
  */
 @Composable
 private fun RegionWarnings(station: DeviceSession?, board: DeviceSession?) {
@@ -1723,9 +1728,9 @@ private fun aboveLimitText(cfg: com.tinkerbug.tinkerrocket.protocol.RocketConfig
 }
 
 /**
- * Settings, Radio Link, Region: the region in force, the limits that region
- * sets, and the user's pick (Automatic or one of the regions).  iOS twin:
- * LoraRegionView.  Words: [LoraRegionText].
+ * Settings, Radio Link, Region: how the region stands ([RegionStatus]), the
+ * user's pick (Automatic or one of the regions), and the limits of the region
+ * in force.  iOS twin: LoraRegionView.  Words: [LoraRegionText].
  */
 @Composable
 internal fun LoraRegionPage(station: DeviceSession?, board: DeviceSession?, inflight: Boolean = false) {
@@ -1735,7 +1740,13 @@ internal fun LoraRegionPage(station: DeviceSession?, board: DeviceSession?, infl
     val peers = LocalLoraRegionPeers.current
     val cfg = config ?: return
     val inUse = cfg.loraRegion ?: return
+    val rockets = board?.rocketConfig?.collectAsState()?.value
 
+    RegionStatus.of(
+        station = if (station === shown) RegionStatus.Board.of(cfg, isRocket = false) else null,
+        rocket = RegionStatus.Board.of(rockets, isRocket = true),
+        heard = if (station === shown) cfg.loraRocketRegion else null,
+    )?.let { StatusCard(it.warns, it.title, it.detail) }
     val codes = LoraRegion.pickerCodes
     DropdownField(
         label = LoraRegionText.PICKER_LABEL,
@@ -1747,15 +1758,11 @@ internal fun LoraRegionPage(station: DeviceSession?, board: DeviceSession?, infl
         modifier = Modifier.fillMaxWidth(),
         enabled = connected && !(inflight && shown === board),
     )
-    Section(LoraRegionText.LIMITS_TITLE) {
-        SummaryRow(
-            LoraRegionText.ROW_IN_USE,
-            LoraRegion.name(inUse)
-                ?: if (inUse == LoraRegion.NONE) LoraRegionText.NONE_IN_USE else LoraRegionText.NEWER_REGION,
-        )
-        // What the region in use limits (user 2026-12-27: in place of which
-        // fix or phone set it).
-        LoraRegion.profile(inUse)?.let { p ->
+    Caption(LoraRegionText.FOOTER)
+    // What the region in use limits (user 2026-12-27: in place of which fix or
+    // phone set it).
+    LoraRegion.profile(inUse)?.let { p ->
+        Section(LoraRegionText.LIMITS_TITLE) {
             LoraRegionText.limits(p, cfg.loraDutyPermille).forEach { SummaryRow(it.label, it.value) }
             if (p.keepsChannel) {
                 SummaryRow(LoraRegionText.ROW_STARTS_ON, LoraRegionText.startsOn(p, cfg.loraKeptMHz))
@@ -1763,11 +1770,35 @@ internal fun LoraRegionPage(station: DeviceSession?, board: DeviceSession?, infl
                     if (station != null) LoraRegionText.STARTS_ON_BOTH else LoraRegionText.startsOnNote(p, cfg.loraKeptMHz),
                 )
             }
+            // The base station shows the power's limit beside its power.
+            if (station == null) aboveLimitText(rockets)?.let { WarnText(it) }
         }
-        RegionWarnings(station, board)
-        Caption(LoraRegionText.FOOTER)
     }
     AirtimeSection(station, board, inflight)
+}
+
+/** How something stands and what to do, over everything else on its page: the region's, and a scan's answer. */
+@Composable
+internal fun StatusCard(warns: Boolean, title: String, detail: String, below: @Composable ColumnScope.() -> Unit = {}) {
+    val colors = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    Card {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        if (warns) Icons.Filled.Error else Icons.Filled.CheckCircle, null,
+                        tint = if (warns) colors.statusWarn else colors.statusOk,
+                    )
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                }
+                Text(detail, style = MaterialTheme.typography.bodyMedium)
+            }
+            below()
+        }
+    }
 }
 
 /**
@@ -2330,21 +2361,29 @@ internal fun NetworkSection(
     knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore,
     /** The boards in rockets, for the Network page's list ([NetworkPage]). */
     rockets: RocketProfileStore,
+    fleetScope: CoroutineScope,
 ) {
     val appName by network.name.collectAsState()
     val appId by network.id.collectAsState()
-    val rocketsId = board?.identity?.collectAsState()?.value?.networkId ?: 0
-    val stationsId = station?.identity?.collectAsState()?.value?.networkId ?: 0
-
-    // 0 is the unset sentinel, and an unprovisioned device is not a mismatch —
-    // it is a device nobody has told yet, which the provisioning dialog owns.
-    // Flagging it here would put a scary warning on every first connect.
-    fun isOff(id: Int) = appId > 0 && id > 0 && id != appId
+    // Null until the board has said which one it is.  0 is a board on no
+    // network, one whose setup was skipped, and it hears none of the others.
+    @Composable
+    fun networkOf(device: DeviceSession?) =
+        device?.identity?.collectAsState()?.value?.takeIf { it.unitId.isNotEmpty() }?.networkId
+    val rocketsId = networkOf(board)
+    val stationsId = networkOf(station)
+    fun isOff(id: Int?) = appId > 0 && id != null && id != appId
 
     // The page where the name and the ID are changed and every board is
     // listed.  Over Settings, which keeps its place underneath.
     var showPage by remember { mutableStateOf(false) }
+    // The board whose name and Board ID are open, by hardware ID.
+    var openBoard by rememberSaveable { mutableStateOf<String?>(null) }
     val peers = LocalLoraRegionPeers.current
+    // These boards, and every other one that is connected: they are told now,
+    // the rest at their next connection.
+    fun pusher(unit: String) = (peers() + listOfNotNull(board, station))
+        .firstOrNull { it.isConnected.value && it.identity.value.unitId == unit }
 
     Section("Network") {
         SummaryRow(NetworkCopy.YOUR_NETWORK, NetworkCopy.nameAndId(appName, appId))
@@ -2356,6 +2395,9 @@ internal fun NetworkSection(
         if (station != null && isOff(stationsId)) {
             MoveToNetworkButton(SettingsCopy.BASE_STATION, station, appName, appId, knownDevices)
         }
+        // My Devices, which has them too, is not reachable while connected.
+        if (board != null) BoardNameRow(NetworkCopy.NAME_AND_BOARD_ID, board, knownDevices) { openBoard = it }
+        if (station != null) BoardNameRow(NetworkCopy.BASE_STATION_NAME, station, knownDevices) { openBoard = it }
         // Always here, problem or not, so the screen that shows a network
         // problem leads to the fix.
         ValueRow(NetworkCopy.CHANGE_NETWORK, "") { showPage = true }
@@ -2368,15 +2410,29 @@ internal fun NetworkSection(
             store = knownDevices,
             rockets = rockets,
             network = network,
-            // These boards, and every other one that is connected: they are
-            // told now, the rest at their next connection.
-            pusher = { unit ->
-                (peers() + listOfNotNull(board, station))
-                    .firstOrNull { it.isConnected.value && it.identity.value.unitId == unit }
-            },
+            pusher = ::pusher,
             onClose = { showPage = false },
         )
     }
+    openBoard?.let { unit ->
+        BoardNamePageDialog(unit, knownDevices, rockets, fleetScope, ::pusher) { openBoard = null }
+    }
+}
+
+/** A connected board's name, and a flight computer's Board ID, with the way to change them. */
+@Composable
+private fun BoardNameRow(
+    label: String,
+    board: DeviceSession,
+    knownDevices: com.tinkerbug.tinkerrocket.session.KnownDeviceStore,
+    onOpen: (unitId: String) -> Unit,
+) {
+    val unitId = board.identity.collectAsState().value.unitId
+    val record = knownDevices.devices.collectAsState().value.firstOrNull { it.unitID == unitId }
+    ValueRow(
+        label, record?.let { NetworkCopy.nameAndId(it.effectiveName, it.effectiveRocketID) }.orEmpty(),
+        enabled = record != null,
+    ) { onOpen(unitId) }
 }
 
 /** The way to the Share Access page.  Over Settings, as the Network page. */
@@ -2395,10 +2451,10 @@ private fun OwnerCodeSection(
 }
 
 @Composable
-private fun NetworkIdRow(name: String, id: Int, isOff: Boolean) = SideBySide {
+private fun NetworkIdRow(name: String, id: Int?, isOff: Boolean) = SideBySide {
     Text(name, Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium)
     Text(
-        if (id > 0) "$id" else "—",
+        id?.toString() ?: "—",
         style = MaterialTheme.typography.bodyMedium,
         color = if (isOff) com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn
         else MaterialTheme.colorScheme.onSurfaceVariant,
