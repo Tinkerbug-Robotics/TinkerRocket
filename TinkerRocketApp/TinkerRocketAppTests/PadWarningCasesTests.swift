@@ -61,7 +61,7 @@ final class PadWarningCasesTests: XCTestCase {
         let shifts = [0, 2, 4, 8, 10, 20, 12]   // baro, IMU, EKF, GNSS, battery, storage, pyro 1
         let extras: [[String: Any]] = [
             [:], ["pft": 1, "pfa": 33.0], ["slp": 1], ["vol": 6.8], ["vol": 12.4], ["vol": 6.8, "slp": 1],
-            ["btp": 2], ["btp": 1, "vol": 8.3], ["pft": 2, "slp": 1, "vol": 12.4, "hu": 3, "mst": 2, "pfo": 3],
+            ["fs": 8208], ["btp": 2], ["btp": 1, "vol": 8.3], ["pft": 2, "slp": 1, "vol": 12.4, "hu": 3, "mst": 2, "pfo": 3],
         ]
         var judged = 0, ready = 0
         for state in ["READY", "PRELAUNCH"] {
@@ -143,6 +143,60 @@ final class PadWarningCasesTests: XCTestCase {
             }
             XCTAssertEqual(Array(got.prefix(want.count)), want, name)
         }
+    }
+
+    // MARK: - A flight taken up again
+
+    func testTheSharedRestoredFlight() throws {
+        let file = try fixture()
+        let cases = try XCTUnwrap(file["restored"] as? [Object])
+        XCTAssertGreaterThanOrEqual(cases.count, 5, "the file lost its cases")
+        for one in cases {
+            let t = try telemetry(one, base: file)
+            XCTAssertEqual(RestoredFlight.cardText(t, relayed: one["relayed"] as? Bool ?? false), one["card"] as? String,
+                           "\(one["name"] ?? "")")
+        }
+        XCTAssertEqual(["button": RestoredFlight.button, "askTitle": RestoredFlight.askTitle,
+                        "askText": RestoredFlight.askText, "confirm": RestoredFlight.confirm],
+                       file["restoredWords"] as? [String: String])
+        let answers = try XCTUnwrap(file["restoredAnswers"] as? [[Any]])
+        XCTAssertGreaterThanOrEqual(answers.count, 8, "the file lost its answers")
+        for one in answers {
+            let answer: RestoredFlight.Answer
+            switch one[0] as? String {
+            case "asked": answer = .asked
+            case "silent": answer = .silent
+            default: answer = .board(UInt8(try XCTUnwrap(one[0] as? Int)))
+            }
+            let line = RestoredFlight.line(answer)
+            XCTAssertEqual(line?.text, one[1] as? String, "\(one)")
+            if let line { XCTAssertEqual(line.level.rawValue, one[2] as? String, "\(one)") }
+            XCTAssertEqual(answer.isOpen, line?.level == .neutral, "\(one)")
+        }
+    }
+
+    /// The button asks once, the board's answers follow, and silence is said.
+    func testTheAnswerToTheEndOfARestoredFlight() {
+        let d = BLEDevice(peripheral: nil, name: "TR-R-Test")
+        var sent: [UInt8] = []
+        d.commandTap = { command, _ in sent.append(command) }
+        d.endRestoredFlight()
+        XCTAssertEqual(sent, [69])
+        XCTAssertEqual(d.restoredFlightAnswer, .asked)
+        d.handleFileOpsFrame(Data([0xCF, 69, 0]))
+        XCTAssertEqual(d.restoredFlightAnswer, .board(0))
+        d.handleFileOpsFrame(Data([0xCF, 69, 4]))
+        d.restoredFlightWaitIsOver(ask: d.restoredFlightAsks)
+        XCTAssertEqual(d.restoredFlightAnswer, .board(4), "answered: the wait changes nothing")
+        d.endRestoredFlight()
+        d.restoredFlightWaitIsOver(ask: d.restoredFlightAsks - 1)
+        XCTAssertEqual(d.restoredFlightAnswer, .asked, "the wait of the order before")
+        d.restoredFlightWaitIsOver(ask: d.restoredFlightAsks)
+        XCTAssertEqual(d.restoredFlightAnswer, .silent)
+        d.handleFileOpsFrame(Data([0xCF, 69]))
+        XCTAssertEqual(d.restoredFlightAnswer, .silent, "a cut frame")
+        d.handleFileOpsFrame(Data([0xCF, 69, 3]))
+        XCTAssertNil(d.restoredFlightAnswer)
     }
 
     // MARK: - A simulated flight

@@ -153,7 +153,9 @@ base stations together. The SLOW frame's lengths are 22, 23, 24 and 27 bytes for
   report from before the landing does not name the channel.
 - The newest report always wins, also one that takes a FIRED back. A link that goes quiet keeps the
   last one. A launch or a restart ends it, because it then speaks of another flight's charges.
-- No app shows it yet. The base station prints every change on its console (`pyro report 0x...`).
+- Both apps show it on the pyro tiles and card, in the rocket's row and, for a fault trip, among the
+  reasons not to fly (`RadioPyroReport`, cases in `pyro_card.json` and `pinned_rows.json`). The base
+  station prints every change on its console (`pyro report 0x...`).
 
 **The flight ID rides in the last two bytes of the SLOW frame (#2210).** One flight leaves two logs:
 the rocket's own, and the base station's log of what it heard. The flight ID is the same number in
