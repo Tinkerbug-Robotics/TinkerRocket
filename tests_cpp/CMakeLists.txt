@@ -2381,6 +2381,21 @@ target_include_directories(test_pad_cont_policy PRIVATE
 target_link_libraries(test_pad_cont_policy GTest::gtest_main)
 gtest_discover_tests(test_pad_cont_policy)
 
+# ---------- test_record_schedule ----------
+# When the flight loop's 500 Hz record is due: a period after the last was due,
+# not after it was sent, so a loop near the record's own rate sends one a pass.
+# At most the setting's rate, and a stall is not made up in a burst.
+add_executable(test_record_schedule test_record_schedule.cpp)
+target_include_directories(test_record_schedule PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/../projects/flight_computer/main   # record_schedule.h, config.h
+)
+target_compile_definitions(test_record_schedule PRIVATE TR_BOARD_M2=1 TR_GNSS_DRIVER_PX1105R=1)   # config.h wants a board
+target_link_libraries(test_record_schedule GTest::gtest_main)
+gtest_discover_tests(test_record_schedule)
+
 # ---------- test_oc_poll_hold (#1730) ----------
 # The FC starts no Out Computer poll while a launch detector is counting, so no
 # app command can stall the pass that confirms launch; a hold that runs past

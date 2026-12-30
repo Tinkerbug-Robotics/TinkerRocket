@@ -137,11 +137,11 @@ internal fun SyncStateLine(state: SyncState) {
         style = MaterialTheme.typography.bodySmall,
         color = when (state) {
             SyncState.Idle, SyncState.Reading, is SyncState.OtherBoard, is SyncState.NeedsRocket,
-            is SyncState.WaitingInFlight, is SyncState.WaitingForDownload, SyncState.AsksPyro -> tr.statusWarn
-            is SyncState.WaitingForPower -> if (state.groups.isEmpty()) quiet else tr.statusWarn
+            is SyncState.WaitingInFlight, is SyncState.WaitingForDownload, SyncState.AsksPyro -> tr.rowCaution
+            is SyncState.WaitingForPower -> if (state.groups.isEmpty()) quiet else tr.rowCaution
             is SyncState.Sending, SyncState.ConfirmingPyro -> quiet
-            SyncState.Synced -> tr.statusOk
-            is SyncState.Failed -> tr.statusBad
+            SyncState.Synced -> tr.rowOk
+            is SyncState.Failed -> tr.rowStop
         },
     )
 }

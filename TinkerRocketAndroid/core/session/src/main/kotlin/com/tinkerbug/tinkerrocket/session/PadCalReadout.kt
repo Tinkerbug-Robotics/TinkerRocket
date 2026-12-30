@@ -37,7 +37,7 @@ public object PadCalReadout {
 
     /** The gyro/accel window, from cal_state. */
     public fun gyroAccel(s: PadCalStatus): Line = when (s.calState) {
-        PadCalState.IDLE -> Line("No gyro calibration since the rocket powered up")
+        PadCalState.IDLE -> Line("No gyro calibration since the flight computer was powered on")
         PadCalState.RUNNING ->
             Line("Calibrating, ${s.calProgress} % — keep the rocket still")
         PadCalState.DONE -> Line(

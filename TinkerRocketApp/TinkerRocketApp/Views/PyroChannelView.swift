@@ -254,7 +254,7 @@ private struct PyroChannelFields: View {
         VStack(alignment: .leading, spacing: 4) {
             if let help { Text(help).foregroundColor(.secondary) }
             Text(range.text).foregroundColor(range.accepted ? .secondary : .red)
-            if let warning { Text(warning).foregroundColor(.orange) }
+            if let warning { Text(warning).foregroundColor(TRColor.rowCaution) }
         }
         .font(.caption)
     }
@@ -454,9 +454,9 @@ struct PyroTestNote: View {
     var unknownBoard = false
 
     var body: some View {
-        if unknownBoard { Text(PyroTestText.unknownBoard).foregroundColor(.orange) }
+        if unknownBoard { Text(PyroTestText.unknownBoard).foregroundColor(TRColor.rowCaution) }
         if let block {
-            Text(block.text).foregroundColor(.orange)
+            Text(block.text).foregroundColor(TRColor.rowCaution)
         } else if relayed {
             Text(PyroTestText.standBack)
         }

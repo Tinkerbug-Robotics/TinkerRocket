@@ -386,7 +386,7 @@ class MainActivity : ComponentActivity() {
                             }
                             androidx.compose.foundation.layout.Column {
                                 // iOS toolbar arrangement (design pass):
-                                // chevron + units | book · map · voice · gear.
+                                // chevron | book · map · drift · voice · gear.
                                 ConnectedTopBar(
                                     tab = tab,
                                     toolOpen = tool != null,
@@ -428,7 +428,6 @@ class MainActivity : ComponentActivity() {
                                         fleet.disconnectAll()
                                         demoFleet = null
                                     },
-                                    unitStore = container.units,
                                     container = container,
                                 )
                                 when (tab) {
@@ -542,6 +541,7 @@ class MainActivity : ComponentActivity() {
                                             // An unfinished whole-rocket update locks
                                             // the flight computer's settings.
                                             rocketUpdates = container.rocketUpdates,
+                                            unitStore = container.units,
                                         )
                                       }
                                       }

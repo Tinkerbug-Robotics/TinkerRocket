@@ -402,7 +402,7 @@ final class TelemetryDataTests: XCTestCase {
 
     /// #1766: readiness is judged on the sensors only on the pad (READY,
     /// PRELAUNCH, or no state received yet). LANDED says how to re-arm (a
-    /// sim's: its Stop; a real flight's: a power-cycle), INFLIGHT is "In
+    /// sim's: its Stop; a real flight's: a restart), INFLIGHT is "In
     /// flight", and anything else -- a state the firmware could not name
     /// included -- is "Do not fly", whatever the sensors say.
     func testReadiness_OffThePad_DoNotFly() throws {
@@ -417,7 +417,7 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertEqual(try at("UNKNOWN").flightReadiness, .notReady)        // received: not named
         let landed = try at("LANDED").flightReadiness
         XCTAssertEqual(landed, .landed)
-        XCTAssertTrue(landed.label.hasPrefix("Do not fly") && landed.label.contains("power-cycle"))
+        XCTAssertTrue(landed.label.hasPrefix("Do not fly") && landed.label.contains("restart"))
         let sim = try at("LANDED", fs: 0x100).flightReadiness              // NSF_SIM_ACTIVE
         XCTAssertEqual(sim, .landedSim)
         XCTAssertTrue(sim.label.hasPrefix("Do not fly") && sim.label.contains("Stop"))
@@ -517,13 +517,13 @@ final class TelemetryDataTests: XCTestCase {
         3: "The GNSS board's IMU starts aiding once the board has a fix.",
         4: "The GNSS board's IMU is getting ready to aid. Keep the rocket still.",
         5: "The GNSS board doesn't know how it's mounted, so its IMU can't fully aid. Run Accelerometer Calibration in Settings.",
-        6: "The GNSS board's IMU aids the vertical only until the flight computer's attitude and heading are ready. Check the EKF and Mag dots.",
+        6: "The GNSS board's IMU aids the vertical only until the flight computer's attitude and heading are ready. Check the Nav and Mag dots.",
         7: "The GNSS board's IMU aids the vertical only while it checks the flight computer's attitude.",
         8: "The GNSS board's mounting doesn't match the flight computer's attitude, so its IMU aids the vertical only. If the board moved, rerun Accelerometer Calibration.",
-        9: "The GNSS board's IMU is off or didn't start, so it won't aid. Power-cycle the rocket; if the dot stays red, check the GNSS board's settings.",
-        10: "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its at-rest check. Keep the rocket still and power-cycle it; if the dot stays red, check the GNSS board's settings.",
-        11: "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still and power-cycle it; if the dot stays red, rerun Accelerometer Calibration before flying.",
-        12: "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red on the pad, power-cycle the rocket.",
+        9: "The GNSS board's IMU is off or didn't start, so it won't aid. Restart the flight computer; if the dot stays red, check the GNSS board's settings.",
+        10: "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its at-rest check. Keep the rocket still and restart the flight computer; if the dot stays red, check the GNSS board's settings.",
+        11: "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still and restart the flight computer; if the dot stays red, rerun Accelerometer Calibration before flying.",
+        12: "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red on the pad, restart the flight computer.",
     ]
 
     /// "gi" is a plain integer with the SensorHealth values, not a bitfield.
@@ -571,7 +571,7 @@ final class TelemetryDataTests: XCTestCase {
         for (gi, state, detail) in expected {
             let t = try decode(health: h, gi: gi)
             XCTAssertEqual(t.sensorHealthRows.map(\.name),
-                           ["Pyro", "Battery", "Storage", "GNSS", "Mag", "EKF", "GNSS IMU", "IMU", "Baro"])
+                           ["Pyro", "Battery", "Storage", "GNSS", "Mag", "Nav", "GNSS IMU", "IMU", "Baro"])
             let row = try XCTUnwrap(t.sensorHealthRows.first { $0.name == "GNSS IMU" })
             XCTAssertEqual(row.state, state)
             XCTAssertEqual(row.detail, detail)
@@ -756,13 +756,13 @@ final class TelemetryDataTests: XCTestCase {
         for (mo, state, detail) in expected {
             let t = try decode(health: h, mo: mo)
             XCTAssertEqual(t.sensorHealthRows.map(\.name),
-                           ["Pyro", "Battery", "Storage", "GNSS", "Mag", "EKF", "Mounting", "IMU", "Baro"])
+                           ["Pyro", "Battery", "Storage", "GNSS", "Mag", "Nav", "Mounting", "IMU", "Baro"])
             let row = try XCTUnwrap(t.sensorHealthRows.first { $0.name == "Mounting" })
             XCTAssertEqual(row.state, state)
             XCTAssertEqual(row.detail, detail)
             let withGi = try decode(health: h, gi: "1", mo: mo)
             XCTAssertEqual(withGi.sensorHealthRows.map(\.name),
-                           ["Pyro", "Battery", "Storage", "GNSS", "Mag", "EKF", "Mounting", "GNSS IMU", "IMU", "Baro"])
+                           ["Pyro", "Battery", "Storage", "GNSS", "Mag", "Nav", "Mounting", "GNSS IMU", "IMU", "Baro"])
         }
         XCTAssertEqual(TelemetryData.mountHealthDetail(.ok), Self.mountOkDetail)
         XCTAssertEqual(TelemetryData.mountHealthDetail(.degraded), Self.mountDegradedDetail)
@@ -968,7 +968,7 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertEqual(display(125), "100.0%")
         // In-range values are untouched, and absent stays absent.
         XCTAssertEqual(display(42.5), "42.5%")
-        XCTAssertEqual(display(nil), "N/A")
+        XCTAssertEqual(display(nil), "—")
     }
 
     // MARK: - #552 GNSS horizontal accuracy

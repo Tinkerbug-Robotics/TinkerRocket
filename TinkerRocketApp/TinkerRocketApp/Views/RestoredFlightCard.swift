@@ -30,12 +30,12 @@ struct RestoredFlightCard: View {
             }
             Button(RestoredFlight.button) { asking = true }
                 .buttonStyle(.bordered)
-                .tint(.red)
+                .tint(TRColor.rowStop)
                 .disabled(!connected || answer?.isOpen == true)
             if let line = answer.flatMap(RestoredFlight.line) {
                 Text(line.text)
                     .font(.caption)
-                    .foregroundColor(line.level == .caution ? .orange : .secondary)
+                    .foregroundColor(line.level == .caution ? TRColor.rowCaution : .secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }

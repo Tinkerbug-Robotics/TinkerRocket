@@ -110,8 +110,8 @@ public class ActiveRocketSyncer(
                 is OtherBoard -> BoardText.notSynced(name)
                 is NeedsRocket -> "Not in a rocket. Choose the rocket this board flies in"
                 is WaitingForPower ->
-                    if (groups.isEmpty()) "Power on the rocket to check its settings."
-                    else "Power on the rocket to send: ${ConfigGroups.labels(groups)}."
+                    if (groups.isEmpty()) "Power on the flight computer to check its settings."
+                    else "Power on the flight computer to send: ${ConfigGroups.labels(groups)}."
                 is WaitingInFlight -> "Not sent in flight: ${ConfigGroups.labels(groups)}."
                 is WaitingForDownload -> "Not sent during a file download: ${ConfigGroups.labels(groups)}."
                 is Sending -> "Sending the rocket's settings to this board: ${ConfigGroups.labels(groups)}..."

@@ -401,12 +401,12 @@ class PreflightTest {
             "Not synced while Bench 2 is. Tap this board's rocket on the dashboard to sync it.",
         SyncState.NeedsRocket() to "Not in a rocket. Choose the rocket this board flies in",
         SyncState.NeedsRocket(UnassignReason.ERASED) to "Not in a rocket. Choose the rocket this board flies in",
-        SyncState.WaitingForPower(emptySet()) to "Power on the rocket to check its settings.",
+        SyncState.WaitingForPower(emptySet()) to "Power on the flight computer to check its settings.",
     )
 
     /** The states in which the board lacks a setting of its rocket, or has not confirmed one. */
     private val lacking = listOf(
-        SyncState.WaitingForPower(setOf(ConfigGroup.PYRO)) to "Power on the rocket to send: Pyro.",
+        SyncState.WaitingForPower(setOf(ConfigGroup.PYRO)) to "Power on the flight computer to send: Pyro.",
         SyncState.WaitingInFlight(setOf(ConfigGroup.PYRO)) to "Not sent in flight: Pyro.",
         SyncState.WaitingForDownload(setOf(ConfigGroup.PYRO)) to "Not sent during a file download: Pyro.",
         SyncState.Sending(setOf(ConfigGroup.PID, ConfigGroup.PYRO)) to

@@ -74,8 +74,8 @@ final class ActiveRocketSyncer: ObservableObject {
             case .needsRocket:
                 return "Not in a rocket. Choose the rocket this board flies in"
             case .waitingForPower(let groups):
-                return groups.isEmpty ? "Power on the rocket to check its settings."
-                    : "Power on the rocket to send: \(ConfigGroup.names(groups))."
+                return groups.isEmpty ? "Power on the flight computer to check its settings."
+                    : "Power on the flight computer to send: \(ConfigGroup.names(groups))."
             case .waitingInFlight(let groups):
                 return "Not sent in flight: \(ConfigGroup.names(groups))."
             case .waitingForDownload(let groups):

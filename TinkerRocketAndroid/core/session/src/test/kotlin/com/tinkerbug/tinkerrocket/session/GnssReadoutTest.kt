@@ -11,16 +11,16 @@ class GnssReadoutTest {
     private fun rows(t: TelemetryData, receiver: String?): List<String> =
         GnssReadout.receiverRows(t, receiver).map { it.text }
 
+    /** A number that only a receiver's maker reads (#2157, T07-S7). */
     @Test
-    fun withAFixShowsTheGdop() {
+    fun theGdopIsNotARow() {
         val t = TelemetryData(numSats = 14, gdop = 1.84f)
-        assertEquals(listOf("Receiver: mosaic-G5", "GDOP: 1.8"), rows(t, "mosaic-G5"))
+        assertEquals(listOf("Receiver: mosaic-G5"), rows(t, "mosaic-G5"))
     }
 
     @Test
     fun beforeTheFirstFixShowsWhatItTracks() {
-        // The firmware zeroes GDOP without a fix: it is not shown.
-        val t = TelemetryData(numSats = 0, gnssTrack = (42 shl 8) or 7, gdop = 0f)
+        val t = TelemetryData(numSats = 0, gnssTrack = (42 shl 8) or 7)
         assertEquals(
             listOf("Receiver: PX1105R", "Tracked: 7, strongest 42 dB-Hz"),
             rows(t, "PX1105R"),

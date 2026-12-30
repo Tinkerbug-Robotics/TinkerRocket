@@ -244,7 +244,7 @@ fun FinLayoutEditor(
                 Text("+10°")
             }
         }
-        val reason = if (canJog) jogHold else "Connect and power on the rocket to jog the servos."
+        val reason = if (canJog) jogHold else "Connect and power on the flight computer to jog the servos."
         if (reason != null) {
             Text(
                 reason,

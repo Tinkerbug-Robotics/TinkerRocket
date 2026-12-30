@@ -29,14 +29,14 @@ internal fun RestoredFlightCard(text: String, answer: RestoredFlight.Answer?, on
     val tr = TrTheme.colors
     TrCard {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(text, style = MaterialTheme.typography.bodyMedium, color = tr.statusBad)
+            Text(text, style = MaterialTheme.typography.bodyMedium, color = tr.rowStop)
             TrCompactButton(
-                RestoredFlight.BUTTON, tr.statusBad, onClick = { asking = true }, enabled = answer?.isOpen != true,
+                RestoredFlight.BUTTON, tr.verdictStop, onClick = { asking = true }, enabled = answer?.isOpen != true,
             )
             answer?.let(RestoredFlight::line)?.let {
                 Text(
                     it.text, style = MaterialTheme.typography.bodySmall,
-                    color = if (it.level == StatusLevel.CAUTION) tr.statusWarn else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (it.level == StatusLevel.CAUTION) tr.rowCaution else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -47,7 +47,7 @@ internal fun RestoredFlightCard(text: String, answer: RestoredFlight.Answer?, on
             title = { Text(RestoredFlight.ASK_TITLE) },
             text = { Text(RestoredFlight.ASK_TEXT) },
             confirmButton = {
-                TextButton(onClick = { asking = false; onEnd() }) { Text(RestoredFlight.CONFIRM, color = tr.statusBad) }
+                TextButton(onClick = { asking = false; onEnd() }) { Text(RestoredFlight.CONFIRM, color = tr.rowStop) }
             },
             dismissButton = { TextButton(onClick = { asking = false }) { Text("Cancel") } },
         )
