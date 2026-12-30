@@ -347,14 +347,14 @@ class BoardScreensTest : BoardTestBench() {
             showQuestions(board, inUse = setOf(1), appNetwork = 5)
             assertEquals(1, count(NetworkCopy.moveFooter(isBaseStation = false, from = 7)))
             compose.onNodeWithText("New rocket").performScrollTo().performClick()
-            compose.onNodeWithText("Save").assertIsNotEnabled()
+            compose.onNodeWithText("Save & Connect").assertIsNotEnabled()
             typed?.let { fill("Board ID", it as String) }
             // Changing one's mind about it leaves nothing behind.
             for (pick in listOf(!(moves as Boolean), moves)) {
                 compose.onNodeWithText(if (pick) "Move to Test Field · 5" else "Stay on ID 7")
                     .performScrollTo().performClick()
             }
-            compose.onNodeWithText("Save").performClick()
+            compose.onNodeWithText("Save & Connect").performClick()
             compose.waitForIdle()
             assertEquals(
                 "$moves $typed", listOf(network, boardId, true),
@@ -371,7 +371,7 @@ class BoardScreensTest : BoardTestBench() {
         assertEquals(1, count("Saving puts this device on network ID 5."))
         assertEquals(0, count("Stay on ID 0"))
         compose.onNodeWithText("New rocket").performScrollTo().performClick()
-        compose.onNodeWithText("Save").performClick()
+        compose.onNodeWithText("Save & Connect").performClick()
         compose.waitForIdle()
         assertEquals(5, known.device("BOARD1")!!.let { it.pendingNetworkID ?: it.networkID })
     }
@@ -391,11 +391,11 @@ class BoardScreensTest : BoardTestBench() {
 
         // Nothing is picked for the user.
         assertEquals(1, count("The rocket this board flies in."))
-        compose.onNodeWithText("Save").assertIsNotEnabled()
+        compose.onNodeWithText("Save & Connect").assertIsNotEnabled()
         compose.onNodeWithText("Atlas").performScrollTo().performClick()
         assertEquals(1, count("The rocket this board flies in. $ATLAS_NOW"))
         assertNull(store.rocketOfBoard("BOARD1"))
-        compose.onNodeWithText("Save").performClick()
+        compose.onNodeWithText("Save & Connect").performClick()
         assertEquals("Atlas", store.rocketOfBoard("BOARD1")?.name)
         assertEquals(listOf(7, true), known.device("BOARD1")!!.let { listOf(it.rocketID, it.provisioned) })
     }
@@ -468,7 +468,7 @@ class BoardScreensTest : BoardTestBench() {
         fill("Rocket name", "Comet")
         fill("Name", "Bench 3")
         assertEquals("Comet", field("Rocket name"))
-        compose.onNodeWithText("Save").performClick()
+        compose.onNodeWithText("Save & Connect").performClick()
         assertEquals("Comet", store.rocketOfBoard("BOARD1")?.name)
         assertEquals("Bench 3", known.device("BOARD1")?.name)
     }
@@ -479,8 +479,8 @@ class BoardScreensTest : BoardTestBench() {
         val station = Board("STATION", BleDeviceType.BASE_STATION)
         station.saysItIsABaseStation()
         showQuestions(station)
-        assertEquals(listOf(1, 0, 0), listOf(count("Set up this device"), count("Board ID"), count("Atlas")))
-        compose.onNodeWithText("Save").performClick()
+        assertEquals(listOf(1, 0, 0), listOf(count("New Base Station"), count("Board ID"), count("Atlas")))
+        compose.onNodeWithText("Save & Connect").performClick()
         assertEquals(true, known.device("STATION")?.provisioned)
         assertNull(store.rocketOfBoard("STATION"))
     }

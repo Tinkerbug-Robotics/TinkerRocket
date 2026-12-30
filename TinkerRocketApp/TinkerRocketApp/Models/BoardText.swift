@@ -278,6 +278,10 @@ nonisolated enum BoardText {
             + (rocket.map { " Put it back in \($0) to send it \($0)'s settings." } ?? "")
     }
 
+    /// Under the list of boards that a scan found: a board takes one phone at a
+    /// time and is silent meanwhile.
+    static let scanListNote = "A board connected to another phone does not appear."
+
     /// The front page's line for a board whose settings were not its rocket's
     /// when an older build's store became one set of settings per rocket.
     static func leftRocket(board: String, rocket: String) -> String {

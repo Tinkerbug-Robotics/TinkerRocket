@@ -43,8 +43,12 @@ enum SettingsCopy {
 /// always meets one of these: every flash ends in a reboot.
 enum SettingsScreen: Hashable {
     case network
+    /// A connected board's name and Board ID, by hardware ID.
+    case board(String)
     case shareAccess
     case region
+    /// Automatic and all the regions, from the region's page.
+    case regionList
     case frequency
     case frequencyScan
     case group(RocketSettingsGroup)
@@ -109,8 +113,11 @@ struct SettingsHome: View {
             .navigationDestination(for: SettingsScreen.self) { screen in
                 switch screen {
                 case .network: NetworkView(fleet: fleet)
+                case .board(let unitID): KnownDeviceDetailView(unitID: unitID, fleet: fleet, isInSettings: true)
                 case .shareAccess: ShareAccessView(fleet: fleet)
                 case .region: LoraRegionView(station: station, rocket: device, hasRocket: hasRocket, hasStation: hasStation)
+                case .regionList:
+                    LoraRegionList(station: station, rocket: device, hasRocket: hasRocket, hasStation: hasStation)
                 case .frequency: FrequencyEntryView(device: station)
                 case .frequencyScan: FrequencyScanView(device: station, isPage: true)
                 case .group(let group):
@@ -149,6 +156,9 @@ struct SettingsHome: View {
             if hasStation { networkRow(SettingsCopy.baseStation, station, isOff: stationIsOff) }
             if rocketIsOff { moveButton(SettingsCopy.rocket, device) }
             if stationIsOff { moveButton(SettingsCopy.baseStation, station) }
+            // My Devices, which has them too, is not reachable while connected.
+            if hasRocket { boardRow(NetworkCopy.nameAndBoardID, device) }
+            if hasStation { boardRow(NetworkCopy.baseStationName, station) }
             // The page where the name and the ID are changed and every board
             // is listed (NetworkView). Always here, so the screen that shows a
             // network problem leads to the fix.
@@ -177,6 +187,14 @@ struct SettingsHome: View {
                 .foregroundColor(isOff ? .orange : .secondary)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    private func boardRow(_ label: String, _ board: BLEDevice) -> some View {
+        let record = fleet.knownDevices.device(for: board.unitID)
+        return NavigationLink(value: SettingsScreen.board(board.unitID)) {
+            summaryRow(label, record.map { NetworkCopy.nameAndID($0.effectiveName, id: Int($0.effectiveRocketID)) } ?? "")
+        }
+        .disabled(record == nil)
     }
 
     private func moveButton(_ name: String, _ board: BLEDevice) -> some View {

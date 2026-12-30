@@ -21,7 +21,8 @@ enum PadNotes {
 
     /// What a line is about.  The views choose its icon by it.
     enum Kind: String {
-        case pyroFault, selfPowered, battery, twoBoards, firmware, loraOff, holdup, pyroOverlap, radioBoard, notCalibrated
+        case pyroFault, selfPowered, battery, twoBoards, firmware, loraOff, noRegion, lostOnChannel, holdup, pyroOverlap
+        case radioBoard, notCalibrated
         case trimmed, firmwareDiffers, pacing
     }
 
@@ -41,6 +42,11 @@ enum PadNotes {
         var firmware: BoardFirmware?
         /// LoRa Telemetry is switched off in its settings.
         var loraOff = false
+        /// It reports that it has no LoRa region (0), and its radio is off.
+        var noRegion = false
+        /// How to get a relayed rocket back that was lost on a chosen channel
+        /// (`RadioLines.lostOnChannel`).
+        var lostOnChannel: String?
         /// "Not calibrated: …", as the board said it; of a relayed one, as its
         /// record has it from its last Bluetooth link, which the line says.
         var notCalibrated: String?
@@ -101,10 +107,10 @@ enum PadNotes {
             }
             // A rocket with its radio off looks like any other from a phone
             // on its own link, until it flies and nothing follows it.
-            if phase != .off, known.loraOff {
-                let words = LoraDot.switchedOff.detail
-                notes.append(Note(kind: .loraOff, level: .caution, text: words.why + " " + words.fix,
-                                  opensSettings: true))
+            if phase != .off, known.loraOff || known.noRegion {
+                let words = (known.loraOff ? LoraDot.switchedOff : .noRegion).detail
+                notes.append(Note(kind: known.loraOff ? .loraOff : .noRegion, level: .caution,
+                                  text: words.why + " " + words.fix, opensSettings: true))
             }
             // #1166: the hold-up capacitor never charged.  It looks like one
             // that did, until the pack loses contact.
@@ -125,9 +131,14 @@ enum PadNotes {
                 notes.append(Note(kind: .notCalibrated, level: .caution, text: text + ". " + calibrate,
                                   opensSettings: true))
             }
-        } else if let text = known.notCalibrated {
+        } else {
+            if let text = known.lostOnChannel {
+                notes.append(Note(kind: .lostOnChannel, level: .caution, text: text))
+            }
             // Nothing can be calibrated through a base station.
-            notes.append(Note(kind: .notCalibrated, level: .caution, text: text))
+            if let text = known.notCalibrated {
+                notes.append(Note(kind: .notCalibrated, level: .caution, text: text))
+            }
         }
         if known.trimmed {
             notes.append(Note(kind: .trimmed, level: .caution, text: BLEDevice.trimAdvisoryText))

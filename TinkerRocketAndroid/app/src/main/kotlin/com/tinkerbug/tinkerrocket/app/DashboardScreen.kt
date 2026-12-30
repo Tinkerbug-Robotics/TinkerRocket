@@ -117,6 +117,7 @@ import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
 import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.LoraPadPacing
+import com.tinkerbug.tinkerrocket.session.LoraRegion
 import com.tinkerbug.tinkerrocket.session.LostLink
 import com.tinkerbug.tinkerrocket.session.NamedRow
 import com.tinkerbug.tinkerrocket.session.PadNotes
@@ -134,6 +135,7 @@ import com.tinkerbug.tinkerrocket.session.RestoredFlight
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
 import com.tinkerbug.tinkerrocket.session.RocketPlateText
+import com.tinkerbug.tinkerrocket.session.RadioLines
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.RocketRoster
 import com.tinkerbug.tinkerrocket.session.SimBanner
@@ -142,6 +144,7 @@ import com.tinkerbug.tinkerrocket.session.StrengthReading
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import com.tinkerbug.tinkerrocket.session.foregroundStation
 import com.tinkerbug.tinkerrocket.session.loraDot
+import com.tinkerbug.tinkerrocket.session.lostOnChannelLine
 import com.tinkerbug.tinkerrocket.session.pyroRocket
 import com.tinkerbug.tinkerrocket.session.pyroSettings
 import com.tinkerbug.tinkerrocket.session.radioFrame
@@ -399,6 +402,7 @@ private fun DeviceCards(
     // the phone is out of Bluetooth range.
     // The LoRa bar and dot are about this one's radio.
     val station = if (relayed) device.takeUnless { gone } else fleet.foregroundStation()
+    val radioConfig by session.rocketConfig.collectAsState()
 
     @Composable
     fun Signal(saysTheWay: Boolean = true) = SignalCard(
@@ -407,7 +411,11 @@ private fun DeviceCards(
         radio = if (relayed && gone) telemetry else station?.let { section?.subject?.radioFrame(it, nowMs) },
         rssi, relayed,
         trackingHealthy = shownStatus == TelemetryData.DataStatus.LIVE,
-        baseNetworkId = if (identity.unitId.isEmpty()) 0 else identity.networkId,
+        baseNetworkId = identity.networkId.takeIf { identity.unitId.isNotEmpty() },
+        canPickChannel = relayed && session.hearsOthersOnChannel() && RadioLines.canPickChannel(
+            radioConfig?.loraHopDisabled, radioConfig?.loraRegion, radioConfig?.loraBwKHz,
+            inFlight = session.hearsRocketInFlight(),
+        ),
         // A direct link: the GNSS bar opens the GNSS page.  A base station
         // relays no 0xD0 frame, so its bar opens nothing.
         onGnssOpen = if (relayed) null else ({ onTool("gnss") }),
@@ -431,7 +439,8 @@ private fun DeviceCards(
     // A base station that has yet to hear the rocket it follows.  See
     // showStateBanner for both meanings of SYNCING.
     if ((relayed && section == null) || !showStateBanner(shownStatus, relayed)) {
-        if (!gone) BaseScanCopy.detail(telemetry.bsScanS)?.let { BaseScanBanner(it) } ?: SearchingBanner()
+        if (!gone) BaseScanCopy.detail(telemetry.bsScanS)?.let { BaseScanBanner(it) }
+            ?: SearchingBanner(radioConfig?.loraRegion)
         Signal()
         // #1047: the base station's own battery is a true live reading; the
         // rocket half of the frame is a zero-init struct, so its row goes.
@@ -594,11 +603,9 @@ private fun WaitingForTelemetry() = Column(
     )
 }
 
-/** While a base station hears no rocket. */
+/** While a base station hears no rocket.  [region] is its LoRa region ("lrg"), null while not reported. */
 @Composable
-private fun SearchingBanner() = CalmBanner(
-    "Searching for rocket…", "Nothing heard yet. Power on the rocket's flight computer and wait for the radio link.",
-)
+private fun SearchingBanner(region: Int?) = RadioLines.waiting(region).let { (title, detail) -> CalmBanner(title, detail) }
 
 /** What is running, or was refused, before the cards. */
 @Composable
@@ -761,6 +768,8 @@ private fun attentionNotes(
             family = family,
             firmware = firmware,
             loraOff = config?.loraTxDisabled == true,
+            noRegion = config?.loraRegion == LoraRegion.NONE,
+            lostOnChannel = if (relayed) session.lostOnChannelLine(section?.subject?.key?.rocketId, nowMs) else null,
             // Of a relayed one the radio carries none of it, so the line says
             // from when it is.
             notCalibrated = if (!relayed) calibration.notCalibratedLine
@@ -1893,8 +1902,10 @@ internal fun SignalCard(
     isBaseStation: Boolean,
     /** The base station is hearing its rocket live (iOS `trackingHealthy`). */
     trackingHealthy: Boolean,
-    /** The base station's own network ID; 0 before its identity readback. */
-    baseNetworkId: Int = 0,
+    /** The base station's own network ID; null before its identity readback, 0 when it is on no network. */
+    baseNetworkId: Int? = null,
+    /** [RadioLines.canPickChannel], for the line about another network's packets. */
+    canPickChannel: Boolean = false,
     /** When set (a direct link), a tap on the GNSS bar opens the GNSS page. */
     onGnssOpen: (() -> Unit)? = null,
     /** A base station is connected. */
@@ -1979,13 +1990,14 @@ internal fun SignalCard(
                 // hears NO rocket are the fault the counter exists for — a
                 // device on the wrong network ID — and escalate to a warning
                 // (#1650, iOS SignalStrengthView). The words name the ID heard
-                // ("nidh") and which device to move: NetworkCopy.dropLine.
-                NetworkCopy.dropLine(
+                // ("nidh") and which device to move: RadioLines.
+                RadioLines.otherNetwork(
                     drops = telemetry.netidDrops,
                     heard = telemetry.netidHeard,
                     baseId = baseNetworkId,
                     appId = com.tinkerbug.tinkerrocket.app.theme.LocalAppNetworkId.current,
                     trackingHealthy = trackingHealthy,
+                    canPickChannel = canPickChannel,
                 )?.let { (text, warn) ->
                     Text(
                         text,

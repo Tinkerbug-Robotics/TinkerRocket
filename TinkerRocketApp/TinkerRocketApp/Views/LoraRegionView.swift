@@ -2,9 +2,10 @@
 //  LoraRegionView.swift
 //  TinkerRocketApp
 //
-//  Settings, Radio Link, Region: the LoRa region in force, the limits that
-//  region sets, and the user's pick (Automatic or one of the regions). Android
-//  twin: LoraRegionPage in SettingsScreen.kt. Words: LoraRegionText.
+//  Settings, Radio Link, Region: how the region stands (`RegionStatus`), the
+//  user's pick (Automatic or one of the regions, on a page of its own), and
+//  the limits of the region in force. Android twin: LoraRegionPage in
+//  SettingsScreen.kt. Words: LoraRegionText.
 //
 
 import SwiftUI
@@ -15,7 +16,6 @@ struct LoraRegionView: View {
     @ObservedObject var rocket: BLEDevice
     let hasRocket: Bool
     let hasStation: Bool
-    @EnvironmentObject var fleet: BLEFleet
 
     /// The board whose region is shown and picked: the base station's, which
     /// passes a pick on to its rockets. Firmware from before regions reports
@@ -28,16 +28,27 @@ struct LoraRegionView: View {
         Self.board(station: hasStation ? station : nil, rocket: hasRocket ? rocket : nil)
     }
 
+    private var status: RegionStatus? {
+        let own = hasStation ? RegionStatus.Board(station.rocketConfig, isRocket: false) : nil
+        return RegionStatus.of(station: own,
+                               rocket: hasRocket ? RegionStatus.Board(rocket.rocketConfig, isRocket: true) : nil,
+                               heard: own == nil ? nil : station.rocketConfig?.loraRocketRegion)
+    }
+
     var body: some View {
         Form {
             if let board, let cfg = board.rocketConfig, let inUse = cfg.loraRegion {
-                Section(header: Text(LoraRegionText.limitsTitle), footer: Text(LoraRegionText.footer)) {
-                    RadioValueRow(LoraRegionText.rowInUse,
-                                  LoraRegion.name(inUse)
-                                      ?? (inUse == LoraRegion.none ? LoraRegionText.noneInUse : LoraRegionText.newerRegion))
-                    // What the region in use limits (user 2026-12-27: in place of
-                    // which fix or phone set it).
-                    if let p = LoraRegion.profile(inUse) {
+                if let status { Section { StatusCard(warns: status.warns, title: status.title, detail: status.detail) } }
+                Section(footer: Text(LoraRegionText.footer)) {
+                    NavigationLink(value: SettingsScreen.regionList) {
+                        RadioValueRow(LoraRegionText.pickerLabel,
+                                      LoraRegionText.optionName(cfg.loraRegionOverride ?? LoraRegion.none))
+                    }
+                }
+                // What the region in use limits (user 2026-12-27: in place of
+                // which fix or phone set it).
+                if let p = LoraRegion.profile(inUse) {
+                    Section(LoraRegionText.limitsTitle) {
                         ForEach(LoraRegionText.limits(p, dutyPermille: cfg.loraDutyPermille), id: \.label) { limit in
                             RadioValueRow(limit.label, limit.value)
                         }
@@ -49,26 +60,13 @@ struct LoraRegionView: View {
                                     .font(.caption).foregroundColor(.secondary)
                             }
                         }
-                    }
-                    LoraRegionWarnings(texts: LoraRegionWarnings.texts(station: hasStation ? station : nil,
-                                                                       rocket: hasRocket ? rocket : nil))
-                }
-                airtimeSection
-                // A list on the page, not a menu (user 2026-12-27: the list
-                // of regions could not be scrolled). The page is redrawn with
-                // every frame the board sends, and each redraw rebuilds an
-                // open menu, which puts a list too long for the screen back
-                // at its top.
-                Section(LoraRegionText.pickerLabel) {
-                    Picker(LoraRegionText.pickerLabel, selection: pick(for: board)) {
-                        ForEach(LoraRegion.pickerCodes, id: \.self) { code in
-                            Text(LoraRegionText.optionName(code)).tag(code)
+                        // The base station shows the power's limit beside its power.
+                        if !hasStation, let text = LoraRegionWarnings.aboveLimitText(board) {
+                            LoraRegionWarnings(texts: [text])
                         }
                     }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                    .disabled(!board.isConnected || isFlying(board))
                 }
+                airtimeSection
             }
         }
         .navigationTitle(LoraRegionText.pickerLabel)
@@ -105,7 +103,63 @@ struct LoraRegionView: View {
         }
     }
 
-    private func isFlying(_ board: BLEDevice) -> Bool {
+    private func isFlying(_ board: BLEDevice) -> Bool { LoraRegionList.isFlying(board) }
+}
+
+/// How something stands and what to do, over everything else on its page: the
+/// region's, and a scan's answer.
+struct StatusCard: View {
+    let warns: Bool
+    let title: String
+    let detail: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label {
+                Text(title).font(.headline)
+            } icon: {
+                Image(systemName: warns ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                    .foregroundColor(warns ? .orange : .green)
+            }
+            Text(detail).font(.subheadline)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Automatic and all the regions. A list on a page, not a menu (user
+/// 2026-12-27: the list of regions could not be scrolled): the page is redrawn
+/// with every frame the board sends, and each redraw rebuilds an open menu,
+/// which puts a list too long for the screen back at its top. Of its own, so
+/// that a pick moves nothing under the finger, and its result stands at the
+/// top of the page that a pick goes back to.
+struct LoraRegionList: View {
+    @ObservedObject var station: BLEDevice
+    @ObservedObject var rocket: BLEDevice
+    let hasRocket: Bool
+    let hasStation: Bool
+    @EnvironmentObject var fleet: BLEFleet
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        Form {
+            if let board = LoraRegionView.board(station: hasStation ? station : nil, rocket: hasRocket ? rocket : nil) {
+                Picker(LoraRegionText.pickerLabel, selection: pick(for: board)) {
+                    ForEach(LoraRegion.pickerCodes, id: \.self) { code in
+                        Text(LoraRegionText.optionName(code)).tag(code)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+                .disabled(!board.isConnected || Self.isFlying(board))
+            }
+        }
+        .navigationTitle(LoraRegionText.pickerLabel)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    static func isFlying(_ board: BLEDevice) -> Bool {
         !board.isBaseStation && board.telemetry.state == "INFLIGHT"
     }
 
@@ -116,13 +170,16 @@ struct LoraRegionView: View {
     private func pick(for board: BLEDevice) -> Binding<UInt8> {
         Binding(
             get: { board.rocketConfig?.loraRegionOverride ?? LoraRegion.none },
-            set: { BLEDevice.sendLoRaRegionOverride($0, first: board, others: fleet.devices) }
+            set: {
+                BLEDevice.sendLoRaRegionOverride($0, first: board, others: fleet.devices)
+                dismiss()
+            }
         )
     }
 }
 
-/// What is wrong with the region or the transmitter: beside the region on the
-/// Settings page and on its own.
+/// What is wrong with the region or the transmitter, beside the region on the
+/// Settings page. On the region's own page `RegionStatus` says it.
 struct LoraRegionWarnings: View {
     let texts: [String]
 
@@ -155,7 +212,7 @@ struct LoraRegionWarnings: View {
         return LoraRegion.name(theirs).map(LoraRegionText.rocketRegionDiffers)
     }
 
-    private static func aboveLimitText(_ board: BLEDevice) -> String? {
+    static func aboveLimitText(_ board: BLEDevice) -> String? {
         guard let cfg = board.rocketConfig, cfg.loraPowerAboveLimit == true, let limit = cfg.loraPowerLimitDbm,
               let p = cfg.loraRegion.flatMap(LoraRegion.profile) else { return nil }
         let bw = cfg.loraBwKHz.map(Double.init)

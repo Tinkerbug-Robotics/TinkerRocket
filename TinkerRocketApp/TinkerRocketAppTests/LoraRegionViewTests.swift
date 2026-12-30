@@ -2,11 +2,12 @@
 //  LoraRegionViewTests.swift
 //  TinkerRocketAppTests
 //
-//  The Region page of Settings as it is drawn (user 2026-12-27): the region in
-//  use with the limits that region sets, in place of which fix or phone set it,
-//  and the list of regions on the page itself. As a menu the
-//  list went back to its top with every frame the board sent, so the regions
-//  past the bottom of the screen could not be reached.
+//  The Region page of Settings as it is drawn: how the region stands
+//  (`RegionStatus`), the limits of the region in use in place of which fix or
+//  phone set it (user 2026-12-27), and the list of regions on a page of its own
+//  (user 2026-12-30). As a menu the list went back to its top with every frame
+//  the board sent, so the regions past the bottom of the screen could not be
+//  reached.
 //
 
 import SwiftUI
@@ -40,8 +41,8 @@ final class LoraRegionViewTests: XCTestCase {
 
     func testThePageListsTheLimitsOfTheRegionInUse() async throws {
         let shown = await host(rocket(region: "JP", dutyPermille: 100, airtimeUsedMs: 42_500)).labels
-        XCTAssertTrue(shown.contains(LoraRegionText.rowInUse), "\(shown)")
-        XCTAssertTrue(shown.contains("Japan"), "\(shown)")
+        XCTAssertTrue(shown.contains { $0.contains("Japan rules") && $0.contains("The radio is on.") }, "\(shown)")
+        XCTAssertTrue(shown.contains("Region, Automatic"), "\(shown)")
         let limits = LoraRegionText.limits(try XCTUnwrap(LoraRegion.profile(code("JP"))), dutyPermille: 100)
         XCTAssertEqual(limits.count, 7, "the band, the bandwidth, the channels, the power, the airtime, the longest send, listening first")
         for limit in limits {
@@ -89,20 +90,24 @@ final class LoraRegionViewTests: XCTestCase {
 
     func testWithNoRegionInUseThereAreNoLimits() async throws {
         let shown = await host(rocket(region: nil, dutyPermille: 0, airtimeUsedMs: 0)).labels
-        XCTAssertTrue(shown.contains(LoraRegionText.noneInUse), "\(shown)")
-        XCTAssertTrue(shown.contains(LoraRegionText.transmitterOff), "\(shown)")
-        for label in [LoraRegionText.rowBand, LoraRegionText.rowBandwidth, LoraRegionText.rowPower] {
+        XCTAssertTrue(shown.contains { $0.contains(RegionStatus.off) && $0.contains("The rocket has no region yet.") },
+                      "\(shown)")
+        for label in [LoraRegionText.limitsTitle, LoraRegionText.rowBand, LoraRegionText.rowBandwidth, LoraRegionText.rowPower] {
             XCTAssertFalse(shown.contains(label), "\(label) with no region: \(shown)")
         }
     }
 
-    /// The regions are on the page, not in a menu, and the last one can be picked.
+    /// The regions are on a page, not in a menu, and the last one can be picked.
+    /// The pick goes back to the region's page.
     func testTheLastRegionCanBePicked() async throws {
         let device = rocket(region: "EU", dutyPermille: 100, airtimeUsedMs: 0)
         var sent: [Data] = []
         device.commandTap = { cmd, payload in sent.append(Data([cmd]) + payload) }
         let root = await host(device)
 
+        XCTAssertFalse(root.buttons.contains("Japan"), "not on the page itself: \(root.buttons)")
+        try await root.tap("Region, Automatic")
+        await settle(0.8)
         let page = root.buttons
         XCTAssertEqual(LoraRegion.pickerCodes.count, 24, "Automatic and 23 regions")
         for option in LoraRegion.pickerCodes.map(LoraRegionText.optionName) {
@@ -113,6 +118,9 @@ final class LoraRegionViewTests: XCTestCase {
         try await root.tap(LoraRegionText.optionName(last))
         XCTAssertEqual(sent.filter { $0.first == 85 }, [Data([85, last])], "the pick goes to the board")
         XCTAssertEqual(device.rocketConfig?.loraRegionOverride, last)
+        await settle(0.8)
+        XCTAssertTrue(root.labels.contains("Region, \(LoraRegionText.optionName(last))"), "\(root.labels)")
+        XCTAssertFalse(root.buttons.contains("Japan"), "back on the region's page: \(root.buttons)")
     }
 
     // MARK: - Helpers
@@ -141,9 +149,12 @@ final class LoraRegionViewTests: XCTestCase {
         // High enough for a List to build every row.
         w.frame = CGRect(x: 0, y: 0, width: 390, height: 5000)
         let fleet = BLEFleet(knownDevices: KnownDeviceStore(defaults: defaults))
+        let none = BLEDevice(peripheral: nil, name: "TR-B-Test")
         let controller = UIHostingController(rootView: NavigationStack {
-            LoraRegionView(station: BLEDevice(peripheral: nil, name: "TR-B-Test"), rocket: device,
-                           hasRocket: true, hasStation: false)
+            LoraRegionView(station: none, rocket: device, hasRocket: true, hasStation: false)
+                .navigationDestination(for: SettingsScreen.self) { _ in
+                    LoraRegionList(station: none, rocket: device, hasRocket: true, hasStation: false)
+                }
         }
         .environmentObject(fleet))
         w.rootViewController = controller

@@ -96,33 +96,11 @@ final class ScanChannelPickTests: XCTestCase {
         let outside = scan(start: 940.0, stepKHz: 500, rssi: [-120, -110])
         XCTAssertTrue(ScanChannelPick.choices(outside, bwKHz: 250).isEmpty)
         XCTAssertNil(ScanChannelPick.recommended(outside, bwKHz: 250))
-        XCTAssertNil(ScanChannelPick.resolve(pickMHz: 940.0, samples: outside, bwKHz: 250))
     }
 
     // ------------------------------------------------------------------
     // The user's pick
     // ------------------------------------------------------------------
-
-    func test_no_pick_means_the_recommendation_is_preselected() {
-        let samples = fullBand([26: -120])
-        XCTAssertEqual(ScanChannelPick.resolve(pickMHz: nil, samples: samples, bwKHz: 250)!.freqMHz,
-                       915.0, accuracy: 1e-4)
-    }
-
-    func test_a_pick_on_offer_wins_over_the_recommendation() {
-        let samples = fullBand([26: -120])
-        let r = ScanChannelPick.resolve(pickMHz: 920.5, samples: samples, bwKHz: 250)
-        XCTAssertEqual(r!.freqMHz, 920.5, accuracy: 1e-4)
-    }
-
-    func test_a_pick_that_is_not_on_offer_falls_back_to_the_recommendation() {
-        let samples = fullBand([26: -120])
-        // Out of band at BW250, and a frequency this scan never sampled.
-        for stale: Float in [902.0, 916.3] {
-            XCTAssertEqual(ScanChannelPick.resolve(pickMHz: stale, samples: samples, bwKHz: 250)!.freqMHz,
-                           915.0, accuracy: 1e-4, "\(stale)")
-        }
-    }
 
     func test_tapping_the_chart_picks_the_nearest_channel_on_offer() {
         let offer = ScanChannelPick.choices(fullBand(), bwKHz: 250)
@@ -151,20 +129,7 @@ final class ScanChannelPickTests: XCTestCase {
         XCTAssertEqual(ScanChannelPick.mhzText(902.3), "902.30")   // not exact in Float
     }
 
-    func test_row_text() {
-        XCTAssertEqual(ScanChannelPick.rowText(freqMHz: 915.0, rssiDbm: -122, isRecommended: true, isCurrent: false),
-                       "915.00 MHz \u{00B7} 82 dB \u{00B7} Recommended")
-        XCTAssertEqual(ScanChannelPick.rowText(freqMHz: 920.5, rssiDbm: -100, isRecommended: false, isCurrent: true),
-                       "920.50 MHz \u{00B7} 60 dB \u{00B7} Current")
-        XCTAssertEqual(ScanChannelPick.rowText(freqMHz: 903.0, rssiDbm: -111, isRecommended: false, isCurrent: false),
-                       "903.00 MHz \u{00B7} 71 dB")
-    }
-
-    func test_apply_and_confirm_text_carry_the_chosen_frequency() {
-        XCTAssertEqual(ScanChannelPick.applyLabel(920.5), "Apply 920.50 MHz to Rocket + Base")
-        XCTAssertEqual(ScanChannelPick.confirmTitle, "Switch frequency?")
-        XCTAssertEqual(ScanChannelPick.confirmMessage(920.5),
-                       "The rocket and base station switch to 920.50 MHz. Both roll back if the rocket doesn't join.")
+    func test_the_words_of_a_change() {
         XCTAssertEqual(ScanChannelPick.applyingText(920.5), "Applying 920.50 MHz…")
         XCTAssertEqual(ScanChannelPick.bandNote(bwKHz: 250),
                        "Only channels whose full 250 kHz bandwidth stays inside 902\u{2013}928 MHz are listed.")

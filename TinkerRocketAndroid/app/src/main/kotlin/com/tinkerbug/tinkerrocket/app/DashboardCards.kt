@@ -160,7 +160,8 @@ internal fun AttentionNote(note: PadNotes.Note, settings: (() -> Unit)? = null):
 private val PadNotes.Kind.icon: ImageVector
     get() = when (this) {
         PadNotes.Kind.FIRMWARE -> Icons.Filled.SyncProblem
-        PadNotes.Kind.LORA_OFF, PadNotes.Kind.RADIO_BOARD -> Icons.Filled.SignalCellularOff
+        PadNotes.Kind.LORA_OFF, PadNotes.Kind.NO_REGION, PadNotes.Kind.LOST_ON_CHANNEL, PadNotes.Kind.RADIO_BOARD ->
+            Icons.Filled.SignalCellularOff
         PadNotes.Kind.BATTERY, PadNotes.Kind.HOLDUP -> Icons.Filled.BatteryAlert
         PadNotes.Kind.TRIMMED -> Icons.Filled.SignalCellularAlt
         PadNotes.Kind.PACING -> Icons.Filled.Timer
