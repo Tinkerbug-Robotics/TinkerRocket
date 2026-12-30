@@ -25,6 +25,7 @@ import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.TransportFactory
 import com.tinkerbug.tinkerrocket.session.givenNameOf
 import com.tinkerbug.tinkerrocket.session.baseStationTakingOver
+import com.tinkerbug.tinkerrocket.session.calloutSession
 import com.tinkerbug.tinkerrocket.session.dashboardRows
 import com.tinkerbug.tinkerrocket.session.hasLostRow
 import com.tinkerbug.tinkerrocket.session.padGapMs
@@ -224,13 +225,14 @@ class AppContainer(app: Application) {
             // graded against what THIS rocket is supposed to do: the one that
             // is called out, which need not be the active one.
             recovery = {
-                fleet.voiceDevice()?.session?.let { station ->
-                    station.voiceStreamRocketId?.let {
-                        profileStore.recoveryOf(station, it, knownDevices, System.currentTimeMillis())
+                fleet.calloutSession()?.let { link ->
+                    link.voiceStreamRocketId?.let {
+                        profileStore.recoveryOf(link, it, knownDevices, System.currentTimeMillis())
                     }
                 }
             },
             voiceRocket = { alerts.voiceRocket() },
+            hasBaseStation = { fleet.voiceDevice() != null },
             // The predicted landing call fires with no frame arriving, so it
             // needs a timer: on the fleet scope, the announcer's own thread.
             schedule = { atMs, action ->
@@ -509,14 +511,15 @@ class AppContainer(app: Application) {
         // one the Map tab draws — whether or not the tab is showing.
         landingPredictor.followActiveDevice(f, profileStore)
 
-        // Voice follows the foreground base station only, never a direct
-        // rocket link: that link leaves range at launch (see
-        // FleetManager.voiceDevice).
-        val voice = f.voiceDevice()
+        // Voice follows the foreground base station, never a real flight on a
+        // direct rocket link: that link leaves range at launch (see
+        // FleetManager.voiceDevice). With no base station the direct rocket
+        // holds the announcer for its simulated flights.
+        val voice = f.voiceDevice()?.session ?: session
         for (d in devices.values) {
-            if (d !== voice) d.session.telemetryAnnouncer = null
+            if (d.session !== voice) d.session.telemetryAnnouncer = null
         }
-        voice?.session?.telemetryAnnouncer = announcer
+        voice?.telemetryAnnouncer = announcer
     }
 
     init {

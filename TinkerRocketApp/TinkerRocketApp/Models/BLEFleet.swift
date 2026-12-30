@@ -141,8 +141,8 @@ class BLEFleet: NSObject, ObservableObject {
 
     /// Of the rocket that the callouts follow.
     private var voiceRecovery: RecoveryProfile? {
-        guard let bs = voiceDevice, let rid = bs.voiceStreamRocketID else { return nil }
-        return recovery(ofBoard: rid, on: bs)
+        guard let link = calloutLink, let rid = link.voiceStreamRocketID else { return nil }
+        return recovery(ofBoard: rid, on: link)
     }
 
     /// What the app says of its rockets with no screen asking: a rocket that
@@ -599,6 +599,7 @@ class BLEFleet: NSObject, ObservableObject {
         didSet {
             flightAnnouncer?.recovery = { [weak self] in self?.voiceRecovery }
             flightAnnouncer?.voiceRocket = { [weak self] in self?.alerts.voiceRocket() }
+            flightAnnouncer?.hasBaseStation = { [weak self] in self?.voiceDevice != nil }
             routeDeviceBindings()
         }
     }
@@ -659,9 +660,9 @@ class BLEFleet: NSObject, ObservableObject {
             .filter { !knownDevices.isProvisioned($0.unitID) && !$0.asked.contains(.setUp) }
     }
 
-    /// The link that speaks: the foreground base station, and only ever a
-    /// base station.  It speaks one rocket, `voiceRocketKey`, so callouts
-    /// never interleave two rockets.
+    /// The link that a flight is called out from: the foreground base station,
+    /// and only ever a base station.  It speaks one rocket, `voiceRocketKey`,
+    /// so callouts never interleave two rockets.
     ///
     /// A direct rocket link used to win here (full frame rate), with the base
     /// station as the fallback.  But a direct link always leaves range at
@@ -670,15 +671,26 @@ class BLEFleet: NSObject, ObservableObject {
     /// to the base station mid-boost — and moved back whenever the rocket
     /// briefly reconnected.  Whether the callouts followed the rocket or the
     /// base station depended on whether the rocket happened to be paired.
-    /// With no base station connected there are no callouts.
+    /// With no base station connected no real flight is called out; a simulated
+    /// one is, from `calloutLink`.
     var voiceDevice: BLEDevice? { foregroundBaseStation }
+
+    /// The link that holds the announcer: `voiceDevice`, or with no base station
+    /// connected the direct rocket, for its simulated flights and nothing else
+    /// (`BLEDevice.callOutSimulatedFlight`). A simulated flight stays on the
+    /// bench, so the link does not leave it (user, 2026-12-30: a simulated
+    /// flight on Bluetooth alone was silent, with the voice on).
+    var calloutLink: BLEDevice? { voiceDevice ?? directRocket }
 
     /// The rocket the callouts follow: the computer the dashboard is showing,
     /// usually the followed one (`VoiceRocketPolicy`). Its pinned row
     /// has a speaker.
     var voiceRocketKey: RocketKey? {
-        guard let bs = voiceDevice, let rid = bs.voiceRocketID else { return nil }
-        return RocketKey(networkID: bs.networkID, rocketID: rid)
+        if let bs = voiceDevice {
+            return bs.voiceRocketID.map { RocketKey(networkID: bs.networkID, rocketID: $0) }
+        }
+        guard let rocket = directRocket, rocket.telemetry.sim_active else { return nil }
+        return RocketKey(networkID: rocket.networkID, rocketID: rocket.rocketID)
     }
 
     /// The in-flight landing predictor (#156) — one for the app, here beside
@@ -733,14 +745,14 @@ class BLEFleet: NSObject, ObservableObject {
         }
     }
 
-    /// Point the announcer at `voiceDevice` and clear it everywhere else.
+    /// Point the announcer at `calloutLink` and clear it everywhere else.
     func routeAnnouncer() {
-        let voice = voiceDevice
-        for device in devices where device !== voice {
+        let link = calloutLink
+        for device in devices where device !== link {
             device.flightAnnouncer = nil
         }
-        voice?.flightAnnouncer = flightAnnouncer
-        recordLinksForAudio(voice: voice)
+        link?.flightAnnouncer = flightAnnouncer
+        recordLinksForAudio(voice: voiceDevice)
     }
 
     /// The audio record (#2052), set by the dashboard with the announcer.
@@ -1442,7 +1454,10 @@ extension BLEFleet {
         let shown = onScreen.flatMap { $0.direct === dropped ? $0.key : nil }
         let wasOnScreen = heldDevice?.isBaseStation != true && onScreen?.lost == nil
             && dropped === (onScreen?.direct ?? foregroundBaseStation)
-        let wasBaseOfPage = dropped === shownBaseStation, wasVoice = dropped === voiceDevice
+        let wasBaseOfPage = dropped === shownBaseStation
+        // A direct rocket only once it was called out: until then the announcer
+        // still has the flight of a base station that may come back.
+        let wasVoice = dropped === voiceDevice || dropped?.voiceStreamRocketID != nil
         let wasPoweringOff = dropped?.isPoweringOff == true
         // A board that does not take the code is not looked for: the app asks.
         let byUser = userInitiatedDisconnects.consume(id) || proofFailed(dropped, link: id)

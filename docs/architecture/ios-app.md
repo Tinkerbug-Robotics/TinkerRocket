@@ -246,7 +246,9 @@ fires, landing) and the launch its time counts from.
   you can watch the sky instead of the screen. The dispatch logic is behind a protocol so
   tests can substitute a spy without instantiating an audio session. It grades a parachute by
   the recovery settings of the rocket it calls out (`BLEFleet.voiceRecovery`), which need not
-  be the active one.
+  be the active one. It hears a flight through the base station (`BLEFleet.voiceDevice`), since
+  the rocket's own Bluetooth is out of range soon after launch. With no base station connected
+  it holds the direct rocket instead (`calloutLink`), for simulated flights and nothing else.
 - **`DeploymentWatcher`** is what makes the deployment callouts possible: it reads drogue
   and main out of the descent-rate curve alone, because that is the only recovery signal
   carried on *both* the direct BLE link and the base-station relay. The flight computer

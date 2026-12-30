@@ -19,6 +19,12 @@ enum VoiceWords {
     static let landed = "Landed"
     static let predictedLanding = "Predicted landing"
 
+    /// Voice was switched on. With no base station connected no real flight is
+    /// called out, and a bare "Voice ready" would promise that it is.
+    static func ready(hasBaseStation: Bool) -> String {
+        hasBaseStation ? "Voice ready" : "Voice ready. Flight callouts need a base station."
+    }
+
     /// The voice moved to another rocket.
     static func nowCalling(_ name: String) -> String { "Now calling \(name)" }
 

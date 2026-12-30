@@ -52,7 +52,12 @@ class FlightAnnouncerTest {
         override fun reset() {
             resetCount++
         }
-        override fun followStream(baseline: TelemetryData?) {}
+        /** The baseline of each hand-over. */
+        val handOvers = mutableListOf<TelemetryData?>()
+        override var streamRocketId: Int? = null
+        override fun followStream(baseline: TelemetryData?) {
+            handOvers += baseline
+        }
     }
 
     // ── Frame builder ────────────────────────────────────────────────────
@@ -189,21 +194,79 @@ class FlightAnnouncerTest {
         assertEquals(listOf("PRELAUNCH", "INFLIGHT", "LANDED"), spy.received.map { it.state })
     }
 
-    /** Voice is base-station only. The fleet never routes the announcer to a
-     *  direct rocket link, and if one holds it anyway its frames still must
-     *  not be spoken: that link leaves range at launch. */
+    /** With no base station a rocket's own link holds the announcer, but a
+     *  real flight on it is not spoken: that link leaves range at launch. Nor
+     *  may it touch the flight the announcer is in the middle of. */
     @Test
-    fun directRocketTelemetry_neverReachesAnnouncer() = runTest {
+    fun directRocketTelemetry_ofARealFlight_neverReachesAnnouncer() = runTest {
+        val r = rocket()
+        val spy = SpyAnnouncer()
+        spy.streamRocketId = 7
+        r.device.session.telemetryAnnouncer = spy
+
+        for (st in listOf("READY", "PRELAUNCH", "INFLIGHT", "LANDED", "INFLIGHT")) {
+            r.fw.emitTelemetryJson("""{"st":"$st","palt":120.5,"mspd":85.0}""")
+        }
+        runCurrent()
+
+        assertTrue(spy.received.isEmpty())
+        assertTrue(spy.handOvers.isEmpty())
+        assertEquals(7, spy.streamRocketId)
+        assertEquals("INFLIGHT", r.device.session.telemetry.value.state,
+            "the dashboard still shows the direct link's telemetry")
+
+        r.device.session.close()
+        assertEquals(0, spy.resetCount, "a base station that is back goes on with its flight")
+    }
+
+    /** THE regression of 2026-12-30: a simulated flight with the rocket alone
+     *  on Bluetooth was silent, with the voice on. */
+    @Test
+    fun directRocketTelemetry_ofASimulatedFlight_isCalledOut() = runTest {
         val r = rocket()
         val spy = SpyAnnouncer()
         r.device.session.telemetryAnnouncer = spy
 
-        r.fw.emitTelemetryJson("""{"st":"INFLIGHT","palt":120.5,"mspd":85.0}""")
+        r.fw.emitTelemetryJson("""{"st":"READY"}""")
+        r.fw.emitTelemetryJson("""{"st":"READY","fs":256}""")
+        r.fw.emitTelemetryJson("""{"st":"INFLIGHT","fs":257,"palt":120.5}""")
+        r.fw.emitTelemetryJson("""{"st":"LANDED","fs":257}""")
+        // Stop: this frame ends it, and the one after is not the announcer's.
+        r.fw.emitTelemetryJson("""{"st":"READY"}""")
+        r.fw.emitTelemetryJson("""{"st":"READY"}""")
         runCurrent()
 
-        assertTrue(spy.received.isEmpty())
-        assertEquals("INFLIGHT", r.device.session.telemetry.value.state,
-            "the dashboard still shows the direct link's telemetry")
+        assertEquals(listOf("READY", "INFLIGHT", "LANDED", "READY"), spy.received.map { it.state })
+        assertEquals(listOf(true, true, true, false), spy.received.map { it.simActive })
+        assertEquals(listOf<String?>("READY"), spy.handOvers.map { it?.state },
+            "once, with the frame before the simulation")
+        assertEquals(3, spy.streamRocketId)
+        assertEquals(3, r.device.session.voiceStreamRocketId)
+
+        r.device.session.close()
+        assertEquals(1, spy.resetCount, "the user's own disconnect ends what it was saying")
+    }
+
+    /** The words, through the real announcer: two in a row, the way a board
+     *  indoors reports them. */
+    @Test
+    fun directRocketTelemetry_twoSimulatedFlights_areBothCalledOut() = runTest {
+        val r = rocket()
+        val speech = FakeSpeech()
+        r.device.session.telemetryAnnouncer =
+            FlightAnnouncer(speech = speech, initialEnabled = true, clock = { currentTime })
+
+        r.fw.emitTelemetryJson("""{"st":"READY"}""")
+        repeat(2) {
+            r.fw.emitTelemetryJson("""{"st":"READY","fs":256}""")
+            r.fw.emitTelemetryJson("""{"st":"INFLIGHT","fs":257,"palt":10}""")
+            r.fw.emitTelemetryJson("""{"st":"LANDED","fs":265}""")
+            r.fw.emitTelemetryJson("""{"st":"READY"}""")
+        }
+        runCurrent()
+
+        assertEquals(2, speech.spoken.count { it == "Liftoff" }, "${speech.spoken}")
+        assertEquals(2, speech.spoken.count { it.startsWith("Landed") }, "${speech.spoken}")
     }
 
     /** A BS frame with no rid (its own heartbeat) routes via the non-relay
@@ -558,6 +621,11 @@ class FlightAnnouncerTest {
         announcer.setEnabled(true)
         assertEquals(listOf("Voice ready"), rig.speech.spoken)
         assertEquals(true, persisted)
+        // With none connected it says what is missing.
+        val alone = FakeSpeech()
+        FlightAnnouncer(speech = alone, initialEnabled = false, clock = { rig.now }, hasBaseStation = { false })
+            .setEnabled(true)
+        assertEquals(listOf("Voice ready. Flight callouts need a base station."), alone.spoken)
         announcer.setEnabled(false)
         assertEquals(1, rig.speech.stops)
         assertEquals(false, persisted)

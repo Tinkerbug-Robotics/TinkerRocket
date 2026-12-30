@@ -931,17 +931,18 @@ public class FleetManager<S : Any>(
     }
 
     /**
-     * The link that speaks: the foreground base station, and only ever a base
-     * station (iOS `BLEFleet.voiceDevice`). It speaks one rocket, the computer
-     * on screen ([DeviceSession.voiceRocketId], [VoiceRocketPolicy]), so
-     * callouts never interleave two rockets.
+     * The link that a flight is called out from: the foreground base station,
+     * and only ever a base station (iOS `BLEFleet.voiceDevice`). It speaks one
+     * rocket, the computer on screen ([DeviceSession.voiceRocketId],
+     * [VoiceRocketPolicy]), so callouts never interleave two rockets.
      *
      * A connected direct rocket used to win (full frame rate), with the base
      * station as the fallback. But a direct link always leaves range at
      * launch, so with the rocket paired on the pad voice sat on a link that
      * was already gone until the drop was noticed, then moved to the base
      * station mid-boost, and back whenever the rocket briefly reconnected.
-     * With no base station connected there are no callouts.
+     * With no base station connected no real flight is called out; a simulated
+     * one is, from the direct rocket's own link ([calloutSession]).
      */
     public fun voiceDevice(): FleetDevice<S>? = foregroundBaseStation()
 
@@ -1328,3 +1329,13 @@ public data class FleetDevice<S : Any>(
     /** Display name: unitName if set, otherwise the advertised name. */
     public val displayName: String get() = unitName.ifEmpty { advertisedName }
 }
+
+/**
+ * The link that holds the announcer (iOS `BLEFleet.calloutLink`): the base
+ * station's ([FleetManager.voiceDevice]), or with none connected the direct
+ * rocket's, for its simulated flights and nothing else. A simulated flight
+ * stays on the bench, so the link does not leave it (user, 2026-12-30: a
+ * simulated flight on Bluetooth alone was silent, with the voice on).
+ */
+public fun FleetManager<DeviceSession>.calloutSession(): DeviceSession? =
+    devices.value.values.firstOrNull { it.session.telemetryAnnouncer != null }?.session

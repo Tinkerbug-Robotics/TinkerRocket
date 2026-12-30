@@ -51,6 +51,9 @@ class VoiceAlertCasesTest {
             "predictedLanding" to VoiceWords.PREDICTED_LANDING,
         )) assertEquals(words.text(key), text, key)
         fun pair(key: String) = words.getValue(key).jsonArray.map { it.jsonPrimitive.content }
+        for (one in words.getValue("ready").jsonArray.map { it.jsonArray }) {
+            assertEquals(one[1].jsonPrimitive.content, VoiceWords.ready(hasBaseStation = one[0].jsonPrimitive.boolean))
+        }
         pair("nowCalling").let { (name, text) -> assertEquals(text, VoiceWords.nowCalling(name)) }
         for (one in words.getValue("named").jsonArray.map { it.jsonArray }) {
             val (name, callout, spoken) = one.map { it.jsonPrimitive.contentOrNull }
@@ -91,7 +94,7 @@ class VoiceAlertCasesTest {
     }
 
     private fun frame(o: JsonObject): TelemetryData {
-        val bits = mapOf("launch" to 0x01, "apogee" to 0x404, "pastApogee" to 0x400, "landed" to 0x08)
+        val bits = mapOf("launch" to 0x01, "apogee" to 0x404, "pastApogee" to 0x400, "landed" to 0x08, "sim" to 0x100)
         return TelemetryData(
             state = o.text("st"), stateReceived = true,
             pressureAlt = o.numOrNull("alt")?.toFloat(), altitudeRate = o.numOrNull("rate")?.toFloat(),
@@ -109,7 +112,7 @@ class VoiceAlertCasesTest {
 
     @Test
     fun whatAFlightSays() {
-        for (flight in list("flights", 19)) {
+        for (flight in list("flights", 24)) {
             val voice = Voice(ms(flight.numOrNull("speaks") ?: 0.0))
             var rocket: VoiceRocket? = null
             val announcer = FlightAnnouncer(

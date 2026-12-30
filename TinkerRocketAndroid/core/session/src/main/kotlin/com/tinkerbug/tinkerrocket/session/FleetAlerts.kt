@@ -51,7 +51,7 @@ public class FleetAlerts(
 
     /** The rocket whose frames the announcer was handed last. */
     private fun voiceKey(): RocketKey? {
-        val session = fleet().voiceDevice()?.session ?: return null
+        val session = fleet().calloutSession() ?: return null
         return session.voiceStreamRocketId?.let { RocketKey(session.identity.value.networkId ?: 0, it) }
     }
 

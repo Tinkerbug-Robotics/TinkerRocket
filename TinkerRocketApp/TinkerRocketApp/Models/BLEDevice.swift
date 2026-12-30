@@ -571,9 +571,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// (`BLEFleet.rocketUpdateSession(for:)`).
     var peripheralLessRocketUpdateSession: RocketUpdateSession?
 
-    // Flight voice announcer, set by `BLEFleet.routeAnnouncer` on the
-    // foreground base station only.  Typed as a protocol so dispatch tests
-    // can inject a spy without touching AVAudioSession.
+    // Flight voice announcer, set by `BLEFleet.routeAnnouncer` on one link
+    // only: the foreground base station, or without any the direct rocket, for
+    // its simulated flights.  Typed as a protocol so dispatch tests can inject
+    // a spy without touching AVAudioSession.
     var flightAnnouncer: (any TelemetryAnnouncer)? {
         didSet {
             // routeAnnouncer re-assigns the same announcer on every routing
@@ -582,8 +583,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         }
     }
 
-    /// The relayed rocket whose frames the announcer was last handed. A
-    /// change is a hand-over (`TelemetryAnnouncer.followStream`).
+    /// The rocket whose frames the announcer was last handed: a relayed one, or
+    /// the board itself in a simulated flight. A change is a hand-over
+    /// (`TelemetryAnnouncer.followStream`).
     private(set) var voiceStreamRocketID: UInt8?
 
     /// The relayed rocket the callouts follow: the computer the dashboard is
@@ -3869,7 +3871,8 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             // #377: power state (and the rest of the flags) are now confirmed —
             // the UI may trust telemetry.pwr_pin_on from here on. Guarded so we
             // don't republish on every frame.
-            if !self.hasReceivedTelemetry {
+            let isFirstFrame = !self.hasReceivedTelemetry
+            if isFirstFrame {
                 self.hasReceivedTelemetry = true
             }
             self.lastTelemetryAt = self.nowProvider()
@@ -4021,6 +4024,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             // Before the frame is published: what the settings sync waits for
             // goes by every frame, and the publish asks it to run.
             self.settingsLink.noteTelemetry(newTelemetry, downloading: self.isBusyWithFile, at: self.nowProvider())
+            let before = isFirstFrame ? nil : self.telemetry
             self.telemetry = newTelemetry
             // #159: the rocket has finished flushing and powered on — drop the
             // Power On button's busy state.  Guarded so we don't republish on
@@ -4051,11 +4055,10 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 }
                 fleet?.noteRocketFrame(newTelemetry, key: key, from: self)
             }
-            // Voice is base-station only: a direct rocket link leaves range at
-            // launch.  The fleet never routes the announcer to a rocket link;
-            // this guard keeps one that holds it anyway from speaking.
             if isBaseStation {
                 self.flightAnnouncer?.processTelemetry(newTelemetry)
+            } else {
+                callOutSimulatedFlight(newTelemetry, after: before)
             }
         } catch {
             print("Failed to parse telemetry: \(error)")
@@ -4063,6 +4066,25 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 print("Raw JSON: \(jsonString)")
             }
         }
+    }
+
+    /// Over a rocket's own link only a simulated flight is called out: it never
+    /// leaves the bench, where a real one leaves Bluetooth range at launch
+    /// (`BLEFleet.voiceDevice`). Every other frame is kept from the announcer,
+    /// which may still be in the middle of a flight that a base station hears.
+    ///
+    /// `before` is this link's frame before, nil on the first. The first frame
+    /// after the simulation goes too: it ends what was still to be said.
+    private func callOutSimulatedFlight(_ frame: TelemetryData, after before: TelemetryData?) {
+        let wasSimulated = before?.sim_active == true
+        guard let announcer = flightAnnouncer, frame.sim_active || wasSimulated else { return }
+        let goesOn = before == nil || wasSimulated
+        if !goesOn || (voiceStreamRocketID ?? announcer.streamRocketID) != rocketID {
+            announcer.followStream(baseline: before)
+        }
+        voiceStreamRocketID = rocketID
+        announcer.streamRocketID = rocketID
+        announcer.processTelemetry(frame)
     }
 
     /// Set while an fc_identity has arrived before the config_identity that
