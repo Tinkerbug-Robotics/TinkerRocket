@@ -94,11 +94,13 @@ class VoiceAlertCasesTest {
     }
 
     private fun frame(o: JsonObject): TelemetryData {
-        val bits = mapOf("launch" to 0x01, "apogee" to 0x404, "pastApogee" to 0x400, "landed" to 0x08, "sim" to 0x100)
+        val bits = mapOf("launch" to 0x01, "burnout" to 0x200, "apogee" to 0x404, "pastApogee" to 0x400, "landed" to 0x08, "sim" to 0x100)
+        val up = o.numOrNull("up")?.toFloat()
         return TelemetryData(
             state = o.text("st"), stateReceived = true,
             pressureAlt = o.numOrNull("alt")?.toFloat(), altitudeRate = o.numOrNull("rate")?.toFloat(),
             maxAltM = o.numOrNull("maxAlt")?.toFloat(), maxSpeedMps = o.numOrNull("maxSpeed")?.toFloat(),
+            velE = up?.let { 0f }, velN = up?.let { 0f }, velU = up, sourceRocketId = o.numOrNull("rid")?.toInt(),
             latitude = o.numOrNull("lat"), longitude = o.numOrNull("lon"),
             flightStatusBits = o["flags"]?.jsonArray.orEmpty()
                 .fold(0) { all, flag -> all or bits.getValue(flag.jsonPrimitive.content) },
@@ -112,7 +114,7 @@ class VoiceAlertCasesTest {
 
     @Test
     fun whatAFlightSays() {
-        for (flight in list("flights", 24)) {
+        for (flight in list("flights", 31)) {
             val voice = Voice(ms(flight.numOrNull("speaks") ?: 0.0))
             var rocket: VoiceRocket? = null
             val announcer = FlightAnnouncer(
@@ -141,7 +143,7 @@ class VoiceAlertCasesTest {
     /** With voice off nothing at all is spoken, whatever the case. */
     @Test
     fun withVoiceOff_nothingIsSaid() {
-        for (flight in list("flights", 19)) {
+        for (flight in list("flights", 31)) {
             val voice = Voice(0)
             val announcer =
                 FlightAnnouncer(voice, clock = { voice.nowMs }, voiceRocket = { VoiceRocket("Atlas", several = true) })
