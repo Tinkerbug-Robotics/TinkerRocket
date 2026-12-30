@@ -639,6 +639,28 @@ class PyroChannelScreenTest : BoardTestBench() {
         compose.onNodeWithText(PyroTestText.BUTTON).assertIsNotEnabled()
     }
 
+    /** Nothing is blocked: the phone says that it does not know the board, wherever a test is (#2157 T10-S1). */
+    @Test
+    fun overTheRadio_aBoardThatIsNotInMyDevices_isNamed() {
+        val station = Board("STATION", BleDeviceType.BASE_STATION, hasMyDevices = true)
+        station.saysItIsABaseStation(NETWORK)
+        fun hears(uid: String) = station.says("""{"rid":7,"run":"Loaner","rui":"$uid","st":"READY","palt":1.0}""")
+        hears("")
+        showTiles(station)
+        tap(PyroTestText.BUTTON)
+        assertEquals("its ID is not known yet", 0, count(PyroTestText.UNKNOWN_BOARD))
+        hears("BOARD9")
+        compose.waitForIdle()
+        assertEquals(1, count(PyroTestText.UNKNOWN_BOARD))
+        tap("CH1")
+        assertEquals(listOf(1, 1), says("VIA LoRa", PyroTestText.UNKNOWN_BOARD))
+        compose.onNodeWithText("FIRE").assertIsEnabled()
+
+        knows("BOARD9", "Loaner", fcBoard = "M2", boardId = 7)
+        compose.waitForIdle()
+        assertEquals("added on this phone", 0, count(PyroTestText.UNKNOWN_BOARD))
+    }
+
     // ── From Settings ────────────────────────────────────────────────────
 
     @Test

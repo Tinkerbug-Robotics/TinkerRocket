@@ -26,7 +26,7 @@ class StartRefusedTest : BoardTestBench() {
     @Test
     fun theBannerStaysUntilItIsClosed() {
         var refusal by mutableStateOf<StartRefusal?>(StartRefusal(StartRefusal.Test.GROUND_TEST, reason = 4))
-        compose.setContent { refusal?.let { StartRefusedBanner(it, onClose = { refusal = null }) } }
+        compose.setContent { refusal?.let { StartRefusedBanner(it.text, onClose = { refusal = null }) } }
         compose.onNodeWithText(GROUND_TEST_TEXT).assertIsDisplayed()
         compose.onNodeWithContentDescription("Close").performClick()
         compose.onNodeWithText(GROUND_TEST_TEXT).assertDoesNotExist()

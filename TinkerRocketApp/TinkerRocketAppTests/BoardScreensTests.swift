@@ -1698,11 +1698,11 @@ final class BoardScreensTests: XCTestCase {
         rocket("Atlas", board: "BOARD1")
         let station = try baseStationHearingBoardA(fleet)
         let twoCharges = 5 << 12, noCharge = 1   // the health word: channels 1 and 2 enabled, or none
-        for (state, flags, health, title, said, notSent, footer) in [
+        for (state, flags, health, title, said, notReported, footer) in [
             ("PRELAUNCH", 0, twoCharges, "Pyro ARMED", false, 0, PyroLadder.radioNoPowerOff),
-            ("INFLIGHT", 1601, twoCharges, "Pyro ARMED", false, 2, PyroLadder.radioNoFired),
-            ("LANDED", 1601, twoCharges, "Pyro LOCKED", true, 2, PyroLadder.radioNoFired),
-            ("LANDED", 1601, noCharge, "Pyro LOCKED", false, 0, PyroLadder.radioNoPowerOff),
+            ("INFLIGHT", 1601, twoCharges, "Pyro ARMED", false, 2, PyroLadder.radioNoPowerOffFlown),
+            ("LANDED", 1601, twoCharges, "Pyro LOCKED", true, 2, PyroLadder.radioNoPowerOffFlown),
+            ("LANDED", 1601, noCharge, "Pyro LOCKED", false, 0, PyroLadder.radioNoPowerOffFlown),
         ] {
             station.receive(#"{"rid":1,"run":"Board A","st":"\#(state)","fs":\#(flags),"h":\#(health)}"#)
             let root = await host(ScrollView {
@@ -1713,11 +1713,35 @@ final class BoardScreensTests: XCTestCase {
             let what = "\(state) \(health): \(labels)"
             XCTAssertTrue(labels.contains(title), what)
             XCTAssertEqual(labels.contains(PyroLadder.firedUnknown), said, what)
-            XCTAssertEqual(labels.filter { $0.hasPrefix("CH ") && $0.contains("Not Sent") }.count, notSent, what)
+            XCTAssertEqual(labels.filter { $0.hasPrefix("CH ") && $0.contains("Not Reported") }.count, notReported, what)
             XCTAssertEqual(labels.filter { $0 == footer }.count, 1, what)
             // The triggers of a board this phone holds no settings of: asked for on the pad only.
             XCTAssertFalse(state != "PRELAUNCH" && labels.contains(PyroRocket.unknownNote), what)
             XCTAssertFalse(labels.contains { $0.contains("FIRED") || $0.contains("Not Fired") || $0 == "Pyro SAFE" }, what)
+        }
+    }
+
+    /// The rocket's own word on its charges, passed on by the base station
+    /// (#2157): the same tiles and lines as on its own link.
+    func testARelayedRocketSaysWhichChargesFired() async throws {
+        let fleet = fleet(knowing: ["BOARD1"])
+        rocket("Atlas", board: "BOARD1")
+        let station = try baseStationHearingBoardA(fleet)
+        for (state, report, tiles, line) in [
+            ("INFLIGHT", 0x011, ["CH 1, FIRED"], nil),
+            ("LANDED", 0x111, ["CH 1, FIRED", "CH 2, Not Fired"], "CH2 was not fired. Treat its charge as live."),
+            ("LANDED", 0x011, ["CH 1, FIRED", "CH 2, Not Reported"],
+             "Cannot tell whether CH2 fired. Treat its charge as live."),
+            ("LANDED", 0x113, ["CH 1, FIRED", "CH 2, FIRED"], "CH1 and CH2 FIRED."),
+        ] as [(String, Int, [String], String?)] {
+            station.receive(#"{"rid":1,"run":"Board A","st":"\#(state)","fs":1601,"h":\#(0x100000 | 5 << 12),"pr":\#(report)}"#)
+            let root = await host(ScrollView {
+                ConnectedDashboardView(device: station, fleet: fleet, locationManager: LocationManager(),
+                                       activeSheet: .constant(nil))
+            }, height: 2400)
+            let labels = root.labels
+            for tile in tiles { XCTAssertTrue(labels.contains { $0.hasPrefix(tile) }, "\(tile): \(labels)") }
+            if let line { XCTAssertTrue(labels.contains(line), "\(line): \(labels)") }
         }
     }
 

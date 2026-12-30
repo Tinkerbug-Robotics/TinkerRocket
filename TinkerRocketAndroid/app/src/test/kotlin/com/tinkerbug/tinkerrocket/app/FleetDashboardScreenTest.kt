@@ -427,23 +427,24 @@ class FleetDashboardScreenTest : BoardTestBench() {
      */
     @Test
     fun overTheRadio_whatIsNotCheckedIsSaid() {
+        val notOverRadio = PadVerdict.notOverRadio(TelemetryData())
         fun hears(health: Int, more: String = "") = station.says(
             """{"rid":1,"run":"Main Mantis","st":"PRELAUNCH","vol":8.1,"nsat":12,"h":$health$more}""",
         )
         hears(0x100555)
         showDashboard(station)
         row("Ready to fly").assertIsDisplayed()
-        assertEquals(1, count(PadVerdict.NOT_OVER_RADIO))
+        assertEquals(1, count(notOverRadio))
         hears(0x100555, more = ""","dup":1""")
         compose.waitForIdle()
         row("two boards, one ID").assertIsDisplayed()
-        assertEquals(0, count(PadVerdict.NOT_OVER_RADIO))
+        assertEquals(0, count(notOverRadio))
 
         val board = Board("BOARD2").also { it.reports() }
         showDashboard(board)
         board.saysNow("""{"st":"PRELAUNCH","fs":16,"vol":8.1,"nsat":12,"h":${0x100555}}""")
         row("Ready to fly").assertIsDisplayed()
-        assertEquals("Bluetooth carries them", 0, count(PadVerdict.NOT_OVER_RADIO))
+        assertEquals("Bluetooth carries them", 0, count(notOverRadio))
     }
 
     /** Green says only that a charge is connected, and read as good beside "pyro not sent" (user, 2026-12-28). */
@@ -614,26 +615,49 @@ class FleetDashboardScreenTest : BoardTestBench() {
     fun aLandedRocketOverTheRadio_asksForNoBluetooth() {
         val twoCharges = 5 shl 12   // the health word: channels 1 and 2 enabled
         val noCharge = 1
-        data class Want(val frame: String, val title: String, val said: Int, val notSent: Int, val footer: String)
+        data class Want(val frame: String, val title: String, val said: Int, val notReported: Int, val footer: String)
         for (want in listOf(
             Want(""""st":"PRELAUNCH","h":$twoCharges""", "Pyro ARMED", 0, 0, PyroLadder.RADIO_NO_POWER_OFF),
             // In the air the rocket's row says it too; on the ground the row says "Treat as Live".
-            Want(""""st":"INFLIGHT","fs":1601,"h":$twoCharges""", "Pyro ARMED", 0, 3, PyroLadder.RADIO_NO_FIRED),
-            Want(""""st":"LANDED","fs":1601,"h":$twoCharges""", "Pyro LOCKED", 1, 2, PyroLadder.RADIO_NO_FIRED),
-            Want(""""st":"LANDED","fs":1601,"h":$noCharge""", "Pyro LOCKED", 0, 0, PyroLadder.RADIO_NO_POWER_OFF),
+            Want(""""st":"INFLIGHT","fs":1601,"h":$twoCharges""", "Pyro ARMED", 0, 3, PyroLadder.RADIO_NO_POWER_OFF_FLOWN),
+            Want(""""st":"LANDED","fs":1601,"h":$twoCharges""", "Pyro LOCKED", 1, 2, PyroLadder.RADIO_NO_POWER_OFF_FLOWN),
+            Want(""""st":"LANDED","fs":1601,"h":$noCharge""", "Pyro LOCKED", 0, 0, PyroLadder.RADIO_NO_POWER_OFF_FLOWN),
         )) {
             val frame = want.frame
             station.says("""{"rid":1,"run":"Bench 1",$frame}""")
             showDashboard(station)
             assertEquals(frame, 1, count(want.title))
             assertEquals(frame, want.said, count(PyroLadder.FIRED_UNKNOWN))
-            assertEquals(frame, want.notSent, count("Not Sent"))
+            assertEquals(frame, want.notReported, count("Not Reported"))
             assertEquals(frame, 1, count(want.footer))
             // The triggers of a board this phone never had on Bluetooth: asked for on the pad only.
             assertEquals(frame, if ("PRELAUNCH" in frame) 1 else 0, count(PyroRocket.UNKNOWN_NOTE))
             assertEquals(frame, listOf(0, 0, 0), listOf("FIRED", "Not Fired", "Pyro SAFE").map(::count))
         }
     }
+
+    /**
+     * The rocket's own word on its charges, passed on by the base station
+     * (#2157): the same tiles and lines as on its own link.
+     */
+    @Test
+    fun aRelayedRocket_saysWhichChargesFired() {
+        val health = 0x100000 or (5 shl 12)   // channels 1 and 2 enabled
+        for ((state, report, marks, line) in listOf(
+            Told("INFLIGHT", 0x011, listOf(1, 0, 0), null),
+            Told("LANDED", 0x111, listOf(1, 1, 0), "CH2 was not fired. Treat its charge as live."),
+            Told("LANDED", 0x011, listOf(1, 0, 1), "Cannot tell whether CH2 fired. Treat its charge as live."),
+            Told("LANDED", 0x113, listOf(2, 0, 0), "CH1 and CH2 FIRED."),
+        )) {
+            station.says("""{"rid":1,"run":"Bench 1","st":"$state","fs":1601,"h":$health,"pr":$report}""")
+            showDashboard(station)
+            val what = "$state $report"
+            assertEquals(what, marks, listOf("FIRED", "Not Fired", "Not Reported").map(::count))
+            line?.let { assertEquals(what, 1, count(it)) }
+        }
+    }
+
+    private data class Told(val state: String, val report: Int, val marks: List<Int>, val line: String?)
 
     /**
      * On its own link the card's title is one of the five state words of

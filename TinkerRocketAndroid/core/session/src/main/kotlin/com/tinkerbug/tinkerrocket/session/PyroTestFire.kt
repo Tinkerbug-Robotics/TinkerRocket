@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
+import com.tinkerbug.tinkerrocket.protocol.RadioPyroReport
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.pyroContinuityOf
 import kotlinx.coroutines.CoroutineScope
@@ -87,8 +88,8 @@ public class PyroTestFire(
          */
         val continuityAtFire: PyroContinuity = PyroContinuity.NO_DATA,
         /**
-         * The channel showed FIRED during this run's countdown, on its own
-         * link: it then still does after the fire, and proves nothing.
+         * The channel showed FIRED during this run's countdown: it then still
+         * does after the fire, and proves nothing.
          */
         val firedBefore: Boolean = false,
         /** Rocket logging is on because this test turned it on. */
@@ -264,13 +265,27 @@ public class PyroTestFire(
         return PyroDirectResult.of(was = s.firedBefore, now = firedNow, before = s.continuityAtFire, after = continuity)
     }
 
+    /**
+     * Through a base station, what the rocket itself says of the fire
+     * ([PyroDirectResult.relayed]).  Null where it says nothing, or [verdict]
+     * has something to say first; [verdict] then stands.
+     */
+    public fun relayedResult(
+        verdict: Verdict?, report: RadioPyroReport?, continuity: PyroContinuity,
+    ): PyroDirectResult? {
+        if (verdict == null || verdict == Verdict.RETESTING || verdict == Verdict.LINK_LOST) return null
+        val s = _state.value
+        val after = if (s.retestRefused) PyroContinuity.NO_DATA else continuity
+        return PyroDirectResult.relayed(channel, s.firedBefore, report, s.continuityAtFire, after)
+    }
+
     /** One second of the run; false ends the clock. */
     private fun tick(): Boolean {
         val s = _state.value
         return when (s.phase) {
             Phase.COUNTDOWN -> {
                 val left = s.secondsRemaining - 1
-                val shown = session.telemetry.value.pyroFired(channel)
+                val shown = channel in PadVerdict.firedChannels(session.telemetry.value, relayed = session.isBaseStation)
                 _state.update { it.copy(secondsRemaining = left, firedBefore = it.firedBefore || shown) }
                 if (left == LOGGING_AT_S) {
                     startLoggingIfOff()
