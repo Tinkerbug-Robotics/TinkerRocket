@@ -21,6 +21,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -31,15 +32,15 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.tinkerbug.tinkerrocket.app.theme.TrColorsLight
 import com.tinkerbug.tinkerrocket.protocol.BatteryText
-import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.DashboardSection
 import com.tinkerbug.tinkerrocket.session.DeploymentKind
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.DisplayPhase
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.FlightSeen
 import com.tinkerbug.tinkerrocket.session.LinkLoss
@@ -58,6 +59,7 @@ import com.tinkerbug.tinkerrocket.session.SavedLandingText
 import com.tinkerbug.tinkerrocket.session.UnitSystem
 import com.tinkerbug.tinkerrocket.session.recoveryOf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -198,7 +200,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
     fun withABaseStation_theSignalCardHasTheRadioOfTheRocketOnScreen() {
         val board = Board("BOARD1").also { it.reports() }
         board.says("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":$NETWORK,"rid":1}""")
-        val radio = listOf("LoRa", "-71")
+        val radio = listOf("LoRa", "-71 dBm")
         showDashboard(board)
         assertEquals(listOf(0, 0), radio.map(::count))
         showDashboard(board, station)
@@ -208,7 +210,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
         assertEquals(listOf(1, 1), radio.map(::count))
         station.says("""{"rid":2,"run":"Bench 2","st":"READY","rssi":-88}""")
         compose.waitForIdle()
-        assertEquals("another rocket's", listOf(1, 1, 0), (radio + "-88").map(::count))
+        assertEquals("another rocket's", listOf(1, 1, 0), (radio + "-88 dBm").map(::count))
     }
 
     /**
@@ -264,13 +266,13 @@ class FleetDashboardScreenTest : BoardTestBench() {
     fun throughTheBaseStation_theDotAndTheBarSayWhenItIsNotHeard() {
         station.saysNow("""{"rid":1,"run":"Bench 1","st":"PRELAUNCH","vol":7.9,"nsat":12,"rssi":-71,"h":${0x101555}}""")
         showDashboard(station)
-        assertEquals(listOf(2, 1), listOf("LoRa", "-71").map(::count))
+        assertEquals(listOf(2, 1), listOf("LoRa", "-71 dBm").map(::count))
         assertEquals(0, compose.onAllNodes(hasText(LoraDot.NAME) and hasClickAction()).fetchSemanticsNodes().size)
         // The base station goes on sending the last frame, with its age.
         nowMs = System.currentTimeMillis() - 20_000
         station.says("""{"rid":1,"run":"Bench 1","st":"PRELAUNCH","vol":7.9,"nsat":12,"rssi":-71,"h":${0x101555}}""")
         showDashboard(station)
-        assertEquals(listOf(2, 0), listOf("LoRa", "-71").map(::count))
+        assertEquals(listOf(2, 0), listOf("LoRa", "-71 dBm").map(::count))
         assertEquals(1, compose.onAllNodes(hasText(LoraDot.NAME) and hasClickAction()).fetchSemanticsNodes().size)
     }
 
@@ -305,10 +307,15 @@ class FleetDashboardScreenTest : BoardTestBench() {
         compose.onNodeWithText("Bench 1 switched to the IREC region", substring = true).assertIsDisplayed()
     }
 
-    private fun assertShown(texts: List<String>, times: Int = 1) = assertEquals(texts.map { it to times }, texts.map { it to count(it) })
+    /** What the Battery card's row of [board] reads out; null: there is none. */
+    private fun batteryRow(board: String): String? {
+        compose.waitForIdle()
+        return compose.onAllNodesWithContentDescription(board).fetchSemanticsNodes().singleOrNull()
+            ?.config?.get(SemanticsProperties.StateDescription)
+    }
 
     /**
-     * Charge, voltage and current of the rocket and of the base station that is
+     * Voltage, charge and current of the rocket and of the base station that is
      * connected, whichever link the rocket is on (user, 2026-12-28, whose base
      * station's current was nowhere beside a rocket on Bluetooth).
      */
@@ -317,43 +324,61 @@ class FleetDashboardScreenTest : BoardTestBench() {
         val board = Board("BOARD1").also { it.reports() }
         board.says("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":$NETWORK,"rid":1}""")
         board.saysNow("""{"st":"READY","fs":16,"soc":88,"vol":8.12,"cur":231}""")
-        val rocket = listOf("Rocket", "Charge", "Voltage", "88.0%", "8.12 V", "231 mA")
-        val base = listOf("Base Stn", "96.4%", "4.11 V", "412 mA")
+        val rocket = "Voltage 8.12 V, charge ~88%, current 231 mA"
         showDashboard(board)
-        assertShown(rocket)
-        assertShown(base, times = 0)
+        assertEquals(rocket, batteryRow("Rocket"))
+        assertEquals("what the voltage is judged by", 1, count("Minimum to fly: 7.0 V.", substring = true))
+        assertNull(batteryRow("Base Stn"))
 
         station.saysNow("""{"bsoc":96.4,"bvol":4.11}""")
         showDashboard(board, station)
-        assertShown(rocket + base.dropLast(1))
-        assertEquals("a board that does not measure it", 0, count("0 mA"))
+        assertEquals(rocket, batteryRow("Rocket"))
+        assertEquals("a board that does not measure it", "Voltage 4.11 V, charge ~96%, current —", batteryRow("Base Stn"))
         station.saysNow("""{"bsoc":96.4,"bvol":4.11,"bcur":412}""")
-        assertShown(rocket + base)
+        assertEquals("Voltage 4.11 V, charge ~96%, current 412 mA", batteryRow("Base Stn"))
 
-        // The Details page agrees.
+        // The Details page has the charge to a tenth.
         val fleet = fleetOf(board, station)
         show { RocketDetailsScreen(fleet, board.device, onBack = {}) {} }
-        assertShown(rocket + base)
+        assertEquals("Voltage 8.12 V, charge 88.0%, current 231 mA", batteryRow("Rocket"))
+        assertEquals("Voltage 4.11 V, charge 96.4%, current 412 mA", batteryRow("Base Stn"))
         // Without the base station its row goes.
         showDashboard(board)
-        assertShown(rocket)
-        assertShown(base, times = 0)
+        assertEquals(rocket, batteryRow("Rocket"))
+        assertNull(batteryRow("Base Stn"))
     }
 
     /** Before it hears a rocket, and once it does. */
     @Test
     fun theBaseStationsCurrent_isThereWithoutARocket() {
-        val base = listOf("Base Stn", "96.4%", "4.11 V", "412 mA")
+        val base = "Voltage 4.11 V, charge ~96%, current 412 mA"
         station.saysNow("""{"soc":0,"vol":0,"cur":0,"bsoc":96.4,"bvol":4.11,"bcur":412}""")
         showDashboard(station)
-        assertShown(base)
-        assertShown(listOf("Rocket", "0 mA"), times = 0)
+        assertEquals(base, batteryRow("Base Stn"))
+        assertNull(batteryRow("Rocket"))
 
         station.saysNow("""{"rid":1,"run":"Bench 1","st":"READY","soc":77,"vol":7.91,"cur":198,"bsoc":96.4,"bvol":4.11,"bcur":412}""")
-        assertShown(base + listOf("Rocket", "77.0%", "7.91 V", "198 mA"))
-        val fleet = fleetOf(station)
-        show { RocketDetailsScreen(fleet, station.device, onBack = {}) {} }
-        assertShown(base + listOf("77.0%", "7.91 V", "198 mA"))
+        assertEquals(base, batteryRow("Base Stn"))
+        assertEquals("Voltage 7.91 V, charge ~77%, current 198 mA", batteryRow("Rocket"))
+    }
+
+    /**
+     * A base station that runs out of battery takes the radio link with it, so its
+     * line and its row say so: from the second frame, and also from a frame about a
+     * rocket that is not followed (#2157, T11-S6).
+     */
+    @Test
+    fun aLowBaseStationBattery_isSaidUnderItsLine() {
+        val low = "Base station battery low, 18%. Charge it or plug in USB power."
+        station.saysNow("""{"rid":1,"run":"Bench 1","st":"READY","bsoc":18,"bvol":3.62,"bcur":-90}""")
+        showDashboard(station)
+        assertEquals("one reading is not enough", 0, count(low))
+        station.saysNow("""{"rid":2,"run":"Bench 2","st":"READY","bsoc":18,"bvol":3.62,"bcur":-90}""")
+        assertEquals(1, count(low))
+        assertEquals("Voltage 3.62 V, Low, charge ~18%, current -90 mA", batteryRow("Base Stn"))
+        // It is on USB power now.
+        station.saysNow("""{"rid":1,"run":"Bench 1","st":"READY","bsoc":18,"bvol":3.70,"bcur":400}""")
+        assertEquals(0, count(low))
     }
 
     /** Two flight computers side by side: a tap brings the other one's cards, and its tools. */
@@ -455,9 +480,11 @@ class FleetDashboardScreenTest : BoardTestBench() {
         store.delivered("BOARD1", setOf(ConfigGroup.PYRO))
         station.says("""{"rid":1,"run":"Bench 1","st":"PRELAUNCH","vol":8.1,"nsat":12,"h":${0x100555 or (1 shl 12)}}""")
         showDashboard(station)
-        /** Pyro 1 and Battery. */
-        fun dots() = List(2) { compose.onAllNodesWithText("●", useUnmergedTree = true)[it].color() }
-        val (good, bad) = TrColorsLight.statusOk to TrColorsLight.statusBad
+        fun dots() = listOf("Pyro 1", "Battery").map {
+            compose.onNode(hasText(it) and SemanticsMatcher.keyIsDefined(SemanticsProperties.StateDescription))
+                .fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+        }
+        val (good, bad) = "Good" to "Red"
         row("Ready to fly").assertIsDisplayed()
         assertEquals(listOf(good, good), dots())
         // Its board still has the channel enabled.
@@ -709,7 +736,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
             station.says("""{"rid":1,"run":"Main Mantis","st":"$state","fs":16,"nsat":3,"palt":420,"arate":120,"h":$health}""")
             showDashboard(station)
             tap("Main Mantis")
-            val bottom = compose.onNodeWithText("BLE").getUnclippedBoundsInRoot().bottom + 12.dp   // the card's edge
+            val bottom = compose.onNodeWithText("Bluetooth").getUnclippedBoundsInRoot().bottom + 12.dp   // the card's edge
             val room = compose.onRoot().getUnclippedBoundsInRoot().bottom - (72 + 48).dp
             assertTrue("$state: the card ends at $bottom of $room", bottom <= room)
         }
@@ -758,7 +785,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
             val under = if (count("Recovery") == 1) "Above\u00a0You" else "Last Fix 4"
             val last = compose.onAllNodes(hasText(under, substring = true))[0]
             val bottom = maxOf(
-                compose.onNodeWithText("BLE").getUnclippedBoundsInRoot().bottom, last.getUnclippedBoundsInRoot().bottom,
+                compose.onNodeWithText("Bluetooth").getUnclippedBoundsInRoot().bottom, last.getUnclippedBoundsInRoot().bottom,
             ) + 12.dp
             val room = compose.onRoot().getUnclippedBoundsInRoot().bottom - (72 + 48).dp
             assertTrue("$state $fs: the card ends at $bottom of $room", bottom <= room)
@@ -838,11 +865,8 @@ class FleetDashboardScreenTest : BoardTestBench() {
             launchedAtMs = 0, canopies = listOf(FlightSeen.Canopy(DeploymentKind.DROGUE, 476.0, 23_000)),
             touchdownAtMs = 70_000, overdueAtMs = 70_000,
         )
-        for (card in listOf<@Composable () -> Unit>(
-            { FlightCard(TelemetryData(), seen = seen, nowMs = 26_000) },
-            { FlightSummaryCard(TelemetryData(), seen = seen, nowMs = 26_000) },
-        )) {
-            show { card() }
+        for (phase in listOf(DisplayPhase.DESCENT, DisplayPhase.LANDED)) {
+            show { FlightCard(TelemetryData(), phase, seen = seen, nowMs = 26_000) }
             assertEquals(
                 listOf(1, 1, 1),
                 listOf("T+26 s", "Drogue Seen T+23 s at 1562 ft", "Touchdown in About 45 s").map(::count),

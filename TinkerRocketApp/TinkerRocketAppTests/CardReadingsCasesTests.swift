@@ -20,20 +20,19 @@ final class CardReadingsCasesTests: XCTestCase {
 
     func testTheFlightCard() throws {
         let file = try SharedCases.file("card_readings.json")
-        for one in try cases("flight", atLeast: 8, in: file) {
+        for one in try cases("flight", atLeast: 10, in: file) {
             let name = try XCTUnwrap(one["name"] as? String)
             let t = try SharedCases.telemetry(one, base: file)
             let units = SharedCases.units(one["units"])
             let got = FlightReading.of(t, phase: .of(t, relayed: false), units: units)
             XCTAssertEqual(pairs(got.large), one["large"] as? [[String]], name)
             XCTAssertEqual(pairs(got.small), one["small"] as? [[String]], name)
+            XCTAssertEqual(got.highest, one["highest"] as? String, name)
             // The top speed and the up or down rate never share a line.
             let labels = [got.large, got.small].map { $0.map(\.label) }
             for line in labels where line.contains("Max Speed") {
                 XCTAssertFalse(line.contains("Vertical Speed") || line.contains("Descent Rate"), name)
             }
-            XCTAssertEqual(Set((got.large + got.small).map(\.text)).subtracting(FlightReading.all(t, units: units).map(\.text)),
-                           [], "\(name): the Details page has them all")
         }
     }
 

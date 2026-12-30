@@ -27,6 +27,8 @@ import kotlin.math.floor
 public data class FlightReading(
     val large: List<Figure> = emptyList(),
     val small: List<Figure> = emptyList(),
+    /** Under the live two, in one line: "Max 2841 ft AGL · 548 ft/s, Mach 0.49". */
+    val highest: String? = null,
 ) {
     public data class Figure(val label: String, val text: String)
 
@@ -34,8 +36,20 @@ public data class FlightReading(
         public fun of(t: TelemetryData, phase: DisplayPhase, units: UnitSystem): FlightReading {
             val all = all(t, units)
             return when {
-                phase.inFlight -> FlightReading(large = all.subList(0, 2), small = all.subList(2, 4))
-                phase == DisplayPhase.LANDED -> FlightReading(large = all.subList(2, 4), small = all.subList(0, 1))
+                phase.inFlight -> FlightReading(
+                    large = all.subList(0, 2),
+                    highest = listOfNotNull(
+                        t.maxAltM?.let { height(it, units) + " AGL" }, t.maxSpeedMps?.let { topSpeed(it, units) },
+                    ).takeIf { it.isNotEmpty() }?.joinToString(" · ", prefix = "Max "),
+                )
+                // The Mach number on its own: beside the speed it is too long for large digits.
+                phase == DisplayPhase.LANDED -> FlightReading(
+                    large = listOf(
+                        all[2],
+                        Figure("Max Speed", t.maxSpeedMps?.let { UnitFormatter.speed(it.toDouble(), units, decimals = 0) } ?: "—"),
+                    ),
+                    small = listOfNotNull(all[0], mach(t.maxSpeedMps)?.let { Figure("Max Mach", it) }),
+                )
                 else -> FlightReading(small = all.subList(0, 2))
             }
         }
@@ -62,16 +76,15 @@ public data class FlightReading(
             return Figure(label, (if (zero) "" else if (mps < 0) "−" else "+") + text)
         }
 
-        /**
-         * "548 ft/s, Mach 0.49", by the speed of sound at sea level. A tenth of
-         * it is not worth saying.
-         */
-        private fun topSpeed(speed: Float?, units: UnitSystem): String {
-            val mps = speed?.toDouble() ?: return "—"
-            val mach = mps / 340.3
-            return UnitFormatter.speed(mps, units, decimals = 0) +
-                if (mach < 0.1) "" else ", Mach ${formatFixed(mach, 2)}"
+        /** "548 ft/s, Mach 0.49". */
+        private fun topSpeed(mps: Float?, units: UnitSystem): String {
+            if (mps == null) return "—"
+            return UnitFormatter.speed(mps.toDouble(), units, decimals = 0) + (mach(mps)?.let { ", Mach $it" } ?: "")
         }
+
+        /** By the speed of sound at sea level. A tenth of it is not worth saying. */
+        private fun mach(mps: Float?): String? =
+            mps?.let { it / 340.3 }?.takeIf { it >= 0.1 }?.let { formatFixed(it, 2) }
     }
 }
 

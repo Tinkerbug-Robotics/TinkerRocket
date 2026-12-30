@@ -331,7 +331,10 @@ struct FlightCard: View {
         VStack(alignment: .leading, spacing: 10) {
             FlightTitle(seen: seen, now: now)
             if !reading.large.isEmpty { FlightFigureRow(figures: reading.large, large: true) }
-            FlightFigureRow(figures: reading.small)
+            if !reading.small.isEmpty { FlightFigureRow(figures: reading.small) }
+            if let highest = reading.highest {
+                Text(highest).font(.footnote).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+            }
             FlightEventFlagsView(telemetry: telemetry)
             FlightSeenLines(seen: seen, now: now)
         }

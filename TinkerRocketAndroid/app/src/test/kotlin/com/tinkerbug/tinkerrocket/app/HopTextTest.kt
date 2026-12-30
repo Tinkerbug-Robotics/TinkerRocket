@@ -26,7 +26,7 @@ class HopTextTest {
     fun fromThePadOn_itHops() {
         assertEquals("Hopping — engaging…", text("PRELAUNCH"))
         for (state in listOf("PRELAUNCH", "INFLIGHT", "LANDED")) {
-            assertEquals(state, "Frequency Hopping", text(state, hopChannel = 12))
+            assertEquals(state, "Frequency Hopping · Channel 12", text(state, hopChannel = 12))
         }
     }
 

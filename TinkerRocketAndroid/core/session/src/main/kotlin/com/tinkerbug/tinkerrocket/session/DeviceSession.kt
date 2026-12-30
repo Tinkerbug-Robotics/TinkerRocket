@@ -632,6 +632,11 @@ public class DeviceSession(
     private val _bsStorage = MutableStateFlow<BaseStationStorageStats?>(null)
     public val bsStorage: StateFlow<BaseStationStorageStats?> = _bsStorage.asStateFlow()
 
+    private val _baseBattery = MutableStateFlow(BaseBatteryWatch())
+
+    /** The battery of a base station, over its frames about any rocket or none. */
+    public val baseBattery: StateFlow<BaseBatteryWatch> = _baseBattery.asStateFlow()
+
     private val _otaStatus = MutableStateFlow<OtaStatusUpdate?>(null)
     public val otaStatus: StateFlow<OtaStatusUpdate?> = _otaStatus.asStateFlow()
 
@@ -1151,6 +1156,9 @@ public class DeviceSession(
         lastTelemetryAtMs = clock()
         if (data.tier1Trimmed) lastTier1TrimmedAtMs = lastTelemetryAtMs   // #1085
         refreshTelemetryAge()   // #1060: zero now, and ageing from here
+        if (isBaseStation) {
+            _baseBattery.value = _baseBattery.value.noting(data.bsSoc, data.bsCurrent, data.fieldsTrimmed)
+        }
 
         // Relayed via base station → route to the roster; only the FOCUSED
         // rocket mirrors into this session's own telemetry (#390).

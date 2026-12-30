@@ -24,13 +24,24 @@ struct FlightReading: Equatable {
 
     var large: [Figure] = []
     var small: [Figure] = []
+    /// Under the live two, in one line: "Max 2841 ft AGL · 548 ft/s, Mach 0.49".
+    var highest: String?
 
     static func of(_ t: TelemetryData, phase: DisplayPhase, units: UnitSystem = .current) -> FlightReading {
         let all = all(t, units: units)
         switch phase {
-        case .boost, .coast, .descent: return FlightReading(large: Array(all[0...1]), small: Array(all[2...3]))
-        case .landed:                  return FlightReading(large: Array(all[2...3]), small: [all[0]])
-        default:                       return FlightReading(small: Array(all[0...1]))
+        case .boost, .coast, .descent:
+            let most = [t.max_alt_m.map { height($0, units) + " AGL" }, t.max_speed_mps.map { topSpeed($0, units) }]
+                .compactMap { $0 }
+            return FlightReading(large: Array(all[0...1]),
+                                 highest: most.isEmpty ? nil : "Max " + most.joined(separator: " · "))
+        case .landed:
+            // The Mach number on its own: beside the speed it is too long for large digits.
+            let speed = t.max_speed_mps.map { UnitFormatter.speed(Double($0), decimals: 0, system: units) } ?? "—"
+            return FlightReading(large: [all[2], Figure(label: "Max Speed", text: speed)],
+                                 small: [all[0]] + (mach(t.max_speed_mps).map { [Figure(label: "Max Mach", text: $0)] } ?? []))
+        default:
+            return FlightReading(small: Array(all[0...1]))
         }
     }
 
@@ -56,13 +67,16 @@ struct FlightReading: Equatable {
         return Figure(label: label, text: (zero ? "" : mps < 0 ? "−" : "+") + text)
     }
 
-    /// "548 ft/s, Mach 0.49", by the speed of sound at sea level. A tenth of it
-    /// is not worth saying.
+    /// "548 ft/s, Mach 0.49".
     private static func topSpeed(_ mps: Float?, _ units: UnitSystem) -> String {
-        guard let mps = mps.map(Double.init) else { return "—" }
-        let mach = mps / 340.3
-        return UnitFormatter.speed(mps, decimals: 0, system: units)
-            + (mach < 0.1 ? "" : String(format: ", Mach %.2f", mach))
+        guard let mps else { return "—" }
+        return UnitFormatter.speed(Double(mps), decimals: 0, system: units) + (mach(mps).map { ", Mach " + $0 } ?? "")
+    }
+
+    /// By the speed of sound at sea level. A tenth of it is not worth saying.
+    private static func mach(_ mps: Float?) -> String? {
+        guard let mach = mps.map({ Double($0) / 340.3 }), mach >= 0.1 else { return nil }
+        return String(format: "%.2f", mach)
     }
 }
 

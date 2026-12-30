@@ -71,6 +71,7 @@ import com.tinkerbug.tinkerrocket.app.theme.TrShape
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
+import com.tinkerbug.tinkerrocket.session.BaseStationLine
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BoardPage
 import com.tinkerbug.tinkerrocket.session.DeviceSession
@@ -360,11 +361,11 @@ private fun NamedRow.spoken(isShown: Boolean, speaks: Boolean, showsReasons: Boo
 
 /** With the largest text sizes nothing is kept to one line: it goes on below. */
 @Composable
-private fun textIsLarge(): Boolean = LocalDensity.current.fontScale > 1.3f
+internal fun textIsLarge(): Boolean = LocalDensity.current.fontScale > 1.3f
 
 /** The word that matters most, in one line: smaller where it does not fit. */
 @Composable
-private fun OneLine(text: String, style: TextStyle, modifier: Modifier = Modifier) {
+internal fun OneLine(text: String, style: TextStyle, modifier: Modifier = Modifier) {
     if (textIsLarge()) return Text(text, modifier, style = style)
     BasicText(
         text, modifier, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -736,6 +737,9 @@ private fun BaseLine(
     buttons: @Composable () -> Unit,
 ) {
     val telemetry by station.session.telemetry.collectAsState()
+    val battery by station.session.baseBattery.collectAsState()
+    val storage by station.session.bsStorage.collectAsState()
+    val line = BaseStationLine.of(battery, telemetry.bsLoggingActive, telemetry.bsLogSilenceRemainingS, storage)
     // Its name comes with the identity.
     station.session.identity.collectAsState().value
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -744,10 +748,13 @@ private fun BaseLine(
 
     @Composable
     fun Says() {
-        Text(telemetry.bsSoc?.let(PadVerdict::percentText) ?: "—", style = style, maxLines = 1)
-        Text(if (telemetry.bsLoggingActive) "Log On" else "Log Off", style = style, maxLines = 1)
-        heard?.let {
-            Text(it.text, style = style.copy(fontWeight = FontWeight.SemiBold, color = it.level.textColor()), maxLines = 1)
+        listOfNotNull(line.battery, line.log, heard).forEach {
+            // Quiet, unless it says something: what is heard always does.
+            val says = it.level != StatusLevel.NEUTRAL || it === heard
+            Text(
+                it.text, maxLines = 1,
+                style = if (says) style.copy(fontWeight = FontWeight.SemiBold, color = it.level.textColor()) else style,
+            )
         }
     }
 
@@ -761,6 +768,16 @@ private fun BaseLine(
         },
         says = { Says() }, buttons,
     )
+    // What is wrong with the base station itself. It holds no rocket back.
+    line.notes.forEach { note ->
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(note.level.icon, null, Modifier.size(18.dp), tint = note.level.textColor())
+            Text(note.text, style = style.copy(color = note.level.textColor()))
+        }
+    }
 }
 
 /**

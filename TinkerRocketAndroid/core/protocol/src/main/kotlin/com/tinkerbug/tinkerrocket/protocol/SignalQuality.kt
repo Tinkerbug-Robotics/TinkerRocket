@@ -1,9 +1,9 @@
 package com.tinkerbug.tinkerrocket.protocol
 
 /**
- * Quality band for the dashboard's LoRa / GNSS / BLE indicators — a direct port
- * of the iOS `loraColor` / `gnssColor` / `bleColor` computed properties
- * (DashboardView.swift:2899, :2918, :2938).
+ * Quality band for the dashboard's LoRa and Bluetooth bars — a direct port of the
+ * iOS `loraColor` / `bleColor` computed properties (SignalStrengthView). The GNSS
+ * bar has the colour of the GNSS dot (`GnssReading.level`), not one by its count.
  *
  * Android rendered all three bars in one hardcoded amber and varied only the
  * bar HEIGHT, so a dying link and a perfect one were the same colour and the
@@ -14,8 +14,6 @@ package com.tinkerbug.tinkerrocket.protocol
  * marginal one, which is the failure that matters at a launch site.
  */
 public enum class SignalQuality {
-    /** Better than "good" — GNSS only, where more satellites keeps helping. */
-    BEST,
     GOOD,
     FAIR,
     WEAK,
@@ -37,22 +35,6 @@ public enum class SignalQuality {
             rssi > -70f -> GOOD
             rssi > -90f -> FAIR
             rssi > -110f -> WEAK
-            else -> BAD
-        }
-
-        /**
-         * GNSS satellite count.
-         *
-         * The odd one out, and ported as-is: it has a fourth, BETTER band above
-         * 15 satellites, and its lower edges are `>=` where the RSSI bands are
-         * `>`.  iOS: `> 15` blue, `>= 11` green, `>= 6` yellow, else red — with
-         * no unknown state, because zero satellites is a real reading rather
-         * than a missing one.
-         */
-        public fun forSatCount(sats: Int): SignalQuality = when {
-            sats > 15 -> BEST
-            sats >= 11 -> GOOD
-            sats >= 6 -> FAIR
             else -> BAD
         }
 

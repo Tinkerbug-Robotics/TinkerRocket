@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.app
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,8 +21,8 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
@@ -54,7 +55,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -63,6 +68,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tinkerbug.tinkerrocket.app.theme.LocalLinkDropped
@@ -88,6 +94,7 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.ArrowText
 import com.tinkerbug.tinkerrocket.session.BaseStationLine
+import com.tinkerbug.tinkerrocket.session.BatteryReading
 import com.tinkerbug.tinkerrocket.session.BoardFirmware
 import com.tinkerbug.tinkerrocket.session.BoardPage
 import com.tinkerbug.tinkerrocket.session.BoardText
@@ -95,11 +102,15 @@ import com.tinkerbug.tinkerrocket.session.DashboardCard
 import com.tinkerbug.tinkerrocket.session.DashboardSection
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DisplayPhase
+import com.tinkerbug.tinkerrocket.session.DotDetail
 import com.tinkerbug.tinkerrocket.session.FilesText
 import com.tinkerbug.tinkerrocket.session.FirmwareStamp
 import com.tinkerbug.tinkerrocket.session.FleetDashboard
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.FlightSeen
+import com.tinkerbug.tinkerrocket.session.FlightWatch
+import com.tinkerbug.tinkerrocket.session.GnssReading
 import com.tinkerbug.tinkerrocket.session.HeadingMath
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
@@ -107,9 +118,6 @@ import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.LoraPadPacing
 import com.tinkerbug.tinkerrocket.session.LostLink
 import com.tinkerbug.tinkerrocket.session.NamedRow
-import com.tinkerbug.tinkerrocket.session.DotDetail
-import com.tinkerbug.tinkerrocket.session.FlightSeen
-import com.tinkerbug.tinkerrocket.session.FlightWatch
 import com.tinkerbug.tinkerrocket.session.PadNotes
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
@@ -127,13 +135,14 @@ import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.RocketRoster
 import com.tinkerbug.tinkerrocket.session.SimBanner
 import com.tinkerbug.tinkerrocket.session.StartRefusal
+import com.tinkerbug.tinkerrocket.session.StrengthReading
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import com.tinkerbug.tinkerrocket.session.foregroundStation
 import com.tinkerbug.tinkerrocket.session.loraDot
 import com.tinkerbug.tinkerrocket.session.pyroRocket
 import com.tinkerbug.tinkerrocket.session.pyroSettings
-import com.tinkerbug.tinkerrocket.session.scopedRockets
 import com.tinkerbug.tinkerrocket.session.radioFrame
+import com.tinkerbug.tinkerrocket.session.scopedRockets
 import com.tinkerbug.tinkerrocket.session.shownFreshness
 import com.tinkerbug.tinkerrocket.session.shownStation
 import java.util.Locale
@@ -422,7 +431,7 @@ private fun DeviceCards(
         Signal()
         // #1047: the base station's own battery is a true live reading; the
         // rocket half of the frame is a zero-init struct, so its row goes.
-        BatteryCard(rocket = null, session)
+        BatteryCard(rocket = null, DisplayPhase.WAITING, session)
         RecordingCard(session, telemetry, section)
         Tools(null)
         return
@@ -506,7 +515,7 @@ private fun DeviceCards(
                     )
                 },
             )
-            DashboardCard.FLIGHT -> FlightCard(telemetry, faded, isLast = gone, seen, nowMs)
+            DashboardCard.FLIGHT -> FlightCard(telemetry, phase, faded, isLast = gone, seen, nowMs)
             DashboardCard.RECOVERY -> if (fix != null) RecoveryCard(fix, away, nowMs, onOpenMap = onOpenMap)
             DashboardCard.SIGNAL -> Signal(saysTheWay = away == null || DashboardCard.RECOVERY !in order)
             DashboardCard.PYRO -> {
@@ -537,7 +546,7 @@ private fun DeviceCards(
                 PositionCard(telemetry, fix, receiver = if (relayed) null else identity.fcGnss, faded, nowMs)
             }
             DashboardCard.BATTERY -> {
-                BatteryCard(telemetry, if (relayed) session else station?.session, faded)
+                BatteryCard(telemetry, phase, if (relayed) session else station?.session, faded)
                 // #850: rail currents belong with the live telemetry: a
                 // stalling servo is watched WHILE it runs.
                 if (features.railCurrent && (telemetry.camCurrent != null || telemetry.servoCurrent != null)) {
@@ -545,7 +554,7 @@ private fun DeviceCards(
                 }
             }
             DashboardCard.RECORDING -> RecordingCard(session, telemetry, section)
-            DashboardCard.SUMMARY -> if (showValues) FlightSummaryCard(telemetry, faded, seen = seen, nowMs = nowMs)
+            DashboardCard.SUMMARY -> if (showValues) FlightCard(telemetry, phase, faded, seen = seen, nowMs = nowMs)
             DashboardCard.TOOLS -> Tools(phase)
             DashboardCard.POWER -> if (!relayed) {
                 PowerButton(session, telemetry, phase, freshness.staleAgeSec(nowMs), nowMs) {
@@ -637,7 +646,7 @@ private fun AttentionBanners(
  */
 @Composable
 internal fun SimModeBanner(finished: Boolean, onStop: () -> Unit) {
-    val warn = TrTheme.colors.statusWarn
+    val warn = TrTheme.colors.rowCaution
     Row(
         Modifier
             .fillMaxWidth()
@@ -679,7 +688,7 @@ internal fun SimModeBanner(finished: Boolean, onStop: () -> Unit) {
 
 @Composable
 private fun WarningCard(title: String, text: String, stop: String? = null, onStop: () -> Unit = {}) {
-    val warn = TrTheme.colors.statusWarn
+    val warn = TrTheme.colors.rowCaution
     TrCard {
         Row(
             Modifier.fillMaxWidth(),
@@ -1317,8 +1326,8 @@ private fun FlagChip(label: String, on: Boolean) {
 
 /**
  * One dot of the health row. [detail] (the row's plain-language line, e.g. the
- * GNSS IMU's) becomes the merged node's TalkBack state; rows without one are
- * left exactly as they were. `internal` for the module's Compose tests.
+ * GNSS IMU's) becomes the merged node's TalkBack state; another's is what its
+ * colour says. `internal` for the module's Compose tests.
  */
 @Composable
 internal fun HealthDot(
@@ -1328,23 +1337,15 @@ internal fun HealthDot(
     /** A dot that is not green: why ([com.tinkerbug.tinkerrocket.session.DotDetail]). */
     onTap: (() -> Unit)? = null,
 ) {
-    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
-    val color = healthColor(state)
     val a11y = if (onTap != null) {
         Modifier
             .clickable(onClickLabel = "Show why, and what it means for the flight", role = Role.Button, onClick = onTap)
             .semantics(mergeDescendants = true) { stateDescription = DotDetail.word(state) }
-    } else if (detail != null) {
-        Modifier.semantics(mergeDescendants = true) { stateDescription = detail }
     } else {
-        Modifier
+        Modifier.semantics(mergeDescendants = true) { stateDescription = detail ?: DotDetail.word(state) }
     }
     Column(a11y, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            "●",
-            color = color,
-            style = MaterialTheme.typography.titleMedium,
-        )
+        HealthMark(state, 14.dp, Modifier.padding(vertical = 4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(name, style = MaterialTheme.typography.labelSmall)
             // As on the Signal card's GNSS bar: a tap opens more.
@@ -1354,6 +1355,39 @@ internal fun HealthDot(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+    }
+}
+
+/**
+ * A health dot. Its shape says what its colour does, for an eye that does not
+ * tell them apart or a phone in the sun: a dot when all is well, a triangle for
+ * orange, a cross for red, and a ring for gray.
+ */
+@Composable
+internal fun HealthMark(state: TelemetryData.SensorHealth, size: Dp, modifier: Modifier = Modifier) {
+    val color = healthColor(state)
+    Canvas(modifier.size(size)) {
+        val line = this.size.width * 0.28f
+        when (state) {
+            TelemetryData.SensorHealth.OK -> drawCircle(color)
+            TelemetryData.SensorHealth.DEGRADED -> drawPath(
+                Path().apply {
+                    moveTo(this@Canvas.size.width / 2, 0f)
+                    lineTo(this@Canvas.size.width, this@Canvas.size.height)
+                    lineTo(0f, this@Canvas.size.height)
+                    close()
+                },
+                color,
+            )
+            TelemetryData.SensorHealth.BAD -> {
+                val (a, b) = line / 2 to this.size.width - line / 2
+                drawLine(color, Offset(a, a), Offset(b, b), line, StrokeCap.Round)
+                drawLine(color, Offset(b, a), Offset(a, b), line, StrokeCap.Round)
+            }
+            TelemetryData.SensorHealth.NA -> drawCircle(
+                color, radius = this.size.width / 2 - line / 4, style = Stroke(line / 2),
+            )
         }
     }
 }
@@ -1689,11 +1723,11 @@ private fun GnssAbsentBanner(reason: TelemetryData.NoGnssReason?) {
             Icon(
                 Icons.Filled.LocationOff,
                 contentDescription = null,
-                tint = tr.statusWarn,
+                tint = tr.rowCaution,
             )
             Text(
                 "NO GNSS \u2014 DEGRADED FLIGHT",
-                color = tr.statusWarn,
+                color = tr.rowCaution,
                 fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                 style = MaterialTheme.typography.titleMedium,
             )
@@ -1725,7 +1759,7 @@ internal fun StartRefusedBanner(refusal: StartRefusal, onClose: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(Icons.Filled.Warning, contentDescription = null, tint = tr.statusWarn)
+        Icon(Icons.Filled.Warning, contentDescription = null, tint = tr.rowCaution)
         Text(refusal.text, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         IconButton(onClick = onClose) {
             Icon(Icons.Filled.Close, "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1740,7 +1774,7 @@ internal fun StartRefusedCaption(refusal: StartRefusal?) {
     Text(
         refusal.text,
         style = MaterialTheme.typography.bodySmall,
-        color = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors.statusWarn,
+        color = TrTheme.colors.rowCaution,
     )
 }
 
@@ -1793,112 +1827,10 @@ private fun rememberBootDwellSeconds(telemetry: TelemetryData): Int {
 }
 
 /**
- * iOS FlightSummaryView twin: Current/Max monospace table for altitude and
- * speed, and under it the flight events, or on the Details page
- * ([showsAttitude]) the attitude row (Roll = body-Z azimuth, Pitch/Yaw = ZYX
- * Euler — display convention, see the CSV-attitude note).  Units per the
- * global setting (#160).
- */
-@Composable
-internal fun FlightSummaryCard(
-    telemetry: TelemetryData,
-    modifier: Modifier = Modifier,
-    showsAttitude: Boolean = false,
-    seen: FlightSeen? = null,
-    nowMs: Long = 0,
-) {
-    val units = com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem.current
-    val mono = androidx.compose.ui.text.font.FontFamily.Monospace
-    val caption = MaterialTheme.typography.bodySmall
-
-    @Composable
-    fun row(label: String, current: String, max: String) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = caption, modifier = Modifier.width(70.dp))
-            Text(
-                current, style = caption.copy(fontFamily = mono),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                max, style = caption.copy(fontFamily = mono),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                modifier = Modifier.weight(1f),
-            )
-        }
-    }
-
-    Card(modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            FlightTitle(seen, nowMs)
-            Row(Modifier.fillMaxWidth()) {
-                Text("", modifier = Modifier.width(70.dp))
-                Text(
-                    "Current", style = caption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    "Max", style = caption,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            row(
-                "Altitude",
-                telemetry.pressureAlt?.let { UnitFormatter.altitude(it.toDouble(), units) } ?: "—",
-                telemetry.maxAltM?.let { UnitFormatter.altitude(it.toDouble(), units) } ?: "—",
-            )
-            row(
-                "Speed",
-                telemetry.altitudeRate?.let { UnitFormatter.speed(it.toDouble(), units) } ?: "—",
-                telemetry.maxSpeedMps?.let { UnitFormatter.speed(it.toDouble(), units) } ?: "—",
-            )
-            if (!showsAttitude) {
-                FlightFlags(telemetry)
-                FlightSeenLines(seen, nowMs)
-                return@Column
-            }
-            val roll = telemetry.roll
-            val pitch = telemetry.pitch
-            val yaw = telemetry.yaw
-            Row(Modifier.fillMaxWidth()) {
-                Text("", modifier = Modifier.width(70.dp))
-                listOf("Roll", "Pitch", "Yaw").forEach {
-                    Text(
-                        it, style = caption,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-            Row(Modifier.fillMaxWidth()) {
-                Text("Attitude", style = caption, modifier = Modifier.width(70.dp))
-                listOf(roll, pitch, yaw).forEach { v ->
-                    Text(
-                        // #1093: match iOS attitude precision (one decimal).
-                        v?.let { String.format(Locale.ROOT, "%.1f°", it) } ?: "—",
-                        style = caption.copy(fontFamily = mono),
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
  * iOS SignalStrengthView twin: vertical bars for LoRa (with a base station), GNSS
- * satellites, and BLE RSSI, value labels underneath.
- *
- * Fill fraction AND colour both come from [SignalQuality], which holds iOS's
- * exact bands.  Both were wrong here: the bars used invented scales ("rough
- * scaling ideas", per the comment this replaces) and a single hardcoded amber,
- * so the green/yellow/orange/red grading iOS shows was missing entirely.
+ * satellites and Bluetooth, each with its value under it.  The two links are
+ * coloured by their strength ([SignalQuality], iOS's exact bands), and the GNSS
+ * bar as the GNSS dot, so the two never disagree.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1953,26 +1885,28 @@ internal fun SignalCard(
                     val lora = radio?.rssi
                     SignalBar(
                         fraction = SignalQuality.loraFill(lora),
-                        quality = SignalQuality.forLoraRssi(lora),
-                        value = loraValueText(lora, radio?.hopChannel),
+                        color = SignalQuality.forLoraRssi(lora).color(),
+                        value = StrengthReading.text(lora),
                         label = "LoRa",
-                        minWidthText = loraMinWidthText(hopping = radio?.hopChannel != null),
+                        minWidthText = StrengthReading.MIN_WIDTH,
                         modifier = bar,
                     )
                 }
                 SignalBar(
                     fraction = SignalQuality.satFill(telemetry.numSats),
-                    quality = SignalQuality.forSatCount(telemetry.numSats),
-                    value = "${telemetry.numSats}",
+                    color = healthColor(telemetry.gnssHealth),
+                    value = GnssReading.bar(telemetry),
                     label = "GNSS",
+                    minWidthText = GnssReading.BAR_MIN_WIDTH,
                     onClick = onGnssOpen?.takeUnless { isLost },
                     modifier = bar,
                 )
                 SignalBar(
                     fraction = SignalQuality.bleFill(bleRssi),
-                    quality = SignalQuality.forBleRssi(bleRssi),
-                    value = bleRssi?.let { "$it" } ?: "——",
-                    label = "BLE",
+                    color = SignalQuality.forBleRssi(bleRssi).color(),
+                    value = StrengthReading.text(bleRssi?.toFloat()),
+                    label = "Bluetooth",
+                    minWidthText = StrengthReading.MIN_WIDTH,
                     modifier = bar,
                 )
             }
@@ -2009,7 +1943,7 @@ internal fun SignalCard(
                     Text(
                         text,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (warn) tr.statusWarn
+                        color = if (warn) tr.rowCaution
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
@@ -2022,7 +1956,7 @@ internal fun SignalCard(
                         style = MaterialTheme.typography.bodySmall,
                         // #1093: caution rung, matching iOS's orange + triangle
                         // rather than a hard red error for a protocol mismatch.
-                        color = tr.statusWarn,
+                        color = tr.rowCaution,
                     )
                 }
             }
@@ -2030,32 +1964,21 @@ internal fun SignalCard(
     }
 }
 
-/**
- * #1093: the RSSI with the hop channel appended, as iOS does ("%.0f ch%d",
- * SignalStrengthView.loraValueText). Both fields ride the relay; the channel
- * says the pair is walking the hop schedule.
- */
-internal fun loraValueText(rssi: Float?, hopChannel: Int?): String =
-    rssi?.let { r ->
-        hopChannel?.let { ch -> String.format(Locale.ROOT, "%.0f ch%d", r, ch) }
-            ?: String.format(Locale.ROOT, "%.0f", r)
-    } ?: "——"
-
-/**
- * The narrowest the LoRa value may be drawn: a four-character RSSI ("-100")
- * and, while hopping, a two-digit channel. The channel changes with every hop
- * and crosses 9 to 10 all the time, and the card's row is centred, so each
- * extra digit shifted every bar sideways. Held to this width, neither a channel
- * going from 9 to 10 nor a reading going from -99 to -100 dBm moves anything.
- * Only a three-digit channel (past 99, at 125 kHz) heard at -100 dBm or below
- * is wider, and widens it. iOS twin: SignalStrengthView.loraMinWidthText.
- */
-internal fun loraMinWidthText(hopping: Boolean): String = if (hopping) "-888 ch88" else "-888"
+/** The colour of a link's bar. */
+@Composable
+private fun SignalQuality.color(): Color = when (this) {
+    SignalQuality.GOOD -> TrTheme.colors.signalGood
+    SignalQuality.FAIR -> TrTheme.colors.signalFair
+    SignalQuality.WEAK -> TrTheme.colors.signalWeak
+    SignalQuality.BAD -> TrTheme.colors.signalBad
+    // iOS returns .gray for a missing reading; statusIdle is that same gray.
+    SignalQuality.UNKNOWN -> TrTheme.colors.statusIdle
+}
 
 @Composable
 internal fun SignalBar(
     fraction: Float,
-    quality: SignalQuality,
+    color: Color,
     value: String,
     label: String,
     /**
@@ -2072,16 +1995,6 @@ internal fun SignalBar(
     onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
-    val fill = when (quality) {
-        SignalQuality.BEST -> tr.signalBest
-        SignalQuality.GOOD -> tr.signalGood
-        SignalQuality.FAIR -> tr.signalFair
-        SignalQuality.WEAK -> tr.signalWeak
-        SignalQuality.BAD -> tr.signalBad
-        // iOS returns .gray for a missing reading; statusIdle is that same gray.
-        SignalQuality.UNKNOWN -> tr.statusIdle
-    }
     // iOS ThermometerIndicator strokes the track (systemGray4, 1.5 pt) and fills
     // nothing behind it, so the bar's full extent is always visible.  Android
     // drew the inverse — no stroke, and a half-alpha cardSecondary track fill —
@@ -2127,7 +2040,7 @@ internal fun SignalBar(
                         .padding(bottom = 6.dp)
                         .width(24.dp)
                         .height((10 + 100 * fraction).dp)
-                        .background(fill, RoundedCornerShape(12.dp)),
+                        .background(color, RoundedCornerShape(12.dp)),
                 )
             }
         }
@@ -2135,12 +2048,11 @@ internal fun SignalBar(
         Box(contentAlignment = Alignment.Center) {
             if (minWidthText != null) {
                 Text(
-                    minWidthText,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.alpha(0f).clearAndSetSemantics {},
+                    minWidthText, Modifier.alpha(0f).clearAndSetSemantics {},
+                    style = MaterialTheme.typography.bodyMedium, maxLines = 1,
                 )
             }
-            Text(value, style = MaterialTheme.typography.bodyLarge)
+            Text(value, style = MaterialTheme.typography.bodyMedium, maxLines = 1)
         }
         Text(
             if (onClick != null) "$label ›" else label,
@@ -2151,9 +2063,10 @@ internal fun SignalBar(
 }
 
 /**
- * iOS BatteryView twin: charge, voltage and current of the rocket on screen, and
+ * iOS BatteryView twin: voltage, charge and current of the rocket on screen, and
  * of the base station that is connected, whichever link the rocket is on (user,
- * 2026-12-28).  Each row is its own board's word and has its own age.
+ * 2026-12-28).  Each row is its own board's word and has its own age.  Words:
+ * [BatteryReading].
  *
  * The base station's row is not decoration.  The operator is holding the base
  * station, and its own pack is the one that ends the session when it dies (bench
@@ -2168,34 +2081,48 @@ internal fun BatteryCard(
      * 0 mA as if measured.
      */
     rocket: TelemetryData?,
+    phase: DisplayPhase,
     /** Null: none is connected. */
     station: DeviceSession?,
     /** The rocket's values fade with their age. */
     faded: Modifier = Modifier,
+    /** The Details page: the charge as the board sends it, to a tenth. */
+    exact: Boolean = false,
 ) {
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val caption = MaterialTheme.typography.bodySmall
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Battery", style = MaterialTheme.typography.titleMedium)
-            BatteryLine("", listOf("Charge", "Voltage", "Current"), color = quiet)
-            rocket?.let { BatteryLine("Rocket", listOf(it.socDisplay, volts(it.voltage), milliamps(it.current)), faded, mono) }
-            station?.let { BaseStationBattery(it) }
+            Row(Modifier.fillMaxWidth().clearAndSetSemantics {}) {
+                Text("", Modifier.width(BATTERY_LABEL_WIDTH), style = caption)
+                listOf("Voltage", "Charge", "Current").forEach {
+                    Text(it, Modifier.weight(1f), color = quiet, textAlign = TextAlign.Center, style = caption)
+                }
+            }
+            rocket?.let {
+                val reading = BatteryReading.rocket(it, phase)
+                Column(faded, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BatteryLine("Rocket", reading, if (exact) it.socDisplay else reading.charge, it.current)
+                    reading.note?.let { note -> Text(note, color = quiet, style = caption) }
+                }
+            }
+            station?.let { BaseStationBattery(it, exact) }
         }
     }
 }
 
 /** From the base station's own frames, which go on while it hears no rocket. */
 @Composable
-private fun BaseStationBattery(station: DeviceSession) {
+private fun BaseStationBattery(station: DeviceSession, exact: Boolean) {
     val telemetry by station.telemetry.collectAsState()
+    val battery by station.baseBattery.collectAsState()
     val connected by station.isConnected.collectAsState()
     val ageMs by station.telemetryAgeMs.collectAsState()
     val live = connected && ageMs.let { it != null && it <= TELEMETRY_STALE_THRESHOLD_MS }
+    val reading = BatteryReading.base(telemetry, battery.level)
     Column(Modifier.alpha(if (live) 1f else 0.5f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BatteryLine(
-            "Base Stn", listOf(telemetry.bsSocDisplay, volts(telemetry.bsVoltage), milliamps(telemetry.bsCurrent)),
-            font = mono,
-        )
+        BatteryLine("Base Stn", reading, if (exact) telemetry.bsSocDisplay else reading.charge, telemetry.bsCurrent)
         // #714: the flight pack on the charger jack — one quiet line,
         // never a recoloured row (iOS draws the same string).
         telemetry.packDisplay?.let {
@@ -2204,28 +2131,29 @@ private fun BaseStationBattery(station: DeviceSession) {
     }
 }
 
-private val mono = androidx.compose.ui.text.font.FontFamily.Monospace
+private val BATTERY_LABEL_WIDTH = 70.dp
 
-private fun volts(v: Float?) = v?.let { String.format(Locale.ROOT, "%.2f V", it) } ?: "—"
-
-private fun milliamps(a: Float?) = a?.let { String.format(Locale.ROOT, "%.0f mA", it) } ?: "—"
-
+/** The volts lead: they are what the flight computer judges by. */
 @Composable
-private fun BatteryLine(
-    label: String,
-    values: List<String>,
-    modifier: Modifier = Modifier,
-    font: androidx.compose.ui.text.font.FontFamily? = null,
-    color: Color = Color.Unspecified,
-) {
+private fun BatteryLine(label: String, reading: BatteryReading, charge: String, currentMa: Float?) {
+    val current = currentMa?.let { String.format(Locale.ROOT, "%.0f mA", it) } ?: "—"
+    val spoken = "Voltage ${reading.volts.text}${reading.word?.let { ", $it" } ?: ""}, charge $charge, current $current"
     val style = MaterialTheme.typography.bodySmall
-    Row(modifier.fillMaxWidth()) {
-        Text(label, style = style, modifier = Modifier.width(70.dp))
-        values.forEach {
-            Text(
-                it, Modifier.weight(1f), color = color, fontFamily = font, style = style,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+    Row(
+        Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = label; stateDescription = spoken },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.width(BATTERY_LABEL_WIDTH), style = style)
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+            val color = reading.volts.level.textColor()
+            OneLine(
+                reading.volts.text,
+                MaterialTheme.typography.titleLarge.copy(color = color, fontWeight = FontWeight.Bold, fontSize = 20.sp),
             )
+            reading.word?.let { Text(it, color = color, style = style, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+        }
+        listOf(charge, current).forEach {
+            Text(it, Modifier.weight(1f), fontFamily = FontFamily.Monospace, textAlign = TextAlign.Center, style = style)
         }
     }
 }
@@ -2360,64 +2288,6 @@ internal fun ImuCard(
                 triplet("High-G", "m/s²", telemetry.highGX, telemetry.highGY, telemetry.highGZ, 1, acceleration = true)
             }
             triplet("Gyro", "°/s", telemetry.gyroX, telemetry.gyroY, telemetry.gyroZ, 1)
-        }
-    }
-}
-
-/**
- * iOS GPSView (compact) twin: lat, lon + sat count on one row, and under the
- * title the receiver the FC found, when it says (a V9 finds its receiver at
- * boot: this is how the pad sees which). Under the row, while the rocket says
- * what its receiver tracks before a fix ("gt"), that line. Internal for
- * GpsRowTest.
- */
-@Composable
-internal fun GpsRow(
-    telemetry: TelemetryData,
-    receiver: String? = null,
-    /** The last position, which stands while the newest packet has none. */
-    fix: LastValidRocketFix? = null,
-    nowMs: Long = 0,
-) {
-    val mono = androidx.compose.ui.text.font.FontFamily.Monospace
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.fillMaxWidth().padding(16.dp)) {
-            SideBySide {
-                Column {
-                    Text("GPS", style = MaterialTheme.typography.titleMedium)
-                    if (receiver != null) {
-                        Text(
-                            receiver,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-                Text(
-                    // #1071: never the null island as a six-decimal fix.
-                    fix?.let { RocketPlateText.position(it) }
-                        ?: if (telemetry.latitude == null) ArrowText.NO_FIX_YET else telemetry.coordinatesDisplay,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = mono),
-                    modifier = Modifier.weight(1f),
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                )
-                Text(
-                    "${telemetry.numSats} sats",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = mono),
-                )
-            }
-            fix?.let { LastFixAge(telemetry, it, nowMs) }
-            // Before the first fix "0 sats" is the satellites in the fix, not
-            // what the receiver hears: where the rocket says what it tracks
-            // ("gt"), one line under the row says so. iOS GPSView twin.
-            telemetry.gnssTrackingLine?.let { line ->
-                Text(
-                    line,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp),
-                )
-            }
         }
     }
 }

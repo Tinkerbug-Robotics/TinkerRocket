@@ -38,18 +38,18 @@ class CardReadingsCasesTest {
 
     @Test
     fun theFlightCard() {
-        for (one in cases("flight", 8)) {
+        for (one in cases("flight", 10)) {
             val name = one.text("name")
             val t = SharedFrames.telemetry(one, file)
             val units = if (one.text("units") == "metric") UnitSystem.METRIC else UnitSystem.IMPERIAL
             val got = FlightReading.of(t, DisplayPhase.of(t, relayed = false), units)
             assertEquals(one.pairs("large"), pairs(got.large), name)
             assertEquals(one.pairs("small"), pairs(got.small), name)
+            assertEquals(one.text("highest"), got.highest, name)
             // The top speed and the up or down rate never share a line.
             for (line in listOf(got.large, got.small).map { l -> l.map { it.label } }.filter { "Max Speed" in it }) {
                 assertTrue("Vertical Speed" !in line && "Descent Rate" !in line, name)
             }
-            assertTrue(FlightReading.all(t, units).containsAll(got.large + got.small), "$name: the Details page has them all")
         }
     }
 

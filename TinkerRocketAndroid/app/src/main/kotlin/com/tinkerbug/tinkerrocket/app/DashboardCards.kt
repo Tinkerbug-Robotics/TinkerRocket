@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -32,7 +34,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -46,14 +50,21 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.tinkerbug.tinkerrocket.app.theme.LocalLinkDropped
 import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TrCompactButton
@@ -73,7 +84,9 @@ import com.tinkerbug.tinkerrocket.session.FirmwareStamp
 import com.tinkerbug.tinkerrocket.session.FleetDashboard
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.FlightReading
 import com.tinkerbug.tinkerrocket.session.FlightSeen
+import com.tinkerbug.tinkerrocket.session.GnssReading
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
 import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.PadNotes
@@ -314,7 +327,7 @@ internal fun DotDetailPage(state: TelemetryData.SensorHealth, detail: DotDetail)
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(16.dp).background(healthColor(state), CircleShape))
+        HealthMark(state, 16.dp)
         Text(detail.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
     }
     for ((title, text) in listOf(
@@ -384,18 +397,19 @@ internal fun FlightSeenLines(seen: FlightSeen?, nowMs: Long) {
 }
 
 /**
- * Boost and coast: the two numbers that matter, large, with their highest.
- * [isLast]: the link dropped, so none follow.
+ * The Flight card ([FlightReading]): two numbers large enough to read at arm's
+ * length, and under them the rest.  [isLast]: the link dropped, so none follow.
  */
 @Composable
 internal fun FlightCard(
     telemetry: TelemetryData,
+    phase: DisplayPhase,
     modifier: Modifier = Modifier,
     isLast: Boolean = false,
     seen: FlightSeen? = null,
     nowMs: Long = 0,
 ) = RocketCard("", modifier, 10.dp) {
-    val units = LocalUnitSystem.current
+    val reading = FlightReading.of(telemetry, phase, LocalUnitSystem.current)
     SideBySide {
         FlightTitle(seen, nowMs)
         if (isLast) {
@@ -405,34 +419,41 @@ internal fun FlightCard(
             )
         }
     }
-
-    @Composable
-    fun number(label: String, value: String, most: String) = Column(
-        Modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        QuietText(label)
-        Text(value, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-        QuietText(most)
-    }
-
-    val rate = telemetry.altitudeRate?.toDouble()
-    SideBySide {
-        number(
-            "Altitude AGL", altitudeText(telemetry.pressureAlt?.toDouble(), units),
-            "Max ${altitudeText(telemetry.maxAltM?.toDouble(), units)}",
-        )
-        number(
-            "Vertical speed", rate?.let { (if (it < 0) "−" else "+") + rateText(it, units) } ?: "—",
-            "Max ${topSpeedText(telemetry.maxSpeedMps?.toDouble(), units)}",
-        )
-    }
+    if (reading.large.isNotEmpty()) FlightFigureRow(reading.large, large = true)
+    if (reading.small.isNotEmpty()) FlightFigureRow(reading.small)
+    reading.highest?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     FlightFlags(telemetry)
     FlightSeenLines(seen, nowMs)
 }
 
-/** "548 ft/s, Mach 0.49", by the speed of sound at sea level. */
-internal fun topSpeedText(mps: Double?, units: com.tinkerbug.tinkerrocket.session.UnitSystem): String =
-    mps?.let { rateText(it, units) + String.format(Locale.ROOT, ", Mach %.2f", it / 340.3) } ?: "—"
+/** Two numbers side by side, each under its name; one under the other in large text. */
+@Composable
+internal fun FlightFigureRow(figures: List<FlightReading.Figure>, large: Boolean = false) {
+    // Fixed in dp: it is read at arm's length at every text size, and larger
+    // still "12,840 ft" would not fit half a phone.
+    val digits = with(LocalDensity.current) { 36.dp.toSp() }
+    val text = MaterialTheme.typography.bodyLarge.copy(
+        color = LocalContentColor.current, fontWeight = if (large) FontWeight.Bold else FontWeight.SemiBold,
+        fontFeatureSettings = "tnum",
+    )
+    val style = if (large) text.copy(fontSize = digits, lineHeight = digits * 1.15f) else text
+
+    @Composable
+    fun number(figure: FlightReading.Figure, modifier: Modifier) = Column(
+        modifier.semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        QuietText(figure.label)
+        BasicText(
+            figure.text, style = style, maxLines = 1,
+            autoSize = TextAutoSize.StepBased(minFontSize = style.fontSize * 0.5f, maxFontSize = style.fontSize, stepSize = 0.5.sp),
+        )
+    }
+    if (textIsLarge()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { figures.forEach { number(it, Modifier.fillMaxWidth()) } }
+    } else {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { figures.forEach { number(it, Modifier.weight(1f)) } }
+    }
+}
 
 // ── Where it is ──────────────────────────────────────────────────────────
 
@@ -504,6 +525,24 @@ internal fun LastFixAge(telemetry: TelemetryData, fix: LastValidRocketFix, nowMs
 }
 
 /**
+ * How good the satellite lock is, in the colour of the GNSS dot, then how close,
+ * and by which receiver.
+ */
+@Composable
+internal fun GnssLockLine(telemetry: TelemetryData, hadFix: Boolean, receiver: String?, modifier: Modifier = Modifier) {
+    val lock = GnssReading.line(telemetry, hadFix)
+    val accuracy = telemetry.gnssHAccM?.let { "±${UnitFormatter.distance(it.toDouble(), LocalUnitSystem.current)}" }
+    val color = lock.level.textColor()
+    Text(
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = color, fontWeight = FontWeight.SemiBold)) { append(lock.text) }
+            listOfNotNull(accuracy, receiver).forEach { append(" · $it") }
+        },
+        modifier, style = MaterialTheme.typography.bodySmall,
+    )
+}
+
+/**
  * The receiver's own word on its fix, and the last position.  [receiver]: the
  * one the flight computer found ("u-blox", "mosaic-G5"): a V9 finds its
  * receiver at boot, and this is how the pad sees which.  Only its own words
@@ -516,20 +555,9 @@ internal fun PositionCard(
     receiver: String?,
     faded: Modifier = Modifier,
     nowMs: Long = 0,
-) = RocketCard("Position") {
-    val slot = PinnedRow.gnssSlot(telemetry, DisplayPhase.ON_PAD).text
-    val accuracy = telemetry.gnssHAccM?.let { "±${UnitFormatter.distance(it.toDouble(), LocalUnitSystem.current)}" }
-    Text(
-        listOfNotNull(
-            when {
-                slot.startsWith("3D") -> "3D Fix · ${telemetry.numSats} Satellites"
-                slot == "No Fix" && fix == null -> ArrowText.NO_FIX_YET
-                else -> slot
-            },
-            accuracy, receiver,
-        ).joinToString(" · "),
-        faded, style = MaterialTheme.typography.bodySmall,
-    )
+    title: String = "Position",
+) = RocketCard(title) {
+    GnssLockLine(telemetry, hadFix = fix != null, receiver, faded)
     // Before the first fix: what the receiver hears ("gt").
     telemetry.gnssTrackingLine?.let { QuietText(it, faded) }
     fix?.let {
@@ -573,9 +601,9 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
         val canSend = send != null && !LocalLinkDropped.current
 
         FlowRow(Modifier.greyedByDrop(), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            if (showsCamera) StatusBadge("Camera", camera)
-            StatusBadge("Rocket log", log)
-            if (relayed) StatusBadge("Base stn log", baseLog)
+            if (showsCamera) StatusBadge("Camera", camera, on = "Recording")
+            StatusBadge("Rocket Log", log)
+            if (relayed) StatusBadge("Base Stn Log", baseLog)
         }
         if (telemetry.activeFile.isNotEmpty()) QuietText("File: ${telemetry.activeFile}")
         // The base station closes its log after a silence: an imminent close is
@@ -619,21 +647,16 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
         }
     }
 
-/** iOS StatusBadge: label + filled/hollow state dot. */
+/** What a recording does, in words: its colour only repeats them. */
 @Composable
-private fun StatusBadge(label: String, active: Boolean) {
-    val tr = TrTheme.colors
-    Row(verticalAlignment = Alignment.CenterVertically) {
+private fun StatusBadge(label: String, active: Boolean, on: String = "On") =
+    Column(Modifier.semantics(mergeDescendants = true) {}) {
+        QuietText(label)
         Text(
-            "●", color = if (active) tr.statusActive else tr.statusIdle, style = MaterialTheme.typography.bodyMedium,
-        )
-        Text(
-            " $label",
-            style = MaterialTheme.typography.bodyMedium,
-            color = if (active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            if (active) on else "Off", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+            color = if (active) TrTheme.colors.rowOk else MaterialTheme.colorScheme.onSurface,
         )
     }
-}
 
 // ── After Power off ──────────────────────────────────────────────────────
 
@@ -703,7 +726,7 @@ internal fun RocketDetailsScreen(
         }
         if (!relayed) header()
         LinkAndFirmware(fleet, device, telemetry)
-        FlightSummaryCard(telemetry, showsAttitude = true)
+        MotionCard(telemetry)
         // The orientation is picked strictly by link type: the relayed flags2
         // "imo", or the imu_orient config readback.
         ImuCard(
@@ -725,14 +748,37 @@ internal fun RocketDetailsScreen(
         val focus by session.focusRocketId.collectAsState()
         val key = if (relayed) focus?.let { RocketKey(identity.networkId ?: 0, it) }
         else identity.rocketId?.let { RocketKey(identity.networkId ?: 0, it) }
-        GpsRow(
-            telemetry, receiver = if (relayed) null else identity.fcGnss,
-            fix = key?.let(fixes::get) ?: linkFix?.takeIf { !relayed || it.rocketId == focus },
-            nowMs = rememberNowMs(),
+        PositionCard(
+            telemetry, fix = key?.let(fixes::get) ?: linkFix?.takeIf { !relayed || it.rocketId == focus },
+            receiver = if (relayed) null else identity.fcGnss, nowMs = rememberNowMs(), title = "GNSS",
         )
-        BatteryCard(telemetry, station?.session)
+        BatteryCard(telemetry, DisplayPhase.of(telemetry, relayed), station?.session, exact = true)
         if (!relayed) LinkDiagnosticsCard(telemetry)
     }
+}
+
+/** The Flight card's four numbers, and which way the rocket points. */
+@Composable
+private fun MotionCard(telemetry: TelemetryData) = RocketCard("Flight", spacing = 10.dp) {
+    FlightReading.all(telemetry, LocalUnitSystem.current).chunked(2).forEach { FlightFigureRow(it) }
+    HorizontalDivider()
+    val style = MaterialTheme.typography.bodySmall
+
+    @Composable
+    fun row(label: String, values: List<String>, font: FontFamily?, color: Color) = Row(Modifier.fillMaxWidth()) {
+        Text(label, Modifier.width(70.dp), style = style)
+        values.forEach {
+            Text(it, Modifier.weight(1f), color = color, fontFamily = font, textAlign = TextAlign.Center, style = style)
+        }
+    }
+    row("", listOf("Roll", "Pitch", "Yaw"), null, MaterialTheme.colorScheme.onSurfaceVariant)
+    row(
+        "Attitude",
+        listOf(telemetry.roll, telemetry.pitch, telemetry.yaw)
+            // #1093: match iOS attitude precision (one decimal).
+            .map { v -> v?.let { String.format(Locale.ROOT, "%.1f°", it) } ?: "—" },
+        FontFamily.Monospace, Color.Unspecified,
+    )
 }
 
 /** Which link the values come by, and what the boards run. */
@@ -780,7 +826,7 @@ private fun LinkAndFirmware(
 internal fun hopText(relayed: Boolean, hopModeOn: Boolean, hopChannel: Int?, state: String): String? = when {
     !relayed || !hopModeOn -> null
     state !in setOf("PRELAUNCH", "INFLIGHT", "LANDED") -> HOP_WAITING
-    hopChannel != null -> "Frequency Hopping"
+    hopChannel != null -> "Frequency Hopping · Channel $hopChannel"
     else -> "Hopping — engaging…"
 }
 

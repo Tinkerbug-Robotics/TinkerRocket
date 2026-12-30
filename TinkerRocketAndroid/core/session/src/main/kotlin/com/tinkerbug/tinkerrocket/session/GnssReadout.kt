@@ -40,10 +40,6 @@ public object GnssReadout {
                 if (tr.sats > 0) "${tr.sats}, strongest ${tr.strongestDbHz} dB-Hz" else "0",
             )
         }
-        // The firmware zeroes the whole GNSS block without a fix, so GDOP is
-        // read only with one.
-        val gdop = t.gdop
-        if (t.numSats > 0 && gdop != null) rows += Row("GDOP", formatFixed(gdop.toDouble(), 1))
         return rows
     }
 
