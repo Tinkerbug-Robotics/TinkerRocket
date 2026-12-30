@@ -253,7 +253,7 @@ final class FlightAnnouncerPolicyTests: XCTestCase {
         a.processTelemetry(frame(fs: LAUNCH, lat: 40.0, lon: -74.0))
         // Landed 0.001° of latitude away ≈ 111 m.
         a.processTelemetry(frame(fs: LAUNCH | LANDED_F, lat: 40.001, lon: -74.0))
-        XCTAssertEqual(spy.texts.last, "Landed. 111 meters away")
+        XCTAssertEqual(spy.texts.last, "Landed. 111 meters north of the pad")
         // Edge, not level:
         let n = spy.spoken.count
         a.processTelemetry(frame(fs: LAUNCH | LANDED_F, lat: 40.001, lon: -74.0))
@@ -264,7 +264,7 @@ final class FlightAnnouncerPolicyTests: XCTestCase {
         let a = makeAnnouncer()
         a.processTelemetry(frame())
         a.processTelemetry(frame(state: "LANDED"))
-        XCTAssertEqual(spy.texts.last, "Landed. ")
+        XCTAssertEqual(spy.texts.last, "Landed.")
     }
 
     // ── Gates ────────────────────────────────────────────────────────────
@@ -312,7 +312,7 @@ final class FlightAnnouncerPolicyTests: XCTestCase {
         a.processTelemetry(frame(state: "PRELAUNCH"))
         spy.spoken.removeAll()
         driveBurnout(a, speed: 90)
-        XCTAssertEqual(spy.texts, ["Burnout. Max speed 90 meters per second"],
+        XCTAssertEqual(spy.texts, ["Liftoff", "Burnout. Max speed 90 meters per second"],
                        "burnout announces again on the next flight")
     }
 

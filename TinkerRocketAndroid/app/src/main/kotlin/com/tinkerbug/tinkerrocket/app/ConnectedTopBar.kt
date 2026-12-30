@@ -58,6 +58,7 @@ import com.tinkerbug.tinkerrocket.session.BoardPage
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DisconnectPrompt
 import com.tinkerbug.tinkerrocket.session.FleetDevice
+import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.RadioOnlyPrompt
 import com.tinkerbug.tinkerrocket.session.UnitSystem
 
@@ -156,9 +157,11 @@ private fun DisconnectQuestion(
         boards.map { board -> board.session.identity.collectAsState().value.let { board.session.displayName } },
     )
 
+    val vibrate = rememberHaptics()
+
     @Composable
     fun Choice(text: String, onClick: () -> Unit) =
-        TextButton(onClick = { onClose(); onClick() }) { Text(text, color = MaterialTheme.colorScheme.error) }
+        TextButton(onClick = { vibrate(HapticTap.DISCONNECT); onClose(); onClick() }) { Text(text, color = MaterialTheme.colorScheme.error) }
 
     AlertDialog(
         onDismissRequest = onClose,
@@ -266,6 +269,7 @@ private fun NamedIcon(icon: ImageVector, name: String, tint: Color) = Column(hor
  */
 @Composable
 fun VoiceIconButton(container: AppContainer, size: Dp = 60.dp) {
+    val vibrate = rememberHaptics()
     val enabled by container.announcer.enabled.collectAsState()
     val ready by container.ttsSpeaker.ready.collectAsState()
     val error by container.ttsSpeaker.lastError.collectAsState()
@@ -281,7 +285,8 @@ fun VoiceIconButton(container: AppContainer, size: Dp = 60.dp) {
             .clip(RoundedCornerShape(10.dp))
             .semantics { contentDescription = if (enabled) "Voice on" else "Voice off" }
             .combinedClickable(
-                onClick = { container.announcer.setEnabled(!enabled) },
+                onClick = { vibrate(HapticTap.VOICE); container.announcer.setEnabled(!enabled) },
+                // A long press vibrates by itself.
                 onLongClick = { container.announcer.testVoice() },
             ),
         contentAlignment = Alignment.Center,

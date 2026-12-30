@@ -106,15 +106,31 @@ def test_the_ble_frame_sends_it_in_fs_bits_11_and_12_and_never_bit_10():
     m = re.search(r"uint16_t fs = (.*?); addInt\(\"fs\", fs\);", src)
     assert m, "the fs builder"
     terms = m.group(1).split(" | ")
-    assert terms[-1] == "((data.no_gnss_why & 0x3u) << 11)", terms
-    # the ten flags, one bit each from bit 0
-    bits = [int(re.search(r"\? (0x[0-9A-Fa-f]+) : 0\)", t).group(1), 16) for t in terms[:-1]]
-    assert bits == [1 << i for i in range(10)], bits
+    assert terms.count("((data.no_gnss_why & 0x3u) << 11)") == 1, terms
+    flags = [t for t in terms if "no_gnss_why" not in t]
+    # the ten flags, one bit each from bit 0, then the two above the reason: 10 is missing, and 15 is free
+    bits = [int(re.search(r"\? (0x[0-9A-Fa-f]+) : 0\)", t).group(1), 16) for t in flags]
+    assert bits == [1 << i for i in [*range(10), 13, 14]], bits
     # 0x400 is both apps' own latch: one that reads it set takes the flight for past apogee
     assert "static let pastApogeeBit = 0x400" in read(SWIFT)
     assert "PAST_APOGEE_BIT: Int = 0x400" in read(KOTLIN)
     # 0 unless a builder sets it
     assert "uint8_t no_gnss_why = 0;" in flat(code(read(BLE_H)))
+
+
+def test_the_ble_frame_says_a_board_that_switched_itself_on_in_bit_13_and_a_restored_flight_in_bit_14():
+    fs = re.search(r"uint16_t fs = (.*?); addInt\(\"fs\", fs\);", flat(code(read(BLE_CPP)))).group(1)
+    assert "(data.self_powered ? 0x2000 : 0)" in fs
+    assert "(data.restored_flight ? 0x4000 : 0)" in fs
+    # not said unless a builder sets it
+    header = flat(code(read(BLE_H)))
+    assert "bool self_powered = false;" in header
+    assert "bool restored_flight = false;" in header
+    oc = flat(code(read(OC_MAIN)))
+    assert oc.count("ble_telem.self_powered = boot_token_powered;") == 1
+    assert oc.count("ble_telem.restored_flight = restoredFlightInProgress();") == 1
+    # what the app offers command 69 for is what command 69 goes by
+    assert "else if (!restoredFlightInProgress())" in oc
 
 
 def test_both_apps_read_the_same_bits_and_numbers():

@@ -79,6 +79,7 @@ import com.tinkerbug.tinkerrocket.session.DisplayPhase
 import com.tinkerbug.tinkerrocket.session.DriftCast
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LinkLoss
 import com.tinkerbug.tinkerrocket.session.LostLink
@@ -165,6 +166,8 @@ internal fun PinnedRows(
         )
     }
 
+    val vibrate = rememberHaptics()
+
     @Composable
     fun Look(link: LostLink<DeviceSession>) = LookButton(
         link, canAdd, onLook = { fleet.lookFor(link.deviceId) }, onStop = { fleet.stopLooking(link.deviceId) },
@@ -199,7 +202,7 @@ internal fun PinnedRows(
                         // Not the one in the air: its row is how it is followed down.
                         onHide = named.rocket.key?.takeIf { !isShown && !named.row.phase.inFlight }
                             ?.let { { fleet.hideRocket(it) } },
-                        onDisconnect = named.rocket.direct?.let { { fleet.disconnect(it.deviceId) } },
+                        onDisconnect = named.rocket.direct?.let { { vibrate(HapticTap.DISCONNECT); fleet.disconnect(it.deviceId) } },
                         onRemove = named.rocket.lost?.let { { fleet.forget(it.deviceId) } },
                     ) {
                         if (isShown) ShownRocketRow(named, heading, speaks, showsReasons)
@@ -242,6 +245,7 @@ internal fun PinnedRows(
             text = { Text(text) },
             confirmButton = {
                 TextButton(onClick = {
+                    vibrate(HapticTap.SWITCH_ROCKET)
                     fleet.scopedRockets().firstOrNull { it.id == target }?.let { fleet.show(it) }
                     asking = null
                 }) { Text("Switch") }
@@ -740,6 +744,7 @@ private fun BaseLine(
     val battery by station.session.baseBattery.collectAsState()
     val storage by station.session.bsStorage.collectAsState()
     val line = BaseStationLine.of(battery, telemetry.bsLoggingActive, telemetry.bsLogSilenceRemainingS, storage)
+    val vibrate = rememberHaptics()
     // Its name comes with the identity.
     station.session.identity.collectAsState().value
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -763,7 +768,7 @@ private fun BaseLine(
             BaseStationName(
                 station.session.displayName, style.copy(fontWeight = FontWeight.Bold), icon, onPage,
                 logs = telemetry.bsLoggingActive,
-                onLog = { station.session.sendCommandFrame(Commands.bsLogging(it)) },
+                onLog = { vibrate(HapticTap.LOGGING); station.session.sendCommandFrame(Commands.bsLogging(it)) },
             )
         },
         says = { Says() }, buttons,
@@ -893,11 +898,16 @@ private fun LostLine(
 @Composable
 private fun LookButton(link: LostLink<DeviceSession>, canLook: Boolean, onLook: () -> Unit, onStop: () -> Unit) {
     val can = link.isLooking || canLook
+    val vibrate = rememberHaptics()
     RowButton(
         if (link.isLooking) LinkLoss.STOP else LinkLoss.RECONNECT,
         if (can) TrTheme.colors.accent else MaterialTheme.colorScheme.onSurfaceVariant,
         onClickLabel = if (link.isLooking) "Stop looking for this board" else "Look for this board until it is back",
-        enabled = can, onClick = if (link.isLooking) onStop else onLook,
+        enabled = can,
+        onClick = {
+            vibrate(if (link.isLooking) HapticTap.STOP_LOOKING else HapticTap.RECONNECT)
+            if (link.isLooking) onStop() else onLook()
+        },
     )
 }
 

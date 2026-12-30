@@ -134,12 +134,18 @@ struct DashboardBar: View {
             icon("wind", "Drift", slot)
         }
         .accessibilityLabel(DriftPredictionView.title)
-        Button { flightAnnouncer.isEnabled.toggle() } label: {
+        Button {
+            Haptics.play(.voice)
+            flightAnnouncer.isEnabled.toggle()
+        } label: {
             icon(flightAnnouncer.isEnabled ? "speaker.wave.2.fill" : "speaker.slash",
                  flightAnnouncer.isEnabled ? "Voice On" : "Voice Off", slot)
                 .foregroundColor(voiceColor)
         }
-        .simultaneousGesture(LongPressGesture().onEnded { _ in flightAnnouncer.testVoice() })
+        .simultaneousGesture(LongPressGesture().onEnded { _ in
+            Haptics.play(.voice)
+            flightAnnouncer.testVoice()
+        })
         .accessibilityLabel(flightAnnouncer.isEnabled ? "Voice on" : "Voice off")
         // One page for the rocket and the base station, whichever is connected.
         let settings = fleet.settingsDevice

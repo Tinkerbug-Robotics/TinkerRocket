@@ -88,8 +88,9 @@ public class FleetManager<S : Any>(
     private val onScreen: FleetManager<S>.() -> String? = { heldId.value ?: activeDeviceId.value },
     /** Whether a dropped rocket has its row: no base station has heard it since. */
     private val hasRow: FleetManager<S>.(LostLink<S>) -> Boolean = { true },
-    /** The base station that speaks dropped by itself, or is back. */
-    private val onVoiceLink: (isConnected: Boolean) -> Unit = {},
+    /** The base station that speaks dropped by itself.  Nothing is said of it
+     *  (owner, 2026-12-29: a Bluetooth link is never called out). */
+    private val onVoiceLinkDropped: () -> Unit = {},
     /** Every sighting of a scan, for the owner's part of it ([FleetOwner.onSighting]). */
     private val onSighting: (BleAdvertisement) -> Unit = {},
 ) {
@@ -725,7 +726,6 @@ public class FleetManager<S : Any>(
         }
         if (lost != null) dropLost(deviceId)
         _statusMessage.value = "Connected to $advertisedName"
-        if (lost != null && voiceDevice()?.deviceId == deviceId) onVoiceLink(true)
     }
 
     /**
@@ -795,7 +795,7 @@ public class FleetManager<S : Any>(
         }
         refreshLinkActive()
         _statusMessage.value = "Disconnected from ${dev.advertisedName}"
-        if (spoke) onVoiceLink(false)
+        if (spoke) onVoiceLinkDropped()
     }
 
     /**
