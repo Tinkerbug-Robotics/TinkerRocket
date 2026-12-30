@@ -25,6 +25,7 @@ import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.TransportFactory
 import com.tinkerbug.tinkerrocket.session.givenNameOf
 import com.tinkerbug.tinkerrocket.session.baseStationTakingOver
+import com.tinkerbug.tinkerrocket.session.dashboardRows
 import com.tinkerbug.tinkerrocket.session.hasLostRow
 import com.tinkerbug.tinkerrocket.session.padGapMs
 import com.tinkerbug.tinkerrocket.session.pageDeviceId
@@ -33,6 +34,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
@@ -228,6 +230,7 @@ class AppContainer(app: Application) {
                     }
                 }
             },
+            voiceRocket = { alerts.voiceRocket() },
             // The predicted landing call fires with no frame arriving, so it
             // needs a timer: on the fleet scope, the announcer's own thread.
             schedule = { atMs, action ->
@@ -239,6 +242,18 @@ class AppContainer(app: Application) {
             },
         )
     }
+
+    /**
+     * What is said and shown of a rocket with no screen asking (#2157): a rocket
+     * that turned red on the pad, the radio link, and a launch its flight
+     * computer did not detect.  Here for the voice's own reason: the composition
+     * is stopped while the phone is in a pocket.
+     */
+    val alerts = com.tinkerbug.tinkerrocket.session.FleetAlerts(
+        fleet = { fleet },
+        announcer = { announcer },
+        rows = { nowMs -> fleet.dashboardRows(profileStore, syncer, nowMs) },
+    )
 
     /**
      * OTA sessions keyed by device id.  Owned HERE, above the fleet, because
@@ -416,7 +431,7 @@ class AppContainer(app: Application) {
                                     profileStore.recoveryOf(it, key.rocketId, knownDevices, System.currentTimeMillis())
                                 }
                             },
-                        )
+                        ).also { alerts.noteFrame(t, key) }
                     },
                     fixLookup = fleetRef::lastValidRocketFix,
                     hiddenRockets = { fleetRef.hiddenRocketKeys.value },
@@ -462,10 +477,11 @@ class AppContainer(app: Application) {
             onScreen = { pageDeviceId() },
             hasRow = { hasLostRow(it) },
             onSighting = { fleetOwner.onSighting(it.deviceId, it.owner) },
-            onVoiceLink = { connected ->
+            onVoiceLinkDropped = {
                 // Another base station speaks from here on, of another flight.
-                if (!connected && fleetRef.voiceDevice() != null) announcer.reset()
-                announcer.baseStation(connected)
+                // With none, the flight's own state stays: the callouts go on
+                // where they were once the link is back.
+                if (fleetRef.voiceDevice() != null) announcer.reset()
             },
         )
         fleetRef
@@ -531,6 +547,15 @@ class AppContainer(app: Application) {
         fleetScope.launch {
             fleet.linkActive.collect { active ->
                 if (active) FleetService.start(app)
+            }
+        }
+        // A lost link is the lack of frames: look without waiting for one.
+        fleetScope.launch {
+            fleet.linkActive.collectLatest { active ->
+                while (active) {
+                    delay(com.tinkerbug.tinkerrocket.session.FleetAlerts.PERIOD_MS)
+                    alerts.look()
+                }
             }
         }
 
