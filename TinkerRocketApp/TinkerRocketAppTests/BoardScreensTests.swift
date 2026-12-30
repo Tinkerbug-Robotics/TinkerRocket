@@ -832,7 +832,7 @@ final class BoardScreensTests: XCTestCase {
         }
 
         board.receive(BoardPower.on.rawValue)
-        try await root.pick("Atlas")
+        try await root.pick("Atlas", menu: 1)   // under Display Units
         try await root.tap("Fly Here")
         await settle(0.5)
         XCTAssertTrue(root.labels.isSuperset(of: ["Current Rocket", "Recovery", "Calibration"]), "\(root.labels)")
