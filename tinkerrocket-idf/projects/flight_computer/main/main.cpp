@@ -6537,9 +6537,9 @@ static void startRawShadow()
         return;
     }
 #if TR_RAW_NAV_P4
-    // 6 KB: SBF decoding and a 128-entry store's eviction (512 B of it) on
-    // top of the Beetle's 2 KB peak (the gnss-sdr-dev image's RTCM3
-    // ephemerides into the same store: the same)
+    // 6 KB: SBF decoding and a 128-entry store's eviction (512 B of it, or the
+    // gnss-sdr-dev image's RTCM3 ephemerides into the same store) on top of
+    // the Beetle's 2.4 KB peak; the Beetle's own is 4 KB (config.h)
     if (xTaskCreatePinnedToCore(rawGnssMeasTask, "GNSS meas", config::RAW_MEAS_STACK_B, nullptr,
                                 SensorCorePrio::kRawMeas, &raw_meas_task, config::SENSOR_CORE) != pdPASS)
 #else
