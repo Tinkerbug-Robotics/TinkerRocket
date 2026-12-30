@@ -105,8 +105,8 @@ class FleetAlertsTest {
             return fw
         }
 
-        fun station() = join("BASE", """"un":"Base","nid":5,"dt":"B"""", """{"type":"config","lsf":8,"lbw":250,"lcr":5}""")
-        fun board(id: Int) = join("BOARD$id", """"un":"Board $id","nid":5,"rid":$id,"dt":"R"""")
+        fun station() = join("BASE", """"un":"Base","dt":"B","nid":5""", """{"type":"config","lsf":8,"lbw":250,"lcr":5}""")
+        fun board(id: Int) = join("BOARD$id", """"un":"Board $id","dt":"R","nid":5,"rid":$id""")
 
         fun drop(id: String) {
             boards.getValue(id).fireDisconnect(reason = 8)
@@ -116,9 +116,10 @@ class FleetAlertsTest {
         fun FakeFirmware.hears(
             id: Int, state: String = "PRELAUNCH", health: Int = GOOD, height: Int = 0, rate: Int = 0, resent: Boolean = false,
         ) {
+            val age = if (resent) 1 else 0
             emitTelemetryJson(
-                """{"rid":$id,"run":"Board $id","st":"$state","fs":16,"vol":8.1,"nsat":12,"h":$health,""" +
-                    """"palt":$height,"arate":$rate${if (resent) ""","ds":1""" else ""}}""",
+                """{"rid":$id,"run":"Board $id","st":"$state","fs":16,"vol":8.1,"nsat":12,"h":$health,"ds":$age,""" +
+                    """ "palt":$height,"arate":$rate}""",
             )
             test.runCurrent()
         }

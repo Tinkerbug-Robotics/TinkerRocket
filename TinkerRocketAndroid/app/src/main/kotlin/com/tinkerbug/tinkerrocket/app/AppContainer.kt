@@ -549,13 +549,16 @@ class AppContainer(app: Application) {
                 if (active) FleetService.start(app)
             }
         }
-        // A lost link is the lack of frames: look without waiting for one.
+        // A lost link is the lack of frames: look without waiting for one.  Once
+        // more after the last link dropped: the rules must see that the base
+        // station went away, or the silence until it is back counts as the
+        // rocket's.
         fleetScope.launch {
             fleet.linkActive.collectLatest { active ->
-                while (active) {
+                do {
                     delay(com.tinkerbug.tinkerrocket.session.FleetAlerts.PERIOD_MS)
                     alerts.look()
-                }
+                } while (active)
             }
         }
 
