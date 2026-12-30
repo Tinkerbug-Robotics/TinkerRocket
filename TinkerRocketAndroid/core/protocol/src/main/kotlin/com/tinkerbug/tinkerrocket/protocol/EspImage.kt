@@ -178,8 +178,8 @@ public object EspImage {
         val img = parse(bytes)
             ?: return EspImageVerdict.Refuse(
                 null,
-                "This file is not an ESP-IDF firmware image. Pick the .bin " +
-                    "produced by the build, not a .zip, an .elf or a log."
+                "This file is not a firmware file. Choose the .bin file of a " +
+                    "release, not a .zip, an .elf or a log."
             )
         if (img.projectName != expectedProject) {
             val what = if (img.projectName.isEmpty()) "an unnamed program"

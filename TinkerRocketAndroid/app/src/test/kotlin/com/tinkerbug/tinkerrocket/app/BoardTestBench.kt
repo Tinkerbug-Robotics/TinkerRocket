@@ -141,6 +141,10 @@ abstract class BoardTestBench {
         fun send(char: TrCharacteristic, frame: ByteArray) {
             fromBoard.tryEmit(TransportEvent.Notification(char, frame))
         }
+
+        fun drop() {
+            fromBoard.tryEmit(TransportEvent.Disconnected(0))
+        }
     }
 
     protected inner class Board(val unitId: String, type: BleDeviceType = BleDeviceType.ROCKET) {
@@ -220,6 +224,9 @@ abstract class BoardTestBench {
 
         /** The telemetry frame [json]. */
         fun says(json: String) = link.report(json)
+
+        /** The phone loses it. */
+        fun drops() = link.drop()
 
         fun lists(json: String) = link.send(TrCharacteristic.FILE_OPS, json.encodeToByteArray())
 
