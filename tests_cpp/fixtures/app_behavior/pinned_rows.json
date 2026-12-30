@@ -553,7 +553,6 @@
   "stop": "Stop",
   "notSeenOff": "The board restarts to power off, which ends the connection. The app has not seen the flight computer off yet.",
   "treatAsArmed": "Treat as armed.",
-  "safe": "The flight computer is off, so no channel can fire. The battery is still connected.",
-  "spoken": ["Base station disconnected", "Base station connected"]
+  "safe": "The flight computer is off, so no channel can fire. The battery is still connected."
  }
 }
