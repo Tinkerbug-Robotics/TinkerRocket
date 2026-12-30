@@ -274,6 +274,9 @@ nonisolated enum PyroChannelText {
     static let discard = "Discard"
     static let keepEditing = "Keep Editing"
     static let test = "Test This Channel…"
+    /// Under the four channels in Settings.
+    static let sharedSwitch = "One switch shared by all four channels closes briefly for each firing pulse. "
+        + "Check continuity and test-fire before flight."
 
     static func leaveMessage(_ channel: Int, held: PyroHeld?) -> String {
         switch held {

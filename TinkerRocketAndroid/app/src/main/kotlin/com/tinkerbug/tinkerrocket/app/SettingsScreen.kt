@@ -93,6 +93,7 @@ import com.tinkerbug.tinkerrocket.session.ConfigGroups
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.ProfileRollWaypoint
+import com.tinkerbug.tinkerrocket.session.PyroChannelText
 import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.FlightComputerNotice
@@ -1162,10 +1163,7 @@ fun SettingsScreen(
         ) { ch ->
             channelPage?.open(ch, unitId.ifEmpty { null }, rocketId) { changedHere = changedHere + ConfigGroup.PYRO }
         }
-        Caption(
-            "One shared arm switch closes briefly for each fire pulse. Check continuity " +
-                "and test-fire before flight.",
-        )
+        Caption(PyroChannelText.SHARED_SWITCH)
 
     }
 
@@ -1943,7 +1941,7 @@ internal fun BoardCalibrationRows(
 }
 
 @Composable
-private fun SummaryRow(label: String, value: String, refused: Boolean = false) {
+internal fun SummaryRow(label: String, value: String, refused: Boolean = false) {
     SideBySide {
         Text(label, Modifier.padding(end = 8.dp), style = MaterialTheme.typography.bodyMedium)
         Text(

@@ -23,8 +23,8 @@ final class HopBadgeTests: XCTestCase {
     /// "hch" is the base station's own hop state, so a rocket still at READY
     /// carries it while the base station hops for the other rocket. That
     /// rocket is on the session channel, not hopping yet.
-    func testRelayedRocket_readyWhileBaseHops_isArmed() throws {
-        XCTAssertEqual(try badge(#"{"rid":1,"st":"READY","hch":30}"#), .armed)
+    func testRelayedRocket_readyWhileBaseHops_isWaiting() throws {
+        XCTAssertEqual(try badge(#"{"rid":1,"st":"READY","hch":30}"#), .waiting)
     }
 
     func testHopState_withoutChannel_isEngaging() throws {
@@ -36,8 +36,16 @@ final class HopBadgeTests: XCTestCase {
         XCTAssertEqual(try badge(#"{"rid":1,"st":"LANDED","hch":12}"#), .active)
     }
 
-    func testReady_withoutChannel_isArmed() throws {
-        XCTAssertEqual(try badge(#"{"rid":1,"st":"READY"}"#), .armed)
+    func testReady_withoutChannel_isWaiting() throws {
+        XCTAssertEqual(try badge(#"{"rid":1,"st":"READY"}"#), .waiting)
+    }
+
+    /// "Armed" is the pyro state's word alone (docs/glossary.md, #2157).
+    func testNoLineOfItSaysArmed() {
+        XCTAssertEqual(HopBadge.waiting.text, "Hopping not started — starts when the checks finish")
+        for badge in [HopBadge.waiting, .engaging, .active] {
+            XCTAssertFalse(badge.text.localizedCaseInsensitiveContains("armed"), badge.text)
+        }
     }
 
     func testFixedMode_orDirectLink_showsNothing() throws {

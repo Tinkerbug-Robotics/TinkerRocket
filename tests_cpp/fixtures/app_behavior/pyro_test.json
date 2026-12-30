@@ -35,18 +35,18 @@
   ],
   "settings": [
     {"set": {"enabled": true, "mode": 0, "value": 1}, "tile": "1.0s after apogee", "line": "Set to 1.0s after apogee"},
-    {"set": {"enabled": true, "mode": 1, "value": 91.44}, "tile": "300ft on descent", "line": "Set to 300ft on descent"},
-    {"set": {"enabled": true, "mode": 1, "value": 91.44}, "units": "metric", "tile": "91m on descent", "line": "Set to 91m on descent"},
+    {"set": {"enabled": true, "mode": 1, "value": 91.44}, "tile": "300ft AGL on descent", "line": "Set to 300ft AGL on descent"},
+    {"set": {"enabled": true, "mode": 1, "value": 91.44}, "units": "metric", "tile": "91m AGL on descent", "line": "Set to 91m AGL on descent"},
     {"set": {"enabled": false, "mode": 1, "value": 91.44}, "tile": "Disabled", "line": "Disabled. The test fires it anyway."},
     {"set": null, "tile": "Trigger unknown", "line": "Trigger unknown"}
   ],
   "rows": [
     {"stored": {"enabled": true, "mode": 0, "value": 1}, "rows": [["Enabled", "Yes"], ["Trigger", "Time after apogee"], ["Delay", "1.0 s"]]},
-    {"stored": {"enabled": true, "mode": 1, "value": 91.44}, "rows": [["Enabled", "Yes"], ["Trigger", "Altitude on descent"], ["Altitude", "300 ft"]]},
-    {"stored": {"enabled": true, "mode": 1, "value": 91.44}, "units": "metric", "rows": [["Enabled", "Yes"], ["Trigger", "Altitude on descent"], ["Altitude", "91 m"]]},
+    {"stored": {"enabled": true, "mode": 1, "value": 91.44}, "rows": [["Enabled", "Yes"], ["Trigger", "Altitude on descent"], ["Altitude AGL", "300 ft"]]},
+    {"stored": {"enabled": true, "mode": 1, "value": 91.44}, "units": "metric", "rows": [["Enabled", "Yes"], ["Trigger", "Altitude on descent"], ["Altitude AGL", "91 m"]]},
     {"stored": {"enabled": false, "mode": 1, "value": 91.44}, "rows": [["Enabled", "No"]]},
-    {"stored": {"enabled": true, "mode": 2, "value": 1.25}, "rows": [["Enabled", "Yes"], ["Trigger", "Time after launch"], ["Delay", "1.25 s"], ["Max tilt since launch", "60°"], ["Max tilt when it fires", "20°"], ["Min height above pad", "49 ft"], ["Min climb rate", "49 ft/s"]]},
-    {"stored": {"enabled": true, "mode": 3, "value": 2, "until": true}, "units": "metric", "rows": [["Enabled", "Yes"], ["Trigger", "Time after burnout"], ["Min time", "2.00 s"], ["Max tilt since launch", "60°"], ["Max tilt when it fires", "20°"], ["Min height above pad", "15 m"], ["Min climb rate", "15 m/s"], ["Predicted tilt", "10°"], ["Max delay", "10.00 s"]]}
+    {"stored": {"enabled": true, "mode": 2, "value": 1.25}, "rows": [["Enabled", "Yes"], ["Trigger", "Time after launch"], ["Delay", "1.25 s"], ["Max tilt since launch", "60°"], ["Max tilt when it fires", "20°"], ["Min height AGL", "49 ft"], ["Min climb rate", "49 ft/s"]]},
+    {"stored": {"enabled": true, "mode": 3, "value": 2, "until": true}, "units": "metric", "rows": [["Enabled", "Yes"], ["Trigger", "Time after burnout"], ["Min time", "2.00 s"], ["Max tilt since launch", "60°"], ["Max tilt when it fires", "20°"], ["Min height AGL", "15 m"], ["Min climb rate", "15 m/s"], ["Predicted tilt", "10°"], ["Max delay", "10.00 s"]]}
   ],
   "boards": [
     {"own": 1, "text": "Board ID 1"},

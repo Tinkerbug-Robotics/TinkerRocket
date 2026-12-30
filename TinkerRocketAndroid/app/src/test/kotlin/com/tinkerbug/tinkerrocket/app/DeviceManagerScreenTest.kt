@@ -611,7 +611,7 @@ class DeviceManagerScreenTest {
         show(BEETLE, units = UnitSystem.METRIC)
         tap("Change rocket…")
         tap("Borealis")
-        assertEquals(1, compose.onAllNodesWithText("CH2 150m on descent", substring = true).fetchSemanticsNodes().size)
+        assertEquals(1, compose.onAllNodesWithText("CH2 150m AGL on descent", substring = true).fetchSemanticsNodes().size)
     }
 
     /** The offset is also that of what is mounted around the board. */

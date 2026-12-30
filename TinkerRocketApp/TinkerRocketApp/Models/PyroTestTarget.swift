@@ -85,12 +85,19 @@ struct PyroRocket {
     /// nil while the app does not know what is set; `note` says what to do.
     let channels: [PyroChannelConfig]?
     var note: String?
+    /// `note` stands out: the board would fire by other settings than its rocket's.
+    var noteWarns = false
 
     /// A board that has none stored gives its rocket none, however often it is
     /// connected: they must be set there.
     static let unknownNote =
         "Trigger settings unknown. Connect to this rocket over Bluetooth once to load them, "
         + "or set them in its settings."
+
+    /// A change of them waits on this phone (#2157 GAP-B2).
+    static let owedNote =
+        "The board does not have this rocket's new pyro settings yet, so it would fire by its old ones. "
+        + "To send them, connect to it over Bluetooth with the flight computer on."
 
     func target(_ channel: Int, _ units: UnitSystem) -> PyroTestTarget {
         PyroTestTarget(channel: channel, rocket: name, boardID: boardID,
@@ -215,7 +222,7 @@ nonisolated enum PyroTestText {
                      "\(draft.value) \(PyroTriggerRule.isAltitude(c.mode) ? height : "s")")]
         guard draft.isAscent else { return rows }
         rows += [("Max tilt since launch", "\(draft.tiltEver)°"), ("Max tilt when it fires", "\(draft.tilt)°"),
-                 ("Min height above pad", "\(draft.minHeight) \(height)"),
+                 ("Min height AGL", "\(draft.minHeight) \(height)"),
                  ("Min climb rate", "\(draft.minClimb) \(UnitFormatter.speedUnit(units))")]
         if c.untilOn {
             rows += [("Predicted tilt", "\(draft.untilTilt)°"), ("Max delay", "\(draft.untilMax) s")]
@@ -241,11 +248,21 @@ extension BLEFleet {
                               channels: (device.rocketConfig ?? device.configBeforeDrop)?.pyroChannels { _ in new })
         }
         let settings = { store.profile(ofBoardFollowedBy: device, knownDevices: self.knownDevices, holding: $0) }
-        let held = settings(.pyro)
-        // Connecting to the board does not help while the rocket would refuse them.
-        let notSent = settings(nil).flatMap { $0.owned.contains(.pyro) ? SettingsLimits.notSentText(.pyro, $0) : nil }
-        return PyroRocket(name: name, boardID: device.focusRocketID, channels: held.map(ActiveRocketSyncer.pyroChannels),
-                          note: held == nil ? notSent ?? PyroRocket.unknownNote : nil)
+        let followed = device.focusRocketID
+        if let held = settings(.pyro) {
+            return PyroRocket(name: name, boardID: followed, channels: ActiveRocketSyncer.pyroChannels(held))
+        }
+        // The rocket has some of its own, so its board is owed them.
+        guard let waiting = settings(nil), waiting.owned.contains(.pyro) else {
+            return PyroRocket(name: name, boardID: followed, channels: nil, note: PyroRocket.unknownNote)
+        }
+        return PyroRocket(
+            name: name, boardID: followed, channels: nil,
+            // Connecting to the board does not help while the rocket would refuse them.
+            note: SettingsLimits.notSentText(.pyro, waiting) ?? PyroRocket.owedNote,
+            // As the pad verdict has it: with no channel on in either, nothing is missing (owner, 2026-12-28).
+            noteWarns: !PreflightChecklist.enabledPyroChannels(waiting).isEmpty
+                || !PadVerdict.enabledChannels(device.telemetry).isEmpty)
     }
 }
 

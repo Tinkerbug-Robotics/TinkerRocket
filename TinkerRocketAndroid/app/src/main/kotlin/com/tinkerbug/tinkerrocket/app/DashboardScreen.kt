@@ -101,7 +101,6 @@ import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.HeadingMath
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
-import com.tinkerbug.tinkerrocket.session.LinkLoss
 import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.LoraPadPacing
 import com.tinkerbug.tinkerrocket.session.LostLink
@@ -113,6 +112,8 @@ import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
 import com.tinkerbug.tinkerrocket.session.PowerOffPrompt
 import com.tinkerbug.tinkerrocket.session.PowerOffWatch
+import com.tinkerbug.tinkerrocket.session.PowerOnText
+import com.tinkerbug.tinkerrocket.session.PyroLadder
 import com.tinkerbug.tinkerrocket.session.PyroReading
 import com.tinkerbug.tinkerrocket.session.PyroRocket
 import com.tinkerbug.tinkerrocket.session.PyroTestText
@@ -501,23 +502,29 @@ private fun DeviceCards(
             DashboardCard.FLIGHT -> FlightCard(telemetry, faded, isLast = gone, seen, nowMs)
             DashboardCard.RECOVERY -> if (fix != null) RecoveryCard(fix, away, nowMs, onOpenMap = onOpenMap)
             DashboardCard.SIGNAL -> Signal(saysTheWay = away == null || DashboardCard.RECOVERY !in order)
-            DashboardCard.PYRO -> if (phase == DisplayPhase.POWER_OFF_SENT) {
-                PyroNotKnownCard()
-            } else {
-                PyroCard(
-                    session, rememberPyroRocket(fleet, session, profileStore, syncer), telemetry, dataStatus, phase,
-                    profileStore, fleet.knownDevices, inRocket = rocket != null,
-                    safing = safingLine(phase, telemetry, relayed, verdict), syncer = syncer, onTool = onTool,
-                    onChannel = LocalPyroChannelPage.current?.let { page ->
-                        { ch ->
-                            // The page is synced over this link.
-                            fleet.setActiveDevice(device.deviceId)
-                            page.open(ch, identity.unitId)
-                        }
-                    },
-                    // Said only of live Bluetooth data (docs/glossary.md).
-                    isSafe = phase == DisplayPhase.OFF && !gone && freshness.staleAgeSec(nowMs) == null,
+            DashboardCard.PYRO -> {
+                // One of the five state lines of docs/glossary.md, whatever the phase.
+                val ladder = PyroLadder.of(
+                    telemetry, relayed, freshness, nowMs,
+                    powerOffSent = phase == DisplayPhase.POWER_OFF_SENT,
+                    poweringOn = session.poweringOn.collectAsState().value, linkDown = gone,
                 )
+                if (phase == DisplayPhase.POWER_OFF_SENT) {
+                    PyroNotKnownCard(ladder)
+                } else {
+                    PyroCard(
+                        session, rememberPyroRocket(fleet, session, profileStore, syncer), telemetry, dataStatus, phase,
+                        profileStore, fleet.knownDevices, inRocket = rocket != null,
+                        ladder = ladder, syncer = syncer, onTool = onTool,
+                        onChannel = LocalPyroChannelPage.current?.let { page ->
+                            { ch ->
+                                // The page is synced over this link.
+                                fleet.setActiveDevice(device.deviceId)
+                                page.open(ch, identity.unitId)
+                            }
+                        },
+                    )
+                }
             }
             DashboardCard.POSITION -> if (showValues) {
                 PositionCard(telemetry, fix, receiver = if (relayed) null else identity.fcGnss, faded, nowMs)
@@ -784,11 +791,17 @@ private fun PowerButton(
         PowerOffQuestion(prompt, onPowerOff = { board.beginPowerOff() }, onClose = { asked = null })
     }
     if (phase == DisplayPhase.OFF) {
-        Button(
-            onClick = { session.beginPowerOn() }, Modifier.fillMaxWidth(),
-            enabled = !poweringOn && !LocalLinkDropped.current,
-            colors = ButtonDefaults.buttonColors(containerColor = tr.verdictOk, contentColor = Color.White),
-        ) { Text(if (poweringOn) "Powering on…" else "Power on") }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Button(
+                onClick = { session.beginPowerOn() }, Modifier.fillMaxWidth(),
+                enabled = !poweringOn && !LocalLinkDropped.current,
+                colors = ButtonDefaults.buttonColors(containerColor = tr.verdictOk, contentColor = Color.White),
+            ) { Text(if (poweringOn) "Powering on…" else "Power on") }
+            Text(
+                if (poweringOn) PowerOnText.BUSY_CAPTION else PowerOnText.CAPTION,
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     } else {
         val download by session.downloadState.collectAsState()
         val sendsFile by session.sendsFile.collectAsState()
@@ -843,23 +856,15 @@ private fun PowerOffQuestion(prompt: PowerOffPrompt, onPowerOff: () -> Unit, onC
     dismissButton = { TextButton(onClick = onClose) { Text("Cancel") } },
 )
 
-/** Coming down and on the ground: what to know before anyone touches it. */
-private fun safingLine(phase: DisplayPhase, t: TelemetryData, relayed: Boolean, verdict: PadVerdict): String? = when {
-    phase != DisplayPhase.DESCENT && phase != DisplayPhase.LANDED || t.simActive -> null
-    PadVerdict.firedUnknown(t, relayed) -> "Cannot tell which charges fired. Treat all as live."
-    else -> verdict.reasons.firstOrNull()?.long
-}
-
 /**
  * Pyro tiles: iOS PyroChannelsView twin (2x2 grid).  Every tile shows its
- * channel's continuity ([PyroReading]), with FIRED beside it once it has fired.
+ * channel's continuity ([PyroReading]), with what is known of its pulse beside
+ * its name ([PyroLadder.Mark]).
  *
  * On a base-station link too (#838 item 7), with continuity from the relayed
  * health scorecard: at the pad that is the only link there is.
  *
- * [safing]: what to know before anyone touches the rocket, once the charges
- * have had their chance.  [isSafe]: live data says that the flight computer is
- * off.
+ * [ladder]: the title, the lines under it, the marks and the footer (#2157).
  */
 @Composable
 private fun PyroCard(
@@ -872,8 +877,7 @@ private fun PyroCard(
     profileStore: RocketProfileStore,
     knownDevices: KnownDeviceStore,
     inRocket: Boolean,
-    safing: String?,
-    isSafe: Boolean,
+    ladder: PyroLadder,
     syncer: ActiveRocketSyncer?,
     onTool: (String?) -> Unit,
     /** Opens a channel's page, over the board's own link. */
@@ -890,13 +894,9 @@ private fun PyroCard(
     // The board's own, also once its link has dropped.
     val config = liveConfig ?: session.configBeforeDrop
     val units = LocalUnitSystem.current
-    // No armed/fired bits exist on the relay path — the LoRa downlink
-    // carries no pyro_status — so force them false rather than render
-    // a zero as a reading (iOS relayMode does the same).
-    val armed = PyroCardPolicy.armed(relay, telemetry.pyroArmed)
 
     @Composable
-    fun tile(ch: Int, fired: Boolean, modifier: Modifier) {
+    fun tile(ch: Int, modifier: Modifier) {
         val continuity = pyroContinuityOf(
             telemetry = telemetry,
             channel = ch,
@@ -912,7 +912,7 @@ private fun PyroCard(
         PyroTile(
             ch = ch,
             text = PyroTestText.trigger(set, units),
-            fired = fired,
+            mark = ladder.marks[ch - 1],
             reading = PyroReading.of(telemetry, ch, continuity, relayed = relay, enabled = set?.enabled == true),
             modifier = modifier,
             // The channel's page: on a relay only to look at.  None for a board
@@ -928,42 +928,33 @@ private fun PyroCard(
     Card(Modifier.fillMaxWidth().greyedByDrop()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val landing = phase == DisplayPhase.DESCENT || phase == DisplayPhase.LANDED
-            Text(
-                when {
-                    isSafe -> "Pyro SAFE"
-                    !landing -> PyroCardPolicy.title(relay, armed)
-                    armed -> "Pyro & Safing — ARMED"
-                    else -> "Pyro & Safing"
-                },
-                style = MaterialTheme.typography.titleMedium,
-            )
-            if (isSafe) {
-                Text(
-                    LinkLoss.SAFE, style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            if (safing != null) {
-                Text(safing, style = MaterialTheme.typography.titleSmall, color = TrTheme.colors.rowStop)
+            Text(ladder.title, style = MaterialTheme.typography.titleMedium)
+            PyroLadderLines(ladder)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                tile(1, Modifier.weight(1f))
+                tile(2, Modifier.weight(1f))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                // Fired bits are direct-link only, like armed.
-                tile(1, PyroCardPolicy.fired(relay, telemetry.pyro1Fired), Modifier.weight(1f))
-                tile(2, PyroCardPolicy.fired(relay, telemetry.pyro2Fired), Modifier.weight(1f))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                tile(3, PyroCardPolicy.fired(relay, telemetry.pyro3Fired), Modifier.weight(1f))
-                tile(4, PyroCardPolicy.fired(relay, telemetry.pyro4Fired), Modifier.weight(1f))
+                tile(3, Modifier.weight(1f))
+                tile(4, Modifier.weight(1f))
             }
             // #1231: one quiet line, only when the tiles are NOT
             // showing what the flight computer will fire on — or it
             // holds nothing at all.  iOS PyroChannelsView twin.  On a relay
             // not once the charges have had their chance: nobody goes back to
             // Bluetooth for a trigger then (owner, 2026-12-28).
-            (PyroCardPolicy.provenanceNote(relay, config, telemetry.pwrPinOn, inRocket = inRocket)
-                ?: pyro.note.takeUnless { landing })?.let { note ->
+            PyroCardPolicy.provenanceNote(relay, config, telemetry.pwrPinOn, inRocket = inRocket)?.let { note ->
                 Text(
                     note,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (!landing) PyroRocketNote(pyro)
+            // What the radio does not carry: a fact, with nothing to tap.
+            ladder.footer?.let { footer ->
+                Text(
+                    footer,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1396,15 +1387,15 @@ internal fun DiagStat(label: String, value: String, modifier: Modifier = Modifie
 }
 
 /**
- * iOS pyroTile twin.  Header: "CH n", FIRED once it has fired, and at the other
- * end the channel's continuity ([PyroReading]; null: the board does not read
- * it now).  Below: the trigger text or "Disabled".
+ * iOS pyroTile twin.  Header: "CH n", what is known of its pulse ([mark]), and
+ * at the other end the channel's continuity ([PyroReading]; null: the board
+ * does not read it now).  Below: the trigger text or "Disabled".
  */
 @Composable
 private fun PyroTile(
     ch: Int,
     text: String,
-    fired: Boolean,
+    mark: PyroLadder.Mark?,
     reading: PyroReading?,
     modifier: Modifier = Modifier,
     /** Opens the channel's page. */
@@ -1423,13 +1414,19 @@ private fun PyroTile(
         SideBySide {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("CH $ch", style = MaterialTheme.typography.bodyMedium.copy(fontWeight = bold))
-                if (fired) {
+                // A fill for what happened or did not; plain grey for what nobody can say.
+                val fill = when (mark) {
+                    PyroLadder.Mark.FIRED -> tr.pyroFired
+                    PyroLadder.Mark.NOT_FIRED -> tr.statusBad
+                    PyroLadder.Mark.NOT_SENT, PyroLadder.Mark.SIM, null -> null
+                }
+                if (mark != null) {
                     Text(
-                        "FIRED",
-                        color = Color.White,
+                        mark.text,
+                        color = if (fill != null) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = bold),
-                        modifier = Modifier
-                            .background(tr.pyroFired, RoundedCornerShape(4.dp))
+                        modifier = if (fill == null) Modifier else Modifier
+                            .background(fill, RoundedCornerShape(4.dp))
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }

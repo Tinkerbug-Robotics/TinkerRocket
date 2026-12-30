@@ -177,8 +177,8 @@ class PyroChannelScreenTest : BoardTestBench() {
         val board = atlasWithItsBoard()!!
         showTiles(board)
         tap("CH 1")
-        assertEquals(listOf(1, 1, 0), says("CH1 · Atlas", "The flight computer holds: 300ft on descent.", "CH 1"))
-        assertEquals("300", field("Altitude"))
+        assertEquals(listOf(1, 1, 0), says("CH1 · Atlas", "The flight computer holds: 300ft AGL on descent.", "CH 1"))
+        assertEquals("300", field("Altitude AGL"))
 
         pick("Time after apogee", from = "Altitude on descent")
         assertEquals("", field("Delay"))
@@ -222,7 +222,7 @@ class PyroChannelScreenTest : BoardTestBench() {
             toggleEnabled()
             leave()
             assertEquals(
-                listOf(1, 1), says("Save changes to CH1?", "The flight computer still has 300ft on descent."),
+                listOf(1, 1), says("Save changes to CH1?", "The flight computer still has 300ft AGL on descent."),
             )
             press("Keep Editing")
             assertTrue(page.isOpen)
@@ -267,20 +267,20 @@ class PyroChannelScreenTest : BoardTestBench() {
         showTheSettings(board)
         open(RocketSettingsGroup.PYRO)
         tap("CH1")
-        fill("Altitude", "400")
+        fill("Altitude AGL", "400")
         // Settings closes with the link: the page is over the front page then.
         syncer.detach()
         connected = null
         showUnderThePage {}
-        assertEquals("400", field("Altitude"))
+        assertEquals("400", field("Altitude AGL"))
         assertEquals(1, count(PyroChannelText.notConnected("Beetle")))
         assertEquals(0, count("The flight computer holds", substring = true))
         turns++
-        assertEquals("400", field("Altitude"))
+        assertEquals("400", field("Altitude AGL"))
 
         linked()
-        assertEquals("400", field("Altitude"))
-        assertEquals(1, count("The flight computer holds: 300ft on descent."))
+        assertEquals("400", field("Altitude AGL"))
+        assertEquals(1, count("The flight computer holds: 300ft AGL on descent."))
 
         syncer.detach()
         connected = null
@@ -302,7 +302,7 @@ class PyroChannelScreenTest : BoardTestBench() {
         showTiles(board)
         tap("CH 1")
         assertEquals(1, count(PyroChannelText.otherRefused(3)))
-        fill("Altitude", "300")
+        fill("Altitude AGL", "300")
         press("Save")
         assertEquals(91.44f, channel1.value, 0.01f)
         assertEquals("in the readiness and under the tiles", 2, count(PYRO_1_NOT_SENT.replace("channel 1", "channel 3")))
@@ -345,14 +345,14 @@ class PyroChannelScreenTest : BoardTestBench() {
     fun theTest_isOnThePage() {
         showTiles(atlasWithItsBoard()!!)
         tap("CH 1")
-        fill("Altitude", "400")
+        fill("Altitude AGL", "400")
         assertEquals(1, count("Continuity"))
         tap(PyroChannelText.TEST)
         assertEquals("the test fire is up", 0, count("CH1 · Atlas"))
         // What the board holds, not what is typed.
-        assertEquals(listOf(1, 1, 0), says("Atlas, CH1", "Set to 300ft on descent", "VIA LoRa"))
+        assertEquals(listOf(1, 1, 0), says("Atlas, CH1", "Set to 300ft AGL on descent", "VIA LoRa"))
         goBack()
-        assertEquals("400", field("Altitude"))
+        assertEquals("400", field("Altitude AGL"))
     }
 
     // ── The test ─────────────────────────────────────────────────────────
@@ -366,7 +366,7 @@ class PyroChannelScreenTest : BoardTestBench() {
         tap(PyroTestText.BUTTON)
         assertEquals(
             listOf(1, 1, 1, 1, 3, 4),
-            says("Test Pyro Channel · Atlas", "CH1", "CH4", "300ft on descent", "Disabled", "Test"),
+            says("Test Pyro Channel · Atlas", "CH1", "CH4", "300ft AGL on descent", "Disabled", "Test"),
         )
         tap("CH3")
         assertEquals(listOf(1, 1, 1), says("Atlas, CH3", "Disabled. The test fires it anyway.", "FIRE"))
@@ -537,7 +537,7 @@ class PyroChannelScreenTest : BoardTestBench() {
         )
         assertEquals(0, compose.onAllNodes(isToggleable()).fetchSemanticsNodes().size)
         tap(PyroChannelText.TEST)
-        assertEquals(listOf(1, 1, 1, 1), says("Atlas, CH1", "Board ID 1", "Set to 300ft on descent", "VIA LoRa"))
+        assertEquals(listOf(1, 1, 1, 1), says("Atlas, CH1", "Board ID 1", "Set to 300ft AGL on descent", "VIA LoRa"))
         goBack()
         goBack()
         tap("CH 3")
@@ -558,6 +558,26 @@ class PyroChannelScreenTest : BoardTestBench() {
         )
         tap(PyroChannelText.TEST)
         assertEquals(listOf(1, 1, 1), says("Big Blue, CH1", "Board ID 2", PyroTestText.UNKNOWN))
+    }
+
+    /** A change of them waits on this phone, so the board would fire by its old ones (#2157 GAP-B2). */
+    @Test
+    fun overTheRadio_aChangeThatWaits_isSaid() {
+        overTheRadio()
+        assertEquals(listOf(0, 0), says(PyroRocket.OWED_NOTE, PyroRocket.UNKNOWN_NOTE))
+        store.edit(atlas) { it.copy(pyro1TriggerValue = 121.92f) }
+        compose.waitForIdle()
+        assertEquals(listOf(1, 0, 4), says(PyroRocket.OWED_NOTE, PyroRocket.UNKNOWN_NOTE, PyroTestText.UNKNOWN))
+        fun noteColor() = compose.onNodeWithText(PyroRocket.OWED_NOTE, useUnmergedTree = true).color()
+        val warns = noteColor()
+        tap("CH 1")
+        assertEquals(listOf(1, 1, 0), says(PyroRocket.OWED_NOTE, PyroTestText.UNKNOWN, PyroTestText.TO_CHANGE))
+        assertEquals(warns, noteColor())
+        goBack()
+        // With no channel on, there is nothing to warn of.
+        store.edit(atlas) { it.copy(pyro1Enabled = false) }
+        compose.waitForIdle()
+        assertNotEquals(warns, noteColor())
     }
 
     /** The page and the test are of the rocket they were opened for, whichever the base station follows by then. */
@@ -603,11 +623,11 @@ class PyroChannelScreenTest : BoardTestBench() {
         val board = atlasWithItsBoard()!!
         showTheSettings(board)
         open(RocketSettingsGroup.PYRO)
-        assertEquals(listOf(1, 1, 3, 1), says("CH1", "300ft on descent", "Disabled", "✓ On the Flight Computer"))
+        assertEquals(listOf(1, 1, 3, 1), says("CH1", "300ft AGL on descent", "Disabled", "✓ On the Flight Computer"))
         tap("CH1")
-        fill("Altitude", "400")
+        fill("Altitude AGL", "400")
         press("Save")
-        assertEquals(listOf(1, 1), says("400ft on descent", PyroDelivery.Sending.text))
+        assertEquals(listOf(1, 1), says("400ft AGL on descent", PyroDelivery.Sending.text))
         repeat(8) {
             nowMs += 1_250
             board.telemetry()
@@ -656,7 +676,7 @@ class PyroChannelScreenTest : BoardTestBench() {
             Triple("Min time", "61", "The rocket accepts 0 to 60 s."),
             Triple("Max tilt since launch (°)", "5", "The rocket accepts 20 to 90°."),
             Triple("Max tilt when it fires (°)", "50", "The rocket accepts 1 to 45°."),
-            Triple("Min height above pad (ft)", "3", "The rocket accepts 10 to 32808 ft."),
+            Triple("Min height AGL (ft)", "3", "The rocket accepts 10 to 32808 ft."),
             Triple("Min climb rate (ft/s)", "3", "The rocket accepts 10 to 3280 ft/s."),
             Triple("Predicted tilt (°)", "0", "The rocket accepts 1 to 20°."),
             Triple("Max delay", "1", "The rocket accepts 45 to 60 s."),
@@ -673,7 +693,7 @@ class PyroChannelScreenTest : BoardTestBench() {
             fill(label, was)
             assertEquals(label, colors[0], compose.onNodeWithText(range).color())
         }
-        fill("Min height above pad (ft)", "100")
+        fill("Min height AGL (ft)", "100")
         compose.onNodeWithText("Save").assertIsEnabled()
     }
 
@@ -683,10 +703,10 @@ class PyroChannelScreenTest : BoardTestBench() {
         atlasWithItsBoard(link = false)
         showTheSettings(null)
         open(RocketSettingsGroup.PYRO)
-        val taken = compose.onNodeWithText("300ft on descent", useUnmergedTree = true).color()
+        val taken = compose.onNodeWithText("300ft AGL on descent", useUnmergedTree = true).color()
         store.edit(atlas) { it.copy(pyro1TriggerValue = 2f) }
         assertEquals(1, count(PYRO_1_NOT_SENT))
-        assertNotEquals(taken, compose.onNodeWithText("7ft on descent", useUnmergedTree = true).color())
+        assertNotEquals(taken, compose.onNodeWithText("7ft AGL on descent", useUnmergedTree = true).color())
     }
 
     /** On a narrow phone with the largest text. */
