@@ -59,6 +59,7 @@ import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.StartRefusal
 import com.tinkerbug.tinkerrocket.session.ScanChannelPick
 import com.tinkerbug.tinkerrocket.session.ScanStart
+import com.tinkerbug.tinkerrocket.session.SimBanner
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -305,7 +306,7 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
                 onDismissRequest = { confirmLaunch = false },
                 title = { Text("Simulated flight") },
                 text = {
-                    Text("The rocket flies on synthetic sensors. Pyro channels don't fire.")
+                    Text("The rocket flies on synthetic sensors. Pyro channels don't fire. ${SimBanner.BEFORE_START}")
                 },
                 confirmButton = {
                     TextButton(onClick = {
@@ -353,7 +354,7 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
         }
         Text(
             "Runs a 1D flight model on the rocket with synthetic sensor data. " +
-                "Voice, LoRa, and logging all work. Pyro channels don't fire.",
+                "Voice, LoRa, and logging all work. Pyro channels don't fire. ${SimBanner.BEFORE_START}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

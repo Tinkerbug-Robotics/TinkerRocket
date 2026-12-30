@@ -21,7 +21,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.SignalCellularAlt
+import androidx.compose.material.icons.filled.SignalCellularOff
+import androidx.compose.material.icons.filled.SyncProblem
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -73,6 +77,7 @@ import com.tinkerbug.tinkerrocket.session.FlightSeen
 import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
 import com.tinkerbug.tinkerrocket.session.LoraDot
+import com.tinkerbug.tinkerrocket.session.PadNotes
 import com.tinkerbug.tinkerrocket.session.PadVerdict
 import com.tinkerbug.tinkerrocket.session.PinnedRow
 import com.tinkerbug.tinkerrocket.session.PyroLadder
@@ -132,8 +137,28 @@ internal class AttentionNote(
 )
 
 /**
- * Every warning that is not a reason in the Readiness card, together.  Notes:
- * none of them changes the verdict or keeps a board from arming.
+ * One of the list's own lines ([PadNotes]).  [settings]: what opens Settings
+ * here, null where nothing can.
+ */
+internal fun AttentionNote(note: PadNotes.Note, settings: (() -> Unit)? = null): AttentionNote =
+    AttentionNote(note.text, note.kind.icon, note.level, settings.takeIf { note.opensSettings })
+
+private val PadNotes.Kind.icon: ImageVector
+    get() = when (this) {
+        PadNotes.Kind.FIRMWARE -> Icons.Filled.SyncProblem
+        PadNotes.Kind.LORA_OFF, PadNotes.Kind.RADIO_BOARD -> Icons.Filled.SignalCellularOff
+        PadNotes.Kind.BATTERY, PadNotes.Kind.HOLDUP -> Icons.Filled.BatteryAlert
+        PadNotes.Kind.TRIMMED -> Icons.Filled.SignalCellularAlt
+        PadNotes.Kind.PACING -> Icons.Filled.Timer
+        PadNotes.Kind.PYRO_FAULT, PadNotes.Kind.TWO_BOARDS, PadNotes.Kind.PYRO_OVERLAP,
+        PadNotes.Kind.NOT_CALIBRATED, PadNotes.Kind.FIRMWARE_DIFFERS,
+        -> Icons.Filled.Warning
+    }
+
+/**
+ * Every warning that is not a reason of the verdict, together ([PadNotes]).
+ * None of them changes the verdict or keeps a board from arming, and none is
+ * red while the verdict judges the board: what is red on the pad is a reason.
  */
 @Composable
 internal fun AttentionCard(notes: List<AttentionNote>) {

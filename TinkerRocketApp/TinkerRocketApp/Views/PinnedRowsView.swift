@@ -195,7 +195,7 @@ struct PinnedRowsView: View {
     private func spoken(_ named: NamedRow, isShown: Bool) -> String {
         let row = named.row
         var parts: [String?] = [named.name, named.board, row.phase == .powerOffSent ? nil : row.phase.word.capitalized,
-                                row.age.text, row.headline.spoken]
+                                row.sim ? SimBanner.tagSpoken : nil, row.age.text, row.headline.spoken]
         if named.rocket.lost != nil { parts.append("Bluetooth Lost") }
         if isShown {
             if showsReasons && row.opensReasons { parts += row.verdict.reasons.map(\.long) }
@@ -287,6 +287,7 @@ struct ShownRocketRow: View {
                     Text(board).font(.caption).foregroundColor(.secondary).lineLimit(1)
                 }
                 Text(row.phase.word).font(.footnote.weight(.semibold)).lineLimit(1).fixedSize()
+                if row.sim { SimTag() }
                 if speaks { SpeakerMark() }
                 Spacer(minLength: 0)
                 Text(row.age.text)
@@ -404,6 +405,7 @@ private struct OtherRocketRow: View {
         HStack(spacing: 8) {
             Text(named.shortName).font(.subheadline.weight(.bold)).lineLimit(1)
             Text(row.phase.word).font(.footnote.weight(.semibold)).lineLimit(1).fixedSize()
+            if row.sim { SimTag() }
             if speaks { SpeakerMark() }
             Spacer(minLength: 0)
             headline.font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8).layoutPriority(1)
@@ -433,6 +435,20 @@ private struct OtherRocketRow: View {
         case .recovery(let away):
             Text(PinnedRow.Headline.awayText(away)).monospacedDigit()
         }
+    }
+}
+
+/// Beside the phase of a rocket whose flight is a simulated one.
+private struct SimTag: View {
+    var body: some View {
+        Text(SimBanner.tag)
+            .font(.caption2.weight(.heavy))
+            .foregroundColor(.white)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(TRColor.verdictCaution)
+            .cornerRadius(4)
+            .fixedSize()
     }
 }
 
