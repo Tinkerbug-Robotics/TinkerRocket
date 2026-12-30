@@ -140,9 +140,8 @@ class BLEFleet: NSObject, ObservableObject {
         return recovery(ofBoard: rid, on: bs)
     }
 
-    /// What the app says and shows of its rockets with no screen asking: a
-    /// rocket that turned red on the pad, the radio link, and a launch its
-    /// flight computer did not detect (`FleetAlerts`).
+    /// What the app says of its rockets with no screen asking: a rocket that
+    /// turned red on the pad, and the radio link (`FleetAlerts`).
     private(set) lazy var alerts = FleetAlerts(fleet: self)
 
     func flightSeen(of key: RocketKey?) -> FlightSeen? {

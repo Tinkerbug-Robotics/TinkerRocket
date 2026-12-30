@@ -1,9 +1,9 @@
 import XCTest
 @testable import TinkerRocketApp
 
-/// What reaches the voice and the pop-up from boards that are connected,
-/// through the fleet: the rules themselves are VoiceAlertCasesTests'. Android
-/// twin: FleetAlertsTest.kt.
+/// What reaches the voice from boards that are connected, through the fleet:
+/// the rules themselves are VoiceAlertCasesTests'. Android twin:
+/// FleetAlertsTest.kt.
 @MainActor
 final class FleetAlertsTests: XCTestCase {
 
@@ -16,7 +16,6 @@ final class FleetAlertsTests: XCTestCase {
         func reset() {}
         func followStream(baseline: TelemetryData?) {}
         func say(_ text: String) { said.append(text) }
-        func sayNow(_ text: String) { said.append("now: \(text)") }
     }
 
     private static let good = 0x100555        // every check it has is OK
@@ -27,9 +26,6 @@ final class FleetAlertsTests: XCTestCase {
     private var fleet: BLEFleet!
     private var voice: Voice!
     private var later: TimeInterval = 0
-    private var canShow = true
-    private var notices: [MissedLaunchNotice] = []
-    private var vibrations = 0
 
     override func setUp() async throws {
         suiteName = "FleetAlertsTests-\(UUID().uuidString)"
@@ -46,11 +42,6 @@ final class FleetAlertsTests: XCTestCase {
         fleet.alerts.rows = { [unowned self] _ in
             self.fleet.namedRows(store: store, syncer: ActiveRocketSyncer(), phone: nil, now: Date())
         }
-        fleet.alerts.present = { [unowned self] in
-            if self.canShow { self.notices.append($0) }
-            return self.canShow
-        }
-        fleet.alerts.vibrate = { [unowned self] in self.vibrations += 1 }
     }
 
     override func tearDown() async throws {
@@ -116,10 +107,9 @@ final class FleetAlertsTests: XCTestCase {
         let bs = station()
         forSeconds(5) { hears(bs, 1); hears(bs, 2) }
         fleet.hiddenRocketKeys.insert(RocketKey(networkID: 5, rocketID: 2))
-        forSeconds(20) { hears(bs, 1); hears(bs, 2, health: Self.noImu, height: 200, rate: 90) }
+        forSeconds(20) { hears(bs, 1); hears(bs, 2, health: Self.noImu) }
         XCTAssertEqual(voice.said, [])
         XCTAssertEqual(voice.voiceRocket(), VoiceRocket(name: "Board 1", several: false))
-        XCTAssertTrue(notices.isEmpty)
     }
 
     // MARK: - Links
@@ -177,38 +167,5 @@ final class FleetAlertsTests: XCTestCase {
         let back = station(base)
         forSeconds(100) { hears(back, 1) }
         XCTAssertEqual(voice.said, [], "and neither when it is back")
-    }
-
-    // MARK: - A launch nobody detected
-
-    func testALaunchNobodyDetectedIsSaidAndShownOnce() {
-        let bs = station()
-        forSeconds(3) { hears(bs, 1) }
-        forSeconds(8) { hears(bs, 1, height: 200, rate: 90) }
-        XCTAssertEqual(voice.said, ["now: Launch not detected. No deployment."])
-        XCTAssertEqual(notices, [MissedLaunchNotice(title: "Launch Not Detected",
-                                                    text: VoiceWords.launchNotDetectedText("Board 1"))])
-        XCTAssertEqual(vibrations, 1)
-    }
-
-    func testThePopUpWaitsUntilItCanBeShown() {
-        let bs = station()
-        canShow = false
-        forSeconds(3) { hears(bs, 1); hears(bs, 2) }
-        forSeconds(4) { hears(bs, 1); hears(bs, 2, height: 200, rate: 90) }
-        XCTAssertEqual(voice.said, ["now: Board 2. Launch not detected. No deployment."])
-        XCTAssertTrue(notices.isEmpty)
-        XCTAssertEqual(vibrations, 0)
-        canShow = true
-        quiet(5)
-        XCTAssertEqual(notices.count, 1)
-        XCTAssertEqual(vibrations, 1)
-    }
-
-    func testTheVirtualRocketIsNotWatchedForOne() {
-        let device = connect(VirtualRocketDriver.peripheralID, "Virtual")
-        device.receive(report: "config_identity", ["uid": "V", "un": "Booster", "nid": 5, "rid": 1])
-        forSeconds(5) { device.receive(#"{"st":"READY","fs":16,"palt":200,"arate":90,"h":\#(Self.good)}"#) }
-        XCTAssertTrue(notices.isEmpty)
     }
 }

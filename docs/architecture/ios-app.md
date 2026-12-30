@@ -200,13 +200,11 @@ fires, landing) and the launch its time counts from.
   and the announcer says "Predicted landing" once that time has passed and the link has
   been quiet for 1.5 s. Scored against the flight logs by
   `Data_Analysis/touchdown_call_eval.py`.
-- **`FleetAlerts`** is what the app says and shows of a rocket with no screen asking. Every
+- **`FleetAlerts`** is what the app says of a rocket with no screen asking. Every
   second it hands the dashboard's rows to `RocketCallouts`, which has two things to say: a
   rocket that was Ready to fly and turned red, and the radio link to a rocket lost or back.
-  A Bluetooth link is never called out. `MissedLaunch` watches each rocket's frames for a
-  climb while the state still reads on the pad; that one is spoken at once and shown over
-  whatever screen is up. The words are in `VoiceWords`, and both apps play the cases in
-  `tests_cpp/fixtures/app_behavior/voice_alerts.json`.
+  A Bluetooth link is never called out. The words are in `VoiceWords`, and both apps play
+  the cases in `tests_cpp/fixtures/app_behavior/voice_alerts.json`.
 - **`FlightWatch`** puts on the Flight card what the voice says of a flight: the clock from
   launch, the parachutes, the touchdown. The fleet holds one for each rocket and feeds it
   every frame, with the voice off too. It runs its own `DeploymentWatcher` and

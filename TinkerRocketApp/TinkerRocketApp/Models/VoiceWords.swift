@@ -4,7 +4,7 @@
 //
 //  The words of the callouts and alerts that came with #2157's "Voice and
 //  alerts in one pass": liftoff, a rocket's link, a rocket on the pad, which
-//  rocket is meant, where it landed, and a launch nobody detected.
+//  rocket is meant, and where it landed.
 //
 //  Android twin: VoiceWords.kt.  Both apps run the cases in
 //  tests_cpp/fixtures/app_behavior/voice_alerts.json, words included.
@@ -18,7 +18,6 @@ enum VoiceWords {
     static let rocketLinkBack = "Rocket link back"
     static let landed = "Landed"
     static let predictedLanding = "Predicted landing"
-    static let launchNotDetected = "Launch not detected. No deployment."
 
     /// The voice moved to another rocket.
     static func nowCalling(_ name: String) -> String { "Now calling \(name)" }
@@ -66,15 +65,5 @@ enum VoiceWords {
     /// pad or the rocket has no position.
     static func landing(_ word: String, fromPad: String?) -> String {
         fromPad.map { "\(word). \($0)" } ?? "\(word)."
-    }
-
-    // MARK: - A launch nobody detected
-
-    static let launchNotDetectedTitle = "Launch Not Detected"
-    /// What the app can see, and what follows from it. It reads the rocket's
-    /// height, not its engine: the words say so.
-    static func launchNotDetectedText(_ name: String) -> String {
-        "\(name) is in the air, but its flight computer still reads ON PAD. It fires no charge and records nothing"
-            + " while it does. Watch for it coming down without a parachute."
     }
 }

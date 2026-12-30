@@ -19,12 +19,11 @@ internal fun rememberHaptics(): (HapticTap) -> Unit {
     return remember(view) { { tap -> view.vibrate(tap.kind) } }
 }
 
-internal fun View.vibrate(kind: HapticKind) {
+private fun View.vibrate(kind: HapticKind) {
     performHapticFeedback(
         when (kind) {
             HapticKind.TAP -> HapticFeedbackConstants.VIRTUAL_KEY
             HapticKind.FIRM -> HapticFeedbackConstants.LONG_PRESS
-            HapticKind.WARNING -> HapticFeedbackConstants.REJECT
         },
     )
 }

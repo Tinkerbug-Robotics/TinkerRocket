@@ -1,6 +1,6 @@
 {
  "_comment": [
-  "What the phone says, and when it keeps quiet (#2157 'Voice and alerts in one pass': T05-S6, T01-S6, GAP-E5, T11-S8, T06-S9, GAP-B10, GAP-E15).",
+  "What the phone says, and when it keeps quiet (#2157 'Voice and alerts in one pass': T05-S6, T01-S6, GAP-E5, T11-S8, T06-S9, GAP-E15).",
   "Both apps play every case: VoiceAlertCasesTests.swift on the iPhone, VoiceAlertCasesTest.kt on Android.",
   "",
   "The owner's rules of 2026-12-29 that these cases hold:",
@@ -10,21 +10,18 @@
   "- The app never counts down to a rocket's launch.",
   "",
   "flights: the flight's own callouts (FlightAnnouncer). Steps are in order; 't' is seconds on the announcer's clock.",
-  "  A step with 'st' is one telemetry frame: st, flags (launch, apogee, pastApogee, landed, sim), alt and rate (m, m/s, by the",
+  "  A step with 'st' is one telemetry frame: st, flags (launch, apogee, pastApogee, landed), alt and rate (m, m/s, by the",
   "  barometer). apogee is the live vote with the latch, pastApogee the latch alone, as near the ground, where the votes clear;",
   "  maxAlt, maxSpeed, lat, lon, and stale for a frame the base station re-sent of a rocket it no longer hears.",
   "  'rocket' sets which rocket the frames are of and whether the dashboard shows more than this one; null for not known.",
   "  'follow' moves the voice to another rocket's frames, with that rocket's frame before; 'reset' is a base station taking over.",
-  "  'say' is a line that is not the flight's own, spoken after whatever is playing; 'sayNow' is one spoken over it.",
+  "  'say' is a line that is not the flight's own, spoken after whatever is playing.",
   "  'speaks' is how long one sentence keeps the voice busy, in seconds. A readout that comes round while it is busy is dropped.",
   "  says: what the voice was handed, in order. cut true: over whatever was playing. cut false: after it.",
   "",
   "rockets: what is said of a rocket outside a flight (RocketCallouts), looked at once a second from 't' to 'until'.",
   "  level is the verdict's colour (ok, caution, stop, neutral), headline its words. radio: 'live' while a base station hears it,",
-  "  a number for the second it was last heard, absent for a rocket no base station hears. lostAfter is 60 unless given.",
-  "",
-  "missedLaunch: frames of one rocket; seenAt is the frame on which the app is sure it flies undetected, null for never.",
-  "  galt is the height by GNSS in m, nsat the satellites; both come through a base station only."
+  "  a number for the second it was last heard, absent for a rocket no base station hears. lostAfter is 60 unless given."
  ],
 
  "words": {
@@ -33,9 +30,6 @@
   "rocketLinkBack": "Rocket link back",
   "landed": "Landed",
   "predictedLanding": "Predicted landing",
-  "launchNotDetected": "Launch not detected. No deployment.",
-  "launchNotDetectedTitle": "Launch Not Detected",
-  "launchNotDetectedText": ["Atlas", "Atlas is in the air, but its flight computer still reads ON PAD. It fires no charge and records nothing while it does. Watch for it coming down without a parachute."],
   "nowCalling": ["Atlas", "Now calling Atlas"],
   "named": [["Atlas", "Liftoff", "Atlas. Liftoff"], [null, "Liftoff", "Liftoff"], ["", "Liftoff", "Liftoff"]]
  },
@@ -283,16 +277,14 @@
     {"t": 5, "st": "INFLIGHT", "flags": ["launch"], "alt": 700, "rate": 40},
     {"t": 10, "st": "INFLIGHT", "flags": ["launch"], "alt": 850, "rate": 20},
     {"t": 11, "say": "Rocket link back"},
-    {"t": 12, "st": "INFLIGHT", "flags": ["launch", "apogee"], "alt": 900, "rate": -1, "maxAlt": 900},
-    {"t": 13, "sayNow": "Launch not detected. No deployment."}
+    {"t": 12, "st": "INFLIGHT", "flags": ["launch", "apogee"], "alt": 900, "rate": -1, "maxAlt": 900}
    ],
    "says": [
     {"t": 0, "text": "500 meters, climbing 50 meters per second", "cut": false},
     {"t": 1, "text": "Rocket link lost", "cut": false},
     {"t": 10, "text": "850 meters, climbing 20 meters per second", "cut": false},
     {"t": 11, "text": "Rocket link back", "cut": false},
-    {"t": 12, "text": "Apogee. 900 meters", "cut": true},
-    {"t": 13, "text": "Launch not detected. No deployment.", "cut": true}
+    {"t": 12, "text": "Apogee. 900 meters", "cut": true}
    ]}
  ],
 
@@ -514,140 +506,6 @@
     {"t": 11, "until": 300, "rockets": [{"id": "a", "name": "Atlas", "phase": "off", "level": "neutral", "headline": "Flight computer off", "radio": 10}]}
    ],
    "says": []}
- ],
-
- "missedLaunch": [
-  {"name": "the barometer shows the climb while the state still reads PRELAUNCH",
-   "frames": [
-    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
-    {"t": 10, "st": "PRELAUNCH", "alt": 35, "rate": 70},
-    {"t": 10.5, "st": "PRELAUNCH", "alt": 80, "rate": 110},
-    {"t": 11, "st": "PRELAUNCH", "alt": 140, "rate": 120},
-    {"t": 11.5, "st": "PRELAUNCH", "alt": 200, "rate": 120}
-   ],
-   "seenAt": 11},
-
-  {"name": "the same in READY, the state before it is armed",
-   "frames": [
-    {"t": 0, "st": "READY", "alt": 0, "rate": 0},
-    {"t": 5, "st": "READY", "alt": 60, "rate": 90},
-    {"t": 6, "st": "READY", "alt": 150, "rate": 90}
-   ],
-   "seenAt": 6},
-
-  {"name": "one frame of it is a gust in the airframe",
-   "frames": [
-    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
-    {"t": 10, "st": "PRELAUNCH", "alt": 45, "rate": 30},
-    {"t": 10.5, "st": "PRELAUNCH", "alt": 2, "rate": -1},
-    {"t": 11.5, "st": "PRELAUNCH", "alt": 1, "rate": 0}
-   ],
-   "seenAt": null},
-
-  {"name": "carried up a hill: high, and slow",
-   "frames": [
-    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
-    {"t": 60, "st": "PRELAUNCH", "alt": 45, "rate": 1.5},
-    {"t": 62, "st": "PRELAUNCH", "alt": 48, "rate": 1.5},
-    {"t": 64, "st": "PRELAUNCH", "alt": 51, "rate": 1.5}
-   ],
-   "seenAt": null},
-
-  {"name": "fast near the ground: a pressure jump when a hatch closes",
-   "frames": [
-    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
-    {"t": 1, "st": "PRELAUNCH", "alt": 12, "rate": 25},
-    {"t": 2, "st": "PRELAUNCH", "alt": 20, "rate": 18},
-    {"t": 3, "st": "PRELAUNCH", "alt": 24, "rate": 16}
-   ],
-   "seenAt": null},
-
-  {"name": "a launch the flight computer detected",
-   "frames": [
-    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
-    {"t": 1, "st": "INFLIGHT", "flags": ["launch"], "alt": 40, "rate": 90},
-    {"t": 2, "st": "INFLIGHT", "flags": ["launch"], "alt": 150, "rate": 120},
-    {"t": 3, "st": "INFLIGHT", "flags": ["launch"], "alt": 270, "rate": 110}
-   ],
-   "seenAt": null},
-
-  {"name": "a simulated flight is never one",
-   "frames": [
-    {"t": 0, "st": "PRELAUNCH", "flags": ["sim"], "alt": 0, "rate": 0},
-    {"t": 1, "st": "PRELAUNCH", "flags": ["sim"], "alt": 60, "rate": 90},
-    {"t": 2, "st": "PRELAUNCH", "flags": ["sim"], "alt": 150, "rate": 90}
-   ],
-   "seenAt": null},
-
-  {"name": "frames the base station re-sent prove nothing",
-   "frames": [
-    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
-    {"t": 1, "st": "PRELAUNCH", "alt": 60, "rate": 90, "stale": true},
-    {"t": 3, "st": "PRELAUNCH", "alt": 60, "rate": 90, "stale": true},
-    {"t": 5, "st": "PRELAUNCH", "alt": 60, "rate": 90, "stale": true}
-   ],
-   "seenAt": null},
-
-  {"name": "coming down fast with nothing out, still read as on the pad",
-   "frames": [
-    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
-    {"t": 30, "st": "PRELAUNCH", "alt": 400, "rate": -45},
-    {"t": 31, "st": "PRELAUNCH", "alt": 355, "rate": -45}
-   ],
-   "seenAt": 31},
-
-  {"name": "the barometer is blind, GNSS shows the height",
-   "frames": [
-    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 312, "nsat": 11},
-    {"t": 1, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 313, "nsat": 11},
-    {"t": 10, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 420, "nsat": 9},
-    {"t": 11, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 520, "nsat": 9},
-    {"t": 12, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 600, "nsat": 9},
-    {"t": 13, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 650, "nsat": 9}
-   ],
-   "seenAt": 12},
-
-  {"name": "a GNSS fix that jumps for a frame",
-   "frames": [
-    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 312, "nsat": 11},
-    {"t": 1, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 480, "nsat": 11},
-    {"t": 2, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 311, "nsat": 11},
-    {"t": 3, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 470, "nsat": 11},
-    {"t": 4, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 313, "nsat": 11}
-   ],
-   "seenAt": null},
-
-  {"name": "too few satellites to go by",
-   "frames": [
-    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 312, "nsat": 11},
-    {"t": 10, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 520, "nsat": 5},
-    {"t": 11, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 600, "nsat": 5},
-    {"t": 12, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 680, "nsat": 4},
-    {"t": 13, "st": "PRELAUNCH", "alt": 0, "rate": 0, "galt": 760, "nsat": 4}
-   ],
-   "seenAt": null},
-
-  {"name": "seen once: it is not raised again while it lasts",
-   "frames": [
-    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
-    {"t": 10, "st": "PRELAUNCH", "alt": 60, "rate": 90},
-    {"t": 11, "st": "PRELAUNCH", "alt": 150, "rate": 90},
-    {"t": 12, "st": "PRELAUNCH", "alt": 240, "rate": 90},
-    {"t": 13, "st": "PRELAUNCH", "alt": 330, "rate": 90}
-   ],
-   "seenAt": 11, "seenAgainAt": null},
-
-  {"name": "after the flight computer restarted it can be seen again",
-   "frames": [
-    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
-    {"t": 10, "st": "PRELAUNCH", "alt": 60, "rate": 90},
-    {"t": 11, "st": "PRELAUNCH", "alt": 150, "rate": 90},
-    {"t": 100, "st": "INITIALIZATION", "alt": 0, "rate": 0},
-    {"t": 110, "st": "READY", "alt": 0, "rate": 0},
-    {"t": 200, "st": "READY", "alt": 60, "rate": 90},
-    {"t": 201, "st": "READY", "alt": 150, "rate": 90}
-   ],
-   "seenAt": 11, "seenAgainAt": 201}
  ],
 
  "taps": {

@@ -4,7 +4,6 @@ import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.TestScope
@@ -15,9 +14,8 @@ import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.io.TempDir
 
 /**
- * What reaches the voice and the pop-up from boards that are connected, through
- * the fleet: the rules themselves are VoiceAlertCasesTest's.  iOS twin:
- * FleetAlertsTests.swift.
+ * What reaches the voice from boards that are connected, through the fleet: the
+ * rules themselves are VoiceAlertCasesTest's.  iOS twin: FleetAlertsTests.swift.
  */
 class FleetAlertsTest {
 
@@ -31,7 +29,6 @@ class FleetAlertsTest {
         override fun reset() = Unit
         override fun followStream(baseline: TelemetryData?) = Unit
         override fun say(text: String) { said += text }
-        override fun sayNow(text: String) { said += "now: $text" }
     }
 
     private inner class Bench(val test: TestScope) {
@@ -160,10 +157,9 @@ class FleetAlertsTest {
         val bs = station()
         forSeconds(5) { bs.hears(1); bs.hears(2) }
         fleet.hideRocket(RocketKey(5, 2))
-        forSeconds(20) { bs.hears(1); bs.hears(2, health = NO_IMU, height = 200, rate = 90) }
+        forSeconds(20) { bs.hears(1); bs.hears(2, health = NO_IMU) }
         assertEquals(emptyList(), said)
         assertEquals(VoiceRocket("Board 1", several = false), alerts.voiceRocket())
-        assertNull(alerts.notice.value)
     }
 
     // ── Links ────────────────────────────────────────────────────────────
@@ -223,22 +219,6 @@ class FleetAlertsTest {
         station()
         forSeconds(100) { bs.hears(1) }
         assertEquals(emptyList(), said, "and neither when it is back")
-    }
-
-    // ── A launch nobody detected ─────────────────────────────────────────
-
-    @Test
-    fun aLaunchNobodyDetected_isSaidAndShownOnce() = bench {
-        val bs = station()
-        forSeconds(3) { bs.hears(1); bs.hears(2) }
-        forSeconds(8) { bs.hears(1); bs.hears(2, height = 200, rate = 90) }
-        assertEquals(listOf("now: Board 2. Launch not detected. No deployment."), said)
-        assertEquals(
-            MissedLaunchNotice("Launch Not Detected", VoiceWords.launchNotDetectedText("Board 2")), alerts.notice.value,
-        )
-        alerts.dismiss()
-        forSeconds(5) { bs.hears(1); bs.hears(2, height = 900, rate = 90) }
-        assertNull(alerts.notice.value, "closed, it stays away")
     }
 
     private companion object {

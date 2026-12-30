@@ -19,7 +19,6 @@ final class LostLinkTests: XCTestCase {
         func reset() { resets += 1 }
         func followStream(baseline: TelemetryData?) { handovers += 1 }
         func say(_ text: String) { said.append(text) }
-        func sayNow(_ text: String) { said.append(text) }
     }
 
     private var suiteName: String!

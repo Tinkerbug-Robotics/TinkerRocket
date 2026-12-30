@@ -244,10 +244,9 @@ class AppContainer(app: Application) {
     }
 
     /**
-     * What is said and shown of a rocket with no screen asking (#2157): a rocket
-     * that turned red on the pad, the radio link, and a launch its flight
-     * computer did not detect.  Here for the voice's own reason: the composition
-     * is stopped while the phone is in a pocket.
+     * What is said of a rocket with no screen asking (#2157): a rocket that
+     * turned red on the pad, and the radio link.  Here for the voice's own
+     * reason: the composition is stopped while the phone is in a pocket.
      */
     val alerts = com.tinkerbug.tinkerrocket.session.FleetAlerts(
         fleet = { fleet },

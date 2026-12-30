@@ -1,27 +1,19 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
 
-/** The pop-up of a launch nobody detected. */
-public data class MissedLaunchNotice(val title: String, val text: String)
-
 /**
- * What the app says and shows of its rockets with no screen asking (#2157
- * "Voice and alerts in one pass"): a rocket that turned red on the pad and the
- * radio link ([RocketCallouts]), and a launch the flight computer did not detect
- * ([MissedLaunch]).  It lives with the fleet, not in the composition: a screen
+ * What the app says of its rockets with no screen asking (#2157 "Voice and
+ * alerts in one pass"): a rocket that turned red on the pad, and the radio link
+ * ([RocketCallouts]).  It lives with the fleet, not in the composition: a screen
  * that is stopped runs nothing, and a phone in a pocket shows none.
  *
- * The rules are in those two files and are shared with iOS.  Here are only the
- * facts they are fed: the dashboard's own rows, so the voice never says of a
- * rocket what its row does not show, and when the radio last heard each rocket.
+ * The rules are in that file and are shared with iOS.  Here are only the facts
+ * they are fed: the dashboard's own rows, so the voice never says of a rocket
+ * what its row does not show, and when the radio last heard each rocket.
  *
- * iOS twin: FleetAlerts.swift.  Fleet thread only, but for [notice] and
- * [dismiss].
+ * iOS twin: FleetAlerts.swift.  Fleet thread only.
  */
 public class FleetAlerts(
     private val fleet: () -> FleetManager<DeviceSession>,
@@ -31,29 +23,16 @@ public class FleetAlerts(
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) {
     private val callouts = RocketCallouts()
-    private val missed = mutableMapOf<RocketKey, MissedLaunch>()
 
     /** When a base station last heard each rocket live, in this run of the app.
      *  A rocket it only holds an old frame of was never heard. */
     private val radioHeardAtMs = mutableMapOf<RocketKey, Long>()
     private var lastLookMs: Long? = null
 
-    private val _notice = MutableStateFlow<MissedLaunchNotice?>(null)
-
-    /** Shown over whatever screen is up, until the flier closes it. */
-    public val notice: StateFlow<MissedLaunchNotice?> = _notice.asStateFlow()
-
-    /** The flier has read it. */
-    public fun dismiss() {
-        _notice.value = null
-    }
-
     /** Every rocket frame the fleet is handed, relayed or direct. */
     public fun noteFrame(telemetry: TelemetryData, key: RocketKey) {
-        val now = clock()
         val relayed = (telemetry.sourceRocketId ?: 0) > 0
-        if (relayed && telemetry.dataStatus == TelemetryData.DataStatus.LIVE) radioHeardAtMs[key] = now
-        if (missed.getOrPut(key) { MissedLaunch() }.note(telemetry, now)) raiseMissedLaunch(key, now)
+        if (relayed && telemetry.dataStatus == TelemetryData.DataStatus.LIVE) radioHeardAtMs[key] = clock()
         look()
     }
 
@@ -110,20 +89,6 @@ public class FleetAlerts(
             lostAfterMs = LoraPadPacing.lostAfterMs(rocket.padGapMs),
             isVoice = isVoice,
             baseDown = rocket.relays.isNotEmpty() && rocket.relays.all { it.baseStation.session.droppedAtMs != null },
-        )
-    }
-
-    // ── A launch nobody detected ─────────────────────────────────────────
-
-    private fun raiseMissedLaunch(key: RocketKey, nowMs: Long) {
-        val rows = rows(nowMs)
-        // Not on the dashboard: somebody else's rocket, or one put away.
-        val row = rows.firstOrNull { it.rocket.key == key } ?: return
-        announcer().sayNow(
-            VoiceWords.named(row.name.takeIf { several(rows) }, VoiceWords.LAUNCH_NOT_DETECTED),
-        )
-        _notice.value = MissedLaunchNotice(
-            VoiceWords.LAUNCH_NOT_DETECTED_TITLE, VoiceWords.launchNotDetectedText(row.name),
         )
     }
 

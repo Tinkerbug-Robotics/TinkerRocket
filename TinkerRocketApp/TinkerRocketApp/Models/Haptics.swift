@@ -19,8 +19,6 @@ enum Haptics {
         case tap
         /// The same, for what fires, powers or launches.
         case firm
-        /// Not a tap: with a warning that comes up by itself.
-        case warning
     }
 
     /// The taps that vibrate. A tap that only opens a page, or that asks
@@ -49,13 +47,11 @@ enum Haptics {
     static var player: (Kind) -> Void = system
 
     static func play(_ tap: Tap) { player(tap.kind) }
-    static func play(_ kind: Kind) { player(kind) }
 
     private static func system(_ kind: Kind) {
         switch kind {
-        case .tap:     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        case .firm:    UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-        case .warning: UINotificationFeedbackGenerator().notificationOccurred(.warning)
+        case .tap:  UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        case .firm: UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
         }
     }
 }

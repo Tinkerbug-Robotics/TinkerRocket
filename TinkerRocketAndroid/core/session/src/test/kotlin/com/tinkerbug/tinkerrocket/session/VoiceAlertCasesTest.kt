@@ -48,11 +48,9 @@ class VoiceAlertCasesTest {
         for ((key, text) in mapOf(
             "liftoff" to VoiceWords.LIFTOFF, "rocketLinkLost" to VoiceWords.ROCKET_LINK_LOST,
             "rocketLinkBack" to VoiceWords.ROCKET_LINK_BACK, "landed" to VoiceWords.LANDED,
-            "predictedLanding" to VoiceWords.PREDICTED_LANDING, "launchNotDetected" to VoiceWords.LAUNCH_NOT_DETECTED,
-            "launchNotDetectedTitle" to VoiceWords.LAUNCH_NOT_DETECTED_TITLE,
+            "predictedLanding" to VoiceWords.PREDICTED_LANDING,
         )) assertEquals(words.text(key), text, key)
         fun pair(key: String) = words.getValue(key).jsonArray.map { it.jsonPrimitive.content }
-        pair("launchNotDetectedText").let { (name, text) -> assertEquals(text, VoiceWords.launchNotDetectedText(name)) }
         pair("nowCalling").let { (name, text) -> assertEquals(text, VoiceWords.nowCalling(name)) }
         for (one in words.getValue("named").jsonArray.map { it.jsonArray }) {
             val (name, callout, spoken) = one.map { it.jsonPrimitive.contentOrNull }
@@ -93,13 +91,12 @@ class VoiceAlertCasesTest {
     }
 
     private fun frame(o: JsonObject): TelemetryData {
-        val bits = mapOf("launch" to 0x01, "apogee" to 0x404, "pastApogee" to 0x400, "landed" to 0x08, "sim" to 0x100)
+        val bits = mapOf("launch" to 0x01, "apogee" to 0x404, "pastApogee" to 0x400, "landed" to 0x08)
         return TelemetryData(
             state = o.text("st"), stateReceived = true,
             pressureAlt = o.numOrNull("alt")?.toFloat(), altitudeRate = o.numOrNull("rate")?.toFloat(),
             maxAltM = o.numOrNull("maxAlt")?.toFloat(), maxSpeedMps = o.numOrNull("maxSpeed")?.toFloat(),
             latitude = o.numOrNull("lat"), longitude = o.numOrNull("lon"),
-            gnssAlt = o.numOrNull("galt")?.toFloat(), numSats = o.numOrNull("nsat")?.toInt() ?: 0,
             flightStatusBits = o["flags"]?.jsonArray.orEmpty()
                 .fold(0) { all, flag -> all or bits.getValue(flag.jsonPrimitive.content) },
             dataStatus = if (o.yes("stale")) TelemetryData.DataStatus.STALE else TelemetryData.DataStatus.LIVE,
@@ -129,7 +126,6 @@ class VoiceAlertCasesTest {
                     "follow" in step -> announcer.followStream(frameBefore(step))
                     "reset" in step -> announcer.reset()
                     "say" in step -> announcer.say(step.text("say"))
-                    "sayNow" in step -> announcer.sayNow(step.text("sayNow"))
                     else -> announcer.processTelemetry(frame(step))
                 }
             }
@@ -150,7 +146,7 @@ class VoiceAlertCasesTest {
                 voice.nowMs = ms(step.num("t"))
                 when {
                     "follow" in step -> announcer.followStream(frameBefore(step))
-                    "say" in step || "sayNow" in step -> { announcer.say("x"); announcer.sayNow("x") }
+                    "say" in step -> announcer.say("x")
                     "st" in step -> announcer.processTelemetry(frame(step))
                 }
             }
@@ -186,18 +182,6 @@ class VoiceAlertCasesTest {
             lostAfterMs = ms(o.numOrNull("lostAfter") ?: 60.0),
             isVoice = o.yes("voice"), baseDown = o.yes("baseDown"),
         )
-    }
-
-    // ── A launch nobody detected ─────────────────────────────────────────
-
-    @Test
-    fun aLaunchTheFlightComputerDidNotDetect() {
-        for (one in list("missedLaunch", 14)) {
-            val watch = MissedLaunch()
-            val seen = one.getValue("frames").jsonArray.map { it.jsonObject }
-                .filter { watch.note(frame(it), ms(it.num("t"))) }.map { it.num("t") }
-            assertEquals(listOfNotNull(one.numOrNull("seenAt"), one.numOrNull("seenAgainAt")), seen, one.text("name"))
-        }
     }
 
     // ── Taps ─────────────────────────────────────────────────────────────

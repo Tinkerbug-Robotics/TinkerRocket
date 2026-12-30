@@ -40,8 +40,6 @@ protocol TelemetryAnnouncer: AnyObject {
     /// A line that is not the flight's own (`RocketCallouts`): after whatever
     /// is playing, never over it.
     func say(_ text: String)
-    /// The same, over whatever is playing: only for what cannot wait.
-    func sayNow(_ text: String)
     /// The landing of the flight it follows was called, from a landed frame or
     /// from the prediction.
     var landingCalled: Bool { get }
@@ -68,7 +66,6 @@ struct VoiceRocket: Equatable {
 
 extension TelemetryAnnouncer {
     func say(_ text: String) {}
-    func sayNow(_ text: String) {}
     var landingCalled: Bool { false }
     var voiceRocket: () -> VoiceRocket? {
         get { { nil } }
@@ -495,11 +492,6 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         guard isEnabled else { return }
         announcerLog("Speak next: \(text)")
         speech.speak(text, interrupt: false)
-    }
-
-    func sayNow(_ text: String) {
-        guard isEnabled else { return }
-        announceImmediate(text)
     }
 
     var landingCalled: Bool { landedAnnounced }

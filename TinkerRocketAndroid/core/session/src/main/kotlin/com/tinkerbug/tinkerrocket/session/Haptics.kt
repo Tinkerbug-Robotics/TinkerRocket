@@ -11,9 +11,6 @@ public enum class HapticKind {
 
     /** The same, for what fires, powers or launches. */
     FIRM,
-
-    /** Not a tap: with a warning that comes up by itself. */
-    WARNING,
 }
 
 /**

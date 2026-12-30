@@ -30,9 +30,6 @@ public interface TelemetryAnnouncer {
      */
     public fun say(text: String) {}
 
-    /** The same, over whatever is playing: only for what cannot wait. */
-    public fun sayNow(text: String) {}
-
     /**
      * The landing of the flight it follows was called, from a landed frame or
      * from the prediction.
@@ -367,10 +364,6 @@ public class FlightAnnouncer(
 
     override fun say(text: String) {
         if (_enabled.value) speech.speak(text, interrupt = false)
-    }
-
-    override fun sayNow(text: String) {
-        if (_enabled.value) announceImmediate(text)
     }
 
     override val landingCalled: Boolean get() = landedAnnounced

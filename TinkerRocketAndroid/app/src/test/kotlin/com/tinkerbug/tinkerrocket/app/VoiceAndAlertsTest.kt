@@ -10,13 +10,6 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import com.tinkerbug.tinkerrocket.protocol.TelemetryData
-import com.tinkerbug.tinkerrocket.session.BleDeviceType
-import com.tinkerbug.tinkerrocket.session.FleetAlerts
-import com.tinkerbug.tinkerrocket.session.RocketKey
-import com.tinkerbug.tinkerrocket.session.TelemetryAnnouncer
-import com.tinkerbug.tinkerrocket.session.VoiceWords
-import com.tinkerbug.tinkerrocket.session.dashboardRows
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,8 +20,8 @@ import org.robolectric.shadows.ShadowTextToSpeech
 
 /**
  * The phone's side of #2157's "Voice and alerts in one pass": the speech
- * engine's queue, the pop-up of a launch nobody detected, and the vibration of a
- * tap.  What is said and when is VoiceAlertCasesTest's.
+ * engine's queue, and the vibration of a tap.  What is said and when is
+ * VoiceAlertCasesTest's.
  */
 @RunWith(AndroidJUnit4::class)
 class VoiceAndAlertsTest : BoardTestBench() {
@@ -63,46 +56,10 @@ class VoiceAndAlertsTest : BoardTestBench() {
         assertFalse(speaker.isBusy)
     }
 
-    // ── A launch nobody detected ─────────────────────────────────────────
-
-    private class Silent : TelemetryAnnouncer {
-        override fun processTelemetry(telemetry: TelemetryData) = Unit
-        override fun reset() = Unit
-        override fun followStream(baseline: TelemetryData?) = Unit
-    }
+    // ── Taps ─────────────────────────────────────────────────────────────
 
     private lateinit var view: View
     private val vibrated get() = shadowOf(view).lastHapticFeedbackPerformed()
-
-    @Test
-    fun aLaunchNobodyDetected_popsUpUntilItIsClosed() {
-        val station = Board("STATION", BleDeviceType.BASE_STATION).also { it.saysItIsABaseStation(NETWORK) }
-        val fleet = fleetOf(station)
-        station.hears(1, "Comet", state = "PRELAUNCH")
-        val alerts = FleetAlerts({ fleet }, { Silent() }, { fleet.dashboardRows(store, syncer, it) }, { nowMs })
-        show {
-            view = LocalView.current
-            MissedLaunchAlert(alerts)
-        }
-        assertEquals(0, count(VoiceWords.LAUNCH_NOT_DETECTED_TITLE))
-
-        repeat(3) {
-            nowMs += 1000
-            alerts.noteFrame(
-                TelemetryData(
-                    state = "PRELAUNCH", stateReceived = true, pressureAlt = 200f, altitudeRate = 90f, sourceRocketId = 1,
-                ),
-                RocketKey(NETWORK, 1),
-            )
-        }
-        assertEquals(1, count(VoiceWords.LAUNCH_NOT_DETECTED_TITLE))
-        assertEquals(1, count(VoiceWords.launchNotDetectedText("Comet")))
-        assertEquals(HapticFeedbackConstants.REJECT, vibrated)
-        compose.onNodeWithText("OK").performClick()
-        assertEquals(0, count(VoiceWords.LAUNCH_NOT_DETECTED_TITLE))
-    }
-
-    // ── Taps ─────────────────────────────────────────────────────────────
 
     @Test
     fun aTapThatDoesSomething_vibrates() {

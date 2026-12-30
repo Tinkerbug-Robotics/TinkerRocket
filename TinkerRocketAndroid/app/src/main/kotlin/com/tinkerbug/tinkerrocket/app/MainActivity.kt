@@ -210,7 +210,6 @@ class MainActivity : ComponentActivity() {
                     // Where an opened .trfw waits, said over whatever screen is
                     // up (iOS RocketPackageOpening's alert).
                     RocketPackageNotice(container.rocketPackages)
-                    MissedLaunchAlert(container.alerts)
                     // #1057: the scanner is not reachable until a network name
                     // exists. Without it the app sits on network ID 0 — the
                     // firmware's factory default AND the app's "unset"

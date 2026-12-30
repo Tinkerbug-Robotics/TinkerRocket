@@ -3,7 +3,7 @@ package com.tinkerbug.tinkerrocket.session
 /**
  * The words of the callouts and alerts that came with #2157's "Voice and
  * alerts in one pass": liftoff, the radio link, a rocket that turned red on the
- * pad, which rocket is meant, where it landed, and a launch nobody detected.
+ * pad, which rocket is meant, and where it landed.
  *
  * iOS twin: VoiceWords.swift.  Both apps run the cases in
  * tests_cpp/fixtures/app_behavior/voice_alerts.json, words included.
@@ -14,7 +14,6 @@ public object VoiceWords {
     public const val ROCKET_LINK_BACK: String = "Rocket link back"
     public const val LANDED: String = "Landed"
     public const val PREDICTED_LANDING: String = "Predicted landing"
-    public const val LAUNCH_NOT_DETECTED: String = "Launch not detected. No deployment."
 
     /** The voice moved to another rocket. */
     public fun nowCalling(name: String): String = "Now calling $name"
@@ -65,16 +64,4 @@ public object VoiceWords {
      * or the rocket has no position.
      */
     public fun landing(word: String, fromPad: String?): String = if (fromPad == null) "$word." else "$word. $fromPad"
-
-    // ── A launch nobody detected ─────────────────────────────────────────
-
-    public const val LAUNCH_NOT_DETECTED_TITLE: String = "Launch Not Detected"
-
-    /**
-     * What the app can see, and what follows from it.  It reads the rocket's
-     * height, not its engine: the words say so.
-     */
-    public fun launchNotDetectedText(name: String): String =
-        "$name is in the air, but its flight computer still reads ON PAD. It fires no charge and records nothing" +
-            " while it does. Watch for it coming down without a parachute."
 }

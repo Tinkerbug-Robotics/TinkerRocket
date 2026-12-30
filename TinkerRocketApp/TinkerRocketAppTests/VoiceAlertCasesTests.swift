@@ -25,13 +25,9 @@ final class VoiceAlertCasesTests: XCTestCase {
         let words = try XCTUnwrap(try cases()["words"] as? Object)
         for (key, text) in ["liftoff": VoiceWords.liftoff, "rocketLinkLost": VoiceWords.rocketLinkLost,
                             "rocketLinkBack": VoiceWords.rocketLinkBack, "landed": VoiceWords.landed,
-                            "predictedLanding": VoiceWords.predictedLanding,
-                            "launchNotDetected": VoiceWords.launchNotDetected,
-                            "launchNotDetectedTitle": VoiceWords.launchNotDetectedTitle] {
+                            "predictedLanding": VoiceWords.predictedLanding] {
             XCTAssertEqual(text, words[key] as? String, key)
         }
-        let notice = try XCTUnwrap(words["launchNotDetectedText"] as? [String])
-        XCTAssertEqual(VoiceWords.launchNotDetectedText(notice[0]), notice[1])
         let calling = try XCTUnwrap(words["nowCalling"] as? [String])
         XCTAssertEqual(VoiceWords.nowCalling(calling[0]), calling[1])
         for one in try XCTUnwrap(words["named"] as? [[Any]]) {
@@ -84,10 +80,8 @@ final class VoiceAlertCasesTests: XCTestCase {
         t.max_speed_mps = (o["maxSpeed"] as? NSNumber)?.floatValue
         t.latitude = (o["lat"] as? NSNumber)?.doubleValue
         t.longitude = (o["lon"] as? NSNumber)?.doubleValue
-        t.gnss_alt = (o["galt"] as? NSNumber)?.floatValue
-        t.num_sats = (o["nsat"] as? NSNumber)?.intValue ?? 0
         let bits = ["launch": 0x01, "apogee": 0x04 | TelemetryData.pastApogeeBit,
-                    "pastApogee": TelemetryData.pastApogeeBit, "landed": 0x08, "sim": 0x100]
+                    "pastApogee": TelemetryData.pastApogeeBit, "landed": 0x08]
         t.flight_status_bits = try (o["flags"] as? [String] ?? []).reduce(0) { $0 | (try XCTUnwrap(bits[$1])) }
         t.data_status = o["stale"] as? Bool == true ? .stale : .live
         return t
@@ -121,8 +115,6 @@ final class VoiceAlertCasesTests: XCTestCase {
                     announcer.reset()
                 } else if let text = step["say"] as? String {
                     announcer.say(text)
-                } else if let text = step["sayNow"] as? String {
-                    announcer.sayNow(text)
                 } else {
                     announcer.processTelemetry(try frame(step))
                 }
@@ -145,9 +137,8 @@ final class VoiceAlertCasesTests: XCTestCase {
                 voice.clock = try number(step["t"])
                 if let before = step["follow"] {
                     announcer.followStream(baseline: try (before as? Object).map(frame))
-                } else if let text = (step["say"] ?? step["sayNow"]) as? String {
+                } else if let text = step["say"] as? String {
                     announcer.say(text)
-                    announcer.sayNow(text)
                 } else if step["st"] != nil {
                     announcer.processTelemetry(try frame(step))
                 }
@@ -186,21 +177,6 @@ final class VoiceAlertCasesTests: XCTestCase {
             radioSilentSec: o["radio"] as? String == "live" ? 0 : (o["radio"] as? NSNumber).map { second - $0.doubleValue },
             lostAfterSec: (o["lostAfter"] as? NSNumber)?.doubleValue ?? 60,
             isVoice: o["voice"] as? Bool ?? false, baseDown: o["baseDown"] as? Bool ?? false)
-    }
-
-    // MARK: - A launch nobody detected
-
-    func testALaunchTheFlightComputerDidNotDetect() throws {
-        for one in try list("missedLaunch", atLeast: 14) {
-            var watch = MissedLaunch()
-            var seen: [Double] = []
-            for f in try XCTUnwrap(one["frames"] as? [Object]) {
-                let t = try number(f["t"])
-                if watch.note(try frame(f), now: start + t) { seen.append(t) }
-            }
-            let expected = [one["seenAt"], one["seenAgainAt"]].compactMap { ($0 as? NSNumber)?.doubleValue }
-            XCTAssertEqual(seen, expected, one["name"] as? String ?? "")
-        }
     }
 
     // MARK: - Taps
