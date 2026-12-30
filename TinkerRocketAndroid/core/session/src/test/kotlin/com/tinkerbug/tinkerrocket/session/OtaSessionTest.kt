@@ -503,7 +503,15 @@ class OtaSessionTest {
 
         val st = r.ota.state.value
         assertIs<OtaSession.State.Failed>(st)
-        assertTrue("bad_offset" in st.reason, "surfaces the firmware token: ${st.reason}")
+        // #2157, GAP-U7: a sentence, with the firmware's word under it.
+        assertEquals(
+            "The transfer stopped part-way. The out computer keeps the firmware it had. " +
+                "Keep the phone next to the rocket and try again.",
+            st.reason,
+        )
+        val detail = st.detail.orEmpty()
+        assertTrue(detail.startsWith("Transfer refused: bad_offset, "), "keeps the firmware token: $detail")
+        assertTrue(detail.endsWith(" of 200000 B taken"), "and the byte counts: $detail")
         assertTrue(r.fw.commandFrames.any { it[0].toInt() == BleCommandId.OTA_ABORT })
         assertTrue("release" in r.fw.priorityCalls, "priority released on the failure path")
     }
@@ -517,7 +525,10 @@ class OtaSessionTest {
 
         val st = r.ota.state.value
         assertIs<OtaSession.State.Failed>(st)
-        assertTrue("OTA_BEGIN" in st.reason)
+        assertEquals(
+            UpdateFailureText.startNotAnswered(UpdateUnit.OUT_COMPUTER, OtaSession.BEGIN_TIMEOUT_MS / 1000).message,
+            st.reason,
+        )
         assertEquals(0, r.fw.otaChunks.size, "no chunks before the firmware says ready")
         assertTrue(
             r.fw.commandFrames.any { it[0].toInt() == BleCommandId.OTA_ABORT },
@@ -573,7 +584,9 @@ class OtaSessionTest {
         val failed = r.ota.state.value
         assertIs<OtaSession.State.Failed>(failed)
         // #1094: the byte counts iOS has always printed.
-        assertEquals("Verify failed: sha_mismatch — device took 0 of 600 B", failed.reason)
+        // #2157, GAP-U7: now under a sentence that says what the unit kept.
+        assertEquals(UpdateFailureText.checkFailed(UpdateUnit.OUT_COMPUTER, "sha_mismatch", 0, 600).message, failed.reason)
+        assertEquals("Check failed: sha_mismatch, 0 of 600 B taken", failed.detail)
         assertEquals(
             abortsBefore + 1,
             r.fw.commandFrames.count { it[0].toInt() == BleCommandId.OTA_ABORT },
@@ -627,7 +640,10 @@ class OtaSessionTest {
 
         val st = r.ota.state.value
         assertIs<OtaSession.State.Failed>(st)
-        assertTrue("finalize" in st.reason)
+        assertEquals(
+            UpdateFailureText.checkSilent(UpdateUnit.OUT_COMPUTER, OtaSession.FINISH_TIMEOUT_MS / 1000).message,
+            st.reason,
+        )
         assertTrue(
             r.fw.commandFrames.any { it[0].toInt() == BleCommandId.OTA_ABORT },
             "a finish the device never answered is aborted (#1049)",
@@ -752,7 +768,7 @@ class OtaSessionTest {
         advanceTimeBy(3_000); runCurrent()
         val st = r.ota.state.value
         assertIs<OtaSession.State.Failed>(st)
-        assertTrue("no progress" in st.reason, "says the device never reported: ${st.reason}")
+        assertTrue("did not confirm the file" in st.reason, "says the device never reported: ${st.reason}")
     }
 
     @Test
@@ -772,7 +788,11 @@ class OtaSessionTest {
         advanceTimeBy(OtaSession.FINISH_TIMEOUT_MS + 500); runCurrent()
         val st = r.ota.state.value
         assertIs<OtaSession.State.Failed>(st)
-        assertTrue("verifying" in st.reason, "names what the device last said: ${st.reason}")
+        assertEquals(
+            UpdateFailureText.checkStalled(UpdateUnit.OUT_COMPUTER, OtaSession.FINISH_TIMEOUT_MS / 1000).message,
+            st.reason,
+            "names what the device last said",
+        )
     }
 
     @Test
@@ -798,7 +818,8 @@ class OtaSessionTest {
         advanceTimeBy(OtaSession.FINISH_TIMEOUT_FC_MS); runCurrent()
         val st = r.ota.state.value
         assertIs<OtaSession.State.Failed>(st)
-        assertTrue("60s" in st.reason, "reports the FC window it actually waited: ${st.reason}")
+        assertTrue("60 s" in st.reason, "reports the FC window it actually waited: ${st.reason}")
+        assertTrue(st.reason.startsWith("The flight computer "), "and names the computer: ${st.reason}")
     }
 
     @Test
@@ -816,7 +837,11 @@ class OtaSessionTest {
 
         val st = r.ota.state.value
         assertIs<OtaSession.State.Failed>(st)
-        assertTrue("power-cycling" in st.reason, st.reason)
+        // #2157, GAP-U7: the unit took the update; what is left is to find it.
+        assertEquals(
+            UpdateFailureText.notBack(UpdateUnit.OUT_COMPUTER, OtaSession.RECONNECT_TIMEOUT_MS / 1000).message,
+            st.reason,
+        )
     }
 
     @Test
@@ -830,6 +855,7 @@ class OtaSessionTest {
         val st = r.ota.state.value
         assertIs<OtaSession.State.Failed>(st)
         assertTrue("too small" in st.reason)
+        assertEquals("32 bytes", st.detail)
         assertEquals(before, r.fw.commandFrames.size, "nothing sent for a bogus file")
     }
 
@@ -848,7 +874,7 @@ class OtaSessionTest {
         assertTrue(r.fw.commandFrames.any { it[0].toInt() == BleCommandId.OTA_ABORT })
     }
 
-    // ── Cancel stays "Cancelled" in every phase ──────────────────────────
+    // ── Cancel stays "Update cancelled" in every phase ───────────────────
     // job.cancel() throws a CancellationException out of every delay(), which
     // unwinds runFlow before it can write state; these pin that, because the
     // iOS twin had to add explicit early returns to get the same (its waits
@@ -856,6 +882,17 @@ class OtaSessionTest {
     // phase fell through to a spurious rollback verdict).
 
     private fun abortCount(r: Rig) = r.fw.commandFrames.count { it[0].toInt() == BleCommandId.OTA_ABORT }
+
+    private val cancelled =
+        UpdateFailureText.cancelled(UpdateUnit.OUT_COMPUTER, whileChecking = false).let {
+            OtaSession.State.Failed(it.message, it.detail)
+        }
+
+    /** The unit may have finished first: only its version settles which firmware it runs. */
+    private val cancelledWhileChecking =
+        UpdateFailureText.cancelled(UpdateUnit.OUT_COMPUTER, whileChecking = true).let {
+            OtaSession.State.Failed(it.message, it.detail)
+        }
 
     @Test
     fun cancelDuringBeginWait_staysCancelled() = runTest {
@@ -865,10 +902,10 @@ class OtaSessionTest {
         advanceTimeBy(100); runCurrent()
         r.ota.cancel()
         runCurrent()
-        assertEquals(OtaSession.State.Failed("Cancelled"), r.ota.state.value)
+        assertEquals(cancelled, r.ota.state.value)
 
         advanceTimeBy(OtaSession.BEGIN_TIMEOUT_MS + 500); runCurrent()
-        assertEquals(OtaSession.State.Failed("Cancelled"), r.ota.state.value, "the begin timeout must not overwrite the cancel")
+        assertEquals(cancelled, r.ota.state.value, "the begin timeout must not overwrite the cancel")
         assertEquals(1, abortCount(r), "one abort, from cancel()")
         assertEquals(0, r.fw.otaChunks.size)
     }
@@ -884,10 +921,10 @@ class OtaSessionTest {
         assertIs<OtaSession.State.Verifying>(r.ota.state.value)
         r.ota.cancel()
         runCurrent()
-        assertEquals(OtaSession.State.Failed("Cancelled"), r.ota.state.value)
+        assertEquals(cancelledWhileChecking, r.ota.state.value)
 
         advanceTimeBy(OtaSession.FINISH_TIMEOUT_MS + 500); runCurrent()
-        assertEquals(OtaSession.State.Failed("Cancelled"), r.ota.state.value, "the finish timeout must not overwrite the cancel")
+        assertEquals(cancelledWhileChecking, r.ota.state.value, "the finish timeout must not overwrite the cancel")
         assertEquals(1, abortCount(r), "one abort, from cancel()")
     }
 
@@ -908,7 +945,7 @@ class OtaSessionTest {
 
         // Link still up, firmware unchanged: the path that read as a rollback.
         advanceTimeBy(OtaSession.RECONNECT_TIMEOUT_MS + OtaSession.FW_TIMEOUT_MS + 6_000); runCurrent()
-        assertEquals(OtaSession.State.Failed("Cancelled"), r.ota.state.value, "neither the reconnect timeout nor a rollback verdict may overwrite the cancel")
+        assertEquals(cancelledWhileChecking, r.ota.state.value, "neither the reconnect timeout nor a rollback verdict may overwrite the cancel")
         assertEquals(1, abortCount(r))
     }
 

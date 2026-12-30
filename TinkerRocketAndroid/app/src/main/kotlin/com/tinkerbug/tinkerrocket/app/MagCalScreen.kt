@@ -103,8 +103,8 @@ fun MagCalScreen(
             verifyMin = null
             verifyMax = null
         }
-        // #132: save a freshly-accepted cal for this board, so the syncer
-        // re-applies it on connect.
+        // #132: keep a copy of a freshly-accepted cal, with the rocket it was
+        // made in: the syncer sends it to this board should it ever have none.
         if (s.subType == MagCalSubType.APPLIED && ranCalThisSession) {
             syncer?.saveMagCalFromBoard(System.currentTimeMillis(), before)
         }

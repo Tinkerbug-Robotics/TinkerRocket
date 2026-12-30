@@ -1,0 +1,48 @@
+{
+  "about": "Which calibration counts when a phone connects to a board (#2157 T09-S3). The phone reads first: the board's own is taken as the phone's spare copy, and the phone's copy is sent once, to a board that has none. Android: CalibrationSync.kt, iPhone: CalibrationSync.swift.",
+  "fields": {
+    "board": "what the board answers. mag: a sub-state, and the offset when it is applied. gyro: the gyro and high-g parts, all zero where the board has none stored; null: no calibration at all",
+    "phone": "the copy in the board's record on the phone; null: none",
+    "sent": "the phone's copy was sent on this connection already",
+    "keep": "what the record takes; null: it stays as it is",
+    "send": "what the board is sent; null: nothing",
+    "says": "what Settings says from now on: none, missing or sent; same: what it said before",
+    "done": "the board's next status frame is no answer to this question"
+  },
+  "mag": [
+    { "why": "the board's own, new to this phone", "board": ["applied", 7, 5, -6], "phone": null, "sent": false, "keep": [7, 5, -6], "send": null, "says": "none", "done": true },
+    { "why": "the board was calibrated since, with another phone: nothing is sent", "board": ["applied", 7, 5, -6], "phone": [1, 2, 3], "sent": false, "keep": [7, 5, -6], "send": null, "says": "none", "done": true },
+    { "why": "the same one: the record keeps its date and its rocket", "board": ["applied", 1, 2, 3], "phone": [1, 2, 3], "sent": false, "keep": null, "send": null, "says": "none", "done": true },
+    { "why": "the board has none, and this phone has its copy", "board": ["idle"], "phone": [1, 2, 3], "sent": false, "keep": null, "send": [1, 2, 3], "says": "sent", "done": false },
+    { "why": "nobody has one", "board": ["idle"], "phone": null, "sent": false, "keep": null, "send": null, "says": "missing", "done": true },
+    { "why": "a second read was answered before the board took the copy: it is not sent twice", "board": ["idle"], "phone": [1, 2, 3], "sent": true, "keep": null, "send": null, "says": "same", "done": false },
+    { "why": "the board took the copy", "board": ["applied", 1, 2, 3], "phone": [1, 2, 3], "sent": true, "keep": null, "send": null, "says": "same", "done": true },
+    { "why": "it had one of its own after all, and kept it", "board": ["applied", 7, 5, -6], "phone": [1, 2, 3], "sent": true, "keep": [7, 5, -6], "send": null, "says": "none", "done": true },
+    { "why": "one is being made: its own screen saves it", "board": ["sampling"], "phone": [1, 2, 3], "sent": false, "keep": null, "send": null, "says": "same", "done": true },
+    { "why": "the same", "board": ["review"], "phone": null, "sent": false, "keep": null, "send": null, "says": "same", "done": true },
+    { "why": "the same", "board": ["verifying"], "phone": [1, 2, 3], "sent": false, "keep": null, "send": null, "says": "same", "done": true },
+    { "why": "given up", "board": ["aborted"], "phone": [1, 2, 3], "sent": false, "keep": null, "send": null, "says": "same", "done": true }
+  ],
+  "gyro": [
+    { "why": "the board's own, new to this phone", "board": [[8, 4, -5], [0.25, -0.5, 9.75]], "phone": null, "sent": false, "keep": [[8, 4, -5], [0.25, -0.5, 9.75]], "send": null, "says": "none", "done": true },
+    { "why": "the board calibrated itself since: nothing is sent", "board": [[8, 4, -5], [0.25, -0.5, 9.75]], "phone": [[1, 2, 3], [0.5, 1, 2]], "sent": false, "keep": [[8, 4, -5], [0.25, -0.5, 9.75]], "send": null, "says": "none", "done": true },
+    { "why": "the same one", "board": [[1, 2, 3], [0.5, 1, 2]], "phone": [[1, 2, 3], [0.5, 1, 2]], "sent": false, "keep": null, "send": null, "says": "none", "done": true },
+    { "why": "the board has none, and this phone has its copy", "board": null, "phone": [[1, 2, 3], [0.5, 1, 2]], "sent": false, "keep": null, "send": [[1, 2, 3], [0.5, 1, 2]], "says": "sent", "done": false },
+    { "why": "nobody has one", "board": null, "phone": null, "sent": false, "keep": null, "send": null, "says": "missing", "done": true },
+    { "why": "a second read was answered before the board took the copy", "board": null, "phone": [[1, 2, 3], [0.5, 1, 2]], "sent": true, "keep": null, "send": null, "says": "same", "done": false },
+    { "why": "the board took the copy", "board": [[1, 2, 3], [0.5, 1, 2]], "phone": [[1, 2, 3], [0.5, 1, 2]], "sent": true, "keep": null, "send": null, "says": "same", "done": true },
+    { "why": "it had one of its own after all, and kept it", "board": [[8, 4, -5], [0.25, -0.5, 9.75]], "phone": [[1, 2, 3], [0.5, 1, 2]], "sent": true, "keep": [[8, 4, -5], [0.25, -0.5, 9.75]], "send": null, "says": "none", "done": true },
+    { "why": "the board has the high-g part alone: it is sent the phone's gyro part, beside its own high-g", "board": [[0, 0, 0], [0.25, -0.5, 9.75]], "phone": [[1, 2, 3], [0.5, 1, 2]], "sent": false, "keep": [[1, 2, 3], [0.25, -0.5, 9.75]], "send": [[1, 2, 3], [0.25, -0.5, 9.75]], "says": "none", "done": false },
+    { "why": "the board has the gyro part alone", "board": [[8, 4, -5], [0, 0, 0]], "phone": [[1, 2, 3], [0.5, 1, 2]], "sent": false, "keep": [[8, 4, -5], [0.5, 1, 2]], "send": [[8, 4, -5], [0.5, 1, 2]], "says": "none", "done": false },
+    { "why": "the part is not sent twice, and the phone keeps its copy of it", "board": [[0, 0, 0], [0.25, -0.5, 9.75]], "phone": [[1, 2, 3], [0.25, -0.5, 9.75]], "sent": true, "keep": null, "send": null, "says": "none", "done": false },
+    { "why": "the board has one part, and the phone has no copy", "board": [[0, 0, 0], [0.25, -0.5, 9.75]], "phone": null, "sent": false, "keep": [[0, 0, 0], [0.25, -0.5, 9.75]], "send": null, "says": "none", "done": true }
+  ],
+  "texts": [
+    { "kind": "magnetometer", "says": "none", "text": null },
+    { "kind": "magnetometer", "says": "missing", "text": "No magnetometer calibration saved. Run calibration in Settings." },
+    { "kind": "magnetometer", "says": "sent", "text": "This board had no magnetometer calibration. The one saved on this phone was sent." },
+    { "kind": "gyro", "says": "none", "text": null },
+    { "kind": "gyro", "says": "missing", "text": "No gyro calibration saved. Run calibration in Settings." },
+    { "kind": "gyro", "says": "sent", "text": "This board had no gyro calibration. The one saved on this phone was sent." }
+  ]
+}

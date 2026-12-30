@@ -44,6 +44,7 @@ import com.tinkerbug.tinkerrocket.maps.TileProxyServer
 import com.tinkerbug.tinkerrocket.maps.MapLayer
 import com.tinkerbug.tinkerrocket.maps.OfflineRegion
 import com.tinkerbug.tinkerrocket.maps.TileSource
+import com.tinkerbug.tinkerrocket.session.AgeGrade
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.DriftPredictionText
 import com.tinkerbug.tinkerrocket.session.LandingPredictor
@@ -326,12 +327,8 @@ fun MapScreen(
                     }
                 }
                 val ageS = max(0L, (nowMs - p.sampleAtMs) / 1000)
-                val color = when {
-                    p.snapshotSource == LandingSnapshotSource.LATCHED -> tr.statusWarn
-                    ageS < 5 -> tr.statusOk
-                    ageS < 30 -> tr.statusMarginal
-                    else -> tr.statusBad
-                }
+                val color = if (p.snapshotSource == LandingSnapshotSource.LATCHED) tr.statusWarn
+                else ageColor(ageS * 1000, session?.focusedPadGapMs ?: 0)
                 TrMapPlate {
                     Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
                         Text(
@@ -351,7 +348,10 @@ fun MapScreen(
             // fix from four minutes ago must not look like a live one on the
             // screen used to walk to a rocket.
             fix?.let { f ->
-                RocketPlate(pins.firstOrNull { it.focused }?.title, f, phoneFix?.let { it.lat to it.lon }, units)
+                RocketPlate(
+                    pins.firstOrNull { it.focused }?.title, f, phoneFix?.let { it.lat to it.lon }, units,
+                    padGapMs = { session?.focusedPadGapMs ?: 0 },
+                )
             }
         }
 
@@ -698,13 +698,27 @@ internal fun MapPlates(modifier: Modifier = Modifier, content: @Composable Colum
     }
 }
 
+/** [AgeGrade] in the theme's colors, for both plates. */
+@Composable
+private fun ageColor(ageMs: Long, padGapMs: Long): Color = when (AgeGrade.of(ageMs, padGapMs)) {
+    AgeGrade.FRESH -> TrTheme.colors.statusOk
+    AgeGrade.AGING -> TrTheme.colors.statusMarginal
+    AgeGrade.OLD -> TrTheme.colors.statusBad
+}
+
 /**
  * The followed rocket's last fix in words, to walk to and to read out over the
  * radio (#2157 `T06-S7`). A tap copies or shares the position.
  */
 @Composable
-internal fun RocketPlate(name: String?, fix: LastValidRocketFix, phone: Pair<Double, Double>?, units: UnitSystem) {
-    val tr = TrTheme.colors
+internal fun RocketPlate(
+    name: String?,
+    fix: LastValidRocketFix,
+    phone: Pair<Double, Double>?,
+    units: UnitSystem,
+    /** The spacing the rocket keeps between frames right now; read again on every tick. */
+    padGapMs: () -> Long = { 0 },
+) {
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(fix) {
         while (true) {
@@ -725,11 +739,7 @@ internal fun RocketPlate(name: String?, fix: LastValidRocketFix, phone: Pair<Dou
                 "⌖ " + RocketPlateText.lastFix(ageMs, fix.numSats),
                 style = MaterialTheme.typography.labelMedium,
                 // The prediction badge's grading: a stale marker cannot read as live.
-                color = when {
-                    ageMs < 5_000 -> tr.statusOk
-                    ageMs < 30_000 -> tr.statusMarginal
-                    else -> tr.statusBad
-                },
+                color = ageColor(ageMs, padGapMs()),
             )
             if (phone != null) {
                 Text(

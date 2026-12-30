@@ -164,7 +164,8 @@ fun ScannerScreen(
         Text("TinkerRocket", fontSize = 34.sp, fontWeight = FontWeight.Bold)
 
         // Update banner (plan §1 sideload loop): informational, never modal —
-        // launch-day work must be able to ignore it entirely.
+        // launch-day work must be able to ignore it entirely. Never in the
+        // store edition: UpdateChecker has nothing to offer there.
         updateVersion?.let { v ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(

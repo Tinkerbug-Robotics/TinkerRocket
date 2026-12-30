@@ -116,16 +116,21 @@ private struct FirmwareUpdateContent: View {
             GroupBox("Device") {
                 LabeledRow(label: "Name", value: device.displayName)
                 LabeledRow(label: "Hardware ID", value: device.unitID.isEmpty ? "—" : device.unitID)
-                LabeledRow(label: "Firmware",
-                           value: device.firmwareVersion.isEmpty ? "(not reported)" : device.firmwareVersion,
+                // Which computer a version belongs to is said in its words, and
+                // a version not heard yet reads the same on both rows (#2157,
+                // GAP-U7).
+                LabeledRow(label: UpdateScreenText.firmwareLabel(device.isBaseStation ? .baseStation : .outComputer),
+                           value: device.firmwareVersion.isEmpty ? UpdateScreenText.versionNotReported
+                                                                 : device.firmwareVersion,
                            mono: true)
                 // FC firmware is relayed by the OC (#8 Phase 4). Shown for every
                 // rocket so the user can watch both flip during a whole-rocket
                 // update (or stay put on a rollback) — the OC's own version
                 // above never changes on an FC-only OTA.
                 if !device.isBaseStation {
-                    LabeledRow(label: "FC firmware",
-                               value: device.fcFirmwareVersion.isEmpty ? "(awaiting relay…)" : device.fcFirmwareVersion,
+                    LabeledRow(label: UpdateScreenText.firmwareLabel(.flightComputer),
+                               value: device.fcFirmwareVersion.isEmpty ? UpdateScreenText.versionNotReported
+                                                                       : device.fcFirmwareVersion,
                                mono: true)
                 }
                 LabeledRow(label: "Connection", value: device.isConnected ? "Connected" : "Disconnected")
@@ -210,6 +215,17 @@ private struct FirmwareUpdateContent: View {
             // ----- Action / status block -----
             statusBlock
                 .id(Self.statusAnchor)
+
+            // Advice for a run still to come or under way; a finished one has
+            // its own words above. The same line as Android's (#2157, GAP-U8).
+            if !isTerminalState {
+                Text(UpdateScreenText.keepNear(
+                        isInProgress ? session.unit
+                                     : UpdateUnit.of(targetIsFC: targetIsFC, isBaseStation: device.isBaseStation)))
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
     }
 
     // MARK: - Action / status
@@ -242,14 +258,17 @@ private struct FirmwareUpdateContent: View {
         case .idle:
             flashButton
 
+        // The words are the two apps' own (`UpdateScreenText`, #2157 GAP-U7
+        // and GAP-U8), and name the unit the RUN is for: the Target picker
+        // above can have moved since it started.
         case .loading:
-            ProgressView("Reading file + computing SHA…")
+            ProgressView(UpdateScreenText.reading)
                 .frame(maxWidth: .infinity)
 
         case .uploading(let sent, let total):
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("Uploading…").font(.subheadline)
+                    Text(UpdateScreenText.sending).font(.subheadline)
                     Spacer()
                     Text("\(byteCountString(sent)) / \(byteCountString(total))")
                         .font(.caption.monospacedDigit())
@@ -262,35 +281,26 @@ private struct FirmwareUpdateContent: View {
 
         case .verifying:
             VStack(alignment: .leading, spacing: 8) {
-                ProgressView("Verifying SHA on device…")
+                waiting(UpdateScreenText.checking(session.unit))
                 cancelButton
             }
 
         case .rebooting:
-            // Spinner beside the text, not ProgressView("…"): inside the
-            // ScrollView the labelled form dropped this label (it is too long
-            // for one line on a 402 pt phone) and showed a bare spinner.
-            HStack(alignment: .top, spacing: 8) {
-                ProgressView()
-                // #1337: an FC relay never drops this link — the peer is the
-                // out computer, which stays up while the FC reboots behind it.
-                // Promising a reconnect there misdescribes the wait.
-                Text(session.targetIsFC
-                     ? "Flight computer rebooting — waiting for it to report in…"
-                     : "Device rebooting — waiting for reconnect (60 s)…")
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            // #1337: an FC relay never drops this link — the peer is the
+            // out computer, which stays up while the FC reboots behind it.
+            // Promising a reconnect there misdescribes the wait.
+            waiting(UpdateScreenText.restarting(
+                session.unit,
+                reconnectS: Int(OTATimeouts.seconds(.reconnect, targetIsFC: session.targetIsFC))))
 
         case .verified(let newVersion):
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Image(systemName: "checkmark.seal.fill").foregroundColor(.green)
-                    Text("Updated successfully").font(.headline)
+                    Text(UpdateScreenText.updated).font(.headline)
                 }
-                LabeledRow(label: "Previous", value: session.preFlashFirmwareVersion, mono: true)
-                LabeledRow(label: "Now running", value: newVersion, mono: true)
+                LabeledRow(label: UpdateScreenText.previous, value: session.preFlashFirmwareVersion, mono: true)
+                LabeledRow(label: UpdateScreenText.nowRunning, value: newVersion, mono: true)
                 flashButton
             }
 
@@ -298,10 +308,11 @@ private struct FirmwareUpdateContent: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Image(systemName: "arrow.uturn.backward.circle.fill").foregroundColor(.orange)
-                    Text("Rollback detected").font(.headline)
+                    Text(UpdateScreenText.wentBackTitle).font(.headline)
                 }
-                Text("Still running the previous firmware (\(version)). The new image likely failed to boot, so the device reverted.")
+                Text(UpdateScreenText.wentBack(session.unit, version: version))
                     .font(.subheadline).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 flashButton
             }
 
@@ -309,11 +320,9 @@ private struct FirmwareUpdateContent: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Image(systemName: "questionmark.circle.fill").foregroundColor(.orange)
-                    Text("Version not reported").font(.headline)
+                    Text(UpdateScreenText.notReportedTitle).font(.headline)
                 }
-                Text("The \(session.targetIsFC ? "flight computer" : "device") took the whole image "
-                     + "and restarted, but has not reported which firmware it runs, so the update "
-                     + "cannot be confirmed.")
+                Text(UpdateScreenText.notReported(session.unit))
                     .font(.subheadline).foregroundColor(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if !sentVersion.isEmpty {
@@ -322,13 +331,14 @@ private struct FirmwareUpdateContent: View {
                 flashButton
             }
 
-        case .failed(let reason):
+        case .failed(let reason, let detail):
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Image(systemName: "xmark.octagon.fill").foregroundColor(.red)
-                    Text("Failed").font(.headline)
+                    Text(UpdateScreenText.failed).font(.headline)
                 }
-                Text(reason).font(.subheadline).foregroundColor(.secondary)
+                Text(reason).font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
                 // The retry below is off while the link is down, and the app
                 // never reconnects by itself: say why, or the greyed button
                 // reads as a broken app.
@@ -338,8 +348,30 @@ private struct FirmwareUpdateContent: View {
                         .foregroundColor(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                // The unit's own word, small, for whoever is asked to help
+                // (#2157, GAP-U7).
+                if let detail {
+                    Text(detail)
+                        .font(.caption.monospaced())
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                }
                 flashButton
             }
+        }
+    }
+
+    /// A spinner beside its line, not ProgressView("…"): inside the ScrollView
+    /// the labelled form drops a label too long for one line on a 402 pt
+    /// phone and shows a bare spinner.
+    private func waiting(_ text: String) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            ProgressView()
+            Text(text)
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 

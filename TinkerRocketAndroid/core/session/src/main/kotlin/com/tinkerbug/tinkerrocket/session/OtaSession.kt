@@ -74,7 +74,11 @@ public class OtaSession(
          * [sentVersion] is the image's own, "" when it carries none.
          */
         public data class VersionNotReported(val sentVersion: String) : State
-        public data class Failed(val reason: String) : State
+        /**
+         * [reason] is the sentence for the person holding the phone, [detail]
+         * the unit's own word and the byte counts under it ([UpdateFailure]).
+         */
+        public data class Failed(val reason: String, val detail: String? = null) : State
     }
 
     private val _state = MutableStateFlow<State>(State.Idle)
@@ -97,9 +101,27 @@ public class OtaSession(
 
     private var job: Job? = null
 
+    /**
+     * The unit the latest run is for. It names the unit in what the run says,
+     * also on the page shown while the unit is away restarting.
+     */
+    public var unit: UpdateUnit = UpdateUnit.OUT_COMPUTER
+        private set
+
+    private fun fail(failure: UpdateFailure) {
+        _state.value = State.Failed(failure.message, failure.detail)
+    }
+
     public val isRunning: Boolean
         get() = when (_state.value) {
             is State.Loading, is State.Uploading, is State.Verifying, is State.Rebooting -> true
+            else -> false
+        }
+
+    /** The run is over, well or badly: the screen shows its result until a new file or a retry. */
+    public val hasEnded: Boolean
+        get() = when (_state.value) {
+            is State.Verified, is State.RollbackDetected, is State.VersionNotReported, is State.Failed -> true
             else -> false
         }
 
@@ -129,7 +151,10 @@ public class OtaSession(
             it.releaseConnectionPriority()
             it.sendBareCommand(BleCommandId.OTA_ABORT)
         }
-        _state.value = State.Failed("Cancelled")
+        // A cancel that lands while the unit checks the file, or after, may
+        // have lost the race: the unit's version is then the only witness.
+        val checking = _state.value is State.Verifying || _state.value is State.Rebooting
+        fail(UpdateFailureText.cancelled(unit, whileChecking = checking))
     }
 
     /** Back to Idle so the same instance can drive another run. */
@@ -148,10 +173,9 @@ public class OtaSession(
     private suspend fun runFlow(image: ByteArray, targetIsFc: Boolean) {
         // 1. Hash + sanity-check the image.
         _state.value = State.Loading
+        unit = UpdateUnit.of(targetIsFc, sessionLookup()?.isBaseStation == true)
         if (image.size < MIN_IMAGE_BYTES) {
-            _state.value = State.Failed(
-                "File looks too small to be firmware (${image.size} bytes)",
-            )
+            fail(UpdateFailureText.fileTooSmall(unit, image.size))
             return
         }
         val sha = sha256(image)
@@ -169,7 +193,7 @@ public class OtaSession(
 
         val begin = sessionLookup()
         if (begin == null || !begin.isConnected.value) {
-            _state.value = State.Failed("Device disconnected before OTA_BEGIN")
+            fail(UpdateFailureText.notConnected(unit))
             return
         }
 
@@ -189,16 +213,15 @@ public class OtaSession(
             // the one thing the firmware said and claim a wait that never
             // happened.  Same shape as the finish handling below.
             val st = sessionLookup()?.otaStatus?.value
-            _state.value = if (st?.state == OtaStatusUpdate.State.VERIFY_FAILED) {
-                // In flight and firing get a sentence (#2157, GAP-U2); the
-                // other words are for whoever built the image.
-                State.Failed(
-                    RocketUpdateText.boardRefusal(st.err, begin.isBaseStation)
-                        ?: "Device refused OTA_BEGIN: ${st.err ?: "unknown"}",
-                )
-            } else {
-                State.Failed(OtaBeginFailure.notAccepted(targetIsFc, beginTimeout / 1000))
-            }
+            fail(
+                if (st?.state == OtaStatusUpdate.State.VERIFY_FAILED) {
+                    // In flight and firing get their own sentence (#2157,
+                    // GAP-U2); the unit's word goes under every other one.
+                    UpdateFailureText.startRefused(unit, st.err)
+                } else {
+                    UpdateFailureText.startNotAnswered(unit, beginTimeout / 1000)
+                },
+            )
             // Every failure exit after OTA_BEGIN aborts, so the device and the
             // app agree the session is over (#1049).  A begin the device never
             // answered may still have opened one: locally that keeps the OC's
@@ -229,16 +252,14 @@ public class OtaSession(
                 // rather than pushing the remaining megabyte at a dead session.
                 val st = sessionLookup()?.otaStatus?.value
                 if (st?.state == OtaStatusUpdate.State.VERIFY_FAILED) {
-                    _state.value = State.Failed(
-                        "Device rejected chunk: ${st.err ?: "unknown"} — device took ${st.bytes} of ${image.size} B",
-                    )
+                    fail(UpdateFailureText.transferRefused(unit, st.err, st.bytes, image.size.toLong()))
                     sessionLookup()?.sendBareCommand(BleCommandId.OTA_ABORT)
                     return
                 }
 
                 val live = sessionLookup()
                 if (live == null || !live.isConnected.value) {
-                    _state.value = State.Failed("Device disconnected mid-upload at offset $offset")
+                    fail(UpdateFailureText.linkLost(unit, offset.toLong(), image.size.toLong()))
                     return
                 }
 
@@ -260,7 +281,7 @@ public class OtaSession(
                     false
                 }
                 if (!ok) {
-                    _state.value = State.Failed("Chunk write failed at offset $offset")
+                    fail(UpdateFailureText.writeFailed(unit, offset.toLong(), image.size.toLong()))
                     sessionLookup()?.sendBareCommand(BleCommandId.OTA_ABORT)
                     return
                 }
@@ -284,31 +305,25 @@ public class OtaSession(
         val outcome = awaitFinish(finishTimeout)
         if (outcome != FinishOutcome.READY) {
             val st = sessionLookup()?.otaStatus?.value
-            _state.value = if (st?.state == OtaStatusUpdate.State.VERIFY_FAILED) {
-                // #1094: the byte count separates the two faults the token
-                // alone does not — short of the image size means the relay
-                // dropped chunks, the full size with a SHA failure means they
-                // arrived corrupted (iOS prints the same pair).
-                // A launch during the transfer is refused here, and the board
-                // discards what it took: that gets its sentence too (#2157).
-                State.Failed(
-                    RocketUpdateText.boardRefusal(st.err, begin.isBaseStation)
-                        ?: "Verify failed: ${st.err ?: "unknown"} — device took ${st.bytes} of ${image.size} B",
-                )
-            } else if (outcome == FinishOutcome.TIMED_OUT_VERIFYING) {
-                // The device said it was working and then stopped saying
-                // anything. Distinct from silence, and the operator should be
-                // told which: this one means do not power-cycle yet.
-                State.Failed(
-                    "Device reported verifying but did not finish " +
-                        "within ${finishTimeout / 1000}s of its last update",
-                )
-            } else {
-                State.Failed(
-                    "Device did not finalize OTA within ${finishTimeout / 1000}s " +
-                        "and reported no progress",
-                )
-            }
+            fail(
+                if (st?.state == OtaStatusUpdate.State.VERIFY_FAILED) {
+                    // #1094: the byte count separates the two faults the word
+                    // alone does not: short of the image size means the relay
+                    // dropped chunks, the full size with a SHA failure means
+                    // they arrived corrupted (iOS prints the same pair).
+                    // A launch during the transfer is refused here, and the
+                    // board discards what it took: that gets its sentence too
+                    // (#2157).
+                    UpdateFailureText.checkFailed(unit, st.err, st.bytes, image.size.toLong())
+                } else if (outcome == FinishOutcome.TIMED_OUT_VERIFYING) {
+                    // The device said it was working and then stopped saying
+                    // anything. Distinct from silence, and the operator should
+                    // be told which: this one means leave it on.
+                    UpdateFailureText.checkStalled(unit, finishTimeout / 1000)
+                } else {
+                    UpdateFailureText.checkSilent(unit, finishTimeout / 1000)
+                },
+            )
             // Same rule as the begin failures: the session is over on both
             // sides (#1049).  Harmless after a verify_failed the firmware has
             // already aborted; decisive after a finish it never answered.
@@ -338,9 +353,7 @@ public class OtaSession(
         // this drop because awaitsRebootReconnect is true here; any other drop
         // stays down until the user connects.
         if (!awaitPredicate(RECONNECT_TIMEOUT_MS) { sessionLookup()?.isConnected?.value == true }) {
-            _state.value = State.Failed(
-                "Device did not reconnect within ${RECONNECT_TIMEOUT_MS / 1000}s — try power-cycling",
-            )
+            fail(UpdateFailureText.notBack(unit, RECONNECT_TIMEOUT_MS / 1000))
             return
         }
 
@@ -365,7 +378,7 @@ public class OtaSession(
         // (RocketUpdatePlan.isKnown): it is the absence of an answer, never a
         // version to compare.  Read as one, "unknown" before and after looked
         // like an unchanged version and so like a rollback.
-        val settled = awaitPredicate(fwTimeout) {
+        awaitPredicate(fwTimeout) {
             val fw = versionFor(targetIsFc).orEmpty()
             RocketUpdatePlan.isKnown(fw) && (fw == want || fw != pre)
         }
@@ -384,12 +397,11 @@ public class OtaSession(
             // back to the string-change heuristic this check used before #1337.
             want.isEmpty() && post == pre -> State.RollbackDetected(pre)
             // Something neither sent nor previously running.  Odd, but it is
-            // new, and that is what the old check called success.
-            settled -> State.Verified(post)
-            else -> State.Failed(
-                "Reconnected but device didn't publish a new firmware version " +
-                    "within ${fwTimeout / 1000}s",
-            )
+            // new, and that is what the old check called success.  (A known
+            // version that is not the old one always ends the wait above, so
+            // nothing else is left for this branch: the iOS twin has the same
+            // four outcomes.)
+            else -> State.Verified(post)
         }
     }
 

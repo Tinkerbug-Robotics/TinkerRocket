@@ -17,9 +17,9 @@ final class RocketPlateTests: XCTestCase {
         window = nil
     }
 
-    private func cases(_ key: String) throws -> [Object] {
+    private func cases(_ key: String, count: Int = 3) throws -> [Object] {
         let all = try XCTUnwrap(SharedCases.file("map_plate.json")[key] as? [Object])
-        XCTAssertEqual(all.count, 3, "the fixture lost its cases")
+        XCTAssertEqual(all.count, count, "the fixture lost its cases")
         return all
     }
 
@@ -39,7 +39,7 @@ final class RocketPlateTests: XCTestCase {
     }
 
     func testTheWordsOnThePlate() throws {
-        for c in try cases("plate") {
+        for c in try cases("plate", count: 4) {
             let name = c["name"] as? String ?? "?"
             let system: UnitSystem = c["system"] as? String == "metric" ? .metric : .imperial
             XCTAssertEqual(RocketPlateText.lastFix(ageS: try number(c, "ageS"), sats: Int(try number(c, "sats"))),
@@ -51,6 +51,53 @@ final class RocketPlateTests: XCTestCase {
         let fix = LastValidRocketFix(rocketID: 1, latitude: try number(p, "lat"), longitude: try number(p, "lon"),
                                      numSats: 8, fixDate: Date())
         XCTAssertEqual(RocketPlateText.position(fix), p["text"] as? String)
+    }
+
+    /// #2157, T05-S1: the base station remembers a fix from before this phone
+    /// was listening.
+    func testTheFixTheBaseStationRemembers() throws {
+        for c in try cases("kept", count: 10) {
+            let name = c["name"] as? String ?? "?"
+            let fleet = BLEFleet()
+            let key = RocketKey(networkID: 5, rocketID: 1)
+            if let b = c["before"] as? Object {
+                var heard = TelemetryData()
+                heard.latitude = try number(b, "lat")
+                heard.longitude = try number(b, "lon")
+                heard.num_sats = 9
+                heard.data_status = .stale
+                heard.data_age_ms = UInt32(try number(b, "agoS") * 1000)
+                XCTAssertNotNil(fleet.recordRocketFix(from: heard, key: key), name)
+            }
+            let packet = try JSONSerialization.data(withJSONObject: try XCTUnwrap(c["packet"]))
+            let t = try JSONDecoder().decode(TelemetryData.self, from: packet)
+            let got = fleet.recordRocketFix(from: t, key: key)
+            guard let expect = c["fix"] as? Object else {
+                XCTAssertNil(got, name)
+                continue
+            }
+            let fix = try XCTUnwrap(got, name)
+            XCTAssertEqual(fix.latitude, try number(expect, "lat"), accuracy: 1e-9, name)
+            XCTAssertEqual(fix.longitude, try number(expect, "lon"), accuracy: 1e-9, name)
+            // The fleet reads the wall clock.  Half a second tells 90 from 91.
+            XCTAssertEqual(-fix.fixDate.timeIntervalSinceNow, try number(expect, "agoS"), accuracy: 0.5, name)
+        }
+    }
+
+    /// What records a flight frame by frame must not take it for where the
+    /// rocket is now.
+    func testTheRememberedFixIsNotThisPacketsPosition() throws {
+        let json = #"{"rid":1,"st":"INFLIGHT","nsat":0,"fla":39.1,"flo":-76.2,"fag":90}"#
+        let t = try JSONDecoder().decode(TelemetryData.self, from: Data(json.utf8))
+        XCTAssertNil(t.latitude)
+        XCTAssertNil(LastValidRocketFix.fromTelemetry(t, rocketID: 1))
+    }
+
+    func testTheColorOfAnAge() throws {
+        for c in try cases("grade", count: 14) {
+            let got = AgeGrade.of(ageS: try number(c, "ageS"), padGapMs: Int(try number(c, "gapS") * 1000))
+            XCTAssertEqual(got.rawValue, c["grade"] as? String, "\(c)")
+        }
     }
 
     /// Without the phone's own position it still says where the rocket is. The

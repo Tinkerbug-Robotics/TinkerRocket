@@ -174,8 +174,8 @@ enum FirmwareMismatch {
             }
             switch (FirmwareStamp.gitSha(of: oc), FirmwareStamp.gitSha(of: fc)) {
             case let (o?, f?) where o != f:
-                units.append(.init(label: "\(subject.name) OC", version: oc))
-                units.append(.init(label: "\(subject.name) FC", version: fc))
+                units.append(.init(label: "\(subject.name) OC", version: oc, rocket: subject.name))
+                units.append(.init(label: "\(subject.name) FC", version: fc, rocket: subject.name))
             case (.some, _):
                 units.append(.init(label: subject.name, version: oc))
             default:

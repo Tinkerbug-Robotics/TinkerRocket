@@ -136,9 +136,19 @@ final class OTASessionFlowTests: XCTestCase {
     }
 
     private func failureReason(_ s: OTASession.State) -> String? {
-        if case .failed(let reason) = s { return reason }
+        if case .failed(let reason, _) = s { return reason }
         return nil
     }
+
+    /// The unit's own word and the byte counts, under the sentence (#2157, GAP-U7).
+    private func failureDetail(_ s: OTASession.State) -> String? {
+        if case .failed(_, let detail) = s { return detail }
+        return nil
+    }
+
+    private let cancelled = UpdateFailureText.cancelled(.outComputer, whileChecking: false).message
+    /// The unit may have finished first: only its version settles which firmware it runs.
+    private let cancelledWhileChecking = UpdateFailureText.cancelled(.outComputer, whileChecking: true).message
 
     // MARK: - Happy path
 
@@ -421,8 +431,12 @@ final class OTASessionFlowTests: XCTestCase {
 
         session.start(data: image(200_000))
         try await waitUntil("pump failure") { self.failureReason(session.state) != nil }
-        let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("bad_offset"), "surfaces the firmware token: \(reason)")
+        // #2157, GAP-U7: a sentence, with the firmware's word under it.
+        XCTAssertEqual(failureReason(session.state),
+                       "The transfer stopped part-way. The out computer keeps the firmware it had. "
+                           + "Keep the phone next to the rocket and try again.")
+        let detail = failureDetail(session.state) ?? ""
+        XCTAssertTrue(detail.hasPrefix("Transfer refused: bad_offset, "), "keeps the firmware token: \(detail)")
         XCTAssertGreaterThanOrEqual(link.abortCount, 1, "abort sent on the failure path")
         XCTAssertLessThan(link.chunks.count, 10, "pump stopped near the rejection")
     }
@@ -451,12 +465,17 @@ final class OTASessionFlowTests: XCTestCase {
         try await waitUntil("pump failure") { self.failureReason(session.state) != nil }
         XCTAssertTrue(link.beginCalls[0].targetIsFC, "the relay path, not a local OC OTA")
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("fc_image_identity_mismatch"),
-                      "the FC's own token, not a generic failure: \(reason)")
-        XCTAssertTrue(reason.contains("220 of 200000 B"),
+        let detail = failureDetail(session.state) ?? ""
+        // #2157, GAP-U7: what the word means, in a sentence.
+        XCTAssertEqual(reason, UpdateFailureText.transferRefused(
+            .flightComputer, err: "fc_image_identity_mismatch", took: 220, total: 200_000).message)
+        XCTAssertTrue(reason.contains("firmware for something else"), reason)
+        XCTAssertTrue(detail.contains("fc_image_identity_mismatch"),
+                      "the FC's own token, not a generic failure: \(detail)")
+        XCTAssertTrue(detail.contains("220 of 200000 B"),
                       "carries how little was accepted — a partial transfer and a "
-                      + "corrupt full one are different faults: \(reason)")
-        XCTAssertFalse(reason.contains("did not finalize"),
+                      + "corrupt full one are different faults: \(detail)")
+        XCTAssertFalse(reason.contains("did not confirm"),
                        "the timeout wording is exactly what #1267 was filed for: \(reason)")
         XCTAssertEqual(link.finishCount, 0, "a refused image never reaches FINISH")
         XCTAssertGreaterThanOrEqual(link.abortCount, 1, "abort sent on the failure path")
@@ -504,10 +523,12 @@ final class OTASessionFlowTests: XCTestCase {
         XCTAssertLessThan(decidedIn, 0.1,
                           "decided \(decidedIn)s after FINISH — the 300 ms scaled window "
                           + "means awaitFinish waited the refusal out instead of reading it")
-        XCTAssertTrue(reason.contains("fc_image_identity_mismatch"),
-                      "the token survives the late arrival: \(reason)")
-        XCTAssertTrue(reason.contains("220 of 1500 B"), reason)
-        XCTAssertFalse(reason.contains("did not finalize"),
+        let detail = failureDetail(session.state) ?? ""
+        XCTAssertTrue(detail.contains("fc_image_identity_mismatch"),
+                      "the token survives the late arrival: \(detail)")
+        XCTAssertTrue(detail.contains("220 of 1500 B"), detail)
+        XCTAssertTrue(reason.contains("firmware for something else"), reason)
+        XCTAssertFalse(reason.contains("did not confirm"),
                        "burning the 60 s window and then blaming no-progress is "
                        + "the #1425 failure mode: \(reason)")
         XCTAssertGreaterThanOrEqual(link.abortCount, 1, "abort sent on the failure path")
@@ -521,8 +542,8 @@ final class OTASessionFlowTests: XCTestCase {
         session.start(data: image(600))
         try await waitUntil("begin timeout") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("OTA_BEGIN"), reason)
-        XCTAssertTrue(reason.contains("5s"), "reports the UNSCALED local window: \(reason)")
+        XCTAssertEqual(reason, UpdateFailureText.startNotAnswered(.outComputer, timeoutS: 5).message,
+                       "reports the UNSCALED local window")
         XCTAssertEqual(link.chunks.count, 0, "no chunks before the firmware says ready")
         XCTAssertGreaterThanOrEqual(link.abortCount, 1,
             "a begin the device never answered is aborted, so a session it may have opened is closed (#1049)")
@@ -557,7 +578,10 @@ final class OTASessionFlowTests: XCTestCase {
 
         session.start(data: image(600))
         try await waitUntil("begin refusal") { self.failureReason(session.state) != nil }
-        XCTAssertEqual(failureReason(session.state), "Device refused OTA_BEGIN: bad_target")
+        // #2157, GAP-U7: once "Device refused OTA_BEGIN: bad_target".
+        XCTAssertEqual(failureReason(session.state),
+                       "The out computer did not start the update, and keeps the firmware it had. Try again.")
+        XCTAssertEqual(failureDetail(session.state), "Start refused: bad_target")
     }
 
     /// A base station refuses for a rocket it hears, and the sentence says so.
@@ -606,7 +630,10 @@ final class OTASessionFlowTests: XCTestCase {
         link.otaStatus = OTAStatusUpdate(state: .verifyFailed, bytes: 600, err: "sha_mismatch", fw: nil)
         try await waitUntil("verify failure") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("sha_mismatch"), reason)
+        // #2157, GAP-U7: a sentence, with the firmware's word under it.
+        XCTAssertEqual(reason, UpdateFailureText.checkFailed(.outComputer, err: "sha_mismatch",
+                                                             took: 600, total: 600).message)
+        XCTAssertEqual(failureDetail(session.state), "Check failed: sha_mismatch, 600 of 600 B taken")
         XCTAssertEqual(link.abortCount, abortsBefore + 1,
                        "a finish-stage failure tells the device the session is over")
 
@@ -645,12 +672,12 @@ final class OTASessionFlowTests: XCTestCase {
         session.start(data: image(600))
         try await waitUntil("finish timeout") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("finalize"), reason)
+        XCTAssertTrue(reason.contains("did not confirm the file"), reason)
         // Read the window from the table rather than repeating the number: it
         // has now moved twice (#627 stretched the FC path, #773 the local one),
         // and a literal here fails the build for the wrong reason each time.
         let localFinish = Int(OTATimeouts.seconds(.finish, targetIsFC: false))
-        XCTAssertTrue(reason.contains("\(localFinish)s"),
+        XCTAssertTrue(reason.contains("\(localFinish) s"),
                       "local finish window in the message: \(reason)")
         XCTAssertGreaterThanOrEqual(link.abortCount, 1, "a finish the device never answered is aborted (#1049)")
     }
@@ -748,7 +775,7 @@ final class OTASessionFlowTests: XCTestCase {
         session.start(data: image(600))
         try await waitUntil("finish timeout") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("no progress"),
+        XCTAssertTrue(reason.contains("did not confirm the file"),
                       "says the device never reported: \(reason)")
     }
 
@@ -765,7 +792,7 @@ final class OTASessionFlowTests: XCTestCase {
 
         try await waitUntil("finish timeout") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("verifying"),
+        XCTAssertTrue(reason.contains("began checking the file and then stopped answering"),
                       "names what the device last said: \(reason)")
     }
 
@@ -788,7 +815,8 @@ final class OTASessionFlowTests: XCTestCase {
 
         try await waitUntil("FC finish timeout") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("60s"), "reports the FC window it actually waited: \(reason)")
+        XCTAssertTrue(reason.contains("60 s"), "reports the FC window it actually waited: \(reason)")
+        XCTAssertTrue(reason.hasPrefix("The flight computer "), "and names the computer: \(reason)")
     }
 
     func testNeverReconnects_failsWithPowerCycleHint() async throws {
@@ -805,7 +833,8 @@ final class OTASessionFlowTests: XCTestCase {
 
         try await waitUntil("reconnect timeout") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("power-cycling"), reason)
+        // #2157, GAP-U7: the unit took the update; what is left is to find it.
+        XCTAssertEqual(reason, UpdateFailureText.notBack(.outComputer, timeoutS: 60).message)
     }
 
     func testTooSmallImage_rejectedBeforeAnyWrite() async throws {
@@ -816,6 +845,7 @@ final class OTASessionFlowTests: XCTestCase {
         try await waitUntil("size rejection") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
         XCTAssertTrue(reason.contains("too small"), reason)
+        XCTAssertEqual(failureDetail(session.state), "32 bytes")
         XCTAssertEqual(link.beginCalls.count, 0, "nothing sent for a bogus file")
         XCTAssertEqual(link.chunks.count, 0)
     }
@@ -827,17 +857,19 @@ final class OTASessionFlowTests: XCTestCase {
         session.start(data: image(200_000))
         try await waitUntil("pump running") { !link.chunks.isEmpty }
 
+        // The scripted link takes chunks at once, so the pump may be done by now.
+        let expected = session.state == .verifying ? cancelledWhileChecking : cancelled
         session.cancel()
         XCTAssertGreaterThanOrEqual(link.abortCount, 1)
-        XCTAssertEqual(failureReason(session.state), "Cancelled")
+        XCTAssertEqual(failureReason(session.state), expected)
     }
 
-    // MARK: - Cancel stays "Cancelled" in every phase
+    // MARK: - Cancel stays "Update cancelled" in every phase
 
     // The Kotlin twin gets these for free: job.cancel() throws a
     // CancellationException out of every delay(), which unwinds runFlow before
     // it can write state. Here the sleep's CancellationError used to land in
-    // the begin/finish catch blocks and overwrite "Cancelled" with the timeout
+    // the begin/finish catch blocks and overwrite the cancel with the timeout
     // wording (sending a second OTA_ABORT since #1203), and a cancel during
     // the reboot phase fell through the reconnect and version waits to a
     // spurious rollback verdict. Each case waits out the scaled window it
@@ -851,10 +883,10 @@ final class OTASessionFlowTests: XCTestCase {
         session.start(data: image(600))
         try await waitUntil("begin") { link.beginCalls.count == 1 }
         session.cancel()
-        XCTAssertEqual(failureReason(session.state), "Cancelled")
+        XCTAssertEqual(failureReason(session.state), cancelled)
 
         try await Task.sleep(nanoseconds: 160_000_000)  // begin window is 100 ms at this speed
-        XCTAssertEqual(failureReason(session.state), "Cancelled",
+        XCTAssertEqual(failureReason(session.state), cancelled,
                        "the begin timeout must not overwrite the cancel")
         XCTAssertEqual(link.abortCount, 1, "one abort, from cancel() — not a second from the catch")
         XCTAssertEqual(link.chunks.count, 0)
@@ -867,10 +899,10 @@ final class OTASessionFlowTests: XCTestCase {
         session.start(data: image(600))
         try await waitUntil("verifying") { session.state == .verifying }
         session.cancel()
-        XCTAssertEqual(failureReason(session.state), "Cancelled")
+        XCTAssertEqual(failureReason(session.state), cancelledWhileChecking)
 
         try await Task.sleep(nanoseconds: scaledLocalFinishNs * 11 / 10)
-        XCTAssertEqual(failureReason(session.state), "Cancelled",
+        XCTAssertEqual(failureReason(session.state), cancelledWhileChecking,
                        "the finish timeout must not overwrite the cancel")
         XCTAssertEqual(link.abortCount, 1, "one abort, from cancel() — not a second from the catch")
     }
@@ -888,10 +920,10 @@ final class OTASessionFlowTests: XCTestCase {
         link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
         try await waitUntil("rebooting") { session.state == .rebooting }
         session.cancel()
-        XCTAssertEqual(failureReason(session.state), "Cancelled")
+        XCTAssertEqual(failureReason(session.state), cancelledWhileChecking)
 
         try await Task.sleep(nanoseconds: 450_000_000)  // disconnect+fw = 300 ms at this speed
-        XCTAssertEqual(failureReason(session.state), "Cancelled",
+        XCTAssertEqual(failureReason(session.state), cancelledWhileChecking,
                        "neither the reconnect timeout nor a rollback verdict may overwrite the cancel: \(session.state)")
         XCTAssertEqual(link.abortCount, 1)
     }

@@ -66,12 +66,12 @@ public class RocketPackageInbox {
             is RocketPackageResult.Ok -> {
                 val c = r.value
                 _pending.value = Received(name, data)
-                // Android reaches the firmware screen from the rocket's
-                // dashboard (its Firmware button); iOS says "Settings >
-                // Firmware update", which is where it lives there.
+                // The same place the iOS app names (#2157, `T10-S8`): Settings
+                // has a Firmware section here too. The dashboard's Firmware
+                // button opens the same screen.
                 _notice.value = "Firmware for a ${productName(c.bundle.product)} " +
                     "${c.bundle.board.uppercase()} (${c.tag}) is ready. Connect to the board " +
-                    "and tap Firmware on its dashboard to install it."
+                    "and open Firmware in Settings to install it."
             }
         }
     }

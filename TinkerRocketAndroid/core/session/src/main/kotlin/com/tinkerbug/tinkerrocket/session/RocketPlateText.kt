@@ -8,8 +8,9 @@ import java.util.Locale
  * tests_cpp/fixtures/app_behavior/map_plate.json.
  */
 public object RocketPlateText {
+    /** [sats] 0: a fix from the base station's memory, which does not say. */
     public fun lastFix(ageMs: Long, sats: Int): String =
-        "Last fix ${RocketFreshness.ageText(maxOf(0, ageMs))} ago, $sats sats"
+        "Last fix ${RocketFreshness.ageText(maxOf(0, ageMs))} ago" + if (sats > 0) ", $sats sats" else ""
 
     /** "1840 ft NE, 47°". */
     public fun away(away: PinnedRow.Away, units: UnitSystem): String =

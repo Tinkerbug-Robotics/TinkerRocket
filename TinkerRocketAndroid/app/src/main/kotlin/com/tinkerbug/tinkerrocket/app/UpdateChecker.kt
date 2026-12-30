@@ -2,6 +2,8 @@ package com.tinkerbug.tinkerrocket.app
 
 import android.app.Application
 import android.content.Context
+import com.tinkerbug.tinkerrocket.protocol.AppEdition
+import com.tinkerbug.tinkerrocket.protocol.AppFeatures
 import com.tinkerbug.tinkerrocket.session.UpdateCheck
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,8 +17,20 @@ import java.net.URL
  * network hit per day, persist a found update so a throttled restart still
  * shows the banner. Every failure path is silent-null — no signal at a launch
  * site is NORMAL, and an update check must never cost anything there.
+ *
+ * The dev edition only (`AppFeatures.offersAppUpdate`, #2157 `T10-S4`): the
+ * APK on GitHub is the dev edition's. In the store edition this asks GitHub
+ * nothing and offers nothing, also not an update that a build before this rule
+ * found and stored.
  */
-class UpdateChecker(private val app: Application) {
+class UpdateChecker(
+    private val app: Application,
+    edition: AppEdition = currentEdition,
+    /** The releases list as GitHub sends it, or null when it can't be had. */
+    private val fetch: suspend () -> String? = ::fetchReleases,
+) {
+
+    private val offered = AppFeatures.offersAppUpdate(edition)
 
     private val prefs = app.getSharedPreferences("update_check", Context.MODE_PRIVATE)
 
@@ -32,11 +46,12 @@ class UpdateChecker(private val app: Application) {
         "0.0.0"
     }
 
-    private val _available = MutableStateFlow(storedIfStillAhead())
+    private val _available = MutableStateFlow(if (offered) storedIfStillAhead() else null)
     val available: StateFlow<UpdateCheck.ReleaseCandidate?> = _available
 
     /** Once per app start; hits the network at most every [THROTTLE_MS]. */
     suspend fun checkThrottled() {
+        if (!offered) return
         val now = System.currentTimeMillis()
         if (now - prefs.getLong("last_check_ms", 0) < THROTTLE_MS) return
         val body = fetch() ?: return
@@ -74,28 +89,28 @@ class UpdateChecker(private val app: Application) {
             .takeIf { UpdateCheck.compareVersions(it.versionName, currentVersionName) > 0 }
     }
 
-    private suspend fun fetch(): String? = withContext(Dispatchers.IO) {
-        try {
-            val conn = URL(RELEASES_URL).openConnection() as HttpURLConnection
-            conn.connectTimeout = 10_000
-            conn.readTimeout = 10_000
-            // GitHub rejects UA-less requests outright.
-            conn.setRequestProperty("User-Agent", "TinkerRocket-Android")
-            conn.setRequestProperty("Accept", "application/vnd.github+json")
-            try {
-                if (conn.responseCode != 200) return@withContext null
-                conn.inputStream.bufferedReader().readText()
-            } finally {
-                conn.disconnect()
-            }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     companion object {
         private const val THROTTLE_MS = 24L * 60 * 60 * 1000
         private const val RELEASES_URL =
             "https://api.github.com/repos/Tinkerbug-Robotics/TinkerRocket/releases?per_page=30"
+
+        private suspend fun fetchReleases(): String? = withContext(Dispatchers.IO) {
+            try {
+                val conn = URL(RELEASES_URL).openConnection() as HttpURLConnection
+                conn.connectTimeout = 10_000
+                conn.readTimeout = 10_000
+                // GitHub rejects UA-less requests outright.
+                conn.setRequestProperty("User-Agent", "TinkerRocket-Android")
+                conn.setRequestProperty("Accept", "application/vnd.github+json")
+                try {
+                    if (conn.responseCode != 200) return@withContext null
+                    conn.inputStream.bufferedReader().readText()
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 }

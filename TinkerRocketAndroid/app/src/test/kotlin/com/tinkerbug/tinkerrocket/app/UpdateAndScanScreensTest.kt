@@ -34,14 +34,26 @@ class UpdateAndScanScreensTest : BoardTestBench() {
     private val image = ByteArray(600) { it.toByte() }
     private var started = 0
 
-    private fun showFlash(board: Board, targetIsFc: Boolean = false, bytes: ByteArray? = image, refused: Boolean = false) =
-        show {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                FlashButton(board.session, bytes, targetIsFc = targetIsFc, refused = refused) { started += 1 }
-            }
+    private fun showFlash(
+        board: Board,
+        targetIsFc: Boolean = false,
+        bytes: ByteArray? = image,
+        refused: Boolean = false,
+        failed: Boolean = false,
+        completed: Boolean = false,
+    ) = show {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            FlashButton(
+                board.session, bytes, targetIsFc = targetIsFc, refused = refused,
+                name = "Atlas", failed = failed, completed = completed,
+            ) { started += 1 }
         }
+    }
 
-    private fun flash() = compose.onNodeWithText("Flash firmware")
+    /** The button as iOS has always named it (#2157, GAP-U8): once "Flash firmware" here. */
+    private val flashAtlas = "Flash Atlas"
+
+    private fun flash() = compose.onNodeWithText(flashAtlas)
 
     private fun tap(text: String) {
         compose.onNodeWithText(text).performScrollTo().performClick()
@@ -64,14 +76,14 @@ class UpdateAndScanScreensTest : BoardTestBench() {
         showFlash(board)
         assertEquals(0, count(RocketUpdateText.CHARGE_UNKNOWN))
 
-        tap("Flash firmware")
+        tap(flashAtlas)
         assertEquals(1, count("Update the out computer?"))
         assertEquals(1, count(RocketUpdateText.QUESTION))
         answer("Cancel")
         assertEquals(0, started)
         assertEquals(0, count("Update the out computer?"))
 
-        tap("Flash firmware")
+        tap(flashAtlas)
         answer("Update")
         assertEquals(1, started)
         assertEquals(0, count("Update the out computer?"))
@@ -81,7 +93,7 @@ class UpdateAndScanScreensTest : BoardTestBench() {
     fun theQuestionNamesTheFlightComputer() {
         val board = Board("BOARD1").apply { says("""{"st":"READY","soc":80}""") }
         showFlash(board, targetIsFc = true)
-        tap("Flash firmware")
+        tap("Flash Flight Computer")
         assertEquals(1, count("Update the flight computer?"))
         answer("Update")
         assertEquals(1, started)
@@ -115,10 +127,44 @@ class UpdateAndScanScreensTest : BoardTestBench() {
     fun aYesAfterTheRocketLeftThePadStartsNothing() {
         val board = Board("BOARD1").apply { says("""{"st":"PRELAUNCH","soc":80}""") }
         showFlash(board)
-        tap("Flash firmware")
+        tap(flashAtlas)
         board.says("""{"st":"INFLIGHT","soc":80}""")
         answer("Update")
         assertEquals(0, started)
+    }
+
+    // ── After a run (#2157, GAP-U8) ──────────────────────────────────────
+
+    /** After a failure the same button starts the same file again, through the same question. */
+    @Test
+    fun afterAFailureTheButtonReadsTryAgain() {
+        val board = Board("BOARD1").apply { says("""{"st":"READY","soc":80}""") }
+        showFlash(board, failed = true)
+        assertEquals(0, count(flashAtlas))
+        tap("Try again")
+        assertEquals(1, count(RocketUpdateText.QUESTION))
+        answer("Update")
+        assertEquals(1, started)
+    }
+
+    /** After a run that reached the unit it is off, and says nothing under it: a new file is the way on. */
+    @Test
+    fun afterARunThatReachedTheUnitTheButtonIsOff() {
+        val board = Board("BOARD1").apply { says("""{"st":"INFLIGHT","soc":80}""") }
+        showFlash(board, completed = true)
+        flash().assertIsNotEnabled()
+        assertEquals(0, count("The rocket reports that it is in flight."))
+        assertEquals(0, count("Try again"))
+    }
+
+    /** A lost link is said once, by the line about it, not again under the button. */
+    @Test
+    fun afterAFailureALostLinkIsNotSaidTwice() {
+        val board = Board("BOARD1").apply { says("""{"st":"READY","soc":80}""") }
+        showFlash(board, failed = true)
+        board.drops()
+        compose.onNodeWithText("Try again").assertIsNotEnabled()
+        assertEquals(0, count("Connect to the board first."))
     }
 
     /**
@@ -130,7 +176,7 @@ class UpdateAndScanScreensTest : BoardTestBench() {
         val station = station()
         station.says("""{"rid":1,"run":"Booster","st":"PRELAUNCH","soc":12,"ps":1,"bsoc":80}""")
         showFlash(station)
-        tap("Flash firmware")
+        tap(flashAtlas)
         assertEquals(0, count(RocketUpdateText.QUESTION))
         assertEquals("the rocket's battery and firing pulse are not the base station's", 1, started)
 

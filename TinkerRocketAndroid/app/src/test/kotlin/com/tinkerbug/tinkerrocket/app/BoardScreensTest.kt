@@ -989,7 +989,10 @@ class BoardScreensTest : BoardTestBench() {
         }
         fun open() = show { MagCalScreen(board.session, "aa:01", syncer, onBack = {}) }
         open()
-        assertNull("nothing was made here", says(MagCalSubType.APPLIED, offsetX = 1))
+        assertEquals(
+            "nothing was made here: the board's own, asked for at the connect", 1 to null,
+            says(MagCalSubType.APPLIED, offsetX = 1)?.let { it.offsetX to it.rocketId },
+        )
         says(MagCalSubType.SAMPLING)
         says(MagCalSubType.ABORTED)
         assertEquals(1 to null, says(MagCalSubType.APPLIED, offsetX = 1)?.let { it.offsetX to it.rocketId })

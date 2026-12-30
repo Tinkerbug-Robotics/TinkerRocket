@@ -594,7 +594,8 @@ struct MapView: View {
                 }
                 if let fix = device.lastValidRocketFix {
                     RocketPlate(name: rocketPins(now: Date())?.first(where: \.focused)?.title, fix: fix,
-                                phone: locationManager.userLocation)
+                                phone: locationManager.userLocation,
+                                padGapMs: { device.focusedPadGapMs })
                 }
             }
             // Larger than this, the two cover the rocket in the middle of the map.
@@ -681,12 +682,8 @@ struct MapView: View {
     private func predictionBadge(now: Date) -> some View {
         if let p = landingPredictor.prediction {
             let age = max(0, now.timeIntervalSince(p.sampleAt))
-            let color: Color = {
-                if p.snapshotSource == .latched { return .orange }
-                if age < 5  { return .green }
-                if age < 30 { return .yellow }
-                return .red
-            }()
+            let color: Color = p.snapshotSource == .latched
+                ? .orange : AgeGrade.of(ageS: age, padGapMs: device.focusedPadGapMs).color
             HStack(spacing: 6) {
                 Image(systemName: "flag.fill")
                     .foregroundColor(color)
@@ -767,7 +764,8 @@ struct MapView: View {
 
     private func fixSubtitle(_ fix: LastValidRocketFix, now: Date) -> String {
         let age = max(0, Int(now.timeIntervalSince(fix.fixDate)))
-        return "\(fix.numSats) sats • \(formatAge(age)) ago"
+        // 0: a fix the base station remembered, which does not say.
+        return (fix.numSats > 0 ? "\(fix.numSats) sats • " : "") + "\(formatAge(age)) ago"
     }
 
     /// A pin for every rocket of the dashboard that has a latched fix, titled
@@ -814,6 +812,8 @@ struct RocketPlate: View {
     let name: String?
     let fix: LastValidRocketFix
     let phone: CLLocationCoordinate2D?
+    /// The spacing the rocket keeps between frames right now; read again on every tick.
+    var padGapMs: () -> Int = { 0 }
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     var body: some View {
@@ -832,7 +832,7 @@ struct RocketPlate: View {
     private func plate(_ position: String, now: Date) -> some View {
         let age = max(0, now.timeIntervalSince(fix.fixDate))
         return HStack(spacing: 6) {
-            Image(systemName: "mappin").foregroundColor(age < 5 ? .green : age < 30 ? .yellow : .red)
+            Image(systemName: "mappin").foregroundColor(AgeGrade.of(ageS: age, padGapMs: padGapMs()).color)
             VStack(alignment: .leading, spacing: 2) {
                 if let name, !name.isEmpty { Text(name).font(.caption.weight(.semibold)) }
                 Text(RocketPlateText.lastFix(ageS: age, sats: fix.numSats)).font(.caption2.monospacedDigit())
