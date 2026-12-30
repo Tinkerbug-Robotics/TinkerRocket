@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
+import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.protocol.PyroConfigSource
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.protocol.RocketConfig
@@ -77,6 +78,12 @@ public data class SettingsLink(
     val servoTests: List<Int> = emptyList(),
     /** The write of pyro settings the board was last asked about: the number, 0 for none. */
     val askedAbout: Int = 0,
+    /**
+     * Pyro settings were written on this connection.  What the flight computer
+     * reports from then on is this connection's own doing, and is not asked
+     * about ([pyroSend]).
+     */
+    val pyroWritten: Boolean = false,
     /** The board's saved calibrations were pushed, or asked for. */
     val calibrationsSynced: Boolean = false,
     val exchange: SettingsExchange = SettingsExchange(),
@@ -186,6 +193,7 @@ public data class SettingsLink(
     internal fun withWrite(group: ConfigGroup, settings: RocketProfile): SettingsLink = copy(
         writes = writes + 1,
         sent = sent + (group to Sent(settings, write = writes + 1, before = sent[group])),
+        pyroWritten = pyroWritten || group == ConfigGroup.PYRO,
     )
 
     /** Write [number] is over: acknowledged, or [failed].  A failed one uses up its number all the same. */
@@ -284,6 +292,45 @@ public data class SettingsLink(
 
     private val storesPyro: Boolean
         get() = report?.pyroIsFlightComputerSourced == true && report.pyroStoredOnFlightComputer == true
+
+    // ── Pyro settings the phone has not seen ─────────────────────────────
+
+    /** Whether the rocket's pyro settings are written to the board now. */
+    internal enum class PyroSend {
+        SEND,
+
+        /** An ascent channel's limits are still to come: they are part of what the board holds. */
+        WAIT,
+
+        /** The board holds pyro settings this phone neither read from it nor sent it: a person says which stay. */
+        ASK,
+    }
+
+    /**
+     * Whether the pyro settings of [settings], which the board is owed, are
+     * written to it over what it holds.  They are when nothing says that
+     * somebody else set the board since this phone and the board agreed:
+     *  - pyro settings were written on this connection already, or a person
+     *    said to send them ([PyroOver.any]);
+     *  - the flight computer reports nothing of its own that is stored: there
+     *    is nothing to replace, or nothing to go by;
+     *  - it reports the rocket's, or settings it is known to hold ([over]).
+     * Limits the flight computer does not report are no difference.
+     */
+    internal fun pyroSend(settings: RocketProfile, over: PyroOver?): PyroSend = when {
+        pyroWritten || over?.any == true || !storesPyro -> PyroSend.SEND
+        limitsMissing && !limitsWaitUsedUp -> PyroSend.WAIT
+        reportsStoredPyro(settings) -> PyroSend.SEND
+        over?.held.orEmpty().any { reportsStoredPyro(settings.withPyroChannels(it)) } -> PyroSend.SEND
+        else -> PyroSend.ASK
+    }
+
+    /** The pyro settings the flight computer reports as stored, with [settings]' own for limits it does not report. */
+    internal fun storedPyro(settings: RocketProfile): List<PyroChannelConfig>? =
+        if (storesPyro) reported(ConfigGroup.PYRO, over = settings)?.pyroChannels else null
+
+    /** Nothing was sent of [group], as far as this connection goes: the board's report counts. */
+    internal fun withForgotten(group: ConfigGroup): SettingsLink = copy(sent = sent - group)
 
     /**
      * The pyro settings of [settings] were written and taken, and only a report

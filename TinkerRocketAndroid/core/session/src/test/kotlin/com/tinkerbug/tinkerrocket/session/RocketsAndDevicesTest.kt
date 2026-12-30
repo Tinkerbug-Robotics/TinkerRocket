@@ -6,6 +6,7 @@ import com.tinkerbug.tinkerrocket.protocol.CameraTypeSource
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.FlightStabilizationTilt
 import com.tinkerbug.tinkerrocket.protocol.LeBuffer
+import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.protocol.PyroConfigSource
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.protocol.ReportedRollWaypoint
@@ -275,7 +276,8 @@ class RocketStoreTest {
         phone.store.moveBoard("", rocket.id)
         phone.store.moveBoard("boardB", UUID.randomUUID())
         for (s in phone.both()) {
-            assertEquals(mapOf("boardA" to BoardRecord(rocketId = rocket.id)), s.boards.value)
+            // Whatever pyro settings it holds, it is sent the rocket's: the move said so.
+            assertEquals(mapOf("boardA" to BoardRecord(rocketId = rocket.id, pyroOver = PyroOver.ANY)), s.boards.value)
             assertEquals(listOf("boardA"), s.boardsIn(rocket.id))
             assertEquals(rocket, s.rocketOfBoard("boardA"))
             assertNull(s.rocketOfBoard("boardB"), "no such rocket")
@@ -1355,6 +1357,117 @@ class RocketStoreTest {
         assertEquals(mapOf("A" to BoardRecord()), phone.reloaded().boards.value)
     }
 
+    // ── Pyro settings the phone has not seen ─────────────────────────────
+
+    private fun RocketProfile.withPyro1(seconds: Float) =
+        withPyroChannels(pyroChannels.mapIndexed { i, ch -> if (i == 0) ch.copy(enabled = true, value = seconds) else ch })
+
+    /**
+     * A pyro change notes what the rocket's boards held until then: that is
+     * what one of them may be sent the change over without a question.
+     */
+    @Test
+    fun aPyroChange_notesWhatTheRocketsBoardsHeld() {
+        val phone = Phone()
+        val store = phone.store
+        val id = phone.rocketWithBoards()
+        assertEquals(PyroOver.ANY, store.pyroOverOf("A"), "put in the rocket and never read")
+        store.pyroAgreed("A")
+        assertNull(store.pyroOverOf("A"), "read since, and owed none")
+        val before = store.settingsOf(id)!!.pyroChannels
+        store.edit(id) { it.withPyro1(2f) }
+        val first = store.settingsOf(id)!!.pyroChannels
+        store.edit(id) { it.withPyro1(3f) }
+        for (s in phone.both()) {
+            assertEquals(PyroOver(held = listOf(before)), s.pyroOverOf("A"), "not the change it was never sent")
+            assertEquals(PyroOver.ANY, s.pyroOverOf("B"), "the move still says to send")
+            assertEquals(PyroOver.ANY, s.pyroOverOf("C"), "another rocket's board")
+        }
+        // What it reported as a write went out, and what was written.
+        store.pyroHeld("A", listOf(before, first))
+        store.pyroHeld("B", listOf(first))
+        assertEquals(PyroOver(held = listOf(before, first)), store.pyroOverOf("A"))
+        assertEquals(PyroOver.ANY, store.pyroOverOf("B"))
+        store.delivered("A", setOf(ConfigGroup.PYRO))
+        store.pyroHeld("A", listOf(first))
+        for (s in phone.both()) {
+            assertNull(s.pyroOverOf("A"), "it has the rocket's, and only a board that is owed them holds others")
+            assertEquals(PyroOver.ANY, s.pyroOverOf("B"))
+        }
+    }
+
+    /** The oldest go when there are too many, and one that is there already is not there twice. */
+    @Test
+    fun whatABoardMayHold_isKeptToTheLatest() {
+        val settings = (1..10).map { n -> RocketProfile.makeDefault("R", 0).withPyro1(n.toFloat()).pyroChannels }
+        val latest = settings.takeLast(PyroOver.MOST_HELD)
+        assertEquals(latest, PyroOver().with(settings).held)
+        assertEquals(latest, PyroOver().with(settings).with(settings.takeLast(2)).held)
+        assertEquals(PyroOver.ANY, PyroOver.ANY.with(settings))
+    }
+
+    /** The board's pyro settings stay: it is owed none, and the rocket's other boards still are. */
+    @Test
+    fun keepingTheBoardsPyroSettings_dropsTheChangeThatWaitedForIt() {
+        val phone = Phone()
+        val store = phone.store
+        val id = phone.rocketWithBoards()
+        store.pyroAgreed("A")
+        store.edit(id) { it.withPyro1(2f).copy(pidKp = 0.5f) }
+        store.keepPyroOfBoard("A")
+        store.keepPyroOfBoard("nobody")
+        for (s in phone.both()) {
+            assertEquals(setOf(ConfigGroup.PID), s.owedTo("A"))
+            assertNull(s.pyroOverOf("A"))
+            assertEquals(setOf(ConfigGroup.PID, ConfigGroup.PYRO), s.owedTo("B"))
+        }
+    }
+
+    @Test
+    fun sendAll_sendsThePyroSettingsWhateverTheBoardHolds() {
+        val phone = Phone()
+        val store = phone.store
+        val id = phone.rocketWithBoards()
+        store.pyroAgreed("A")
+        store.edit(id) { it.withPyro1(2f) }
+        assertFalse(store.pyroOverOf("A")!!.any)
+        store.sendAll("A", BoardFamily.MANTIS)
+        for (s in phone.both()) assertEquals(PyroOver.ANY, s.pyroOverOf("A"))
+        // And taken out of the rocket, there is nothing to send it.
+        store.unassignBoard("A")
+        for (s in phone.both()) assertNull(s.pyroOverOf("A"))
+    }
+
+    /**
+     * A pyro change that waited when a build from before 2026-12-29 was last
+     * run has no word on what the board held: it is sent once more as that
+     * build would have sent it.  And what a board held means nothing once it is
+     * owed no pyro settings.
+     */
+    @Test
+    fun aPyroChangeThatWaitedUnderAnOlderBuild_isSentWithoutAQuestion() {
+        val phone = Phone()
+        val id = phone.rocketWithBoards()
+        phone.store.pyroAgreed("A")
+        phone.store.pyroAgreed("B")
+        phone.store.edit(id) { it.withPyro1(2f) }
+        val file = File(phone.dir, "boards.json")
+        val written = Json.parseToJsonElement(file.readText()).jsonObject
+        assertTrue("\"held\"" in written.getValue("A").toString(), written.toString())
+
+        file.writeText(JsonObject(written.mapValues { (_, b) -> JsonObject(b.jsonObject - "pyroOver") }).toString())
+        var s = phone.reloaded()
+        assertEquals(PyroOver.ANY, s.pyroOverOf("A"))
+        assertEquals(PyroOver.ANY, s.pyroOverOf("B"))
+        assertNull(s.pyroOverOf("C"), "owed none")
+
+        file.writeText(JsonObject(written + ("A" to JsonObject(written.getValue("A").jsonObject - "owed"))).toString())
+        s = phone.reloaded()
+        assertNull(s.pyroOverOf("A"))
+        assertEquals(emptySet(), s.owedTo("A"))
+        assertFalse(s.pyroOverOf("B")!!.any)
+    }
+
     // ── Codecs ───────────────────────────────────────────────────────────
 
     /**
@@ -1411,6 +1524,43 @@ class RocketStoreTest {
         }
     }
 
+    /** What a board may be sent pyro settings over, under the names iOS stores a channel's fields by. */
+    @Test
+    fun boardRecordCodec_roundTripsWhatPyroMayBeSentOver() {
+        val rocket = UUID.randomUUID()
+        val off = PyroChannelConfig(false, PyroTriggerRule.MODE_TIME_AFTER_APOGEE, 1f)
+        val stage = PyroChannelConfig(
+            true, PyroTriggerRule.MODE_TIME_AFTER_BURNOUT, 1.25f, maxTiltDeg = 25, maxTiltEverDeg = 45,
+            minHeightM = 15f, minClimbMps = 12.5f, untilTiltOn = true, untilTiltDeg = 12, untilMaxDelayS = 15.5f,
+        )
+        val held = listOf(listOf(off, off, off, off), listOf(off, off, stage, off))
+        val pyro = setOf(ConfigGroup.PYRO)
+        val boards = mapOf(
+            "A" to BoardRecord(rocketId = rocket, pyroOver = PyroOver.ANY),
+            "B" to BoardRecord(rocketId = rocket, owed = pyro, pyroOver = PyroOver(held = held)),
+            "C" to BoardRecord(rocketId = rocket, owed = pyro, pyroOver = PyroOver()),
+        )
+        val json = BoardRecordCodec.encode(boards)
+        assertEquals(boards, BoardRecordCodec.decode(json, 0))
+        assertTrue("\"pyroOver\":{\"any\":true}" in json, json)
+        assertTrue("\"pyroOver\":{}" in json, "owed, and nothing known of what it holds: $json")
+        val channel = "{\"enabled\":true,\"mode\":3,\"value\":1.25,\"maxTiltDeg\":25,\"maxTiltEverDeg\":45," +
+            "\"minHeightM\":15.0,\"minClimbMps\":12.5,\"untilOn\":true,\"untilTiltDeg\":12,\"untilMaxDelayS\":15.5}"
+        assertTrue(channel in json, json)
+
+        // Settings that cannot be read are not known to be held: three channels, or one without its mode.
+        fun read(over: String) =
+            BoardRecordCodec.decode("{\"A\":{\"rocketId\":\"$rocket\",\"owed\":[\"PYRO\"],\"pyroOver\":$over}}", 0)?.get("A")?.pyroOver
+        val one = "{\"enabled\":false,\"mode\":0,\"value\":1.0,\"maxTiltDeg\":${off.maxTiltDeg}," +
+            "\"maxTiltEverDeg\":${off.maxTiltEverDeg},\"minHeightM\":${off.minHeightM},\"minClimbMps\":${off.minClimbMps}," +
+            "\"untilOn\":false,\"untilTiltDeg\":${off.untilTiltDeg},\"untilMaxDelayS\":${off.untilMaxDelayS}}"
+        assertEquals(PyroOver(held = listOf(held[0])), read("{\"held\":[[$one,$one,$one,$one]]}"))
+        assertEquals(PyroOver(), read("{\"held\":[[$one,$one,$one]]}"))
+        assertEquals(PyroOver(), read("{\"held\":[[$one,$one,$one,${one.replace("\"mode\":0,", "")}],7]}"))
+        assertEquals(PyroOver(), read("{\"any\":\"yes\",\"held\":3}"))
+        assertNull(read("true"), "not a record of it: read as none")
+    }
+
     @Test
     fun boardRecordCodec_roundTrips_andLeavesOutWhatIsNotThere() {
         val rocket = UUID.randomUUID()
@@ -1428,6 +1578,7 @@ class RocketStoreTest {
         assertEquals(boards, BoardRecordCodec.decode(json, 0))
         assertEquals(1, "\"rocketId\"".toRegex().findAll(json).count(), json)
         assertFalse("tooOldFor" in json, json)
+        assertFalse("pyroOver" in json, json)
         val old = mapOf("B" to boards.getValue("B").copy(tooOldFor = setOf(ConfigGroup.GNSS_LOG)))
         assertEquals(old, BoardRecordCodec.decode(BoardRecordCodec.encode(old), 0))
         // A calibration without its rocket, or with one that is no ID, is a calibration all the same.

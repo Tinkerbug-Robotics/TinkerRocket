@@ -7,7 +7,9 @@
 //  not done so, and which rocket it flies in, when it is in none. Each once per
 //  connection: put off, it stays away until the board disconnects
 //  (`BLEDevice.asked`), or loses a rocket that it was given since. And what
-//  there is to say about its owner code (OwnerNotices).
+//  there is to say about its owner code (OwnerNotices). And which pyro settings
+//  stay, when the board holds others than this phone left on it and its rocket
+//  has a change waiting (PyroQuestionSheet).
 //
 
 import SwiftUI
@@ -35,7 +37,7 @@ struct BoardPrompts: ViewModifier {
                 settingUp = next
             }
             // Its owner code: asked for, or shown, once the other sheets are gone.
-            .modifier(OwnerNotices(fleet: fleet, isHeld: settingUp != nil || inNoRocket != nil))
+            .modifier(OwnerNotices(fleet: fleet, isHeld: settingUp != nil || inNoRocket != nil || withOtherPyro != nil))
             .sheet(item: $fleet.codeRequest) { EnterOwnerCodeView(request: $0, fleet: fleet) }
             // The sheet closes with its board's link.
             .onChange(of: fleet.devices) { _ in
@@ -54,6 +56,16 @@ struct BoardPrompts: ViewModifier {
                         .id(device.id)
                 }
             }
+            // Nothing is sent until it is answered. Put off, it stays on the
+            // board's settings line (PyroQuestionLink).
+            .sheet(isPresented: Binding(
+                get: { withOtherPyro != nil },
+                set: { if !$0 { withOtherPyro?.noteAsked(.whichPyro) } }
+            )) {
+                if let device = fleet.directRocket {
+                    PyroQuestionSheet(device: device, notNow: { device.noteAsked(.whichPyro) })
+                }
+            }
             // When the app closes it, no board was put off: neither its own nor
             // the one that is due by the time the sheet is gone.
             .onChange(of: inNoRocket) { if $0 !== asking { asking = nil } }
@@ -69,6 +81,15 @@ struct BoardPrompts: ViewModifier {
     /// The connected boards that are in a rocket.
     private var inRockets: Set<String> {
         Set(fleet.devices.map(\.unitID).filter { store.rocketOfBoard($0) != nil })
+    }
+
+    /// The board to ask which pyro settings stay: the attached one, when the
+    /// sync asks and no other sheet is up.
+    private var withOtherPyro: BLEDevice? {
+        guard syncer.pyroQuestion != nil, settingUp == nil, inNoRocket == nil,
+              let device = fleet.directRocket, syncer.isAttached(device), !device.asked.contains(.whichPyro)
+        else { return nil }
+        return device
     }
 
     /// The board to ask about its rocket: the attached one, set up and in none

@@ -1553,7 +1553,10 @@ internal fun RocketSyncSection(
     val connected by session.isConnected.collectAsState()
     val writeFailed by syncer.writeFailed.collectAsState()
     if (!connected) return
-    SyncStateLine(rememberSyncState(syncer, session, knownDevices))
+    val syncState = rememberSyncState(syncer, session, knownDevices)
+    SyncStateLine(syncState)
+    // The line above says that a person chooses which pyro settings stay.
+    PyroQuestionLink(syncState, session)
     // The rest is about the board the syncer is attached to.
     val attachedTo by syncer.attachedTo.collectAsState()
     if (attachedTo !== session) return

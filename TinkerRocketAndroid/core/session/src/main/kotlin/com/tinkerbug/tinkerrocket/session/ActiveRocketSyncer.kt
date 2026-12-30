@@ -5,9 +5,11 @@ import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.Klobuchar
 import com.tinkerbug.tinkerrocket.protocol.MagCalSubType
+import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.protocol.SensorCalStatus
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.session.SettingsLink.PyroAnswer
+import com.tinkerbug.tinkerrocket.session.SettingsLink.PyroSend
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -89,6 +91,13 @@ public class ActiveRocketSyncer(
          * it as its own.
          */
         public data object ConfirmingPyro : SyncState
+
+        /**
+         * The board holds pyro settings this phone neither read from it nor
+         * sent it, and the rocket has a change of its own waiting for it:
+         * nothing is written until a person says which stay ([pyroQuestion]).
+         */
+        public data object AsksPyro : SyncState
         public data object Synced : SyncState
         public data class Failed(val message: String) : SyncState
 
@@ -107,6 +116,7 @@ public class ActiveRocketSyncer(
                 is Sending -> "Sending the rocket's settings to this board: ${ConfigGroups.labels(groups)}..."
                 ConfirmingPyro ->
                     "Waiting for the flight computer to confirm: ${ConfigGroups.label(ConfigGroup.PYRO)}."
+                AsksPyro -> ASKS_PYRO_TEXT
                 Synced -> "This board has the rocket's settings"
                 is Failed -> message
             }
@@ -213,6 +223,18 @@ public class ActiveRocketSyncer(
      */
     public val exchange: StateFlow<SettingsExchange> = _exchange.asStateFlow()
 
+    /** What [SyncState.AsksPyro] asks about: the pyro settings on the board, and the rocket's that wait for it. */
+    public data class PyroQuestion(
+        val rocketId: UUID,
+        val onBoard: List<PyroChannelConfig>,
+        val ofRocket: List<PyroChannelConfig>,
+    )
+
+    private val _pyroQuestion = MutableStateFlow<PyroQuestion?>(null)
+
+    /** Not null exactly while the state is [SyncState.AsksPyro]; [answerPyro] answers it. */
+    public val pyroQuestion: StateFlow<PyroQuestion?> = _pyroQuestion.asStateFlow()
+
     private val _unreportedGroups = MutableStateFlow<List<String>>(emptyList())
 
     /** The settings the board does not report back, by name ([unreportedGroups]). */
@@ -308,6 +330,7 @@ public class ActiveRocketSyncer(
         magCalReadPending = false
         sensorCalReadPending = false
         _syncState.value = SyncState.Idle
+        _pyroQuestion.value = null
         _shownRocketId.value = null
         _writeFailed.value = false
         _matchedRocketId.value = null
@@ -417,7 +440,25 @@ public class ActiveRocketSyncer(
             get() {
                 if (!canTake || !link.limitsMissing || link.limitsWaitUsedUp) return false
                 val settings = settings ?: return false
-                return ConfigGroup.PYRO !in owed || link.pyroAnswer(settings) == PyroAnswer.LIMITS_TO_COME
+                return ConfigGroup.PYRO !in owed || link.pyroAnswer(settings) == PyroAnswer.LIMITS_TO_COME ||
+                    pyroSend == PyroSend.WAIT
+            }
+
+        /**
+         * Whether the rocket's pyro settings, where they are owed and to be
+         * written now, go out over what the board holds
+         * ([SettingsLink.pyroSend]).  SEND also where there is nothing to hold
+         * back.
+         */
+        val pyroSend: PyroSend
+            get() {
+                val settings = settings
+                if (settings == null || ConfigGroup.PYRO !in owed || !canTake || !matched || unsaved) return PyroSend.SEND
+                // A rocket would refuse them: the state says that.
+                if (ConfigGroups.frame(ConfigGroup.PYRO, settings) == null) return PyroSend.SEND
+                val sent = link.sent[ConfigGroup.PYRO]
+                val written = sent != null && sent.write > 0 && ConfigGroups.same(sent.settings, settings, ConfigGroup.PYRO)
+                return if (written) PyroSend.SEND else link.pyroSend(settings, st.pyroOverOf(unitId))
             }
 
         /** The flight computer to take the next write. */
@@ -450,6 +491,9 @@ public class ActiveRocketSyncer(
             st.owe(now.unitId, setOf(ConfigGroup.BATTERY))
         }
         read(s, st, now)
+        // Read while it is owed no pyro settings: the board and its rocket
+        // agree on them.
+        if (now.matched && ConfigGroup.PYRO !in st.owedTo(now.unitId)) st.pyroAgreed(now.unitId)
         // Opened again, the app would go by the file.  A board that was sent
         // what the file does not say it is owed would be read, and what it was
         // sent for one rocket taken for another's.
@@ -497,7 +541,7 @@ public class ActiveRocketSyncer(
             .filter { link.hasAllOf(it, settings) }.toSet()
         if (learned.isEmpty()) return
         s.updateSettingsLink { it.withOpen(learned) }
-        st.owe(now.unitId, learned)
+        st.owe(now.unitId, learned, pyroHeld = link.storedPyro(settings))
     }
 
     /**
@@ -540,7 +584,7 @@ public class ActiveRocketSyncer(
             values = ConfigGroups.copy(g, from = holds, to = values)
             changed += g
         }
-        st.owe(now.unitId, unconfirmed)
+        st.owe(now.unitId, unconfirmed, pyroHeld = link.sent[ConfigGroup.PYRO]?.standing?.settings?.pyroChannels)
         st.take(now.unitId, values, changed, vouched)
         // Of these only the out computer's copy is ever reported, unchecked: a
         // value the flight computer refuses is one it does not hold.
@@ -581,6 +625,14 @@ public class ActiveRocketSyncer(
                 if (sent.confirmed) done += g
                 continue
             }
+            if (g == ConfigGroup.PYRO) {
+                // Not over pyro settings this phone has not seen: a person is
+                // asked first.  What the board holds now, and what it is about
+                // to, are known from here on.
+                val link = s.settingsLink.value
+                if (link.pyroSend(settings, st.pyroOverOf(now.unitId)) != PyroSend.SEND) continue
+                st.pyroHeld(now.unitId, listOfNotNull(link.storedPyro(settings), settings.pyroChannels))
+            }
             s.sendSettings(g, settings, frame)
             // The dashboard shows them at once; the board reports them later.
             if (g == ConfigGroup.PYRO) s.mirrorPyroConfig(settings.pyroChannels)
@@ -613,6 +665,9 @@ public class ActiveRocketSyncer(
         }
         val failed = now.owed.filter { link.sent[it]?.failed == true }
         val state = stateOf(link, now, failed)
+        _pyroQuestion.value = now.settings?.takeIf { state == SyncState.AsksPyro }?.let { settings ->
+            link.storedPyro(settings)?.let { PyroQuestion(settings.id, onBoard = it, ofRocket = settings.pyroChannels) }
+        }
         _syncState.value = state
         _shownRocketId.value = now.rocketId
         _writeFailed.value = failed.isNotEmpty() && state == SyncState.Failed(writeFailedText(failed))
@@ -634,6 +689,12 @@ public class ActiveRocketSyncer(
         }
         if (now.downloading && owed.isNotEmpty()) return SyncState.WaitingForDownload(owed)
         if (!now.matched) return SyncState.Reading
+        when (now.pyroSend) {
+            PyroSend.ASK -> return SyncState.AsksPyro
+            // The limits are part of what the board holds: it is still read.
+            PyroSend.WAIT -> return SyncState.Reading
+            PyroSend.SEND -> Unit
+        }
         if (failed.isNotEmpty()) return SyncState.Failed(writeFailedText(failed))
         if (owed == setOf(ConfigGroup.PYRO) && link.isAcknowledged(ConfigGroup.PYRO) && !link.namesNoSource) {
             return SyncState.ConfirmingPyro
@@ -790,6 +851,27 @@ public class ActiveRocketSyncer(
         if (!s.isConnected.value || !s.settingsLink.value.hasReadback) return
         val groups = st.sendAll(s.identity.value.unitId, s.boardFamily)
         if (groups.isNotEmpty()) s.updateSettingsLink { it.withWrittenAgain(groups) }
+    }
+
+    /**
+     * A person's answer to [pyroQuestion].  [keepBoards]: the pyro settings on
+     * the board stay, and the rocket takes them, as from any board that was
+     * changed elsewhere.  Otherwise the rocket's are sent over the ones the
+     * person was shown; should the board hold others again by then, the
+     * question comes again.
+     */
+    public fun answerPyro(keepBoards: Boolean) {
+        val s = session ?: return
+        val st = store ?: return
+        val question = _pyroQuestion.value ?: return
+        val unitId = s.identity.value.unitId
+        if (keepBoards) {
+            s.updateSettingsLink { it.withForgotten(ConfigGroup.PYRO) }
+            st.keepPyroOfBoard(unitId)
+        } else {
+            st.pyroHeld(unitId, listOf(question.onBoard))
+        }
+        refresh()
     }
 
     // ── Calibrations ─────────────────────────────────────────────────────
@@ -1039,6 +1121,10 @@ public class ActiveRocketSyncer(
         /** The sync state while the boards can't be saved ([RocketProfileStore.boardsUnsaved]). */
         public const val UNSAVED_TEXT: String = "Settings not sent: the last change could not be saved on this phone. " +
             "Check its free storage."
+
+        /** The sync state while a person has yet to say which pyro settings stay ([SyncState.AsksPyro]). */
+        public const val ASKS_PYRO_TEXT: String = "Pyro settings not sent: this board has other pyro settings than " +
+            "its rocket. Choose which to keep."
 
         public fun writeFailedText(groups: Collection<ConfigGroup>): String =
             "The board did not take: ${ConfigGroups.labels(groups)}. They are sent again at the next connect, " +

@@ -51,6 +51,23 @@ class BoardTextCasesTest {
         "currentRocket" -> json(BoardText.currentRocket(i.text("rocket")))
         "setupTitle" -> json(BoardText.setupTitle(i.family()))
         "scanRow" -> scanRow(i)
+        "pyroQuestion" -> {
+            val rocket = i.text("rocket")!!
+            val rows = BoardText.pyroQuestionRows(i.channels("onBoard"), i.channels("ofRocket"), i.units())
+            JsonObject(
+                mapOf(
+                    "title" to json(BoardText.pyroQuestionTitle(i.text("board")!!)),
+                    "message" to json(BoardText.pyroQuestionMessage(rocket)),
+                    "send" to json(BoardText.pyroSendRockets(rocket)),
+                    "keep" to json(BoardText.PYRO_KEEP_BOARDS),
+                    "keepNote" to json(BoardText.pyroKeepNote(rocket)),
+                    "same" to json(BoardText.pyroOnBoth("Off")),
+                    "rows" to json(
+                        rows.joinToString("\n") { "${it.channel}: ${it.onBoard} | ${it.ofRocket}" + if (it.differs) " *" else "" },
+                    ),
+                ),
+            )
+        }
         "moveMessage" -> json(
             BoardText.moveMessage(
                 rocket = i.text("rocket")!!,
@@ -159,6 +176,24 @@ class BoardTextCasesTest {
     private fun JsonObject.bool(key: String): Boolean = getValue(key).jsonPrimitive.boolean
     private fun family(name: String?): BoardFamily? = name?.let { BoardFamily.valueOf(it.uppercase()) }
     private fun JsonObject.family(): BoardFamily? = family(text("family"))
+    private fun JsonObject.units(): UnitSystem = UnitSystem.valueOf(text("units")!!.uppercase())
+
+    /** Channels 1 to 4, each with the limits the case gives it. */
+    private fun JsonObject.channels(key: String): List<PyroChannelConfig> =
+        getValue(key).jsonArray.map { it.jsonObject }.map { ch ->
+            PyroChannelConfig(
+                enabled = ch.bool("on"),
+                mode = ch.getValue("mode").jsonPrimitive.int,
+                value = ch.getValue("value").jsonPrimitive.float,
+                maxTiltDeg = ch["tilt"]?.jsonPrimitive?.int ?: 0,
+                maxTiltEverDeg = ch["tiltEver"]?.jsonPrimitive?.int ?: 0,
+                minHeightM = ch["height"]?.jsonPrimitive?.float ?: 0f,
+                minClimbMps = ch["climb"]?.jsonPrimitive?.float ?: 0f,
+                untilTiltOn = ch["until"]?.jsonPrimitive?.boolean ?: false,
+                untilTiltDeg = ch["untilTilt"]?.jsonPrimitive?.int ?: 0,
+                untilMaxDelayS = ch["untilMax"]?.jsonPrimitive?.float ?: 0f,
+            )
+        }
     private fun JsonObject.families(): List<BoardFamily?> =
         getValue("families").jsonArray.map { family(it.jsonPrimitive.contentOrNull) }
     private fun JsonObject.edition(): AppEdition = AppEdition.valueOf(text("edition")!!.uppercase())

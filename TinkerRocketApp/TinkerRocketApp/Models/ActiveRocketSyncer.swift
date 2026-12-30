@@ -55,6 +55,10 @@ final class ActiveRocketSyncer: ObservableObject {
         /// The pyro config was written. The flight computer has yet to report
         /// it as its own.
         case confirmingPyro
+        /// The board holds pyro settings this phone neither read from it nor
+        /// sent it, and the rocket has a change of its own waiting for it:
+        /// nothing is written until a person says which stay (`pyroQuestion`).
+        case asksPyro
         case synced
         case failed(String)
 
@@ -80,12 +84,22 @@ final class ActiveRocketSyncer: ObservableObject {
                 return "Sending the rocket's settings to this board: \(ConfigGroup.names(groups))..."
             case .confirmingPyro:
                 return "Waiting for the flight computer to confirm: \(ConfigGroup.pyro.label)."
+            case .asksPyro:
+                return ActiveRocketSyncer.asksPyroText
             case .synced:
                 return "This board has the rocket's settings"
             case .failed(let reason):
                 return reason
             }
         }
+    }
+
+    /// What `SyncState.asksPyro` asks about: the pyro settings on the board,
+    /// and the rocket's that wait for it.
+    struct PyroQuestion: Equatable {
+        let rocketId: UUID
+        let onBoard: [StoredPyroChannel]
+        let ofRocket: [StoredPyroChannel]
     }
 
     /// What the app knows of a calibration the board's record lacks. Shared by
@@ -97,6 +111,8 @@ final class ActiveRocketSyncer: ObservableObject {
     }
 
     @Published private(set) var syncState: SyncState = .idle
+    /// Not nil exactly while the state is `asksPyro`; `answerPyro` answers it.
+    @Published private(set) var pyroQuestion: PyroQuestion?
     /// The state is that of a write that failed. Send All, which it names,
     /// writes the settings again.
     @Published private(set) var writeFailed = false
@@ -160,6 +176,10 @@ final class ActiveRocketSyncer: ObservableObject {
         + "Finish it in Settings > Firmware."
     static let unsavedText = "Settings not sent: the last change could not be saved on this phone. "
         + "Check its free storage."
+
+    /// The sync state while a person has yet to say which pyro settings stay.
+    static let asksPyroText = "Pyro settings not sent: this board has other pyro settings than its rocket. "
+        + "Choose which to keep."
 
     static func writeFailedText(_ groups: [ConfigGroup]) -> String {
         "The board did not take: \(ConfigGroup.names(groups)). They are sent again at the next connect, "
@@ -314,6 +334,7 @@ final class ActiveRocketSyncer: ObservableObject {
         magCalReadPending = false
         sensorCalReadPending = false
         syncState = .idle
+        pyroQuestion = nil
         writeFailed = false
         isMatched = false
         isPyroMatched = false
@@ -404,7 +425,7 @@ final class ActiveRocketSyncer: ObservableObject {
             .subtracting(store.owed(to: unitID)).filter { report.hasAll(of: $0, in: rocket) }
         if !learned.isEmpty {
             device.settingsLink.noteLost(learned)
-            store.owe(learned, to: unitID)
+            store.owe(learned, to: unitID, pyroHeld: report.storedPyro(over: rocket, link: device.settingsLink))
         }
 
         // Nor is a battery type nobody has set on the board a change made on it.
@@ -414,7 +435,11 @@ final class ActiveRocketSyncer: ObservableObject {
 
         read(applying.subtracting(store.owed(to: unitID)), from: report, answered: answered, into: rocket,
              device: device, store: store, applying: applying)
-        guard canTake, answered || device.settingsLink.waitUsedUp else { return }
+        guard answered || device.settingsLink.waitUsedUp else { return }
+        // Read while it is owed no pyro settings: the board and its rocket
+        // agree on them.
+        if !store.owed(to: unitID).contains(.pyro) { store.pyroAgreed(unitID) }
+        guard canTake else { return }
         // Opened again, the app would go by the file. A board that was sent what
         // the file does not say it is owed would be read, and what it was sent
         // for one rocket taken for another's.
@@ -499,7 +524,7 @@ final class ActiveRocketSyncer: ObservableObject {
                 changed.insert(g)
             }
         }
-        store.owe(unconfirmed, to: device.unitID)
+        store.owe(unconfirmed, to: device.unitID, pyroHeld: link.sent[.pyro].map { Self.pyroChannels($0.settings) })
         store.take(values, changed: changed, vouched: vouched, from: device.unitID)
 
         // The out computer reports its copy unchecked. A value in it that the
@@ -535,6 +560,16 @@ final class ActiveRocketSyncer: ObservableObject {
                 if last.confirmed { done.insert(g) }
                 continue
             }
+            if g == .pyro, let report = device.settingsLink.report {
+                // Not over pyro settings this phone has not seen: a person is
+                // asked first. What the board holds now, and what it is about
+                // to, are known from here on.
+                let link = device.settingsLink
+                guard report.pyroSend(of: rocket, over: store.pyroOver(of: device.unitID), link: link) == .send
+                else { continue }
+                store.pyroHeld([report.storedPyro(over: rocket, link: link), Self.pyroChannels(rocket)]
+                    .compactMap { $0 }, on: device.unitID)
+            }
             let writes = device.settingsLink.writes
             Self.send(g, profile: rocket, to: device)
             if device.settingsLink.writes > writes { device.settingsLink.noteSent(g, from: rocket) }
@@ -568,7 +603,8 @@ final class ActiveRocketSyncer: ObservableObject {
         let pyroOwed = store.owed(to: device.unitID).contains(.pyro)
         if wait == .limits {
             return link.limitsMissing && !link.limitsWaitUsedUp
-                && (!pyroOwed || link.report?.pyroAnswer(to: rocket, link: link) == .limitsToCome)
+                && (!pyroOwed || link.report?.pyroAnswer(to: rocket, link: link) == .limitsToCome
+                    || pyroSend(to: device, store, rocket: rocket, canTake: canTake) == .wait)
         }
         // The pyro config of the rocket was written and has been taken.
         guard pyroOwed, link.flightComputerReported, let last = link.pyroWritten, link.taken >= last.place,
@@ -601,11 +637,44 @@ final class ActiveRocketSyncer: ObservableObject {
         return true
     }
 
+    /// Whether the rocket's pyro settings, where they are owed and to be
+    /// written now, go out over what the board holds (`RocketConfig.pyroSend`).
+    /// `.send` also where there is nothing to hold back.
+    private func pyroSend(to device: BLEDevice, _ store: RocketProfileStore, rocket: RocketProfile,
+                          canTake: Bool) -> RocketConfig.PyroSend {
+        let link = device.settingsLink
+        guard canTake, link.isIdentified, link.answered(canTake: canTake) || link.waitUsedUp, !store.boardsUnsaved,
+              let report = link.report,
+              store.owed(to: device.unitID).intersection(ConfigGroup.applying(to: device.boardFamily)).contains(.pyro),
+              // A rocket would refuse them: the state says that.
+              !SettingsLimits.refuses(.pyro, rocket) else { return .send }
+        return report.pyroSend(of: rocket, over: store.pyroOver(of: device.unitID), link: link)
+    }
+
+    /// A person's answer to `pyroQuestion`. `keepBoards`: the pyro settings on
+    /// the board stay, and the rocket takes them, as from any board that was
+    /// changed elsewhere. Otherwise the rocket's are sent over the ones the
+    /// person was shown; should the board hold others again by then, the
+    /// question comes again.
+    func answerPyro(keepBoards: Bool) {
+        guard let device, let store, let question = pyroQuestion else { return }
+        if keepBoards {
+            device.settingsLink.forget(.pyro)
+            store.keepPyro(ofBoard: device.unitID)
+        } else {
+            store.pyroHeld([question.onBoard.map(\.config)], on: device.unitID)
+        }
+        refresh()
+    }
+
     // MARK: - What the screens show
 
     private func show(_ device: BLEDevice, _ store: RocketProfileStore, canTake: Bool) {
         let link = device.settingsLink
-        guard link.isIdentified, link.hasReadback else { return show(.reading) }
+        guard link.isIdentified, link.hasReadback else {
+            set(\.pyroQuestion, nil)
+            return show(.reading)
+        }
         set(\.unreportedGroups, link.report?.unreportedGroups(on: device.boardFamily) ?? [])
         // The record has it by now, whoever saved it.
         let saved = store.calibrations(of: device.unitID)
@@ -613,6 +682,7 @@ final class ActiveRocketSyncer: ObservableObject {
         if saved.sensor != nil { set(\.sensorCalAdvisory, .none) }
         guard let rocket = store.settings(of: store.rocketOfBoard(device.unitID)) else {
             forgetShown()
+            set(\.pyroQuestion, nil)
             return show(.needsRocket(store.unassignReason(of: device.unitID)))
         }
         let owed = store.owed(to: device.unitID).intersection(ConfigGroup.applying(to: device.boardFamily))
@@ -623,7 +693,12 @@ final class ActiveRocketSyncer: ObservableObject {
         let matched = link.answered(canTake: canTake) || link.waitUsedUp
         let failed = ConfigGroup.ordered(owed).filter { link.failed[$0] != nil }
         let state = state(of: device, owed: owed, failed: failed, rocket: rocket, matched: matched,
-                          unsaved: store.boardsUnsaved)
+                          unsaved: store.boardsUnsaved,
+                          pyroSend: pyroSend(to: device, store, rocket: rocket, canTake: canTake))
+        set(\.pyroQuestion, state != .asksPyro ? nil : link.report?.storedPyro(over: rocket, link: link).map {
+            PyroQuestion(rocketId: rocket.id, onBoard: $0.map(StoredPyroChannel.init),
+                         ofRocket: Self.pyroChannels(rocket).map(StoredPyroChannel.init))
+        })
         // Owed to the board, the channels are the rocket's own, limits and all.
         show(state, matched: matched,
              pyroMatched: matched && (owed.contains(.pyro) || !link.limitsMissing || link.limitsWaitUsedUp),
@@ -633,7 +708,7 @@ final class ActiveRocketSyncer: ObservableObject {
     /// The first of these that applies. `failed`: the groups owed whose last
     /// write failed.
     private func state(of device: BLEDevice, owed: Set<ConfigGroup>, failed: [ConfigGroup], rocket: RocketProfile,
-                       matched: Bool, unsaved: Bool) -> SyncState {
+                       matched: Bool, unsaved: Bool, pyroSend: RocketConfig.PyroSend) -> SyncState {
         let link = device.settingsLink
         let groups = ConfigGroup.ordered(owed)
         if let refused = SettingsLimits.notSent(owed, rocket).first { return .failed(refused.why) }
@@ -651,6 +726,12 @@ final class ActiveRocketSyncer: ObservableObject {
         }
         if !owed.isEmpty && device.isBusyWithFile { return .waitingForDownload(groups) }
         if !matched { return .reading }
+        switch pyroSend {
+        case .ask: return .asksPyro
+        // The limits are part of what the board holds: it is still read.
+        case .wait: return .reading
+        case .send: break
+        }
         if !failed.isEmpty { return .failed(Self.writeFailedText(failed)) }
         if groups == [.pyro], link.isAcknowledged(.pyro), !link.namesNoSource { return .confirmingPyro }
         return owed.isEmpty ? .synced : .sending(groups)

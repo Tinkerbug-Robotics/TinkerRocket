@@ -343,6 +343,8 @@ struct RocketSyncSection: View {
     private var section: some View {
         Section {
             SyncStatusRow(state: syncer.state(of: device))
+            // The line above says that a person chooses which pyro settings stay.
+            PyroQuestionLink(device: device)
             // The line above says that Send All writes the settings again.
             if syncer.isAttached(device), syncer.writeFailed, syncer.unreportedGroups.isEmpty {
                 SendAllButton(send: syncer.sendAllSettings)
@@ -449,7 +451,7 @@ struct SyncStatusRow: View {
         switch state {
         case .idle, .reading, .otherBoard:
             return ("arrow.down.circle", .orange)
-        case .needsRocket:
+        case .needsRocket, .asksPyro:
             return ("questionmark.circle", .orange)
         case .waitingForPower(let groups):
             return ("power.circle", groups.isEmpty ? .secondary : .orange)
