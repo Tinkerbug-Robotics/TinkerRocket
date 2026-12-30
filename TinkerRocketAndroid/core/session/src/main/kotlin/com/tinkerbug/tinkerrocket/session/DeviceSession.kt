@@ -1252,7 +1252,10 @@ public class DeviceSession(
             // advanced — the banner it drives could never clear itself, which
             // is why the latch's one consumer was hidden on BS links rather
             // than shown. Run it on the focused rocket's frames here.
-            if (rid == _focusRocketId.value) advanceSimLatch(data)
+            if (rid == _focusRocketId.value) {
+                advanceSimLatch(data)
+                refreshRelayOrders()
+            }
             recomputeEffective()
             return
         }
@@ -1710,6 +1713,7 @@ public class DeviceSession(
                 // #390: piggyback the focused-rocket staleness overlay on the
                 // same tick so it advances even when no frames arrive.
                 refreshFocusedRelayFreshness()
+                refreshRelayOrders()
                 recomputeEffective()
                 // #1060: and the direct-link continuity verdict, for the same
                 // reason. Nothing in pyroContinuityFlow's other inputs changes
@@ -1842,6 +1846,7 @@ public class DeviceSession(
         _lastValidRocketFix.value =
             fixLookup?.invoke(RocketKey(_identity.value.networkId ?: 0, rocketId))
         refreshFocusedRelayFreshness()
+        refreshRelayOrders()
         recomputeEffective()
         // #1040: the fleet's sticky map first, then the wire — iOS order.
         onUserFocus?.invoke(rocketId)
@@ -2721,6 +2726,7 @@ public class DeviceSession(
             delay(gapMs)
             markSimLaunchedNow()
             writeCommand(wrap(Commands.bare(BleCommandId.SIM_START)))
+            if (relay && focus == _focusRocketId.value) noteRelayOrderNow(RelayOrder.Kind.SIMULATION, on = true)
         }
 
     /**
@@ -2740,7 +2746,58 @@ public class DeviceSession(
             }
             writeCommand(frame)
             clearSimBannerNow()
+            noteRelayOrderNow(RelayOrder.Kind.SIMULATION, on = false)
         }
+    }
+
+    /** An order that is not done yet, or was not done. */
+    public data class OpenOrder(
+        val order: RelayOrder,
+        val outcome: RelayOrder.Outcome = RelayOrder.Outcome.WAITING,
+    ) {
+        public val line: RelayOrder.Line? get() = order.line(outcome)
+    }
+
+    private val _relayOrders = MutableStateFlow<Map<RelayOrder.Kind, OpenOrder>>(emptyMap())
+
+    /** What was asked of a rocket through this base station and is not done ([RelayOrder], #2157 T11-S5). */
+    public val relayOrders: StateFlow<Map<RelayOrder.Kind, OpenOrder>> = _relayOrders.asStateFlow()
+
+    /** From now on the rocket's frames are watched for what was just asked of it. */
+    public fun noteRelayOrder(kind: RelayOrder.Kind, on: Boolean) {
+        sessionScope.launch { noteRelayOrderNow(kind, on) }
+    }
+
+    private fun noteRelayOrderNow(kind: RelayOrder.Kind, on: Boolean) {
+        val focus = _focusRocketId.value
+        if (!isBaseStation || focus == null) return
+        _relayOrders.value += kind to OpenOrder(RelayOrder(kind, on, focus, clock(), focusedPadGapMs))
+        refreshRelayOrders()
+    }
+
+    public fun forgetRelayOrder(kind: RelayOrder.Kind) {
+        sessionScope.launch { _relayOrders.value -= kind }
+    }
+
+    /**
+     * With every frame of the followed rocket, and every 2 s so that a rocket
+     * that is not heard runs out of time too.
+     */
+    private fun refreshRelayOrders() {
+        if (_relayOrders.value.isEmpty()) return
+        val now = clock()
+        val open = mutableMapOf<RelayOrder.Kind, OpenOrder>()
+        for ((kind, one) in _relayOrders.value) {
+            // Another rocket is on screen: the answer would stand under its buttons.
+            if (!isBaseStation || one.order.rocketId != _focusRocketId.value) continue
+            val remote = remoteMap[one.order.rocketId] ?: continue
+            val outcome = one.order.outcome(RelayOrder.says(kind, remote.telemetry), remote.lastSeenMs, now)
+            if (outcome != RelayOrder.Outcome.DONE) open[kind] = one.copy(outcome = outcome)
+            // No simulation: its banner would stay up for good.
+            val failed = outcome == RelayOrder.Outcome.NO_ANSWER || outcome == RelayOrder.Outcome.NOT_DONE
+            if (failed && kind == RelayOrder.Kind.SIMULATION && one.order.on) clearSimBannerNow()
+        }
+        _relayOrders.value = open
     }
 
     /**

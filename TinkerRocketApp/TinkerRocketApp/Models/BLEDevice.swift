@@ -783,6 +783,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             // #390: piggyback the focused-rocket staleness overlay on the
             // same tick so it advances even when no frames arrive.
             self?.refreshFocusedRelayFreshness()
+            self?.refreshRelayOrders()
             self?.refreshServoTestHold()
         }
     }
@@ -851,6 +852,104 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         if simSawNonReady && t.state == "READY" {
             simLaunched = false
             simSawNonReady = false
+        }
+    }
+
+    // MARK: - Orders through a base station
+
+    /// What was asked of a rocket through this base station and is not done yet,
+    /// or was not done (RelayOrder.swift, #2157 T11-S5).
+    @Published private(set) var relayOrders: [RelayOrder.Kind: RelayOrder.Open] = [:]
+
+    /// From now on the rocket's frames are watched for what was just asked of it.
+    func noteRelayOrder(_ kind: RelayOrder.Kind, on: Bool) {
+        guard isBaseStation, let focus = focusRocketID else { return }
+        relayOrders[kind] = .init(order: RelayOrder(kind: kind, on: on, rocketID: focus, sentAt: nowProvider(),
+                                                    gapMs: focusedPadGapMs))
+        refreshRelayOrders()
+    }
+
+    func forgetRelayOrder(_ kind: RelayOrder.Kind) {
+        if relayOrders[kind] != nil { relayOrders[kind] = nil }
+    }
+
+    /// With every frame of the followed rocket, and every 2 s so that a rocket
+    /// that is not heard runs out of time too.
+    func refreshRelayOrders() {
+        guard !relayOrders.isEmpty else { return }
+        let now = nowProvider()
+        var open = relayOrders
+        for (kind, one) in relayOrders {
+            // Another rocket is on screen: the answer would stand under its buttons.
+            guard isBaseStation, one.order.rocketID == focusRocketID,
+                  let remote = remoteRockets.first(where: { $0.rocketID == one.order.rocketID })
+            else { open[kind] = nil; continue }
+            let outcome = one.order.outcome(says: RelayOrder.says(kind, remote.telemetry), heardAt: remote.lastSeen, now: now)
+            open[kind] = outcome == .done ? nil : .init(order: one.order, outcome: outcome)
+            // No simulation: its banner would stay up for good.
+            if simLaunched, kind == .simulation, one.order.on, outcome == .noAnswer || outcome == .notDone {
+                clearSimBanner()
+            }
+        }
+        if open != relayOrders { relayOrders = open }
+    }
+
+    /// Record on the rocket or stop, on either link. The state asked for and not
+    /// a bare toggle: that inverts whenever the app and the board disagree, and
+    /// the base station's own goes by its CSV log.
+    func setRocketLog(on: Bool) {
+        let payload = Data([on ? 1 : 0])
+        if isBaseStation {
+            guard let rid = focusRocketID else { return }
+            sendRelayCommand(targetRocketID: rid, innerCommand: 23, innerPayload: payload)
+            noteRelayOrder(.rocketLog, on: on)
+        } else {
+            sendRawCommand(23, payload: payload)
+        }
+    }
+
+    /// The same for the camera (cmd 1).
+    func setCamera(on: Bool) {
+        let payload = Data([on ? 1 : 0])
+        if isBaseStation {
+            guard let rid = focusRocketID else { return }
+            sendRelayCommand(targetRocketID: rid, innerCommand: 1, innerPayload: payload)
+            noteRelayOrder(.camera, on: on)
+        } else {
+            sendRawCommand(1, payload: payload)
+        }
+    }
+
+    /// Start a simulation: its settings (cmd 5), then the start (cmd 6). Through
+    /// a base station both go to the followed rocket by its number (#390): a
+    /// second one that is on must not start because its neighbor did.
+    func startSimulation(settings payload: Data) {
+        sendTimeSync()  // Fresh phone time for unique sim filenames
+        let relayTo = isBaseStation ? focusRocketID : nil
+        func send(_ command: UInt8, _ payload: Data = Data()) {
+            if let relayTo {
+                sendRelayCommand(targetRocketID: relayTo, innerCommand: command, innerPayload: payload)
+            } else {
+                sendRawCommand(command, payload: payload)
+            }
+        }
+        send(5, payload)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            self.markSimLaunched()
+            send(6)
+            if relayTo != nil, relayTo == self.focusRocketID { self.noteRelayOrder(.simulation, on: true) }
+        }
+    }
+
+    func stopSimulation() {
+        if isBaseStation, let rid = focusRocketID {
+            sendRelayCommand(targetRocketID: rid, innerCommand: 7)
+            clearSimBanner()
+            noteRelayOrder(.simulation, on: false)
+        } else {
+            sendCommand(7)
+            clearSimBanner()
         }
     }
 
@@ -3864,6 +3963,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 if rocketID == focusRocketID {
                     self.updateSimBannerLatch(newTelemetry)
                     self.telemetry = newTelemetry
+                    self.refreshRelayOrders()
                     // Mirror the latched fix (#140).  Only assign when the
                     // cache returns a non-nil value so a GPS-less packet
                     // can't blank the marker.
