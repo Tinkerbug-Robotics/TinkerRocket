@@ -667,6 +667,7 @@ struct MapView: View {
             region = area.mapRegion
         }
         .onAppear {
+            locationManager.ask()
             centerOnRocket()
             if rocketCoordinate == nil { centerOnPhone() }
             layer.isAbout(rocketCoordinate ?? locationManager.userLocation)

@@ -11,6 +11,7 @@
 
 import XCTest
 import CoreBluetooth
+import SwiftUI
 @testable import TinkerRocketApp
 
 final class BluetoothAvailabilityTests: XCTestCase {
@@ -31,6 +32,7 @@ final class BluetoothAvailabilityTests: XCTestCase {
         // Nothing has gone wrong and there is nothing to do, so say nothing.
         XCTAssertNil(BluetoothAvailability.ready.advice)
         XCTAssertNil(BluetoothAvailability.unknown.advice)
+        XCTAssertNil(BluetoothAvailability.notAsked.advice)
         XCTAssertNil(BluetoothAvailability.unsupported.advice,
                      "simulator-only; there is no fix for the reader to apply")
     }
@@ -48,10 +50,58 @@ final class BluetoothAvailabilityTests: XCTestCase {
         XCTAssertFalse(BluetoothAvailability.unknown.offersAppSettings)
     }
 
+    /// And before the phone was asked: the scan does that.
     func testOnlyReadyCanScan() {
         XCTAssertTrue(BluetoothAvailability.ready.canScan)
+        XCTAssertTrue(BluetoothAvailability.notAsked.canScan)
         for state: BluetoothAvailability in [.off, .denied, .unsupported, .unknown] {
             XCTAssertFalse(state.canScan, "\(state) must not start a scan that cannot run")
+        }
+    }
+
+    /// The app asks for nothing as it opens (user, 2026-12-30): the first scan
+    /// does, and one that the app would start by itself waits for it.
+    func testThePhoneIsAskedAboutBluetoothByTheFirstScan() {
+        let defaults = UserDefaults(suiteName: "BluetoothAvailabilityTests")!
+        defer { defaults.removePersistentDomain(forName: "BluetoothAvailabilityTests") }
+        let fleet = BLEFleet(knownDevices: KnownDeviceStore(defaults: defaults), isBluetoothAsked: false)
+        var isAllowed = false
+        fleet.onBluetoothAllowed = { isAllowed = true }
+        func wait(until isDone: () -> Bool) {
+            let end = Date().addingTimeInterval(5)
+            while !isDone(), Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        XCTAssertEqual(fleet.bluetoothAvailability, .notAsked)
+        XCTAssertEqual(fleet.statusMessage, "Not connected")
+        // What the app may do with no board and no scan before that.
+        fleet.stopScanning()
+        fleet.connect(link: UUID(), name: "Bench")
+        XCTAssertEqual(fleet.bluetoothAvailability, .notAsked)
+
+        fleet.startScanning(userInitiated: true)
+        wait { fleet.bluetoothAvailability != .notAsked }
+        XCTAssertNotEqual(fleet.bluetoothAvailability, .notAsked, "the phone was not asked")
+        XCTAssertEqual(isAllowed, CBCentralManager.authorization == .allowedAlways, "then location is asked for")
+    }
+
+    /// The Signal card says why there is no arrow, with the way to it: the
+    /// phone's question, or its settings after a no.
+    @MainActor
+    func testTheLocationLineSaysHowToAllowIt() async throws {
+        for (access, button) in [(LocationManager.Access.notAsked, "Allow Location"), (.denied, "Open Settings"),
+                                 (.allowed, nil)] as [(LocationManager.Access, String?)] {
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 800))
+            let root = UIHostingController(rootView: SignalStrengthView(
+                telemetry: TelemetryData(), radio: nil, bleRSSI: -60, isBaseStation: true,
+                locationManager: LocationManager(access: access)))
+            window.rootViewController = root
+            window.makeKeyAndVisible()
+            for _ in 0..<40 where root.labels.isEmpty { await settle() }
+            XCTAssertEqual(root.labels.contains(LocationAskLine.text), button != nil, "\(access) \(root.labels)")
+            XCTAssertEqual(root.buttons.intersection(["Allow Location", "Open Settings"]), Set([button].compactMap { $0 }))
+            XCTAssertEqual(root.labels.contains("Getting phone\nlocation…"), button == nil, "\(root.labels)")
+            window.isHidden = true
         }
     }
 

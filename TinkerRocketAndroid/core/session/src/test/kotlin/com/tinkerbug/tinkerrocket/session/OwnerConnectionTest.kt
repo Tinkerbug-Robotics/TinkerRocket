@@ -189,6 +189,10 @@ class OwnerConnectionTest {
 
         fun session(board: Board) = fleet.devices.value[board.link]?.session
         val request get() = owner.codeRequest.value
+
+        /** On the page: nothing that nobody tapped for opens over it (user, 2026-12-30). */
+        val needed get() = owner.codeNeeded.value
+        val line get() = owner.line.value
         val notice get() = owner.notice.value
     }
 
@@ -211,6 +215,7 @@ class OwnerConnectionTest {
             assertTrue(board.taken.containsAll(listOf(9, 20)), "${board.taken}")
             assertTrue(board.taken.none { it in 89..92 }, "${board.taken}")
             assertNull(notice)
+            assertNull(line)
             assertEquals(
                 if (old) BoardOwner.State.OLD_FIRMWARE else BoardOwner.State.NO_OWNER, owners.boards.value["a1"]?.state,
             )
@@ -230,7 +235,7 @@ class OwnerConnectionTest {
         test.advanceTimeBy(1_100)
         assertEquals(listOf(89, 9, 20), board.taken)
         board.identify()
-        assertNull(request)
+        assertNull(needed)
         assertEquals("Has the Code", owners.boardState("a1"))
     }
 
@@ -258,7 +263,12 @@ class OwnerConnectionTest {
         see(board)
         connect(board)
         assertEquals(emptyList(), board.taken)
-        assertEquals(OwnerCodeRequest(board.link, "TR-R-a1", false, theirs.scanLabel), request)
+        assertNull(request)
+        val asked = OwnerCodeRequest(board.link, "TR-R-a1", false, theirs.scanLabel)
+        assertEquals(asked, needed)
+        owner.ask(asked)
+        assertEquals(asked, request, "the line was tapped")
+        assertNull(needed)
         assertTrue(fleet.devices.value.isEmpty())
         assertTrue(fleet.lostLinks.value.isEmpty(), "it is not looked for")
     }
@@ -282,8 +292,8 @@ class OwnerConnectionTest {
     fun aCodeThatIsNotTheBoardsAnyMore() = rig {
         val own = owners.makeOwn()
         connect(board("a1", theirs))
-        assertEquals(true, request?.changed)
-        assertNull(request?.label)
+        assertEquals(true, needed?.changed)
+        assertNull(needed?.label)
         assertTrue(fleet.lostLinks.value.isEmpty())
         assertEquals(own, owners.own)
     }
@@ -298,10 +308,29 @@ class OwnerConnectionTest {
         owners.noteLink(base.link, owners.makeOwn()!!.label)
         connect(base)
         assertEquals(2, connects.size, "it was looked for once")
-        assertEquals(true, request?.changed)
+        assertEquals(true, needed?.changed)
         assertTrue(fleet.lostLinks.value.isEmpty())
         test.advanceTimeBy(60_000)
         assertEquals(2, connects.size)
+    }
+
+    /** The line that a board needs its code goes once the board lets the phone in, and another board's stays. */
+    @Test
+    fun aBoardThatIsOpen_needsNoCode() = rig {
+        val board = board("a1", theirs)
+        val other = board("a2", OwnerKey.of("BBBB0000"))
+        for (one in listOf(board, other)) {
+            see(one)
+            connect(one)
+        }
+        assertEquals(other.link, needed?.deviceId)
+        owners.add("AAAA0000", OwnerCodeUse.ALWAYS, null)
+        connect(board)
+        assertTrue(board.isOpen)
+        assertEquals(other.link, needed?.deviceId)
+        owners.add("BBBB0000", OwnerCodeUse.ALWAYS, null)
+        connect(other)
+        assertNull(needed)
     }
 
     @Test
@@ -353,10 +382,13 @@ class OwnerConnectionTest {
         test.runCurrent()
         val own = assertNotNull(owners.own)
         assertEquals(own.key, board.owner)
-        assertEquals(OwnerNotice.NewCode, notice)
+        assertEquals(OwnerLine.NewCode, line)
+        assertNull(notice, "it opens for a tap on the line")
         assertEquals("Has the Code", owners.boardState("a1"))
-        // The next one gets the same, and nothing is shown.
-        owner.closeNotice()
+        // The next one gets the same, and nothing is said.
+        owner.showNewCode()
+        assertEquals(OwnerNotice.NEW_CODE, notice)
+        assertNull(line)
         val next = board("a2")
         connect(next)
         next.identify()
@@ -364,7 +396,7 @@ class OwnerConnectionTest {
         owner.boardWasSetUp(session(next)!!)
         test.runCurrent()
         assertEquals(own.key, next.owner)
-        assertNull(notice)
+        assertNull(line)
         assertEquals(listOf(own), owners.codes.value)
     }
 
@@ -378,11 +410,13 @@ class OwnerConnectionTest {
             one.identify()
             assertNull(one.owner)
         }
-        assertEquals(OwnerNotice.AskToProtect, notice)
+        assertEquals(OwnerLine.AskToProtect, line)
+        assertNull(notice)
         owner.protectBoards()
         test.runCurrent()
         assertEquals(List(2) { owners.own!!.key }, both.map { it.owner }, "both are connected")
-        assertEquals(OwnerNotice.NewCode, notice)
+        assertEquals(OwnerNotice.NEW_CODE, notice)
+        assertNull(line)
     }
 
     @Test
@@ -396,7 +430,7 @@ class OwnerConnectionTest {
         drop(board)
         connect(board)
         board.identify()
-        assertNull(notice)
+        assertNull(line)
         assertNull(board.owner)
         assertEquals(emptyList(), owners.codes.value)
     }
@@ -411,7 +445,7 @@ class OwnerConnectionTest {
         owner.boardWasSetUp(session(board)!!)
         test.runCurrent()
         assertNull(board.owner)
-        assertEquals(OwnerNotice.NotSaved, notice)
+        assertEquals(OwnerLine.NotSaved, line)
     }
 
     @Test
@@ -588,14 +622,14 @@ class OwnerConnectionTest {
         assertEquals(owners.own!!.key, board.owner)
         assertTrue(board.isOpen)
         assertEquals(FleetOwner.TakeBack.State.DONE, owner.takeBack.value?.state)
-        assertEquals(OwnerNotice.NewCode, notice)
+        assertEquals(OwnerNotice.NEW_CODE, notice)
         assertNull(request)
         // Only for the one it was tapped for.
         val other = board("a2", theirs).apply { takeBackSeconds = 100 }
         see(other)
         connect(other)
         assertEquals(theirs, other.owner)
-        assertEquals(other.link, request?.deviceId)
+        assertEquals(other.link, needed?.deviceId)
     }
 
     /** It is tapped again: no later connection takes the board by itself. */
@@ -618,7 +652,7 @@ class OwnerConnectionTest {
         board.losesHello = false
         connect(board)
         assertEquals(theirs, board.owner)
-        assertEquals(board.link, request?.deviceId)
+        assertEquals(board.link, needed?.deviceId)
     }
 
     @Test
@@ -629,9 +663,9 @@ class OwnerConnectionTest {
         connect(board)
         board.fw.emitFileOpsFrame("d7010400${"00".repeat(16)}".hexToBytes())
         board.identify()
-        assertEquals(OwnerNotice.Damaged("a1", givenAgain = false), notice)
-        owner.closeNotice()
+        assertEquals(OwnerLine.Damaged("a1", givenAgain = false), line)
+        owner.closeLine()
         board.identify()
-        assertNull(notice)
+        assertNull(line)
     }
 }

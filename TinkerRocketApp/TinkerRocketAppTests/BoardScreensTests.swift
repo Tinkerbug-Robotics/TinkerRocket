@@ -897,15 +897,14 @@ final class BoardScreensTests: XCTestCase {
         XCTAssertTrue(root.groups.contains(.pyro))
     }
 
-    /// Its settings say it as the question over the dashboard does, also once
-    /// that was put off: it has none that it could keep.
+    /// Its settings say it as the question over the dashboard does: it has none
+    /// that it could keep.
     func testTheSettingsOfABoardThatWasErasedSaySo() async throws {
         let fleet = fleet(knowing: ["BOARD1"])
         rocket("Atlas", board: "BOARD1")
         store.unassignBoard("BOARD1", reason: .erased)
         let board = connect("TR-R-Test", to: fleet)
         report(board)
-        board.noteAsked(.whichRocket)
         await settle()
         let root = await host(SettingsView(device: board).environmentObject(fleet))
         XCTAssertTrue(root.labels.isSuperset(of: ["Which rocket is Board A in?", BoardText.erased(rocket: "Atlas")]),
@@ -1047,64 +1046,71 @@ final class BoardScreensTests: XCTestCase {
     /// Links that are gone before the sheet is up, or while it comes and goes:
     /// the next connection is asked about all the same.
     func testABoardIsAskedAboutThoughItsLastLinkWasGoneAtOnce() async throws {
-        for (known, question) in [([], "Hardware ID: BOARD1"), (["BOARD1"], "Which rocket is Board A in?")] {
-            let fleet = fleet(knowing: known)
-            let root = await host(Color.clear.modifier(BoardPrompts(fleet: fleet)))
-            for seconds in [0, 0, 0.02, 0.2, 0.5] {
-                let board = connect("TR-R-Test", to: fleet)
-                report(board)
-                await settle(seconds)
-                for _ in 0..<1000 where known.isEmpty && board.asked.isEmpty { await Task.yield() }
-                drop(board, from: fleet)
-            }
-            report(connect("TR-R-Test", to: fleet))
-            await waitForSheet(question, on: root)
-        }
-    }
-
-    /// Setting it up put it in a rocket. The sync has yet to see that, and the
-    /// app must not ask for a moment which rocket it is in.
-    func testABoardThatWasJustSetUpIsNotAskedForItsRocket() async throws {
         let fleet = fleet(knowing: [])
         let root = await host(Color.clear.modifier(BoardPrompts(fleet: fleet)))
+        for seconds in [0, 0, 0.02, 0.2, 0.5] {
+            let board = connect("TR-R-Test", to: fleet)
+            report(board)
+            await settle(seconds)
+            for _ in 0..<1000 where board.asked.isEmpty { await Task.yield() }
+            drop(board, from: fleet)
+        }
         report(connect("TR-R-Test", to: fleet))
         await waitForSheet("Hardware ID: BOARD1", on: root)
-        try press("Skip", in: try XCTUnwrap(root.presentedViewController))
-        XCTAssertNotNil(store.rocketOfBoard("BOARD1"))
-        for _ in 0..<100 {
-            XCTAssertFalse(asked(on: root).contains("Which rocket is Board A in?"))
-            await settle(0.01)
-        }
-        await waitForSheet(nil, on: root)
     }
 
-    /// One that is set up and in no rocket: which one is it in? That waits for
-    /// a setup sheet that is up. Closed, it stays away for this connection,
-    /// too. A board that was put in a rocket and lost it is asked about again.
-    func testWhichRocketABoardIsInIsAskedOncePerConnection() async throws {
+    /// One that is set up and in no rocket: the top of its dashboard says so, and
+    /// a tap there asks which one it is in. Nothing else opens that (user,
+    /// 2026-12-30), whatever becomes of its rocket or its link meanwhile.
+    func testWhichRocketABoardIsInIsAskedOnlyForATap() async throws {
         let fleet = fleet(knowing: ["BOARD1"])
         let atlas = rocket("Atlas")
-        let root = await host(Color.clear.modifier(BoardPrompts(fleet: fleet)))
-        connectBaseStation(to: fleet)
-        await waitForSheet("Hardware ID: BASE1", on: root)
         let board = connect("TR-R-Test", to: fleet)
         report(board)
         await settle()
-        XCTAssertTrue(asked(on: root).contains("Hardware ID: BASE1"), "\(asked(on: root))")
-        try press("Skip", in: try XCTUnwrap(root.presentedViewController))
-        await waitForSheet("Which rocket is Board A in?", on: root)
+        let root = await host(NavigationStack { ActiveRocketHeader(device: board) }.modifier(BoardPrompts(fleet: fleet)))
+        let question = "Which rocket is Board A in?"
+        let top = try XCTUnwrap(root.buttons.first { $0.contains("Choose the rocket this board flies in.") },
+                                "\(root.labels)")
+        func nothingOpens(_ why: String, line: UInt = #line) async {
+            await settle(0.5)
+            XCTAssertEqual(asked(on: root), [], why, line: line)
+        }
+        await nothingOpens("it connected")
+        try await root.tap(top)
+        await waitForSheet(question, on: root)
         await close(root)
         report(board)
-        await settle(0.5)
-        XCTAssertEqual(asked(on: root), [], "closed, it stays away")
+        await nothingOpens("it was closed")
 
-        drop(board, from: fleet)
-        report(connect("TR-R-Test", to: fleet))
-        await waitForSheet("Which rocket is Board A in?", on: root)
+        try await root.tap(top)
+        await waitForSheet(question, on: root)
         store.moveBoard("BOARD1", to: atlas)
         await waitForSheet(nil, on: root)
         store.deleteRocket(atlas)
-        await waitForSheet("Which rocket is Board A in?", on: root)
+        await nothingOpens("it lost its rocket")
+
+        try await root.tap(top)
+        await waitForSheet(question, on: root)
+        drop(board, from: fleet)
+        await waitForSheet(nil, on: root)
+        report(connect("TR-R-Test", to: fleet))
+        await nothingOpens("it is a new connection")
+    }
+
+    /// Pyro settings that another phone set open nothing over the page (user,
+    /// 2026-12-30): the settings line says so, with the button to choose.
+    func testOtherPyroSettingsOpenNoSheetByThemselves() async throws {
+        let fleet = fleet(knowing: ["BOARD1"])
+        let atlas = rocket("Atlas", board: "BOARD1")
+        store.edit(atlas) { $0.pyro1Enabled = true; $0.pyro1TriggerValue = 1 }
+        store.delivered(Set(ConfigGroup.allCases), to: "BOARD1")
+        store.edit(atlas) { $0.pyro1TriggerValue = 2 }
+        let root = await host(Color.clear.modifier(BoardPrompts(fleet: fleet)))
+        report(connect("TR-R-Test", to: fleet), pyro: ["p1e": true, "p1v": 3.0])
+        await settle(1)
+        XCTAssertNotNil(syncer.pyroQuestion)
+        XCTAssertNil(root.presentedViewController, "\(asked(on: root))")
     }
 
     /// What the board is, and under the rocket chosen what the move does: that
@@ -1145,14 +1151,14 @@ final class BoardScreensTests: XCTestCase {
     }
 
     /// Of a board that is in no rocket: why, when the app knows, and what the
-    /// choice does, before the button that does it. Not Now is for as long as it
-    /// stays connected and in none.
+    /// choice does, before the button that does it.
     func testWhichRocketSaysWhyItAsks() async throws {
         let fleet = fleet(knowing: ["BOARD1"])
         let atlas = rocket("Atlas")
         let root = await host(Color.clear.modifier(BoardPrompts(fleet: fleet)))
         var board = connect("TR-R-Test", to: fleet)
         report(board)
+        board.isChoosingRocket = true
         let question = "Which rocket is Board A in?"
         await waitForSheet(question, on: root)
         var sheet = try XCTUnwrap(root.presentedViewController)
@@ -1175,37 +1181,17 @@ final class BoardScreensTests: XCTestCase {
             store.unassignBoard("BOARD1", reason: reason)
             board = connect("TR-R-Test", to: fleet)
             report(board)
+            board.isChoosingRocket = true
             await waitForSheet(question, on: root)
             sheet = try XCTUnwrap(root.presentedViewController)
             XCTAssertTrue(sheet.labels.contains(why), "\(sheet.labels)")
             try await sheet.tap("Not Now")
             await waitForSheet(nil, on: root)
-            report(board)
-            await settle(0.5)
-            XCTAssertEqual(asked(on: root), [], "put off, it stays away")
         }
     }
 
-    /// Not Now, and then the board is put in a rocket on another screen. When it
-    /// loses that one it is asked about again, on the same connection.
-    func testABoardThatWasPutOffIsAskedAboutWhenItLosesARocket() async throws {
-        let fleet = fleet(knowing: ["BOARD1"])
-        let atlas = rocket("Atlas")
-        let root = await host(Color.clear.modifier(BoardPrompts(fleet: fleet)))
-        report(connect("TR-R-Test", to: fleet))
-        let question = "Which rocket is Board A in?"
-        await waitForSheet(question, on: root)
-        try await XCTUnwrap(root.presentedViewController).tap("Not Now")
-        await waitForSheet(nil, on: root)
-        store.moveBoard("BOARD1", to: atlas)
-        await settle(0.5)
-        XCTAssertEqual(asked(on: root), [], "it is in one")
-        store.deleteRocket(atlas)
-        await waitForSheet(question, on: root)
-    }
-
-    /// The sheet stays up when the board it asks about goes and another is in no
-    /// rocket. What was picked is not for that one.
+    /// The sheet goes with the link of the board it asks about. What was picked
+    /// is not for the next one.
     func testTheRocketPickedForOneBoardIsNotForTheNext() async throws {
         let fleet = fleet(knowing: ["BOARD1", "BOARD2"])
         rocket("Atlas")
@@ -1214,30 +1200,57 @@ final class BoardScreensTests: XCTestCase {
         report(first)
         report(second, uid: "BOARD2")
         second.receive(report: "config_identity", ["uid": "BOARD2", "un": "Board B"])
+        first.isChoosingRocket = true
         await waitForSheet("Which rocket is Board A in?", on: root)
         try await XCTUnwrap(root.presentedViewController).pick("Atlas")
         drop(first, from: fleet)
+        await waitForSheet(nil, on: root)
+        second.isChoosingRocket = true
         await waitForSheet("Which rocket is Board B in?", on: root)
         try await XCTUnwrap(root.presentedViewController).tap("Fly Here", disabled: true)
         XCTAssertNil(store.rocketOfBoard("BOARD2"))
     }
 
-    /// The app closes the sheet with its board's link: nobody has put the next
-    /// one off, which is asked about even when it is due just before the sheet
-    /// is gone. Here it is because the phone sets it up, which counts at once.
-    func testTheNextBoardIsAskedAboutWhenTheSheetCloses() async throws {
+    /// What there is about owner codes that nobody tapped for is on the page,
+    /// with a button (user, 2026-12-30). That opens the rest.
+    func testOwnerCodesAreALineOnThePage() async throws {
         let fleet = fleet(knowing: ["BOARD1"])
-        let root = await host(Color.clear.modifier(BoardPrompts(fleet: fleet)))
-        let first = connect("TR-R-Test", to: fleet), second = connect("TR-R-Test", to: fleet)
-        report(first)
-        report(second, uid: "BOARD2")
-        second.receive(report: "config_identity", ["uid": "BOARD2", "un": "Board B"])
-        second.noteAsked(.setUp)
-        await waitForSheet("Which rocket is Board A in?", on: root)
-        try XCTUnwrap(root.presentedViewController).view
-            .addSubview(LeavingView { fleet.knownDevices.markProvisioned("BOARD2") })
-        drop(first, from: fleet)
-        await waitForSheet("Which rocket is Board B in?", on: root)
+        let root = await host(VStack { OwnerLines(fleet: fleet) }.modifier(BoardPrompts(fleet: fleet)))
+        XCTAssertEqual(root.buttons, [])
+
+        fleet.ownerLine = .askToProtect
+        await settle()
+        XCTAssertTrue(root.labels.isSuperset(of: [OwnerCopy.protectTitle, OwnerCopy.protectMessage]), "\(root.labels)")
+        XCTAssertEqual(root.buttons, [OwnerCopy.protect, OwnerCopy.notNow])
+        XCTAssertNil(root.presentedViewController)
+        try await root.tap(OwnerCopy.notNow)
+        XCTAssertEqual(root.buttons, [])
+        XCTAssertEqual(fleet.owners.mode, .off)
+
+        fleet.ownerLine = .damaged(board: "Bench 2", givenAgain: true)
+        await settle()
+        XCTAssertTrue(root.labels.contains(OwnerCopy.damaged(board: "Bench 2", givenAgain: true)), "\(root.labels)")
+        try await root.tap("OK")
+        XCTAssertEqual(root.buttons, [])
+
+        fleet.codeNeeded = OwnerCodeRequest(id: UUID(), name: "Bench 2", isBaseStation: false, label: nil)
+        await settle(0.5)
+        XCTAssertTrue(root.labels.contains(OwnerCopy.enterIntro(board: "Bench 2")), "\(root.labels)")
+        XCTAssertNil(root.presentedViewController)
+        try await root.tap(OwnerCopy.enterCode)
+        await waitForSheet(OwnerCopy.connect, on: root)
+        await close(root)
+
+        fleet.protectBoards()
+        await waitForSheet(OwnerCopy.newCodeBody, on: root)
+        await close(root)
+        fleet.ownerLine = .newCode
+        await settle(0.5)
+        XCTAssertTrue(root.labels.contains(OwnerCopy.newCodeLine), "\(root.labels)")
+        XCTAssertNil(root.presentedViewController)
+        try await root.tap(OwnerCopy.showCode)
+        await waitForSheet(OwnerCopy.newCodeBody, on: root)
+        XCTAssertEqual(root.buttons, [])
     }
 
     /// Of two flight computers, the one whose rocket is to be picked is synced.
@@ -2231,22 +2244,5 @@ final class BoardScreensTests: XCTestCase {
     private func views<T: UIView>(_ type: T.Type, in view: UIView) -> [T] {
         if view.isHidden { return [] }
         return ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap { views(type, in: $0) }
-    }
-}
-
-/// Says when it is about to leave its window.
-private final class LeavingView: UIView {
-    private let leaving: () -> Void
-
-    init(_ leaving: @escaping () -> Void) {
-        self.leaving = leaving
-        super.init(frame: .zero)
-    }
-
-    required init?(coder: NSCoder) { nil }
-
-    override func willMove(toWindow newWindow: UIWindow?) {
-        super.willMove(toWindow: newWindow)
-        if newWindow == nil { leaving() }
     }
 }

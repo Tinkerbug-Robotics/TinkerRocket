@@ -774,9 +774,20 @@ that can't take settings in every text below that says when they are sent, and i
 - **"Which rocket is <board> in?"** for a known board in no rocket: the choice as in the setup sheet, "Fly Here" and
   "Not Now". It says why, when it knows: "Last in <rocket>. …" as above, or for a flight computer that lost its
   settings "This board's flight computer has no stored settings: it was erased or replaced. Put it back in <rocket>
-  to send it <rocket>'s settings." Neither it nor the setup sheet offers Unassigned. **Each is asked once per
-  connection:** Skip, Not Now or closing it holds until that board disconnects, or until it is put in a rocket: a
-  board that was given a rocket and loses it again (the rocket is deleted) is asked about again.
+  to send it <rocket>'s settings." Neither it nor the setup sheet offers Unassigned.
+- **Only the setup sheet opens by itself** (user, 2026-12-30: "we should not make the user accept popups. we don't have
+  a strong reason and people assume popups are advertising pushes"), once per connection: Skip or closing it holds until
+  that board disconnects. "Which rocket is <board> in?" opens for a tap on the top of the board's dashboard, which reads
+  "Unassigned" and "Choose the rocket this board flies in." while it is in none. What there is about owner codes is a
+  line with buttons on the front page and at the top of the dashboard (`2157-owner-code.md`). Until 2026-12-30 each came
+  up over whatever screen was open.
+- **What the phone asks (user, 2026-12-30).** Nothing as the app opens. The first tap on Scan or Add asks about Bluetooth
+  (Android: Nearby devices), and once that is allowed about location, because a base station that has no region yet does
+  not transmit and gets its region from the phone. The maps and the drift pages ask about location as they are opened, if
+  nobody has answered yet. After a no, the front page says that Bluetooth is not allowed, and the Signal card "Allow
+  location to show direction and distance to the rocket.", each with the button that asks again or opens the phone's
+  settings. Android's question about notifications is gone: the app's only one says that it is connected, and the
+  connection is kept without it. Whoever allowed it before, or allows it in the phone's settings, still gets it.
 - **"<Board> has other pyro settings"** (the question of *Pyro settings the phone has not seen*; a sheet on iOS, a
   dialog on Android; the words are `BoardText`'s on both). Under the title: "This phone did not send them or read them,
   so another phone may have set them. <Rocket> has a pyro change waiting for this board. Nothing is sent until you
@@ -787,10 +798,9 @@ that can't take settings in every text below that says when they are sent, and i
   stay in sight. When no channel reads differently, the difference is in what those words leave out: then a
   channel that is off shows its trigger ("Off (1.0s after apogee)"), and heights and rates have one decimal. Buttons:
   "Send <Rocket>'s", "Keep the Board's" and "Not Now", over the note "Keeping the board's puts them in <Rocket>, and
-  drops the change that was waiting." It comes up over whatever screen is open, for the attached board, after the setup
-  sheet and "Which rocket", once per connection: put off, it stays away until the board disconnects, and "Choose Pyro
-  Settings" under the sync line brings it back (iOS: the dashboard's rocket card and the board's rocket page; Android:
-  the dashboard, the board's details and its settings).
+  drops the change that was waiting." **It never opens by itself** either. The sync line says that the
+  pyro settings were not sent, the verdict is red, and "Choose Pyro Settings" under the sync line opens it (iOS: the
+  dashboard's rocket card and the board's rocket page; Android: the dashboard, the board's details and its settings).
 - **Rockets:** list of rockets (name; the boards flying in it now, or "No boards"). Add, rename, duplicate, delete.
   Footer: "Each rocket keeps its settings, recovery numbers and checklists." Delete asks with: "Deletes its settings and
   its checklists. Its boards become unassigned; nothing on them changes. This can't be undone." With a board connected
@@ -1094,10 +1104,10 @@ that still has rockets from an older build, and **no charges on the pyro channel
    sent as usual. Disconnect the flight computer: the base station's strip still says its current rocket.
 10. **Two phones** (2026-12-29, #2157 `GAP-B3`). Both phones have the board in a rocket and in step. On phone A, with
     nothing connected, change channel 1 to 2 s after apogee. On phone B connect, set channel 1 to 3 s and channel 2 to
-    150 m on descent, wait for "This board has the rocket's settings", and disconnect. Connect phone A: "<Board> has
-    other pyro settings" shows 3 s against 2 s and 150 m against Off, and the serial log shows no pyro setting arriving.
-    Not Now: the sync line says "Pyro settings not sent: …", the verdict is red, and "Choose Pyro Settings" brings the
-    question back. Disconnect and connect: asked again. Keep the Board's: the rocket's page on phone A shows 3 s and
+    150 m on descent, wait for "This board has the rocket's settings", and disconnect. Connect phone A: nothing opens
+    over the page. The sync line says "Pyro settings not sent: …", the verdict is red, and the serial log shows no pyro
+    setting arriving. "Choose Pyro Settings": "<Board> has other pyro settings" shows 3 s against 2 s and 150 m against
+    Off. Not Now: it closes, and the button is still there. Keep the Board's: the rocket's page on phone A shows 3 s and
     150 m, and nothing is sent. Repeat with Send <Rocket>'s: the board takes 2 s and Off, then "This board has the
     rocket's settings". Last, with one phone only: change a channel with nothing connected, connect, and it is sent
     without a question.

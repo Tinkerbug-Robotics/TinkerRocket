@@ -73,6 +73,7 @@ class PhoneLocationManager(private val app: Application) {
     private val sensors = app.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val displays = app.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
     private var refCount = 0
+    private var isRunning = false
     private var declinationDeg = 0.0
 
     // Throttle state for reportFix().  Lives here rather than at the call
@@ -154,6 +155,7 @@ class PhoneLocationManager(private val app: Application) {
     fun start() {
         if (refCount++ > 0) return
         if (!hasPermission()) return
+        isRunning = true
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
             .setMinUpdateDistanceMeters(5f) // iOS distanceFilter = 5 m
             .build()
@@ -173,6 +175,7 @@ class PhoneLocationManager(private val app: Application) {
 
     fun stop() {
         if (refCount == 0 || --refCount > 0) return
+        isRunning = false
         fused.removeLocationUpdates(locationCallback)
         sensors.unregisterListener(headingListener)
     }
@@ -213,9 +216,9 @@ class PhoneLocationManager(private val app: Application) {
         lastFixSentFrom = null
     }
 
-    /** Re-arm after the user grants permission mid-session. */
+    /** Re-arm after the user grants permission mid-session, here or in Settings. */
     fun restartIfHeld() {
-        if (refCount > 0 && hasPermission()) {
+        if (refCount > 0 && !isRunning && hasPermission()) {
             val held = refCount
             refCount = 0
             start() // arms the providers

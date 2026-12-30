@@ -38,7 +38,6 @@ import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BleScanner
 import com.tinkerbug.tinkerrocket.session.BleTransport
 import com.tinkerbug.tinkerrocket.session.BoardIdText
-import com.tinkerbug.tinkerrocket.session.BoardQuestion
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.FleetSessionFactory
@@ -753,7 +752,6 @@ class DeviceManagerScreenTest {
         tap("Unassigned")
         tap("Unassign")
         assertNull(rocketOf(BEETLE))
-        assertTrue(BoardQuestion.WHICH_ROCKET in session.asked.value)
         page = null
         assertEquals("Connected", row("Bench 2").last())
     }
