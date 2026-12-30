@@ -83,16 +83,38 @@ extension View {
     }
 }
 
-/// After a confirmed Power Off, until live Bluetooth data says how it went.
+/// After a confirmed Power Off, until live Bluetooth data says how it went: the
+/// card without its tiles, since nobody has seen the board since.
 struct PyroNotKnownCard: View {
+    let ladder: PyroLadder
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Pyro NOT KNOWN").font(.headline)
-            Text(LinkLoss.treatAsArmed).font(.subheadline.weight(.semibold)).foregroundColor(TRColor.rowCaution)
-            Text(LinkLoss.notSeenOff).font(.footnote).foregroundColor(.secondary)
+            Text(ladder.title).font(.headline)
+            PyroLadderLines(ladder: ladder)
         }
         .fixedSize(horizontal: false, vertical: true)
         .dashboardCard()
+    }
+}
+
+/// The lines under the pyro card's title: red and orange ones stand out, the
+/// rest is quiet.
+struct PyroLadderLines: View {
+    let ladder: PyroLadder
+
+    var body: some View {
+        ForEach(Array(ladder.lines.enumerated()), id: \.offset) { _, line in
+            switch line.level {
+            case .stop, .caution:
+                Text(line.text)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(line.level == .stop ? TRColor.rowStop : TRColor.rowCaution)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .neutral, .ok:
+                Text(line.text).font(.footnote).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 }
 
@@ -501,7 +523,7 @@ extension HopBadge {
         switch self {
         case .active:   return "Frequency Hopping"
         case .engaging: return "Hopping — engaging…"
-        case .armed:    return "Hopping armed — starts when pad-ready"
+        case .waiting:  return "Hopping not started — starts when the checks finish"
         }
     }
 }

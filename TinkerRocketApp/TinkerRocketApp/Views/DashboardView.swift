@@ -836,11 +836,14 @@ struct ConnectedDashboardView: View {
             case .signal:
                 signal(fix: fix, now: now, saysTheWay: away == nil || !order.contains(.recovery))
             case .pyro:
+                // One of the five state lines of docs/glossary.md, whatever the phase.
+                let ladder = PyroLadder.of(
+                    telemetry, relayed: relayed, freshness: subject?.shownFreshness(now: now) ?? .live, now: now,
+                    powerOffSent: phase == .powerOffSent, poweringOn: device.poweringOn, linkDown: gone)
                 if phase == .powerOffSent {
-                    PyroNotKnownCard()
+                    PyroNotKnownCard(ladder: ladder)
                 } else {
-                    pyro(phase, verdict: verdict,
-                         isLive: !gone && subject?.shownFreshness(now: now).staleAgeSec(now: now) == nil).greyed(gone)
+                    pyro(ladder).greyed(gone)
                 }
             case .position:
                 if DashboardVisibility.showValueViews(dataStatus) {
@@ -1110,27 +1113,34 @@ struct ConnectedDashboardView: View {
     @ViewBuilder
     private func power(_ phase: DisplayPhase, now: Date) -> some View {
         if phase == .off {
-            Button {
-                device.beginPowerOn()
-            } label: {
-                HStack {
-                    if device.poweringOn {
-                        ProgressView()
-                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                        Text("Powering on…")
-                    } else {
-                        Image(systemName: "bolt.fill")
-                        Text("Power On")
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    device.beginPowerOn()
+                } label: {
+                    HStack {
+                        if device.poweringOn {
+                            ProgressView()
+                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                            Text("Powering on…")
+                        } else {
+                            Image(systemName: "bolt.fill")
+                            Text("Power On")
+                        }
                     }
+                    .font(.system(.title2, design: .default).weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(device.poweringOn ? Color.gray : Color.green)
+                    .foregroundColor(.white)
+                    .cornerRadius(10)
                 }
-                .font(.system(.title2, design: .default).weight(.semibold))
-                .frame(maxWidth: .infinity)
-                .padding()
-                .background(device.poweringOn ? Color.gray : Color.green)
-                .foregroundColor(.white)
-                .cornerRadius(10)
+                .disabled(device.poweringOn)
+                // What it does, and how long it takes (#2157).
+                Text(device.poweringOn ? PowerOnText.busyCaption : PowerOnText.caption)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .disabled(device.poweringOn)
         } else {
             let age = subject?.shownFreshness(now: now).staleAgeSec(now: now)
             let greyed = PowerOffPrompt.greyed(telemetry, staleAgeSec: age)
@@ -1176,24 +1186,11 @@ struct ConnectedDashboardView: View {
             .first { $0.rocket.id == subject?.id }?.shortName ?? device.displayName
     }
 
-    /// Coming down and on the ground: what to know before anyone touches it.
-    private func safing(_ phase: DisplayPhase, _ verdict: PadVerdict) -> String? {
-        guard phase == .descent || phase == .landed, !telemetry.sim_active else { return nil }
-        if PadVerdict.firedUnknown(telemetry, relayed: relayed) {
-            return "Cannot tell which charges fired. Treat all as live."
-        }
-        return verdict.reasons.first?.long
-    }
-
     @ViewBuilder
-    private func pyro(_ phase: DisplayPhase, verdict: PadVerdict, isLive: Bool) -> some View {
-        let title = phase == .descent || phase == .landed ? "Pyro & Safing" : nil
-        // Said only of live Bluetooth data (docs/glossary.md).
-        let safe = phase == .off && isLive && !relayed
+    private func pyro(_ ladder: PyroLadder) -> some View {
         let rocket = fleet.pyroRocket(on: device, store: profileStore, syncer: syncer)
         PyroChannelsView(
-            device: device, rocket: rocket, title: safe ? "Pyro SAFE" : title, note: safe ? LinkLoss.safe : nil,
-            safing: safing(phase, verdict),
+            device: device, rocket: rocket, ladder: ladder,
             open: {
                 activeSheet = relayed ? .relayedPyroChannel($0, device, rocket)
                     : .pyroChannel($0, device, unitID: device.unitID)
@@ -1323,13 +1320,11 @@ struct ConnectionStatusView: View {
 // #150: the three honest hop states the tile can report.  Derived from the
 // mode readback (lhd), the live-following signal (hch — only present while
 // the BS is actually walking the schedule), and the rocket state:
-//   armed    = mode on, rocket in READY/INIT — hopping starts at wire-state
+//   waiting  = mode on, rocket in READY/INIT — hopping starts at wire-state
 //              PRELAUNCH by design, nothing is wrong (this wait is usually
-//              GPS).  The label says "pad-ready" rather than "PRELAUNCH":
-//              #382 renders wire READY as "PRELAUNCH" on screen too, so
-//              naming the wire state here read as a contradiction ("in
-//              PRELAUNCH, starts at PRELAUNCH, not hopping") while the
-//              rocket was still acquiring GNSS.
+//              GNSS).  The label names the checks, as the pad verdict does
+//              ("finishing checks"), and no phase: wire READY shows as ON PAD
+//              too, so "starts at ON PAD" would contradict the row above it.
 //   engaging = mode on, rocket in a hop state, schedule not followed yet —
 //              the handoff is in flight (normally 1-3 s; a missed bootstrap
 //              self-heals within ~60 s)
@@ -1337,10 +1332,12 @@ struct ConnectionStatusView: View {
 //              hop state.  "hch" is the BS's own state: with two rockets it
 //              rides every relayed frame while the BS hops for either one,
 //              so a rocket still at READY on the session channel reads
-//              "armed", not "Frequency Hopping" (2026-12-11 bench: the V9 at
+//              "not started", not "Frequency Hopping" (2026-12-11 bench: the V9 at
 //              READY carried hch while the BS followed the V10).
 enum HopBadge {
-    case armed, engaging, active
+    /// Not hopping yet. Never called "armed", which is the pyro state's word
+    /// alone (docs/glossary.md).
+    case waiting, engaging, active
 }
 
 func hopBadge(isBaseStation: Bool, hopModeOn: Bool,
@@ -1348,7 +1345,7 @@ func hopBadge(isBaseStation: Bool, hopModeOn: Bool,
     guard isBaseStation, hopModeOn else { return nil }
     switch state {
     case "PRELAUNCH", "INFLIGHT", "LANDED": return hopChannel != nil ? .active : .engaging
-    default: return .armed
+    default: return .waiting
     }
 }
 
@@ -2648,36 +2645,30 @@ struct PyroChannelsView: View {
     @EnvironmentObject private var store: RocketProfileStore
     @EnvironmentObject private var syncer: ActiveRocketSyncer
     let rocket: PyroRocket
-    /// In place of "Pyro Channels", once the charges have had their chance.
-    var title: String? = nil
-    /// What that title means.
-    var note: String? = nil
-    /// What to know before anyone touches the rocket.
-    var safing: String? = nil
+    /// The title, the lines under it, the marks on the tiles and the footer (#2157).
+    let ladder: PyroLadder
     /// The page of a channel, from its tile.
     let open: (Int) -> Void
     /// The test fire, from the button under the tiles.
     let test: () -> Void
 
-    /// The LoRa downlink carries no pyro_status, so the armed/fired bits do not
-    /// exist on this path.
+    /// The LoRa downlink carries no pyro_status, so the pulse and fired bits do
+    /// not exist on this path.
     private var relayMode: Bool { device.isBaseStation }
+
+    /// The charges have had their chance: coming down, or on the ground.
+    private var landing: Bool {
+        let phase = DisplayPhase.of(device.telemetry, relayed: relayMode)
+        return phase == .descent || phase == .landed
+    }
 
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title ?? (relayMode ? "Pyro Channels (via LoRa)" : "Pyro Channels"))
+            Text(ladder.title)
                 .font(.headline)
-            if let note {
-                Text(note).font(.footnote).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            if let safing {
-                Text(safing)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundColor(TRColor.rowStop)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            PyroLadderLines(ladder: ladder)
 
             // 2x2 grid for the 4 channels.
             VStack(spacing: 10) {
@@ -2704,12 +2695,19 @@ struct PyroChannelsView: View {
             // The tiles show what the board has. After a Save on a channel's
             // page that is the old setting until the board reports the new one.
             if let pending { PyroDeliveryLine(delivery: pending).font(.caption) }
-            // Not once the charges have had their chance (`title`): nobody
-            // goes back to Bluetooth for a trigger then (owner, 2026-12-28).
-            if title == nil, let note = rocket.note {
+            // Not once the charges have had their chance: nobody goes back to
+            // Bluetooth for a trigger then (owner, 2026-12-28).
+            if !landing, let note = rocket.note {
                 Text(note)
                     .font(.caption2)
                     .foregroundColor(.secondary)
+            }
+            // What the radio does not carry: a fact, with nothing to tap.
+            if let footer = ladder.footer {
+                Text(footer)
+                    .font(.caption2)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
             let block = device.pyroTestBlock(of: rocket.boardID)
@@ -2771,8 +2769,9 @@ struct PyroChannelsView: View {
 
     private func pyroTileForChannel(_ ch: Int) -> some View {
         let set = rocket.channels?[ch - 1]
-        // Whether it fired is not sent over LoRa.
-        let fired = !relayMode && device.telemetry.pyroFired(channel: ch)
+        // A fill for what happened or did not; plain grey for what nobody can say.
+        let mark = ladder.mark(channel: ch)
+        let fill: Color? = mark == .fired ? .orange : mark == .notFired ? .red : nil
         // A board in no rocket has no channels to set: they are the rocket's.
         return Button {
             open(ch)
@@ -2783,13 +2782,13 @@ struct PyroChannelsView: View {
                         Text("CH \(ch)")
                             .font(.subheadline.weight(.bold))
                             .foregroundColor(.primary)
-                        if fired {
-                            Text("FIRED")
+                        if let mark {
+                            Text(mark.text)
                                 .font(.caption2.weight(.bold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.orange)
+                                .foregroundColor(fill == nil ? .secondary : .white)
+                                .padding(.horizontal, fill == nil ? 0 : 6)
+                                .padding(.vertical, fill == nil ? 0 : 2)
+                                .background(fill ?? .clear)
                                 .cornerRadius(4)
                         }
                     }

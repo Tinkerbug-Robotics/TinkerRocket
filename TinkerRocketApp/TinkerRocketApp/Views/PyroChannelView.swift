@@ -206,7 +206,7 @@ private struct PyroChannelFields: View {
             Section {
                 row("Max tilt since launch", $draft.tiltEver, draft.tiltEverRange, unit: "\u{00B0}", whole: true)
                 row("Max tilt when it fires", $draft.tilt, draft.tiltRange, unit: "\u{00B0}", whole: true)
-                row("Min height above pad", $draft.minHeight, draft.minHeightRange,
+                row("Min height AGL", $draft.minHeight, draft.minHeightRange,
                     unit: UnitFormatter.altitudeUnit(draft.units))
                 row("Min climb rate", $draft.minClimb, draft.minClimbRange, unit: UnitFormatter.speedUnit(draft.units))
                 Toggle("Delay until predicted tilt", isOn: Binding(get: { draft.untilOn }, set: { draft.setUntil($0) }))

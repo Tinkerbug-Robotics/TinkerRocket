@@ -56,7 +56,7 @@ public object UnitFormatter {
     public fun altitudeToMeters(display: Double, system: UnitSystem): Double =
         if (system == UnitSystem.METRIC) display else display / FEET_PER_METER
 
-    /** When a pyro channel fires, short: "1.0s after apogee", "150m on descent" ("492ft on descent"). */
+    /** When a pyro channel fires, short: "1.0s after apogee", "150m AGL on descent" ("492ft AGL on descent"). */
     public fun pyroTrigger(mode: Int, value: Float, system: UnitSystem): String =
         PyroTriggerRule.triggerText(mode, value) { m ->
             f("%.0f", altitudeValue(m.toDouble(), system)) + altitudeUnit(system)

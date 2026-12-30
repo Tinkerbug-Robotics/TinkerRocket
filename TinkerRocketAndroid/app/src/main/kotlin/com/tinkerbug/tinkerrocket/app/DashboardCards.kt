@@ -748,10 +748,19 @@ private fun LinkAndFirmware(
     versions.forEach { QuietText(it) }
 }
 
-/** What the hop schedule of a relayed rocket is doing; null while hopping is off (iOS `hopBadge`). */
+/**
+ * What the hop schedule of a relayed rocket is doing; null while hopping is off (iOS `hopBadge`).
+ * Never "armed": that word is the pyro state's alone (docs/glossary.md).
+ */
 internal fun hopText(relayed: Boolean, hopModeOn: Boolean, hopChannel: Int?, state: String): String? = when {
     !relayed || !hopModeOn -> null
-    state !in setOf("PRELAUNCH", "INFLIGHT", "LANDED") -> "Hopping armed — starts when pad-ready"
+    state !in setOf("PRELAUNCH", "INFLIGHT", "LANDED") -> HOP_WAITING
     hopChannel != null -> "Frequency Hopping"
     else -> "Hopping — engaging…"
 }
+
+/**
+ * READY, which the phase word shows as ON PAD too: the rocket starts to hop when it has finished its
+ * checks (the pad verdict's "finishing checks"), mostly a wait for GNSS.
+ */
+internal const val HOP_WAITING: String = "Hopping not started — starts when the checks finish"

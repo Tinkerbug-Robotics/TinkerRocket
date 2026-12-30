@@ -324,7 +324,7 @@ private fun PyroChannelFields(draft: PyroChannelDraft, onEdit: (PyroChannelDraft
     // that is latched over the whole flight comes first.
     DraftField("Max tilt since launch (°)", draft.tiltEver, draft.tiltEverRange, whole = true) { onEdit(draft.tiltEver(it)) }
     DraftField("Max tilt when it fires (°)", draft.tilt, draft.tiltRange, whole = true) { onEdit(draft.tilt(it)) }
-    DraftField("Min height above pad ($altitude)", draft.minHeight, draft.minHeightRange) { onEdit(draft.minHeight(it)) }
+    DraftField("Min height AGL ($altitude)", draft.minHeight, draft.minHeightRange) { onEdit(draft.minHeight(it)) }
     DraftField("Min climb rate ($altitude/s)", draft.minClimb, draft.minClimbRange) { onEdit(draft.minClimb(it)) }
     ToggleRow("Delay until predicted tilt", draft.untilOn) { onEdit(draft.until(it)) }
     if (draft.untilOn) {

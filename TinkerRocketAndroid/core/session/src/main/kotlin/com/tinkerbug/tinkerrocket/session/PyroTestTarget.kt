@@ -244,7 +244,7 @@ public object PyroTestText {
             if (!draft.isAscent) return@buildList
             add("Max tilt since launch" to "${draft.tiltEver}°")
             add("Max tilt when it fires" to "${draft.tilt}°")
-            add("Min height above pad" to "${draft.minHeight} $height")
+            add("Min height AGL" to "${draft.minHeight} $height")
             add("Min climb rate" to "${draft.minClimb} $height/s")
             if (!c.untilTiltOn) return@buildList
             add("Predicted tilt" to "${draft.untilTilt}°")

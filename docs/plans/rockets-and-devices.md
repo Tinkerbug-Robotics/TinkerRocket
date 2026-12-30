@@ -659,7 +659,7 @@ that can't take settings in every text below that says when they are sent, and i
   connected and powered on" otherwise.
   - Sends nothing: "The board's settings, pyro channels included, are read into <rocket><when>."
   - Sends something: "<rocket>'s settings are sent to the board<when>: <groups>." Then, when `PYRO` is one of them, a
-    line that says what each channel will be, in order: "Pyro: CH1 1.0s after apogee, CH2 150m on descent, CH3 off, CH4
+    line that says what each channel will be, in order: "Pyro: CH1 1.0s after apogee, CH2 150m AGL on descent, CH3 off, CH4
     off." or "Pyro: all channels off." (the words of the dashboard's pyro tiles; a delay after apogee has one decimal,
     and a second when the value has one: "0.25s". A connected board reports one, so its tile has no more than that once
     it has reported). Then, when something is read: "Pyro channels, and anything else not set on <rocket>, are read from

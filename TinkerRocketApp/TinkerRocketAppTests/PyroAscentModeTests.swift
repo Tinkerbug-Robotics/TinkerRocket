@@ -280,7 +280,7 @@ final class PyroAscentModeTests: XCTestCase {
         XCTAssertEqual(PyroTriggerRule.triggerDescription(mode: 0, value: 0.25, unitSystem: .metric),
                        "0.25s after apogee")
         XCTAssertEqual(PyroTriggerRule.triggerDescription(mode: 1, value: 152.4, unitSystem: .imperial),
-                       "500ft on descent")
+                       "500ft AGL on descent")
     }
 
     // MARK: - The editors' parse

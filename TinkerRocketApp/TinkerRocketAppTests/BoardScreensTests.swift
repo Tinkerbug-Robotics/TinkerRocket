@@ -1487,6 +1487,7 @@ final class BoardScreensTests: XCTestCase {
         report(board)
         let root = await host(ScrollView {
             PyroChannelsView(device: board, rocket: PyroRocket(name: "Atlas", boardID: nil, channels: nil),
+                             ladder: PyroLadder.of(board.telemetry, relayed: false, freshness: .live),
                              open: { opened.append($0) }, test: {})
             TestingControlsView(device: board, activeSheet: .constant(nil))
         })
@@ -1605,25 +1606,33 @@ final class BoardScreensTests: XCTestCase {
     }
 
     /// After landing the radio is the only link: the card says what to do with
-    /// the charges, and sends nobody back to Bluetooth for a trigger.
+    /// the charges and sends nobody back to Bluetooth for a trigger. What the
+    /// radio does not carry is said once, as a fact with nothing to tap (#2157).
     func testALandedRocketOverTheRadioAsksForNoBluetooth() async throws {
         let fleet = fleet(knowing: ["BOARD1"])
         rocket("Atlas", board: "BOARD1")
         let station = try baseStationHearingBoardA(fleet)
-        let live = "Cannot tell which charges fired. Treat all as live."
         let twoCharges = 5 << 12, noCharge = 1   // the health word: channels 1 and 2 enabled, or none
-        for (state, flags, health, said, asks) in [("PRELAUNCH", 0, twoCharges, false, true),
-                                                   ("INFLIGHT", 1601, twoCharges, true, false),
-                                                   ("LANDED", 1601, twoCharges, true, false),
-                                                   ("LANDED", 1601, noCharge, false, false)] {
+        for (state, flags, health, title, said, notSent, footer) in [
+            ("PRELAUNCH", 0, twoCharges, "Pyro ARMED", false, 0, PyroLadder.radioNoPowerOff),
+            ("INFLIGHT", 1601, twoCharges, "Pyro ARMED", false, 2, PyroLadder.radioNoFired),
+            ("LANDED", 1601, twoCharges, "Pyro LOCKED", true, 2, PyroLadder.radioNoFired),
+            ("LANDED", 1601, noCharge, "Pyro LOCKED", false, 0, PyroLadder.radioNoPowerOff),
+        ] {
             station.receive(#"{"rid":1,"run":"Board A","st":"\#(state)","fs":\#(flags),"h":\#(health)}"#)
             let root = await host(ScrollView {
                 ConnectedDashboardView(device: station, fleet: fleet, locationManager: LocationManager(),
                                        activeSheet: .constant(nil))
             }, height: 2400)
             let labels = root.labels
-            XCTAssertEqual(labels.contains(live), said, "\(state) \(health): \(labels)")
-            XCTAssertEqual(labels.contains { $0.contains("Bluetooth") }, asks, "\(state) \(health): \(labels)")
+            let what = "\(state) \(health): \(labels)"
+            XCTAssertTrue(labels.contains(title), what)
+            XCTAssertEqual(labels.contains(PyroLadder.firedUnknown), said, what)
+            XCTAssertEqual(labels.filter { $0.hasPrefix("CH ") && $0.contains("Not Sent") }.count, notSent, what)
+            XCTAssertEqual(labels.filter { $0 == footer }.count, 1, what)
+            // The triggers of a board this phone holds no settings of: asked for on the pad only.
+            XCTAssertFalse(state != "PRELAUNCH" && labels.contains(PyroRocket.unknownNote), what)
+            XCTAssertFalse(labels.contains { $0.contains("FIRED") || $0.contains("Not Fired") || $0 == "Pyro SAFE" }, what)
         }
     }
 
@@ -1938,7 +1947,8 @@ final class BoardScreensTests: XCTestCase {
         let board = board()
         report(board, pyro: ["fnv": false])
         let root = await host(PyroChannelsView(
-            device: board, rocket: PyroRocket(name: "Atlas", boardID: nil, channels: nil), open: { _ in }, test: {}))
+            device: board, rocket: PyroRocket(name: "Atlas", boardID: nil, channels: nil),
+            ladder: PyroLadder.of(board.telemetry, relayed: false, freshness: .live), open: { _ in }, test: {}))
         let note = "Flight computer has no deployment settings. Set a channel to store them."
         XCTAssertFalse(root.labels.contains(note), "\(root.labels)")
         rocket("Atlas", board: "BOARD1")

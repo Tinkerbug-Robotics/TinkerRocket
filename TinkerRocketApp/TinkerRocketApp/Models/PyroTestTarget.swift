@@ -215,7 +215,7 @@ nonisolated enum PyroTestText {
                      "\(draft.value) \(PyroTriggerRule.isAltitude(c.mode) ? height : "s")")]
         guard draft.isAscent else { return rows }
         rows += [("Max tilt since launch", "\(draft.tiltEver)°"), ("Max tilt when it fires", "\(draft.tilt)°"),
-                 ("Min height above pad", "\(draft.minHeight) \(height)"),
+                 ("Min height AGL", "\(draft.minHeight) \(height)"),
                  ("Min climb rate", "\(draft.minClimb) \(UnitFormatter.speedUnit(units))")]
         if c.untilOn {
             rows += [("Predicted tilt", "\(draft.untilTilt)°"), ("Max delay", "\(draft.untilMax) s")]
