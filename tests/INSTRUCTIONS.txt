@@ -186,8 +186,8 @@ Message types and payload structs (all little-endian, packed):
 SERIAL DIAGNOSTIC LINE FORMATS
 ================================
 
-[TIMING] ekf: avg=<us> max=<us> us cnt=<n> | loop: cnt=<n>/s
-[TIMING] ekf: not running | loop: cnt=<n>/s
+[TIMING] ekf: avg=<us> max=<us> us cnt=<n> | loop: cnt=<n>/s records=<n>/s
+[TIMING] ekf: not running | loop: cnt=<n>/s records=<n>/s
 
 [GAP DIAG] iter_max=<us> gnss_max=<us> bmp_max=<us> mmc_max=<us> ism6_max=<us> us
 [GAP DIAG] gaps>10ms=<n> worst=<us> us | gnss calls=<n> >1ms=<n> >5ms=<n> >10ms=<n>
