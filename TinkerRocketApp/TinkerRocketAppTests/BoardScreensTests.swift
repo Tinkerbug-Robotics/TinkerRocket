@@ -1958,36 +1958,31 @@ final class BoardScreensTests: XCTestCase {
     /// The pyro card in each of its states, on the narrowest phone (375 pt, less
     /// the dashboard's padding): test pictures, kept with the results (#2157).
     func testPicturesOfThePyroCard() async throws {
-        let direct = board()
-        rocket("Atlas", board: "BOARD1")
-        report(direct, pyro: ["p1e": true, "p1m": 0, "p1v": 1.0, "p2e": true, "p2m": 1, "p2v": 213.36])
-        let channels = try XCTUnwrap(direct.rocketConfig).pyroChannels { _ in
-            ActiveRocketSyncer.pyroChannels(RocketProfile(name: ""))[0]
+        let fleet = fleet(knowing: ["BOARD1"])
+        let atlas = rocket("Atlas", board: "BOARD1")
+        store.edit(atlas) {
+            $0.pyro1Enabled = true; $0.pyro1TriggerMode = 0; $0.pyro1TriggerValue = 1
+            $0.pyro2Enabled = true; $0.pyro2TriggerMode = 1; $0.pyro2TriggerValue = 213.36
         }
-        let station = BLEDevice(peripheral: nil, name: "TR-B-Test")
-        station.isConnected = true
-        let twoCharges = 5 << 12, measured = 5 << 24
-        let h = twoCharges | measured | 0x100555
-        for (name, frame, relayed) in [
-            ("1_safe", #"{"st":"READY","fs":0,"h":\#(h)}"#, false),
-            ("2_armed", #"{"st":"PRELAUNCH","fs":16,"h":\#(h)}"#, false),
-            ("3_firing", #"{"st":"PRELAUNCH","fs":16,"ps":1,"h":\#(h)}"#, false),
-            ("4_descent", #"{"st":"INFLIGHT","fs":1617,"ps":4,"h":\#(h)}"#, false),
-            ("5_locked", #"{"st":"LANDED","fs":1617,"ps":4,"h":\#(h)}"#, false),
-            ("6_locked_sim", #"{"st":"LANDED","fs":1873,"ps":20,"h":\#(h)}"#, false),
-            ("7_not_known", #"{"st":"PRELAUNCH","fs":16,"h":\#(h)}"#, false),
-            ("8_radio_pad", #"{"st":"PRELAUNCH","fs":16,"h":\#(h)}"#, true),
-            ("9_radio_landed", #"{"st":"LANDED","fs":1601,"h":\#(h)}"#, true),
-        ] {
-            let telemetry = try JSONDecoder().decode(TelemetryData.self, from: Data(frame.utf8))
-            let device = relayed ? station : direct
-            device.telemetry = telemetry
-            let lost = name == "7_not_known"
-            let ladder = PyroLadder.of(telemetry, relayed: relayed,
-                                       freshness: lost ? .lost(lastSeen: Date(timeIntervalSinceNow: -90)) : .live)
+        let station = try baseStationHearingBoardA(fleet)
+        let direct = board()
+        report(direct, pyro: ["p1e": true, "p1m": 0, "p1v": 1.0, "p2e": true, "p2m": 1, "p2v": 213.36])
+        // CH1 and CH2 with a charge on each, CH3 and CH4 not read.
+        let h = 5 << 12 | 5 << 24 | 0x100555
+        func picture(_ name: String, _ device: BLEDevice, _ frame: String, silent: TimeInterval? = nil) throws {
+            device.receive(frame)
+            let seen = Date()
+            if let silent { now = now.addingTimeInterval(silent) }
+            let ladder = PyroLadder.of(
+                device.telemetry, relayed: device.isBaseStation,
+                freshness: silent == nil ? .live : .lost(lastSeen: seen.addingTimeInterval(-silent!)))
+            var rocket = fleet.pyroRocket(on: device, store: store, syncer: syncer)
+            if !device.isBaseStation {
+                rocket = PyroRocket(name: "Atlas", boardID: nil,
+                                    channels: ActiveRocketSyncer.pyroChannels(try XCTUnwrap(store.settings(of: atlas))))
+            }
             let renderer = ImageRenderer(content: PyroChannelsView(
-                device: device, rocket: PyroRocket(name: "Atlas", boardID: nil, channels: channels),
-                ladder: ladder, open: { _ in }, test: {})
+                device: device, rocket: rocket, ladder: ladder, open: { _ in }, test: {})
                 .environmentObject(store)
                 .environmentObject(syncer)
                 .defaultAppStorage(defaults)
@@ -2001,6 +1996,17 @@ final class BoardScreensTests: XCTestCase {
             attachment.lifetime = .keepAlways
             add(attachment)
         }
+        try picture("g_radio_owed", station, #"{"rid":1,"run":"Board A","st":"PRELAUNCH","fs":16,"h":\#(h)}"#)
+        store.delivered([.pyro], to: "BOARD1")
+        try picture("a_safe", direct, #"{"st":"READY","fs":0,"h":\#(h)}"#)
+        try picture("b_armed", direct, #"{"st":"PRELAUNCH","fs":16,"h":\#(h)}"#)
+        try picture("c_firing", direct, #"{"st":"PRELAUNCH","fs":16,"ps":1,"h":\#(h)}"#)
+        try picture("d_descent", direct, #"{"st":"INFLIGHT","fs":1617,"ps":4,"h":\#(h)}"#)
+        try picture("e_locked", direct, #"{"st":"LANDED","fs":1617,"ps":4,"h":\#(h)}"#)
+        try picture("f_locked_sim", direct, #"{"st":"LANDED","fs":1873,"ps":20,"h":\#(h)}"#)
+        try picture("h_radio_pad", station, #"{"rid":1,"run":"Board A","st":"PRELAUNCH","fs":16,"h":\#(h)}"#)
+        try picture("i_radio_landed", station, #"{"rid":1,"run":"Board A","st":"LANDED","fs":1601,"h":\#(h)}"#)
+        try picture("j_not_known", direct, #"{"st":"PRELAUNCH","fs":16,"h":\#(h)}"#, silent: 90)
     }
 
     /// Not while its board is in no rocket: the channels are the rocket's, and
