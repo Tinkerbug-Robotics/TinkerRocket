@@ -167,3 +167,13 @@ Setup: a base station and a rocket on another network ID than a phone's, and tha
 - [ ] **Another owner's board.** With a board that opens with somebody else's code in My Devices, on that owner's network: My Devices does not mark it, the Network page says "On ID …, its owner's network", and "Move all devices" leaves it there.
 - [ ] **Back.** Pixel, connected: Back on Settings, Files and Map goes to the dashboard, and the board stays connected.
 - [ ] **Forget This Code.** In Share Access, on a phone that is not the owner's only one: after it, the boards say "Needs a Code" in the scan list, and the code entered as My Own opens them again. On an iPhone the code is gone from the owner's other Apple devices, too.
+
+## Measurements the guides still need (2026-12-29, #2157 `T13-S3`)
+
+Readings on a board, not app checks. The Beetle and Tinker Base guides leave these figures out until they are taken. No charges connected. How long a pack keeps the rocket transmitting is not here: it comes after 1.0 (`T07-S11`, `T13-S8`).
+
+- [ ] **Beetle: the lights.** Note what each light does from plugging in the battery, through Power On, the satellite fix and "Ready to fly", to a simulated flight and landing. In daylight: can one blue flash be told from two with the bay open, and can the blue light be seen through a vent hole? (`T13-S1`, #2167)
+- [ ] **Beetle: Power On to "Ready to fly".** Under open sky, timed three times, each after a Power Off. (`T13-S4`)
+- [ ] **Beetle: running on after unplugging.** With the flight computer off: how long Bluetooth and the PWR light stay on. With it on, the owner read about 5 s. (`T13-S2`)
+- [ ] **Tinker Base: charging.** From a nearly empty cell, the time until the blue light goes off, switched off and then switched on. Leave it plugged in past 10 hours: what the light and the current do, and whether plugging USB in again restarts the charge. (`T13-S5`)
+- [ ] **Tinker Base: the end of the cell.** With a rocket heard, how long it runs from the app's 20% reading, and from 10%, until it switches itself off. (`T11-S6`)
