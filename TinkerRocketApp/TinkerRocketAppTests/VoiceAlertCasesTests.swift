@@ -83,7 +83,9 @@ final class VoiceAlertCasesTests: XCTestCase {
         t.max_speed_mps = (o["maxSpeed"] as? NSNumber)?.floatValue
         t.latitude = (o["lat"] as? NSNumber)?.doubleValue
         t.longitude = (o["lon"] as? NSNumber)?.doubleValue
-        let bits = ["launch": 0x01, "apogee": 0x04 | TelemetryData.pastApogeeBit,
+        if let up = (o["up"] as? NSNumber)?.floatValue { (t.vel_e, t.vel_n, t.vel_u) = (0, 0, up) }
+        t.source_rocket_id = (o["rid"] as? NSNumber)?.intValue
+        let bits = ["launch": 0x01, "burnout": 0x200, "apogee": 0x04 | TelemetryData.pastApogeeBit,
                     "pastApogee": TelemetryData.pastApogeeBit, "landed": 0x08, "sim": 0x100]
         t.flight_status_bits = try (o["flags"] as? [String] ?? []).reduce(0) { $0 | (try XCTUnwrap(bits[$1])) }
         t.data_status = o["stale"] as? Bool == true ? .stale : .live
@@ -93,7 +95,7 @@ final class VoiceAlertCasesTests: XCTestCase {
     private func line(_ t: Double, _ text: String, cut: Bool) -> String { "\(t) \(cut ? "over" : "after"): \(text)" }
 
     func testWhatAFlightSays() throws {
-        for flight in try list("flights", atLeast: 24) {
+        for flight in try list("flights", atLeast: 31) {
             let name = try XCTUnwrap(flight["name"] as? String)
             let voice = Voice()
             var rocket: VoiceRocket?
@@ -131,7 +133,7 @@ final class VoiceAlertCasesTests: XCTestCase {
 
     /// With voice off nothing at all is spoken, whatever the case.
     func testWithVoiceOffNothingIsSaid() throws {
-        for flight in try list("flights", atLeast: 19) {
+        for flight in try list("flights", atLeast: 31) {
             let voice = Voice()
             let announcer = FlightAnnouncer(speech: voice, now: { self.start + voice.clock }, persistEnabled: false,
                                             schedule: { _, _ in .init {} }, isInFront: { true })

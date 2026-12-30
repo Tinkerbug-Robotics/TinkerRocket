@@ -8,7 +8,7 @@
 //  FlightAnnouncer has the same shape, which is what lets the 15 flight-
 //  profile policy tests run on both platforms.
 //
-//  Callouts, in flight order: liftoff, burnout speed, altitude every 5 s
+//  Callouts, in flight order: liftoff, burnout, top speed, altitude every 5 s
 //  (post-burnout, pre-apogee), apogee, recovery deployments and their chute
 //  verdict (#813, see DeploymentWatcher), descent every 10 s, landing with how
 //  far and which way from the pad — or, when the link dies before the landed
@@ -170,21 +170,18 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
     private var liftoffAnnounced = false
     /// When the last live frame was handed over, for `liftoffMaxGap`.
     private var lastLiveFrameAt: Date?
-    private var burnoutAnnounced = false
+    /// The motor is out: its callout is made, or came too late to make.
+    private var pastBurnout = false
     private var apogeeAnnounced = false
     private var landedAnnounced = false
 
-    // Burnout detection: a burnout is a RISE followed by a PLATEAU, and both
-    // halves have to be observed.  `max_speed_mps` is a running maximum that
-    // never decreases, so "it stopped increasing" is true at every instant
-    // AFTER burnout — including minutes later under canopy.  Treating the
-    // plateau alone as the signal announces a long-past burnout to anyone who
-    // starts watching late: voice toggled on mid-flight, or a BLE reconnect.
-    // `nil` = no baseline sampled yet; `sawSpeedIncrease` = we watched it climb.
-    private var lastMaxSpeed: Float?
-    private var sawSpeedIncrease = false
-    private var maxSpeedStableCount: Int = 0
-    private static let burnoutStableThreshold = 3  // consecutive unchanged updates to confirm burnout
+    /// The top speed reported just before this flight: the last flight's, on a
+    /// board that had no fix to clear it with.
+    private var topSpeedBefore: Float?
+    /// The fastest a frame of this flight has said it was going.
+    private var fastestHeard: Float = 0
+    /// "Burnout" was said without the top speed: when, and what was reported then.
+    private var topSpeedDue: (since: Date, reported: Float?)?
 
     /// Recovery-event detector (#813).  Self-guards on apogee and landing.
     private let deployment = DeploymentWatcher()
@@ -207,6 +204,12 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
     /// before it, on the pad, is no older than this: after a longer gap the
     /// rocket has been flying for a while, and the word would be late.
     static let liftoffMaxGap: TimeInterval = 30
+    /// After a longer gap than this, burnout is no news.
+    private static let burnoutMaxGap: TimeInterval = 5
+    /// The radio brings the top speed every 3 s; a second more covers a frame
+    /// that was held back.
+    private static let topSpeedWait: TimeInterval = 4
+    private static let sameSpeed: Float = 0.5   // m/s
 
     static let enabledKey = "voiceAnnouncementsEnabled"
     /// Voice is on until the user turns it off. A stored choice, on or
@@ -388,6 +391,7 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
                 launchLocation = (lat: lat, lon: lon)
             }
         }
+        if state == "INFLIGHT", let prev, prev.state != "INFLIGHT" { topSpeedBefore = prev.max_speed_mps }
 
         // --- Capture launch location on launch flag if not set ---
         // On the way up only, while it is still over the pad: a first fix in
@@ -405,10 +409,11 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
 
         // --- INFLIGHT announcements (before apogee) ---
         if state == "INFLIGHT" && !telemetry.past_apogee {
-            checkBurnout(telemetry)
+            checkBurnout(telemetry, prev: prev, prevAt: prevAt)
             // Only announce altitude after burnout — during powered flight there
             // is too much happening and the rapidly changing values aren't useful.
-            if burnoutAnnounced {
+            if pastBurnout {
+                checkTopSpeed(telemetry)
                 checkPeriodicAltitude(telemetry)
             }
         }
@@ -516,11 +521,11 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
     ///
     /// The pad position carries over unless the baseline gives a fresh one:
     /// rockets fly from one site, and a computer picked up mid-flight has no
-    /// pad fix of its own. Picked up in flight, the burnout callout is skipped
-    /// (its climb was not watched) but the altitude cadence it gates runs.
-    /// Picked up past apogee or landed, those count as said: the live apogee
-    /// votes toggle in descent (the V9's did on 2026-11-21), and each toggle
-    /// would otherwise be a fresh "Apogee". Anything still playing finishes.
+    /// pad fix of its own. Picked up after burnout, that is not called but the
+    /// altitude cadence it gates runs. Picked up past apogee or landed, those
+    /// count as said: the live apogee votes toggle in descent (the V9's did on
+    /// 2026-11-21), and each toggle would otherwise be a fresh "Apogee".
+    /// Anything still playing finishes.
     func followStream(baseline: TelemetryData?) {
         let pad = launchLocation
         resetFlightState()
@@ -535,7 +540,6 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
            let lat = b.latitude, let lon = b.longitude, !lat.isNaN && !lon.isNaN {
             launchLocation = (lat: lat, lon: lon)
         }
-        if b.state == "INFLIGHT" { burnoutAnnounced = true }
         if b.past_apogee { apogeeAnnounced = true }
         if b.landed_flag || b.state == "LANDED" { landedAnnounced = true }
     }
@@ -574,36 +578,54 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         announceImmediate(withName(VoiceWords.liftoff))
     }
 
-    private func checkBurnout(_ telemetry: TelemetryData) {
-        guard !burnoutAnnounced else { return }
-        guard let maxSpeed = telemetry.max_speed_mps, maxSpeed > Self.burnoutMinSpeed else { return }
-
-        guard let last = lastMaxSpeed else {
-            // First sample we've seen.  A running maximum reads identically
-            // during the burn and long after it, so one frame proves nothing.
-            // Adopt it as the baseline and wait for evidence either way.
-            lastMaxSpeed = maxSpeed
-            return
+    /// The board says when its motor is out, in the frames that come twice a
+    /// second. It used to be read from the top speed, which rises and then
+    /// stays: over the radio that comes every 3 s, a short burn is over between
+    /// two of them, and nothing was said until apogee.
+    private func checkBurnout(_ telemetry: TelemetryData, prev: TelemetryData?, prevAt: Date?) {
+        if let e = telemetry.vel_e, let n = telemetry.vel_n, let u = telemetry.vel_u {
+            fastestHeard = max(fastestHeard, (e * e + n * n + u * u).squareRoot())
         }
+        guard !pastBurnout, telemetry.burnout_flag else { return }
+        // A board that was lifted off the bench burned nothing.
+        guard max(fastestHeard, telemetry.altitude_rate ?? 0, topSpeed(telemetry) ?? 0)
+                > Self.burnoutMinSpeed else { return }
+        pastBurnout = true
+        // Joined later, or after a gap: the moment has gone by.
+        guard let prev, !prev.burnout_flag,
+              let prevAt, now().timeIntervalSince(prevAt) <= Self.burnoutMaxGap else { return }
 
-        if maxSpeed > last + 0.5 {
-            // Speed still increasing — reset counter (0.5 m/s tolerance for telemetry jitter)
-            lastMaxSpeed = maxSpeed
-            sawSpeedIncrease = true
-            maxSpeedStableCount = 0
-            return
+        let relayed = (telemetry.source_rocket_id ?? 0) > 0
+        if !relayed, let top = topSpeed(telemetry) {
+            announceImmediate(withName("Burnout. \(maxSpeedPhrase(top))"))
+        } else {
+            announceImmediate(withName("Burnout"))
         }
+        if relayed { topSpeedDue = (since: now(), reported: telemetry.max_speed_mps) }
+    }
 
-        // Plateau.  Only means burnout if we actually watched the climb that
-        // came before it — otherwise we are just late to a flight already in
-        // progress, and the "max speed" we'd read out is minutes stale.
-        guard sawSpeedIncrease else { return }
-        maxSpeedStableCount += 1
-        if maxSpeedStableCount >= Self.burnoutStableThreshold {
-            burnoutAnnounced = true
-            announceImmediate(withName(
-                "Burnout. Max speed \(UnitFormatter.spokenSpeed(Double(last), system: unitSystem()))"))
-        }
+    /// The top speed that was not in yet at burnout: said when the radio brings
+    /// a new one, or when it would have.
+    private func checkTopSpeed(_ telemetry: TelemetryData) {
+        guard let due = topSpeedDue, let top = topSpeed(telemetry), !speech.isBusy else { return }
+        let isNew = due.reported.map { abs(top - $0) >= Self.sameSpeed } ?? true
+        guard isNew || now().timeIntervalSince(due.since) >= Self.topSpeedWait else { return }
+        topSpeedDue = nil
+        announce(maxSpeedPhrase(top))
+        // An altitude that comes round while this is spoken would be dropped.
+        lastAltitudeAnnounceTime = max(lastAltitudeAnnounceTime, now().addingTimeInterval(3 - Self.altitudeInterval))
+    }
+
+    /// This flight's top speed, as far as the board has reported it: nil while
+    /// it is the number from before the flight, or less than was already heard.
+    private func topSpeed(_ telemetry: TelemetryData) -> Float? {
+        guard let top = telemetry.max_speed_mps, top > Self.burnoutMinSpeed else { return nil }
+        if let before = topSpeedBefore, abs(top - before) < Self.sameSpeed { return nil }
+        return top >= fastestHeard - 1 ? top : nil   // the radio rounds it to 1 m/s
+    }
+
+    private func maxSpeedPhrase(_ mps: Float) -> String {
+        "Max speed \(UnitFormatter.spokenSpeed(Double(mps), system: unitSystem()))"
     }
 
     /// Drogue and main deployment, detected from the descent-rate curve — the
@@ -675,7 +697,7 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         // it changes too rapidly to be meaningful.  The direction word comes
         // from the rate's sign (#235), never the apogee phase, so it can't
         // contradict the motion (e.g. "climbing" while descending near landing).
-        if burnoutAnnounced, let rate = telemetry.altitude_rate,
+        if let rate = telemetry.altitude_rate,
            let word = Self.climbDescendWord(forRate: rate) {
             announce("\(altStr), \(word) \(UnitFormatter.spokenSpeed(Double(abs(rate)), system: unitSystem()))")
         } else {
@@ -801,12 +823,12 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
 
     private func resetFlightState() {
         liftoffAnnounced = false
-        burnoutAnnounced = false
+        pastBurnout = false
         apogeeAnnounced = false
         landedAnnounced = false
-        lastMaxSpeed = nil
-        sawSpeedIncrease = false
-        maxSpeedStableCount = 0
+        topSpeedBefore = nil
+        fastestHeard = 0
+        topSpeedDue = nil
         lastAltitudeAnnounceTime = .distantPast
         lastDescentAnnounceTime = .distantPast
         launchLocation = nil

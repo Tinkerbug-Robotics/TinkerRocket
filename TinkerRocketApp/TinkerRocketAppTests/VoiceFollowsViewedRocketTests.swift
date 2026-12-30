@@ -125,7 +125,7 @@ final class VoiceFollowsViewedRocketTests: XCTestCase {
         return bs
     }
 
-    private let LAUNCH = 0x01, ALT_APO = 0x04, LANDED = 0x08
+    private let LAUNCH = 0x01, ALT_APO = 0x04, LANDED = 0x08, BURNOUT = 0x200
 
     private func relayed(_ rid: Int, _ state: String, fs: Int = 0, palt: Double = 0,
                          mspd: Double = 0, rate: Double = 0) -> Data {
@@ -194,7 +194,7 @@ final class VoiceFollowsViewedRocketTests: XCTestCase {
             tick { relayed($0, "INFLIGHT", fs: self.LAUNCH, palt: speed, mspd: speed, rate: speed) }
         }
         for i in 0..<16 {
-            tick { relayed($0, "INFLIGHT", fs: self.LAUNCH, palt: 150 + Double(i) * 28,
+            tick { relayed($0, "INFLIGHT", fs: self.LAUNCH | self.BURNOUT, palt: 150 + Double(i) * 28,
                            mspd: 101, rate: 60 - Double(i) * 4) }
         }
         // Descent; the nose computer's apogee vote toggles, as it did on 11-21.

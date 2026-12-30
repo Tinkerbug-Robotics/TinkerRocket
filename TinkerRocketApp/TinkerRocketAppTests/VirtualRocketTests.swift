@@ -129,7 +129,10 @@ final class VirtualRocketTests: XCTestCase {
             // Ascent altitude cadence between burnout and apogee, climbing.
             let ordered = Array(calls)
             let apogeeIx = ordered.firstIndex { $0.hasPrefix("Apogee") } ?? 1
-            let ascent = ordered.isEmpty ? [] : Array(ordered[min(2, ordered.count)..<max(apogeeIx, 2)])
+            let climb = ordered.isEmpty ? [] : Array(ordered[min(2, ordered.count)..<max(apogeeIx, 2)])
+            // The virtual rocket comes by radio, so its top speed follows burnout.
+            XCTAssertEqual(climb.filter { $0.hasPrefix("Max speed") }.count, 1, "flight \(flight): \(calls)")
+            let ascent = climb.filter { !$0.hasPrefix("Max speed") }
             XCTAssertFalse(ascent.isEmpty, "flight \(flight): \(calls)")
             XCTAssertTrue(ascent.allSatisfy { $0.contains("climbing") }, "flight \(flight): \(calls)")
 

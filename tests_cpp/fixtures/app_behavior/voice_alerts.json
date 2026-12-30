@@ -10,9 +10,10 @@
   "- The app never counts down to a rocket's launch.",
   "",
   "flights: the flight's own callouts (FlightAnnouncer). Steps are in order; 't' is seconds on the announcer's clock.",
-  "  A step with 'st' is one telemetry frame: st, flags (launch, apogee, pastApogee, landed, sim), alt and rate (m, m/s, by the",
+  "  A step with 'st' is one telemetry frame: st, flags (launch, burnout, apogee, pastApogee, landed, sim), alt and rate (m, m/s, by the",
   "  barometer). apogee is the live vote with the latch, pastApogee the latch alone, as near the ground, where the votes clear;",
-  "  maxAlt, maxSpeed, lat, lon, and stale for a frame the base station re-sent of a rocket it no longer hears.",
+  "  maxAlt, maxSpeed, lat, lon, up (m/s, by the board's own filter, as its top speed), rid for a frame that came by radio,",
+  "  and stale for a frame the base station re-sent of a rocket it no longer hears.",
   "  'rocket' sets which rocket the frames are of and whether the dashboard shows more than this one; null for not known.",
   "  'follow' moves the voice to another rocket's frames, with that rocket's frame before; 'reset' is a base station taking over.",
   "  'say' is a line that is not the flight's own, spoken after whatever is playing.",
@@ -75,17 +76,17 @@
     {"t": 1, "st": "INFLIGHT", "flags": ["launch"], "alt": 5, "rate": 40, "maxSpeed": 40},
     {"t": 1.5, "st": "INFLIGHT", "flags": ["launch"], "alt": 40, "rate": 90, "maxSpeed": 90},
     {"t": 2, "st": "INFLIGHT", "flags": ["launch"], "alt": 100, "rate": 150, "maxSpeed": 150},
-    {"t": 2.5, "st": "INFLIGHT", "flags": ["launch"], "alt": 170, "rate": 140, "maxSpeed": 150},
-    {"t": 3, "st": "INFLIGHT", "flags": ["launch"], "alt": 240, "rate": 130, "maxSpeed": 150},
-    {"t": 3.5, "st": "INFLIGHT", "flags": ["launch"], "alt": 300, "rate": 120, "maxSpeed": 150},
-    {"t": 8.5, "st": "INFLIGHT", "flags": ["launch"], "alt": 800, "rate": 60, "maxSpeed": 150},
+    {"t": 2.5, "st": "INFLIGHT", "flags": ["launch", "burnout"], "alt": 170, "rate": 140, "maxSpeed": 150},
+    {"t": 3, "st": "INFLIGHT", "flags": ["launch", "burnout"], "alt": 240, "rate": 130, "maxSpeed": 150},
+    {"t": 3.5, "st": "INFLIGHT", "flags": ["launch", "burnout"], "alt": 300, "rate": 120, "maxSpeed": 150},
+    {"t": 8.5, "st": "INFLIGHT", "flags": ["launch", "burnout"], "alt": 800, "rate": 60, "maxSpeed": 150},
     {"t": 12, "st": "INFLIGHT", "flags": ["launch", "apogee"], "alt": 1000, "rate": -2, "maxAlt": 1000},
     {"t": 17, "st": "INFLIGHT", "flags": ["launch", "apogee"], "alt": 900, "rate": -20},
     {"t": 20, "st": "LANDED", "flags": ["launch", "pastApogee", "landed"], "alt": 0, "rate": 0, "lat": 40.0037, "lon": -73.9952}
    ],
    "says": [
     {"t": 1, "text": "Liftoff", "cut": true},
-    {"t": 3.5, "text": "Burnout. Max speed 492 feet per second", "cut": true},
+    {"t": 2.5, "text": "Burnout. Max speed 492 feet per second", "cut": true},
     {"t": 8.5, "text": "2625 feet, climbing 197 feet per second", "cut": false},
     {"t": 12, "text": "Apogee. 3281 feet", "cut": true},
     {"t": 17, "text": "2953 feet, descending 66 feet per second", "cut": false},
@@ -273,11 +274,11 @@
 
   {"name": "a line that is not the flight's waits its turn; a readout that comes round meanwhile is dropped", "units": "metric", "speaks": 3,
    "steps": [
-    {"t": 0, "follow": {"st": "INFLIGHT", "flags": ["launch"], "alt": 450, "rate": 50}},
-    {"t": 0, "st": "INFLIGHT", "flags": ["launch"], "alt": 500, "rate": 50},
+    {"t": 0, "follow": {"st": "INFLIGHT", "flags": ["launch", "burnout"], "alt": 450, "rate": 50}},
+    {"t": 0, "st": "INFLIGHT", "flags": ["launch", "burnout"], "alt": 500, "rate": 50},
     {"t": 1, "say": "Rocket link lost"},
-    {"t": 5, "st": "INFLIGHT", "flags": ["launch"], "alt": 700, "rate": 40},
-    {"t": 10, "st": "INFLIGHT", "flags": ["launch"], "alt": 850, "rate": 20},
+    {"t": 5, "st": "INFLIGHT", "flags": ["launch", "burnout"], "alt": 700, "rate": 40},
+    {"t": 10, "st": "INFLIGHT", "flags": ["launch", "burnout"], "alt": 850, "rate": 20},
     {"t": 11, "say": "Rocket link back"},
     {"t": 12, "st": "INFLIGHT", "flags": ["launch", "apogee"], "alt": 900, "rate": -1, "maxAlt": 900}
    ],
@@ -358,6 +359,164 @@
    "says": [
     {"t": 5, "text": "Liftoff", "cut": true},
     {"t": 11, "text": "Apogee. 300 meters", "cut": true}
+   ]},
+
+  {"name": "by radio, a burn shorter than the time between two top speeds: burnout at once, the top speed when it comes", "units": "metric", "speaks": 1,
+   "steps": [
+    {"t": 0, "st": "READY", "flags": ["sim"], "alt": 0, "rate": 0, "maxSpeed": 0, "rid": 1},
+    {"t": 1.25, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 2, "rate": 17, "up": 16.7, "maxSpeed": 0, "rid": 1},
+    {"t": 1.75, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 19, "rate": 50, "up": 50.0, "maxSpeed": 0, "rid": 1},
+    {"t": 2.25, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 52, "rate": 83, "up": 83.3, "maxSpeed": 0, "rid": 1},
+    {"t": 2.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 100, "rate": 98, "up": 97.5, "maxSpeed": 0, "rid": 1},
+    {"t": 3.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 147, "rate": 92, "up": 92.5, "maxSpeed": 0, "rid": 1},
+    {"t": 3.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 192, "rate": 88, "up": 87.5, "maxSpeed": 100, "rid": 1},
+    {"t": 4.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 235, "rate": 82, "up": 82.5, "maxSpeed": 100, "rid": 1},
+    {"t": 4.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 275, "rate": 78, "up": 77.5, "maxSpeed": 100, "rid": 1},
+    {"t": 5.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 312, "rate": 72, "up": 72.5, "maxSpeed": 100, "rid": 1},
+    {"t": 5.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 347, "rate": 68, "up": 67.5, "maxSpeed": 100, "rid": 1},
+    {"t": 6.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 380, "rate": 62, "up": 62.5, "maxSpeed": 100, "rid": 1},
+    {"t": 6.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 410, "rate": 58, "up": 57.5, "maxSpeed": 100, "rid": 1},
+    {"t": 7.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 437, "rate": 52, "up": 52.5, "maxSpeed": 100, "rid": 1},
+    {"t": 7.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 462, "rate": 48, "up": 47.5, "maxSpeed": 100, "rid": 1},
+    {"t": 8.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 485, "rate": 42, "up": 42.5, "maxSpeed": 100, "rid": 1}
+   ],
+   "says": [
+    {"t": 1.25, "text": "Liftoff", "cut": true},
+    {"t": 2.75, "text": "Burnout", "cut": true},
+    {"t": 3.75, "text": "Max speed 100 meters per second", "cut": false},
+    {"t": 7.75, "text": "462 meters, climbing 48 meters per second", "cut": false}
+   ]},
+
+  {"name": "by radio, the top speed came with the word that the motor is out: said when the next one would have been in", "units": "metric", "speaks": 1,
+   "steps": [
+    {"t": 0, "st": "READY", "flags": ["sim"], "alt": 0, "rate": 0, "maxSpeed": 0, "rid": 1},
+    {"t": 1.25, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 3, "rate": 25, "up": 25.0, "maxSpeed": 0, "rid": 1},
+    {"t": 1.75, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 28, "rate": 75, "up": 75.0, "maxSpeed": 0, "rid": 1},
+    {"t": 2.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 75, "rate": 98, "up": 97.5, "maxSpeed": 100, "rid": 1},
+    {"t": 2.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 122, "rate": 92, "up": 92.5, "maxSpeed": 100, "rid": 1},
+    {"t": 3.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 167, "rate": 88, "up": 87.5, "maxSpeed": 100, "rid": 1},
+    {"t": 3.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 210, "rate": 82, "up": 82.5, "maxSpeed": 100, "rid": 1},
+    {"t": 4.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 250, "rate": 78, "up": 77.5, "maxSpeed": 100, "rid": 1},
+    {"t": 4.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 287, "rate": 72, "up": 72.5, "maxSpeed": 100, "rid": 1},
+    {"t": 5.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 322, "rate": 68, "up": 67.5, "maxSpeed": 100, "rid": 1},
+    {"t": 5.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 355, "rate": 62, "up": 62.5, "maxSpeed": 100, "rid": 1},
+    {"t": 6.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 385, "rate": 58, "up": 57.5, "maxSpeed": 100, "rid": 1},
+    {"t": 6.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 412, "rate": 52, "up": 52.5, "maxSpeed": 100, "rid": 1},
+    {"t": 7.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 437, "rate": 48, "up": 47.5, "maxSpeed": 100, "rid": 1},
+    {"t": 7.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 460, "rate": 42, "up": 42.5, "maxSpeed": 100, "rid": 1},
+    {"t": 8.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 480, "rate": 38, "up": 37.5, "maxSpeed": 100, "rid": 1},
+    {"t": 8.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 497, "rate": 32, "up": 32.5, "maxSpeed": 100, "rid": 1},
+    {"t": 9.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 512, "rate": 28, "up": 27.5, "maxSpeed": 100, "rid": 1}
+   ],
+   "says": [
+    {"t": 1.25, "text": "Liftoff", "cut": true},
+    {"t": 2.25, "text": "Burnout", "cut": true},
+    {"t": 6.25, "text": "Max speed 100 meters per second", "cut": false},
+    {"t": 9.25, "text": "512 meters, climbing 28 meters per second", "cut": false}
+   ]},
+
+  {"name": "by radio, one from the middle of the burn is not the top speed: the voice waits for the next", "units": "metric", "speaks": 1,
+   "steps": [
+    {"t": 0, "st": "READY", "flags": ["sim"], "alt": 0, "rate": 0, "maxSpeed": 0, "rid": 1},
+    {"t": 1.25, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 2, "rate": 17, "up": 16.7, "maxSpeed": 0, "rid": 1},
+    {"t": 1.75, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 19, "rate": 50, "up": 50.0, "maxSpeed": 50, "rid": 1},
+    {"t": 2.25, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 52, "rate": 83, "up": 83.3, "maxSpeed": 50, "rid": 1},
+    {"t": 2.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 100, "rate": 98, "up": 97.5, "maxSpeed": 50, "rid": 1},
+    {"t": 3.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 147, "rate": 92, "up": 92.5, "maxSpeed": 50, "rid": 1},
+    {"t": 3.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 192, "rate": 88, "up": 87.5, "maxSpeed": 50, "rid": 1},
+    {"t": 4.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 235, "rate": 82, "up": 82.5, "maxSpeed": 50, "rid": 1},
+    {"t": 4.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 275, "rate": 78, "up": 77.5, "maxSpeed": 50, "rid": 1},
+    {"t": 5.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 312, "rate": 72, "up": 72.5, "maxSpeed": 50, "rid": 1},
+    {"t": 5.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 347, "rate": 68, "up": 67.5, "maxSpeed": 50, "rid": 1},
+    {"t": 6.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 380, "rate": 62, "up": 62.5, "maxSpeed": 50, "rid": 1},
+    {"t": 6.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 410, "rate": 58, "up": 57.5, "maxSpeed": 50, "rid": 1},
+    {"t": 7.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 437, "rate": 52, "up": 52.5, "maxSpeed": 50, "rid": 1},
+    {"t": 7.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 462, "rate": 48, "up": 47.5, "maxSpeed": 100, "rid": 1},
+    {"t": 8.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 485, "rate": 42, "up": 42.5, "maxSpeed": 100, "rid": 1}
+   ],
+   "says": [
+    {"t": 1.25, "text": "Liftoff", "cut": true},
+    {"t": 2.75, "text": "Burnout", "cut": true},
+    {"t": 7.75, "text": "Max speed 100 meters per second", "cut": false}
+   ]},
+
+  {"name": "a second simulated flight, the board still on the first one's top speed: burnout, and no number", "units": "metric", "speaks": 1,
+   "steps": [
+    {"t": 0, "follow": {"st": "LANDED", "flags": ["sim", "launch", "burnout", "pastApogee", "landed"], "alt": 0, "rate": 0, "maxSpeed": 100, "rid": 1}},
+    {"t": 1, "st": "READY", "alt": 0, "rate": 0, "maxSpeed": 100, "rid": 1},
+    {"t": 2.25, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 2, "rate": 17, "up": 16.7, "maxSpeed": 100, "rid": 1},
+    {"t": 2.75, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 19, "rate": 50, "up": 50.0, "maxSpeed": 100, "rid": 1},
+    {"t": 3.25, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 52, "rate": 83, "up": 83.3, "maxSpeed": 100, "rid": 1},
+    {"t": 3.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 100, "rate": 98, "up": 97.5, "maxSpeed": 100, "rid": 1},
+    {"t": 4.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 147, "rate": 92, "up": 92.5, "maxSpeed": 100, "rid": 1},
+    {"t": 4.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 192, "rate": 88, "up": 87.5, "maxSpeed": 100, "rid": 1},
+    {"t": 5.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 235, "rate": 82, "up": 82.5, "maxSpeed": 100, "rid": 1},
+    {"t": 5.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 275, "rate": 78, "up": 77.5, "maxSpeed": 100, "rid": 1},
+    {"t": 6.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 312, "rate": 72, "up": 72.5, "maxSpeed": 100, "rid": 1},
+    {"t": 6.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 347, "rate": 68, "up": 67.5, "maxSpeed": 100, "rid": 1},
+    {"t": 7.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 380, "rate": 62, "up": 62.5, "maxSpeed": 100, "rid": 1},
+    {"t": 7.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 410, "rate": 58, "up": 57.5, "maxSpeed": 100, "rid": 1},
+    {"t": 8.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 437, "rate": 52, "up": 52.5, "maxSpeed": 100, "rid": 1},
+    {"t": 8.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 462, "rate": 48, "up": 47.5, "maxSpeed": 100, "rid": 1},
+    {"t": 9.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 485, "rate": 42, "up": 42.5, "maxSpeed": 100, "rid": 1}
+   ],
+   "says": [
+    {"t": 2.25, "text": "Liftoff", "cut": true},
+    {"t": 3.75, "text": "Burnout", "cut": true},
+    {"t": 8.75, "text": "462 meters, climbing 48 meters per second", "cut": false}
+   ]},
+
+  {"name": "by radio, a long burn: the top speed stays the same between two reports, and the motor is still burning", "units": "metric", "speaks": 1,
+   "steps": [
+    {"t": 0, "st": "READY", "flags": ["sim"], "alt": 0, "rate": 0, "maxSpeed": 0, "rid": 1},
+    {"t": 1.25, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 0, "rate": 4, "up": 4.0, "maxSpeed": 0, "rid": 1},
+    {"t": 1.75, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 4, "rate": 12, "up": 12.0, "maxSpeed": 12, "rid": 1},
+    {"t": 2.25, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 12, "rate": 20, "up": 20.0, "maxSpeed": 12, "rid": 1},
+    {"t": 2.75, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 24, "rate": 28, "up": 28.0, "maxSpeed": 12, "rid": 1},
+    {"t": 3.25, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 40, "rate": 36, "up": 36.0, "maxSpeed": 12, "rid": 1},
+    {"t": 3.75, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 60, "rate": 44, "up": 44.0, "maxSpeed": 12, "rid": 1},
+    {"t": 4.25, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 84, "rate": 52, "up": 52.0, "maxSpeed": 12, "rid": 1},
+    {"t": 4.75, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 112, "rate": 60, "up": 60.0, "maxSpeed": 60, "rid": 1},
+    {"t": 5.25, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 144, "rate": 68, "up": 68.0, "maxSpeed": 60, "rid": 1},
+    {"t": 5.75, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 180, "rate": 76, "up": 76.0, "maxSpeed": 60, "rid": 1},
+    {"t": 6.25, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 220, "rate": 84, "up": 84.0, "maxSpeed": 60, "rid": 1},
+    {"t": 6.75, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 264, "rate": 92, "up": 92.0, "maxSpeed": 60, "rid": 1},
+    {"t": 7.25, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 312, "rate": 100, "up": 100.0, "maxSpeed": 60, "rid": 1},
+    {"t": 7.75, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 364, "rate": 108, "up": 108.0, "maxSpeed": 108, "rid": 1},
+    {"t": 8.25, "st": "INFLIGHT", "flags": ["sim", "launch"], "alt": 420, "rate": 116, "up": 116.0, "maxSpeed": 108, "rid": 1},
+    {"t": 8.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 480, "rate": 118, "up": 117.5, "maxSpeed": 108, "rid": 1},
+    {"t": 9.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 537, "rate": 112, "up": 112.5, "maxSpeed": 108, "rid": 1},
+    {"t": 9.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 592, "rate": 108, "up": 107.5, "maxSpeed": 108, "rid": 1},
+    {"t": 10.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 645, "rate": 102, "up": 102.5, "maxSpeed": 108, "rid": 1},
+    {"t": 10.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 695, "rate": 98, "up": 97.5, "maxSpeed": 120, "rid": 1}
+   ],
+   "says": [
+    {"t": 1.25, "text": "Liftoff", "cut": true},
+    {"t": 8.75, "text": "Burnout", "cut": true},
+    {"t": 10.75, "text": "Max speed 120 meters per second", "cut": false}
+   ]},
+
+  {"name": "not heard from the pad to the coast: no burnout, and the altitude is read out", "units": "metric",
+   "steps": [
+    {"t": 0, "st": "READY", "flags": ["sim"], "alt": 0, "rate": 0, "maxSpeed": 0, "rid": 1},
+    {"t": 36.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 410, "rate": 58, "up": 57.5, "maxSpeed": 100, "rid": 1},
+    {"t": 37.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 437, "rate": 52, "up": 52.5, "maxSpeed": 100, "rid": 1},
+    {"t": 37.75, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 462, "rate": 48, "up": 47.5, "maxSpeed": 100, "rid": 1},
+    {"t": 38.25, "st": "INFLIGHT", "flags": ["sim", "launch", "burnout"], "alt": 485, "rate": 42, "up": 42.5, "maxSpeed": 100, "rid": 1}
+   ],
+   "says": [
+    {"t": 36.75, "text": "410 meters, climbing 58 meters per second", "cut": false}
+   ]},
+
+  {"name": "lifted off the bench, the board still on a simulated flight's top speed: no burnout", "units": "metric",
+   "steps": [
+    {"t": 0, "st": "READY", "alt": 0, "rate": 0, "maxSpeed": 100, "rid": 1},
+    {"t": 0.5, "st": "INFLIGHT", "flags": ["launch"], "alt": 1, "rate": 3, "up": 3, "maxSpeed": 100, "rid": 1},
+    {"t": 1, "st": "INFLIGHT", "flags": ["launch", "burnout"], "alt": 1, "rate": 1, "up": 1, "maxSpeed": 100, "rid": 1},
+    {"t": 7, "st": "INFLIGHT", "flags": ["launch", "burnout"], "alt": 1, "rate": 0, "up": 0, "maxSpeed": 100, "rid": 1}
+   ],
+   "says": [
+    {"t": 0.5, "text": "Liftoff", "cut": true}
    ]}
  ],
 
