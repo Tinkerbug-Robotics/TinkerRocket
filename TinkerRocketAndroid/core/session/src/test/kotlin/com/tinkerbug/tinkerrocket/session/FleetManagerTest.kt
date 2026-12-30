@@ -553,7 +553,7 @@ class FleetManagerTest {
         assertEquals("bs:01", h.fleet.voiceDevice()?.deviceId)
     }
 
-    /** No base station, no callouts: a rocket on its own does not speak. */
+    /** No base station: no real flight is called out. */
     @Test
     fun voiceDevice_rocketOnly_isNull() = runTest {
         val h = fleetHarness()

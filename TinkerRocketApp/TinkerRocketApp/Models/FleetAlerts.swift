@@ -75,8 +75,8 @@ final class FleetAlerts {
 
     /// The rocket whose frames the announcer was handed last.
     private var voiceKey: RocketKey? {
-        guard let bs = fleet?.voiceDevice, let rid = bs.voiceStreamRocketID else { return nil }
-        return RocketKey(networkID: bs.networkID, rocketID: rid)
+        guard let link = fleet?.calloutLink, let rid = link.voiceStreamRocketID else { return nil }
+        return RocketKey(networkID: link.networkID, rocketID: rid)
     }
 
     /// For `TelemetryAnnouncer.voiceRocket`.
