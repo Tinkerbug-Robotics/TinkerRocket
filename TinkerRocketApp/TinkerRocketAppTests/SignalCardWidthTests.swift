@@ -65,7 +65,7 @@ final class SignalCardWidthTests: XCTestCase {
     /// The whole card, with everything it can have in its row: the arrow with
     /// its three lines, a hopping LoRa link, the GNSS bar and Bluetooth.
     private func card(_ size: DynamicTypeSize) -> some View {
-        let phone = LocationManager()
+        let phone = LocationManager(access: .allowed)
         phone.locationManager(CLLocationManager(), didUpdateLocations: [
             CLLocation(coordinate: .init(latitude: 38, longitude: -122), altitude: 100, horizontalAccuracy: 5,
                        verticalAccuracy: 5, timestamp: Date())])
