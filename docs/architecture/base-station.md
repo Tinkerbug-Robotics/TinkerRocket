@@ -311,6 +311,9 @@ mechanisms, each catching a different failure:
   silent in flight): it would take the radio off the flight channel for its whole length. The app
   gets `[0xD6][60][2]` ([Protocols](protocols.md)). An update of the base station is refused by
   the same lock (`inflight_refused`), because it ends in a restart, and so is a change of its owner.
+  Both apps keep Start Scan and the base station's Flash off by the same rule, as far as they can
+  see it (`HeardFlight`: a heard rocket whose last state is in flight, for 20 minutes), and put
+  the base station's own refusal in a sentence.
 - **Auto-acquire** — one shot per power cycle: wait to hear a rocket, then converge on it.
 - **Resync services** — `serviceMaskDriftRepush`, `serviceHopModeResync`, and
   `serviceHopDisableDrain` each re-push a setting when received frames show the rocket

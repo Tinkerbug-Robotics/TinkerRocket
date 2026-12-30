@@ -26,6 +26,7 @@ final class OTASessionFlowTests: XCTestCase {
 
     final class ScriptedLink: OTALink {
         var isConnected = true
+        var isBaseStation = false
         var otaStatus: OTAStatusUpdate?
         var otaMaxChunkSize = 507          // MTU 517 parity with the Kotlin rig
         var firmwareVersion: String
@@ -540,9 +541,52 @@ final class OTASessionFlowTests: XCTestCase {
 
         session.start(data: image(600))
         try await waitUntil("begin refusal") { self.failureReason(session.state) != nil }
-        XCTAssertEqual(failureReason(session.state), "Device refused OTA_BEGIN: inflight_refused")
+        // #2157, GAP-U2: in plain words, not the board's own word for it.
+        XCTAssertEqual(failureReason(session.state),
+                       RocketUpdateText.boardRefusal(err: "inflight_refused", isBaseStation: false))
         XCTAssertEqual(link.chunks.count, 0, "no chunks after a refused begin")
         XCTAssertGreaterThanOrEqual(link.abortCount, 1, "every failure exit after OTA_BEGIN aborts (#1049)")
+    }
+
+    /// A word the app has no sentence for is shown as it came: it is for
+    /// whoever built the image.
+    func testBeginRefused_forAnotherReasonKeepsTheBoardsWord() async throws {
+        let link = ScriptedLink()
+        link.answerToBegin = OTAStatusUpdate(state: .verifyFailed, bytes: 0, err: "bad_target", fw: nil)
+        let session = makeSession(LinkBox(link))
+
+        session.start(data: image(600))
+        try await waitUntil("begin refusal") { self.failureReason(session.state) != nil }
+        XCTAssertEqual(failureReason(session.state), "Device refused OTA_BEGIN: bad_target")
+    }
+
+    /// A base station refuses for a rocket it hears, and the sentence says so.
+    func testBeginRefused_byABaseStationNamesTheRocketItHears() async throws {
+        let link = ScriptedLink()
+        link.isBaseStation = true
+        link.answerToBegin = OTAStatusUpdate(state: .verifyFailed, bytes: 0,
+                                             err: "inflight_refused", fw: nil)
+        let session = makeSession(LinkBox(link))
+
+        session.start(data: image(600))
+        try await waitUntil("begin refusal") { self.failureReason(session.state) != nil }
+        let reason = try XCTUnwrap(failureReason(session.state))
+        XCTAssertEqual(reason, RocketUpdateText.boardRefusal(err: "inflight_refused", isBaseStation: true))
+        XCTAssertTrue(reason.hasPrefix("The base station refused the update"), reason)
+    }
+
+    /// The rocket launched during the transfer: the board refuses the finish
+    /// and discards what it took (#1106). The same sentence, not "Verify failed".
+    func testFinishRefusedInFlight_saysSoInPlainWords() async throws {
+        let link = ScriptedLink()
+        link.failAtFinish = true
+        link.failErr = "inflight_refused"
+        let session = makeSession(LinkBox(link))
+
+        session.start(data: image(600))
+        try await waitUntil("finish refusal") { self.failureReason(session.state) != nil }
+        XCTAssertEqual(failureReason(session.state),
+                       RocketUpdateText.boardRefusal(err: "inflight_refused", isBaseStation: false))
     }
 
     // MARK: - #1049: the cached status must not outlive the run

@@ -51,7 +51,10 @@ public enum class RocketUpdateRefusal(public val raw: String) {
     NO_TELEMETRY("noTelemetry"),
     IN_FLIGHT("inFlight"),
     PYRO_ARMED("pyroArmed"),
-    LOW_BATTERY("lowBattery");
+    LOW_BATTERY("lowBattery"),
+
+    /** A base station only: a rocket it hears is in flight (#2157, GAP-U2). */
+    HEARD_IN_FLIGHT("heardInFlight");
 
     /** Written for the person at the rocket. */
     public fun message(
@@ -63,7 +66,10 @@ public enum class RocketUpdateRefusal(public val raw: String) {
         BASE_STATION -> "A base station has no flight computer to update with it."
         NO_TELEMETRY -> "Waiting for the board's first telemetry."
         IN_FLIGHT -> "The rocket reports that it is in flight."
-        PYRO_ARMED -> "The pyro channels are armed. Disarm them first."
+        // The flight computer raises its arm line only around a firing pulse,
+        // and docs/glossary.md has FIRING for that, not "armed".
+        PYRO_ARMED -> "A channel is firing now."
+        HEARD_IN_FLIGHT -> "A rocket the base station hears is in flight."
         LOW_BATTERY -> if (battery != BatteryCode.PERCENT) {
             // A LiFePO4 pack has no percentage to go by.
             val at = volts?.let { String.format(Locale.ROOT, "%.2f V", it) } ?: "low"
@@ -260,6 +266,52 @@ public object RocketUpdatePlan {
         return null
     }
 
+    // ── Starting one computer, or a base station ─────────────────────────
+
+    /**
+     * Why a one-computer Flash may not start now, or null when it may (#2157,
+     * GAP-U2). The cases both apps share are in
+     * tests_cpp/fixtures/app_behavior/update_and_scan_checks.json.
+     *
+     * A rocket's board goes by the whole-board rules above, in flight, firing
+     * and battery, but does not wait for telemetry: this is the way to repair
+     * a board that sends none, and the board refuses by itself what it must.
+     * A base station has no flight or pyro state of its own. It goes by the
+     * rockets it hears ([heardInFlight], see [HeardFlight]) and by its own
+     * battery ([baseSoc]); the [state], [pyroArmed] and [soc] in its telemetry
+     * are the followed rocket's, and say nothing of it.
+     */
+    public fun computerStartRefusal(
+        isConnected: Boolean,
+        isBaseStation: Boolean,
+        state: String,
+        pyroArmed: Boolean,
+        soc: Float?,
+        battery: BatteryCode = BatteryCode.PERCENT,
+        volts: Float? = null,
+        heardInFlight: Boolean,
+        baseSoc: Float?,
+    ): RocketUpdateRefusal? {
+        if (!isBaseStation) {
+            return startRefusal(
+                isConnected = isConnected, isBaseStation = false, hasTelemetry = true, state = state,
+                pyroArmed = pyroArmed, soc = soc, battery = battery, volts = volts,
+            )
+        }
+        if (!isConnected) return RocketUpdateRefusal.NOT_CONNECTED
+        // The base station refuses it too (`bsOtaVeto`): its restart would
+        // drop the rocket's packets and its log.
+        if (heardInFlight) return RocketUpdateRefusal.HEARD_IN_FLIGHT
+        if (baseSoc != null && baseSoc < MIN_BATTERY_PERCENT) return RocketUpdateRefusal.LOW_BATTERY
+        return null
+    }
+
+    /**
+     * Whether the app asks about connected charges before it flashes. A base
+     * station has no pyro channels.
+     */
+    public fun asksAboutCharges(isBaseStation: Boolean): Boolean = !isBaseStation
+
     // ── Pairing two picked files ─────────────────────────────────────────
 
     /**
@@ -287,5 +339,43 @@ public object RocketUpdatePlan {
             return RocketUpdatePairing.Refuse(RocketUpdatePairRefusal.DIFFERENT_COMMITS)
         }
         return RocketUpdatePairing.Pair(oc = oc, fc = fc)
+    }
+}
+
+/**
+ * The words of an update that the whole board and one computer share (#2157,
+ * GAP-U2). iOS twin: `RocketUpdateText` in RocketUpdatePlan.swift.
+ */
+public object RocketUpdateText {
+    /** Asked before the whole board is updated. */
+    public const val BOARD_TITLE: String = "Update the board?"
+
+    /** Asked before one of a rocket's computers is flashed. */
+    public fun title(computer: RocketComputer): String = "Update the ${computer.label}?"
+
+    public const val QUESTION: String =
+        "Keep the rocket on, keep the phone next to the rocket, and don't connect any charges."
+    public const val CHARGE_UNKNOWN: String = "The battery's charge is not reported. Make sure it is charged."
+    public const val CONFIRM: String = "Update"
+    public const val CANCEL: String = "Cancel"
+
+    /**
+     * The sentence for a board that refused the update by itself. [err] is the
+     * word in its ota_status frame (`OtaVetoPolicy`, `bsOtaVeto`). null for a
+     * word this app has no sentence for.
+     */
+    public fun boardRefusal(err: String?, isBaseStation: Boolean): String? = when (err) {
+        // The base station holds on to a rocket that restarted in flight too,
+        // so its sentence does not say "is in flight".
+        "inflight_refused" -> if (isBaseStation) {
+            "The base station refused the update: a rocket it heard in flight has not " +
+                "reported landing. Nothing was installed. Update it after the rocket has landed."
+        } else {
+            "The board refused the update: the rocket is in flight. Nothing was installed. " +
+                "Update it after the rocket has landed."
+        }
+        "pyro_armed" ->
+            "The board refused the update: a channel is firing now. Nothing was installed. Try again."
+        else -> null
     }
 }

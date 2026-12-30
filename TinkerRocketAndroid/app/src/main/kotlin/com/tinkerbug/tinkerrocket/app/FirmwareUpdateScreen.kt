@@ -65,10 +65,12 @@ import com.tinkerbug.tinkerrocket.session.RocketReleaseSession
 import com.tinkerbug.tinkerrocket.session.RocketUpdatePairRefusal
 import com.tinkerbug.tinkerrocket.session.RocketUpdatePairing
 import com.tinkerbug.tinkerrocket.session.RocketUpdatePlan
+import com.tinkerbug.tinkerrocket.session.RocketUpdateText
 import com.tinkerbug.tinkerrocket.session.RocketUpdateSession
 import com.tinkerbug.tinkerrocket.session.RocketUpdateStore
 import com.tinkerbug.tinkerrocket.session.RocketUpdateTarget
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.util.Locale
@@ -393,8 +395,9 @@ fun FirmwareUpdateScreen(
             // ── Action / status ──────────────────────────────────────────────
             when (val s = state) {
                 is OtaSession.State.Idle -> FlashButton(
+                    session,
                     pickedBytes,
-                    connected = connected,
+                    targetIsFc = targetIsFc,
                     refused = verdict is EspImageVerdict.Refuse,
                 ) {
                     ota.start(it, targetIsFc)
@@ -713,40 +716,93 @@ private fun ImageVerdictBlock(verdict: EspImageVerdict) {
 }
 
 /**
- * The two reasons the button is off are kept apart deliberately.
+ * The Flash button of the one-computer update, with what keeps it off and the
+ * question it asks first (#2157, GAP-U2). Before this it was off only for no
+ * file, no link or a refused image, and it started with no question, while the
+ * whole-board update beside it refused in flight, while firing and on a low
+ * battery, and asked about the charges. Now both go by [RocketUpdatePlan], and
+ * say the same words. iOS twin: ComputerFlashButton.
  *
- * [connected] used to arrive as `connected && verdict !is Refuse`, so a
- * refused image printed "Not connected" under a Device card that said
- * Connected — the screen contradicting itself about a live link while the
- * real reason ("this image is base_station, but you are updating
- * out_computer") sat in red immediately above. Seen on the bench 2026-09-10
- * against a V9 at −41 dBm.
- *
- * A refusal prints nothing here: its own explanation is already on screen,
- * and that is what iOS's FirmwareUpdateView does too — it disables on
- * `!device.isConnected || imageVerdict?.isRefusal` as separate terms and
- * never conflates the message.
+ * The reasons are kept apart deliberately. A refused image ([refused]) prints
+ * nothing here: its own explanation is already on screen, in red, right above.
+ * It once arrived folded into "connected", and printed "Not connected" under a
+ * Device card that said Connected (bench, 2026-09-10).
  */
 @Composable
-private fun FlashButton(
+internal fun FlashButton(
+    session: DeviceSession,
     bytes: ByteArray?,
-    connected: Boolean,
+    /** The flight computer, through the out computer. Never true for a base station. */
+    targetIsFc: Boolean,
     refused: Boolean,
     onFlash: (ByteArray) -> Unit,
 ) {
+    val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    val connected by session.isConnected.collectAsState()
+    val gate by remember(session) {
+        session.telemetry.map { FlashGate(RocketStartGate(it), it.bsSoc) }.distinctUntilChanged()
+    }.collectAsState(initial = FlashGate(RocketStartGate("UNKNOWN", false, null), null))
+    // Asked again on every frame: a rocket last heard in flight stops
+    // counting after a while, with no frame of its own to say so.
+    val heardInFlight by remember(session) {
+        combine(session.remoteRockets, session.telemetry) { _, _ -> session.hearsRocketInFlight() }
+            .distinctUntilChanged()
+    }.collectAsState(initial = session.hearsRocketInFlight())
+    var asking by remember { mutableStateOf(false) }
+
+    val refusal = RocketUpdatePlan.computerStartRefusal(
+        isConnected = connected,
+        isBaseStation = session.isBaseStation,
+        state = gate.rocket.state,
+        pyroArmed = gate.rocket.pyroArmed,
+        soc = gate.rocket.soc,
+        battery = gate.rocket.battery,
+        volts = gate.rocket.volts,
+        heardInFlight = heardInFlight,
+        baseSoc = gate.baseSoc,
+    )
+    val asksAboutCharges = RocketUpdatePlan.asksAboutCharges(session.isBaseStation)
+
     Button(
-        enabled = bytes != null && connected && !refused,
-        onClick = { bytes?.let(onFlash) },
+        enabled = bytes != null && !refused && refusal == null,
+        onClick = { if (asksAboutCharges) asking = true else bytes?.let(onFlash) },
         modifier = Modifier.fillMaxWidth(),
     ) { Text("Flash firmware") }
-    if (!connected) {
+    // Off, gray, with the reason under it.
+    if (refusal != null) {
         Text(
-            "Not connected",
+            if (session.isBaseStation) refusal.message(gate.baseSoc) else gate.rocket.message(refusal),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
         )
+    } else if (asksAboutCharges && gate.rocket.chargeUnknown) {
+        Text(RocketUpdateText.CHARGE_UNKNOWN, style = MaterialTheme.typography.bodySmall, color = tr.statusWarn)
+    }
+
+    if (asking) {
+        val computer = if (targetIsFc) RocketComputer.FLIGHT_COMPUTER else RocketComputer.OUT_COMPUTER
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text(RocketUpdateText.title(computer)) },
+            text = { Text(RocketUpdateText.QUESTION) },
+            confirmButton = {
+                TextButton(onClick = {
+                    asking = false
+                    // The rocket may have left the pad while the question stood.
+                    if (refusal == null && !refused) bytes?.let(onFlash)
+                }) { Text(RocketUpdateText.CONFIRM) }
+            },
+            dismissButton = { TextButton(onClick = { asking = false }) { Text(RocketUpdateText.CANCEL) } },
+        )
     }
 }
+
+/** What the Flash button reads off the telemetry, so it does not recompose per frame. */
+private data class FlashGate(
+    val rocket: RocketStartGate,
+    /** A base station's own battery ("bsoc"). */
+    val baseSoc: Float?,
+)
 
 @Composable
 private fun FlashAnotherButton(onReset: () -> Unit) {
@@ -1216,13 +1272,9 @@ internal fun RocketUpdateCard(
     if (confirmingStart) {
         AlertDialog(
             onDismissRequest = { confirmingStart = false },
-            title = { Text("Update the board?") },
-            text = {
-                Text(
-                    "Keep the rocket on, keep the phone next to the rocket, and don't connect " +
-                        "any charges.",
-                )
-            },
+            // The same question as before one computer is flashed (FlashButton).
+            title = { Text(RocketUpdateText.BOARD_TITLE) },
+            text = { Text(RocketUpdateText.QUESTION) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmingStart = false
@@ -1232,9 +1284,9 @@ internal fun RocketUpdateCard(
                             rocket.start(pair.oc, pair.fc, pair.target, RocketUpdatePlan.Mode.FULL)
                         }
                     }
-                }) { Text("Update") }
+                }) { Text(RocketUpdateText.CONFIRM) }
             },
-            dismissButton = { TextButton(onClick = { confirmingStart = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { confirmingStart = false }) { Text(RocketUpdateText.CANCEL) } },
         )
     }
 
@@ -1300,7 +1352,7 @@ private fun RocketPickBlock(
             Text(refusal, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         } else if (socUnknown) {
             Text(
-                "The battery's charge is not reported. Make sure it is charged.",
+                RocketUpdateText.CHARGE_UNKNOWN,
                 style = MaterialTheme.typography.bodySmall,
                 color = tr.statusWarn,
             )
