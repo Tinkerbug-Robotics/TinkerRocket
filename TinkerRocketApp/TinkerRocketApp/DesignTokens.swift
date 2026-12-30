@@ -10,8 +10,9 @@ import UIKit
 /// exact same hex (see the twin generated DesignTokens.kt).
 enum TRColor {
     static let savedFlights = dynamic(0x0088FF, 0x0091FF)  // blue
+    static let rockets = dynamic(0xFF8D28, 0xFF9230)  // orange
     static let myDevices = dynamic(0x6155F5, 0x6D7CFF)  // indigo
-    static let driftCast = dynamic(0xFF383C, 0xFF4245)  // red
+    static let driftCast = dynamic(0x546E7A, 0x546E7A)  // slate
     static let preflight = dynamic(0x00C3D0, 0x00D2E0)  // teal
     static let scan = dynamic(0x34C759, 0x30D158)  // green
     static let scanActive = dynamic(0xFF383C, 0xFF4245)  // red

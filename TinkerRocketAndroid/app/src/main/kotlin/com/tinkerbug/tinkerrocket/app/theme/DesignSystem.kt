@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,6 +75,24 @@ fun TrActionButton(
             Box(Modifier.width(8.dp))
         }
         Text(text, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+/** The same half as wide, two across, with the icon above the text: the front page's. */
+@Composable
+fun TrTileButton(text: String, color: Color, icon: ImageVector, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .background(color, RoundedCornerShape(TrShape.radiusButton))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, contentDescription = null, tint = Color.White)
+        Text(
+            text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+        )
     }
 }
 
