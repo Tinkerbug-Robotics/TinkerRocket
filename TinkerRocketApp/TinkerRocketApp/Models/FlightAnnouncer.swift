@@ -8,11 +8,17 @@
 //  FlightAnnouncer has the same shape, which is what lets the 15 flight-
 //  profile policy tests run on both platforms.
 //
-//  Callouts, in flight order: burnout speed, altitude every 5 s (post-burnout,
-//  pre-apogee), apogee, recovery deployments and their chute verdict (#813,
-//  see DeploymentWatcher), descent every 10 s, landing with distance — or,
-//  when the link dies before the landed frame gets through, a predicted
-//  landing at the predicted touchdown (see TouchdownPredictor).
+//  Callouts, in flight order: liftoff, burnout speed, altitude every 5 s
+//  (post-burnout, pre-apogee), apogee, recovery deployments and their chute
+//  verdict (#813, see DeploymentWatcher), descent every 10 s, landing with how
+//  far and which way from the pad — or, when the link dies before the landed
+//  frame gets through, a predicted landing at the predicted touchdown (see
+//  TouchdownPredictor).
+//
+//  With more than one rocket on the dashboard the events carry the rocket's
+//  name in front, and a move to another rocket is said (#2157 `T11-S8`).  The
+//  words that came with that pass are in VoiceWords.swift, and both apps run
+//  the cases in tests_cpp/fixtures/app_behavior/voice_alerts.json.
 //
 
 import Foundation
@@ -31,8 +37,16 @@ protocol TelemetryAnnouncer: AnyObject {
     /// `VoiceRocketPolicy`). `baseline` is that rocket's last frame before
     /// the one about to be processed, or nil if none was heard.
     func followStream(baseline: TelemetryData?)
-    /// The base station the callouts come from dropped by itself, or is back.
-    func baseStation(isConnected: Bool)
+    /// A line that is not the flight's own (`RocketCallouts`): after whatever
+    /// is playing, never over it.
+    func say(_ text: String)
+    /// The landing of the flight it follows was called, from a landed frame or
+    /// from the prediction.
+    var landingCalled: Bool { get }
+    /// The rocket whose frame it was handed, set by the fleet: its name, and
+    /// whether the dashboard shows more than this one. Nil when it is not
+    /// known which rocket that is.
+    var voiceRocket: () -> VoiceRocket? { get set }
     /// The relayed rocket it was last handed a frame of, over whichever link: a
     /// base station that is back goes on with that flight, or hands over to
     /// another.
@@ -43,8 +57,20 @@ protocol TelemetryAnnouncer: AnyObject {
     var recovery: () -> RecoveryProfile? { get set }
 }
 
+/// The rocket the flight's callouts are about.
+struct VoiceRocket: Equatable {
+    let name: String
+    /// More than one rocket is on the dashboard: a callout says which.
+    let several: Bool
+}
+
 extension TelemetryAnnouncer {
-    func baseStation(isConnected: Bool) {}
+    func say(_ text: String) {}
+    var landingCalled: Bool { false }
+    var voiceRocket: () -> VoiceRocket? {
+        get { { nil } }
+        set {}
+    }
     var streamRocketID: UInt8? {
         get { nil }
         set {}
@@ -68,8 +94,9 @@ protocol AnnouncerSpeech: AnyObject {
     var onStatusChange: (() -> Void)? { get set }
 
     /// Speak `text`. With `interrupt` the engine cancels anything currently
-    /// playing first (the announceImmediate path); without it the engine just
-    /// starts — the policy has already checked `isBusy` and chosen to speak.
+    /// playing first (the announceImmediate path); without it the engine
+    /// speaks it after whatever is playing. A periodic readout is never left
+    /// waiting like that: the policy checks `isBusy` first and drops it.
     func speak(_ text: String, interrupt: Bool)
     /// Cancel any current utterance immediately.
     func stop()
@@ -112,6 +139,10 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
     /// Read per frame so a change applies immediately.
     var recovery: () -> RecoveryProfile?
 
+    /// Which rocket the frames are of (`TelemetryAnnouncer.voiceRocket`). Read
+    /// when a callout needs it, never per frame.
+    var voiceRocket: () -> VoiceRocket? = { nil }
+
     // MARK: - Private State
 
     private var cancellables = Set<AnyCancellable>()
@@ -127,6 +158,9 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
     private var lastDescentAnnounceTime: Date = .distantPast
 
     // One-shot event tracking (reset on PRELAUNCH)
+    private var liftoffAnnounced = false
+    /// When the last live frame was handed over, for `liftoffMaxGap`.
+    private var lastLiveFrameAt: Date?
     private var burnoutAnnounced = false
     private var apogeeAnnounced = false
     private var landedAnnounced = false
@@ -160,6 +194,10 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
     private static let altitudeInterval: TimeInterval = 5.0       // seconds between altitude callouts
     private static let descentInterval: TimeInterval = 10.0       // seconds between descent callouts
     private static let burnoutMinSpeed: Float = 10.0              // ignore burnout below this speed (m/s)
+    /// "Liftoff" is said on the first frame of a flight only when the frame
+    /// before it, on the pad, is no older than this: after a longer gap the
+    /// rocket has been flying for a while, and the word would be late.
+    static let liftoffMaxGap: TimeInterval = 30
 
     static let enabledKey = "voiceAnnouncementsEnabled"
     /// Voice is on until the user turns it off. A stored choice, on or
@@ -296,7 +334,17 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
     func processTelemetry(_ telemetry: TelemetryData) {
         guard isEnabled else {
             previousTelemetry = telemetry
+            lastLiveFrameAt = telemetry.data_status == .live ? now() : lastLiveFrameAt
+            // A move made with voice off is not news once it is on.
+            if handoverPending {
+                handoverPending = false
+                calledName = voiceRocket()?.name ?? calledName
+            }
             return
+        }
+        if handoverPending {
+            handoverPending = false
+            noteHandover()
         }
 
         // Skip stale or syncing frames.  When the rocket goes silent
@@ -319,6 +367,8 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
 
         let prev = previousTelemetry
         let state = telemetry.state
+        let prevAt = lastLiveFrameAt
+        lastLiveFrameAt = now()
 
         // --- Reset on PRELAUNCH transition ---
         if state == "PRELAUNCH" && prev?.state != "PRELAUNCH" {
@@ -331,12 +381,18 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         }
 
         // --- Capture launch location on launch flag if not set ---
-        if telemetry.launch_flag && launchLocation == nil {
+        // On the way up only, while it is still over the pad: a first fix in
+        // the descent is not where it left, and "of the pad" would be wrong.
+        if telemetry.launch_flag && launchLocation == nil
+            && !telemetry.past_apogee && !telemetry.landed_flag && state != "LANDED" {
             if let lat = telemetry.latitude, let lon = telemetry.longitude,
                !lat.isNaN && !lon.isNaN {
                 launchLocation = (lat: lat, lon: lon)
             }
         }
+
+        // --- Liftoff ---
+        checkLiftoff(telemetry, prev: prev, prevAt: prevAt)
 
         // --- INFLIGHT announcements (before apogee) ---
         if state == "INFLIGHT" && !telemetry.past_apogee {
@@ -354,7 +410,7 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
             let alt = telemetry.max_alt_m.map {
                 UnitFormatter.spokenAltitude(Double($0), system: unitSystem())
             } ?? "altitude unknown"
-            announceImmediate("Apogee. \(alt)")
+            announceImmediate(withName("Apogee. \(alt)"))
             // First descent callout 5 seconds after apogee (not the full 10s interval)
             lastDescentAnnounceTime = now().addingTimeInterval(-(Self.descentInterval - 5.0))
         }
@@ -376,13 +432,11 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         }
         if telemetry.landed_flag && !(prev?.landed_flag ?? false) && !landedAnnounced {
             landedAnnounced = true
-            let distance = horizontalDistanceString(telemetry)
-            announceImmediate("Landed. \(distance)")
+            announceImmediate(landingCall(VoiceWords.landed, telemetry))
         } else if state == "LANDED" && prev?.state != "LANDED" && !landedAnnounced {
             // Fallback: state transition to LANDED
             landedAnnounced = true
-            let distance = horizontalDistanceString(telemetry)
-            announceImmediate("Landed. \(distance)")
+            announceImmediate(landingCall(VoiceWords.landed, telemetry))
         }
 
         previousTelemetry = telemetry
@@ -400,8 +454,47 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
     func reset() {
         resetFlightState()
         streamRocketID = nil
+        lastLiveFrameAt = nil
+        // Whichever rocket is heard next may be another one.
+        handoverPending = true
         speech.stop()
     }
+
+    // MARK: - Which rocket
+
+    /// The rocket the callouts were last about, by name.
+    private var calledName: String?
+    /// The stream may be another rocket's since the last frame: the first
+    /// frame says so, once it is known which rocket it is of.
+    private var handoverPending = true
+
+    /// The callouts moved to another rocket. Said only where the dashboard
+    /// shows more than one: with one rocket there is nothing to tell apart.
+    private func noteHandover() {
+        guard let rocket = voiceRocket() else { return }
+        if rocket.several, let called = calledName, called != rocket.name {
+            announceImmediate(VoiceWords.nowCalling(rocket.name))
+        }
+        calledName = rocket.name
+    }
+
+    /// An event with its rocket in front, where more than one is shown. The
+    /// readouts every few seconds carry no name: the event before them did.
+    private func withName(_ callout: String) -> String {
+        let rocket = voiceRocket()
+        if let rocket { calledName = rocket.name }
+        return VoiceWords.named(rocket?.several == true ? rocket?.name : nil, callout)
+    }
+
+    // MARK: - Lines that are not the flight's own
+
+    func say(_ text: String) {
+        guard isEnabled else { return }
+        announcerLog("Speak next: \(text)")
+        speech.speak(text, interrupt: false)
+    }
+
+    var landingCalled: Bool { landedAnnounced }
 
     /// Start following another rocket's stream (`VoiceRocketPolicy`).
     ///
@@ -424,6 +517,10 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         resetFlightState()
         launchLocation = pad
         previousTelemetry = baseline
+        handoverPending = true
+        // The voice only moves to a rocket that is being heard: its last frame
+        // counts as just heard, so a launch on the very next one is called.
+        lastLiveFrameAt = baseline == nil ? nil : now()
         guard let b = baseline else { return }
         if !b.launch_flag && b.state != "INFLIGHT",
            let lat = b.latitude, let lon = b.longitude, !lat.isNaN && !lon.isNaN {
@@ -434,14 +531,23 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         if b.landed_flag || b.state == "LANDED" { landedAnnounced = true }
     }
 
-    /// Silence is otherwise all there is to hear of a lost base station. The
-    /// flight's own state stays: the callouts go on where they were.
-    func baseStation(isConnected: Bool) {
-        guard isEnabled else { return }
-        announceImmediate(isConnected ? LinkLoss.baseStationBackSpoken : LinkLoss.baseStationLostSpoken)
-    }
-
     // MARK: - Event Detectors
+
+    /// The first frame of a flight, straight after one on the pad. A flight
+    /// joined later (voice switched on, a link that came back) has no liftoff
+    /// to call: its frame before was no pad frame, or an old one.
+    private func checkLiftoff(_ telemetry: TelemetryData, prev: TelemetryData?, prevAt: Date?) {
+        guard !liftoffAnnounced else { return }
+        let state = telemetry.state
+        guard telemetry.launch_flag || state == "INFLIGHT" else { return }
+        // Whatever the frame before was, this flight's liftoff is behind it.
+        liftoffAnnounced = true
+        guard state != "LANDED", !telemetry.landed_flag, !telemetry.past_apogee,
+              let prev, prev.data_status == .live, !prev.launch_flag,
+              prev.state == "READY" || prev.state == "PRELAUNCH",
+              let prevAt, now().timeIntervalSince(prevAt) <= Self.liftoffMaxGap else { return }
+        announceImmediate(withName(VoiceWords.liftoff))
+    }
 
     private func checkBurnout(_ telemetry: TelemetryData) {
         guard !burnoutAnnounced else { return }
@@ -470,7 +576,8 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         maxSpeedStableCount += 1
         if maxSpeedStableCount >= Self.burnoutStableThreshold {
             burnoutAnnounced = true
-            announceImmediate("Burnout. Max speed \(UnitFormatter.spokenSpeed(Double(last), system: unitSystem()))")
+            announceImmediate(withName(
+                "Burnout. Max speed \(UnitFormatter.spokenSpeed(Double(last), system: unitSystem()))"))
         }
     }
 
@@ -493,7 +600,7 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
 
         switch event {
         case let .deployed(kind, _):
-            announceImmediate(Self.deployedPhrase(kind))
+            announceImmediate(withName(Self.deployedPhrase(kind)))
             // Hold the cadence off so the readout that follows is the verdict,
             // not a periodic callout carrying the same number.
             lastDescentAnnounceTime = now()
@@ -599,7 +706,7 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         landedAnnounced = true
         landingWasPredicted = true
         landingCallTimer = nil
-        announceImmediate("Predicted landing. \(horizontalDistanceString(last))")
+        announceImmediate(landingCall(VoiceWords.predictedLanding, last))
     }
 
     /// Production `schedule`: a timer on the main run loop, which is where
@@ -613,18 +720,24 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         return AnyCancellable { timer.invalidate() }
     }
 
-    // MARK: - Horizontal Distance
+    // MARK: - Where it landed
 
-    private func horizontalDistanceString(_ telemetry: TelemetryData) -> String {
+    /// "Landed. 1900 feet north-east of the pad" (#2157 `T06-S9`): how far and
+    /// which way, from where it left. The bare word with no pad or no fix.
+    private func landingCall(_ word: String, _ telemetry: TelemetryData) -> String {
+        withName(VoiceWords.landing(word, fromPad: fromPad(telemetry)))
+    }
+
+    private func fromPad(_ telemetry: TelemetryData) -> String? {
         guard let launch = launchLocation,
               let lat = telemetry.latitude, let lon = telemetry.longitude,
               !lat.isNaN && !lon.isNaN else {
-            return ""
+            return nil
         }
-
-        let dist = haversineDistance(lat1: launch.lat, lon1: launch.lon,
-                                     lat2: lat, lon2: lon)
-        return UnitFormatter.spokenDistance(dist, system: unitSystem()) + " away"
+        return VoiceWords.fromPad(
+            distanceM: haversineDistance(lat1: launch.lat, lon1: launch.lon, lat2: lat, lon2: lon),
+            bearingDeg: LocationManager.bearing(lat1: launch.lat, lon1: launch.lon, lat2: lat, lon2: lon),
+            system: unitSystem())
     }
 
     /// Haversine formula: returns distance in meters between two GPS coordinates
@@ -662,6 +775,7 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
     // MARK: - State Reset
 
     private func resetFlightState() {
+        liftoffAnnounced = false
         burnoutAnnounced = false
         apogeeAnnounced = false
         landedAnnounced = false
@@ -701,7 +815,9 @@ final class SystemSpeech: NSObject, AnnouncerSpeech, AVSpeechSynthesizerDelegate
     }
     var onStatusChange: (() -> Void)?
 
-    private var speaking = false
+    /// The utterances handed to the synthesizer and not yet finished: one
+    /// playing, and any that wait behind it.
+    private var outstanding: Set<ObjectIdentifier> = []
     private var speakingSince = Date.distantPast
     /// didFinish/didCancel normally clear `speaking`, but if the delegate
     /// callback is lost (audio session dying mid-utterance) a latched value
@@ -710,7 +826,7 @@ final class SystemSpeech: NSObject, AnnouncerSpeech, AVSpeechSynthesizerDelegate
     /// older claim as stale rather than staying mute.
     private static let busyStaleAfter: TimeInterval = 15
     var isBusy: Bool {
-        speaking && Date().timeIntervalSince(speakingSince) < Self.busyStaleAfter
+        !outstanding.isEmpty && Date().timeIntervalSince(speakingSince) < Self.busyStaleAfter
     }
 
     override init() {
@@ -761,6 +877,7 @@ final class SystemSpeech: NSObject, AnnouncerSpeech, AVSpeechSynthesizerDelegate
     func speak(_ text: String, interrupt: Bool) {
         if interrupt {
             synthesizer.stopSpeaking(at: .immediate)
+            outstanding.removeAll()
         }
         // Defensive: re-assert category and activate before every speech.
         // Other views (e.g. the keyboard in SimulationView) may have changed
@@ -778,14 +895,16 @@ final class SystemSpeech: NSObject, AnnouncerSpeech, AVSpeechSynthesizerDelegate
         utterance.volume = 1.0
         utterance.postUtteranceDelay = 0.1
 
-        speaking = true
+        // Without `interrupt` the synthesizer speaks it after what it is
+        // speaking now, and after anything that already waits.
+        outstanding.insert(ObjectIdentifier(utterance))
         speakingSince = Date()
         synthesizer.speak(utterance)
     }
 
     func stop() {
         synthesizer.stopSpeaking(at: .immediate)
-        speaking = false
+        outstanding.removeAll()
     }
 
     func activate() {
@@ -946,12 +1065,12 @@ final class SystemSpeech: NSObject, AnnouncerSpeech, AVSpeechSynthesizerDelegate
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
                            didFinish utterance: AVSpeechUtterance) {
-        speaking = false
+        outstanding.remove(ObjectIdentifier(utterance))
     }
 
     func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer,
                            didCancel utterance: AVSpeechUtterance) {
-        speaking = false
+        outstanding.remove(ObjectIdentifier(utterance))
     }
 }
 

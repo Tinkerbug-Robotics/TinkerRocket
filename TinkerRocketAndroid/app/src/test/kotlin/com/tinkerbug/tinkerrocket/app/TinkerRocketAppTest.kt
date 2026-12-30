@@ -1243,7 +1243,8 @@ class TinkerRocketAppTest {
             waitFor("its chute is called") { chutesCalled().size > before }
         }
         for (boardId in listOf(2, 1, 3)) fall(boardId)
-        assertEquals(listOf("Main out.", "Drogue out.", "Chute out."), chutesCalled())
+        // And it says whose they are, now that there is more than one (T11-S8).
+        assertEquals(listOf("Comet. Main out.", "Atlas. Drogue out.", "Bench 3. Chute out."), chutesCalled())
     }
 
     /** The same two rockets, and the map's landing prediction. */

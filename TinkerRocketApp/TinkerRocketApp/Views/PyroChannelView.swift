@@ -105,6 +105,7 @@ struct PyroChannelView: View {
         channels[channel - 1] = edited
         // Saving states all four channels, so they become the rocket's own.
         store.edit(rocketId, own: [.pyro]) { $0.setPyroChannels(channels) }
+        Haptics.play(.pyroSave)
         onSaved()
         dismiss()
     }

@@ -310,7 +310,6 @@ final class PinnedRowCasesTests: XCTestCase {
                             "safe": LinkLoss.safe] {
             XCTAssertEqual(text, words[key] as? String, key)
         }
-        XCTAssertEqual([LinkLoss.baseStationLostSpoken, LinkLoss.baseStationBackSpoken], words["spoken"] as? [String])
     }
 
     // MARK: - Reading a case

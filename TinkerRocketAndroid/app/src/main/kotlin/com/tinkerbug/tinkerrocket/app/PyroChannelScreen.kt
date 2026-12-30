@@ -60,6 +60,7 @@ import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.PyroChannelDraft
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
@@ -195,6 +196,7 @@ private fun PyroChannelScreen(
     LaunchedEffect(units) { page.typed = page.typed?.let { (id, typed) -> id to typed.showIn(units) } }
 
     val focus = LocalFocusManager.current
+    val vibrate = rememberHaptics()
     // Whatever was typed in under the page.
     LaunchedEffect(Unit) { focus.clearFocus() }
     var asking by remember { mutableStateOf(false) }
@@ -207,6 +209,7 @@ private fun PyroChannelScreen(
     fun save() {
         val (rocket, edits) = page.typed ?: return
         val edited = edits.takeIf { rocket == rocketId && it.canSave }?.channel ?: return
+        vibrate(HapticTap.PYRO_SAVE)
         // Saving states all four channels, so they become the rocket's own.
         fleetScope.launch {
             store.edit(rocket, own = setOf(ConfigGroup.PYRO)) { s ->

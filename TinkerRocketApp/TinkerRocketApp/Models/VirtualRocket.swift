@@ -199,7 +199,7 @@ final class VirtualRocketDriver {
         case ..<38:   rate = -25
         default:      rate = 0
         }
-        // ~73 m of easterly drift under canopy → "Landed. 75 meters away".
+        // ~73 m of easterly drift under canopy → "Landed. 75 meters east of the pad".
         let lon = -118.2015 + 0.00005 * (max(22, min(t, 38)) - 22)
         return String(
             format: """

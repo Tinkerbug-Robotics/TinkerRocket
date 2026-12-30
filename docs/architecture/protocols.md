@@ -257,6 +257,30 @@ base station did not start the scan (`ScanStart.refused`). They also keep Start 
 rocket the base station hears is in flight (`HeardFlight`), so the frame answers only what the app
 could not see, such as a rocket that restarted in flight.
 
+**The app hears that the board switched itself on, and can end the flight it took up again
+(#2157).** When a flight never ended cleanly, the Out Computer raises the Flight Computer's rail
+at the next battery connect (#1176). Two bits of the Bluetooth key `fs` say so, on a direct link
+only:
+
+| Bit of `fs` | Meaning | Until |
+|---|---|---|
+| 13 (0x2000) | the board switched the Flight Computer on by itself, from the flight token | Power Off, or the Out Computer's next restart |
+| 14 (0x4000) | a restored flight is in progress: `INFLIGHT` with `NSF2_REBOOT_RECOVERY` in a fresh frame | the flight ends |
+
+Command 69 ends a restored flight and no other. It is taken over Bluetooth only, and the Flight
+Computer decides: it refuses unless it has lain still for 5 s and has seen no sign of a flight
+(`RecoveryArmGate::overrideAllowed`). The answers come on file ops as `[0xCF][69][result]`
+(`TR_BLE_To_APP::sendRecoveryEndResult`): first whether it was passed on, then, within 5 s, what
+came of it.
+
+| Result | Meaning |
+|---|---|
+| 0 | passed on to the Flight Computer; 3 or 4 follows |
+| 1 | not passed on: no fresh frame from the Flight Computer |
+| 2 | not passed on: no restored flight is in progress |
+| 3 | the Flight Computer ended the flight (`LANDED`) |
+| 4 | not ended within 5 s: it refused, or the command did not reach it |
+
 **A pyro test is never run late.** Commands 35 and 36 mean "now", but every stop on their way
 can hold one back. The worst was a file download: the Out Computer's loop takes no command
 until the last byte is out, so on the bench a command sent into one ran 188 s later, 33 ms
