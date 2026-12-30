@@ -370,6 +370,17 @@ Setup: a rocket and a base station on firmware with the flight ID (#2214), both 
 - [ ] **Flights from before.** Open Saved Flights on the phone with older flights: those that a base station heard are one entry each, with "Recorded at the same time, with no flight ID to go by." Write down every pair that is wrong and every one that is missing, with both file names: the limits are set from these.
 - [ ] **The same flight ID again.** If a rocket's storage was cleared between two flights: the newer flight's page does not have the older flight's log, or names it with "Not added: …".
 
+## Front page (2026-12-30, #2157 T10-S11)
+
+Tests and pictures only: the page has not been on a phone. **No charge connected to any channel, in every step.**
+
+Setup: a Beetle and a base station that are both in My Devices, indoors, antennas on; an iPhone and a Pixel, best the smallest there are, on the app of the same commit. Do every step on both phones, one phone at a time.
+
+- [ ] **1. Finding a board first.** Both boards on, open the app and tap Scan. See: Scan and Available Devices are at the top, both boards show there without scrolling, and the six buttons are under them, two across (on a small phone the last row may want a short scroll): Rockets orange, My Devices indigo, Saved Flights blue, Saved Landings purple, Preflight Checklist teal, Drift Prediction slate. Tap a board: it connects.
+- [ ] **2. The six buttons.** Disconnect. Tap each of the six and go back. See: each opens the page it names, and the front page is as it was.
+- [ ] **3. No Bluetooth.** Switch the phone's Bluetooth off, then open the app. See: the line that says so, and what to do, is above the six buttons and on the first screen, and the empty list says "No devices — Bluetooth is off." Switch it on: the line goes, and Scan works.
+- [ ] **4. Large text, and the dark.** In the phone's settings pick the largest text, then dark mode. See: with the largest text the buttons are one below the other and no name is cut; in the dark every name can be read. Put both settings back.
+
 ## The dashboard's cards, the top bar, and the colors (2026-12-30, #2157 Phase 6)
 
 Tests and test pictures only: none of it has been tried on a phone or a board. **No charge connected to any channel, in every step.**

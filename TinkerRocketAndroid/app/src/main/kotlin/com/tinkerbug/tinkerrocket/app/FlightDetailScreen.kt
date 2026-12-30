@@ -133,7 +133,7 @@ internal fun FlightDetailScreen(
                     "Share", color, { FlightCache.share(context, listOf(shown)) }, enabled = shown.hasAnyFile, needsLink = false,
                 )
                 if (onDelete != null) {
-                    TrCompactButton("Delete", TrTheme.colors.driftCast, { askingToDelete = true }, needsLink = false)
+                    TrCompactButton("Delete", TrTheme.colors.statusBad, { askingToDelete = true }, needsLink = false)
                 }
             }
             if (shown.isLoraLog) {

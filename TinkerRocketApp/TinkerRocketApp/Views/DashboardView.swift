@@ -216,105 +216,7 @@ struct DashboardView: View {
                         // One LoRa region for the base station and its rocket.
                         .loraRegionSync(fleet)
                     } else {
-                        // --- Not connected ---
-                        OwnerLines(fleet: fleet)
-                        LeftRocketLines(devices: fleet.knownDevices)
-
-                        // Rockets: every rocket and its settings, editable
-                        // with nothing connected
-                        // (docs/plans/rockets-and-devices.md).
-                        NavigationLink(destination: RocketProfileView(device: nil)) {
-                            HStack {
-                                Image("RocketIcon")
-                                    .resizable().renderingMode(.template)
-                                    .aspectRatio(contentMode: .fit)
-                                    .frame(width: 20, height: 20)
-                                Text("Rockets")
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(.orange)
-                            .foregroundColor(.white)
-                            .cornerRadius(TRShape.radiusButton)
-                        }
-
-                        // The boards that have been set up — rocket and base
-                        // station hardware — to rename and manage network IDs,
-                        // including while they're offline (edits queue and
-                        // apply on the next connect).
-                        NavigationLink(destination: DeviceManagerView(fleet: fleet)) {
-                            HStack {
-                                Image(systemName: "list.bullet.rectangle")
-                                Text("My Devices")
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(.indigo)
-                            .foregroundColor(.white)
-                            .cornerRadius(TRShape.radiusButton)
-                        }
-
-                        NavigationLink(destination: FlightLogsView()) {
-                            HStack {
-                                Image(systemName: "archivebox.fill")
-                                Text("Saved Flights")
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(.blue)
-                            .foregroundColor(.white)
-                            .cornerRadius(TRShape.radiusButton)
-                        }
-
-                        // The last three flights' landings on a map, with no
-                        // board and no signal needed: for a flyer whose app
-                        // closed before they reached the rocket.
-                        NavigationLink(destination: SavedLandingsMapView(landingLog: fleet.landingLog,
-                                                                         locationManager: locationManager)) {
-                            HStack {
-                                Image(systemName: "mappin.and.ellipse")
-                                Text("Saved Landings")
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(TRColor.savedLanding)
-                            .foregroundColor(.white)
-                            .cornerRadius(TRShape.radiusButton)
-                        }
-
-                        // Pre-flight checklists: the Step Menu and every
-                        // rocket's checklist, built and ticked with no device
-                        // connected (prep at the table, finish at the pad
-                        // from the dashboard advisory).
-                        NavigationLink(destination: PreflightMasterView()) {
-                            HStack {
-                                Image(systemName: "checklist")
-                                Text("Preflight Checklist")
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(.teal)
-                            .foregroundColor(.white)
-                            .cornerRadius(TRShape.radiusButton)
-                        }
-
-                        Button {
-                            activeSheet = .driftCast(rocket: nil)
-                        } label: {
-                            HStack {
-                                Image(systemName: "wind")
-                                Text("Drift Prediction")
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding()
-                            .background(.red)
-                            .foregroundColor(.white)
-                            .cornerRadius(TRShape.radiusButton)
-                        }
-
-                        ScanControls(fleet: fleet)
-
-                        DevicePickerView(fleet: fleet)
+                        FrontPageView(fleet: fleet, locationManager: locationManager, activeSheet: $activeSheet)
                     }
                 }
                 .padding(.horizontal)
@@ -2327,7 +2229,10 @@ struct DevicePickerView: View {
                 }
                 .padding(.vertical, 20)
             } else if fleet.discoveredDevices.isEmpty {
-                Text("No devices found. Tap Scan to search.")
+                // Not to tap a button that is greyed out. Unknown is over in a moment.
+                let bluetooth = fleet.bluetoothAvailability
+                Text(bluetooth.canScan || bluetooth == .unknown
+                     ? "No devices found. Tap Scan to search." : "No devices — \(bluetooth.headline).")
                     .font(.caption)
                     .foregroundColor(.secondary)
                     .padding(.vertical, 10)
