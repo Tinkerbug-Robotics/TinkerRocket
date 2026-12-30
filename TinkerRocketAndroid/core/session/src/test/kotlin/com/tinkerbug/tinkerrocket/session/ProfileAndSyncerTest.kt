@@ -1398,9 +1398,13 @@ class BoardSettingsSyncTest {
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
+        // Past the wait for the limits: until then a pyro change is not
+        // written over limits the phone has not seen.
+        hear(r, ActiveRocketSyncer.ANSWER_WAIT_MS)
         val id = assertNotNull(r.store.activeId.value)
         r.store.edit(id) { it.copy(pyro3MaxTiltEverDeg = 80) }
         runCurrent()
+        assertTrue(34 in r.sentCommandIds(), "written once the wait is over")
 
         r.fw.emitTelemetryJson("""{"type":"config_pyro_lim","p3te":70,"p3h":30.5,"p3c":20.0,"src":"fc"}""")
         runCurrent()

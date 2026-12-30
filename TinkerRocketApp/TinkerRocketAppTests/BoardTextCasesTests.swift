@@ -25,7 +25,17 @@ final class BoardTextCasesTests: XCTestCase {
     /// missing one fails the case.
     private struct Input: Decodable {
         struct Record: Decodable { let name: String, type: String, family: String?, rocket: String? }
-        struct Channel: Decodable { let on: Bool, mode: UInt8, value: Float }
+        struct Channel: Decodable {
+            let on: Bool, mode: UInt8, value: Float
+            let tilt, tiltEver, untilTilt: UInt8?
+            let height, climb, untilMax: Float?
+            let until: Bool?
+
+            var config: PyroChannelConfig {
+                (on, mode, value, tilt ?? 0, tiltEver ?? 0, height ?? 0, climb ?? 0, until ?? false, untilTilt ?? 0,
+                 untilMax ?? 0)
+            }
+        }
         struct Board: Decodable { let name: String, connected: Bool, synced: Bool?, canTake: Bool }
         struct NotSent: Decodable { let group: String, why: String }
         struct Owed: Decodable { let board: String, gs: [String] }
@@ -35,7 +45,7 @@ final class BoardTextCasesTests: XCTestCase {
         let records: [Record]?
         let owned, gs, others, othersConnected: [String]?
         let families: [String?]?
-        let pyro: [Channel]?
+        let pyro, onBoard, ofRocket: [Channel]?
         let connected, canTake, otherBoards, identified, calibratedElsewhere, another: Bool?
         let boards: [Board]?
         let notSent: [NotSent]?
@@ -112,6 +122,19 @@ final class BoardTextCasesTests: XCTestCase {
             return .text(BoardText.moveTitle(board: try XCTUnwrap(i.board), rocket: try XCTUnwrap(i.rocket)))
         case "alreadyIn":
             return .text(BoardText.alreadyIn(board: try XCTUnwrap(i.board)))
+        case "pyroQuestion":
+            let rocket = try XCTUnwrap(i.rocket)
+            let rows = BoardText.pyroQuestionRows(
+                onBoard: try XCTUnwrap(i.onBoard).map(\.config), ofRocket: try XCTUnwrap(i.ofRocket).map(\.config),
+                units: try XCTUnwrap(UnitSystem(rawValue: try XCTUnwrap(i.units))))
+            return .parts([
+                "title": BoardText.pyroQuestionTitle(board: try XCTUnwrap(i.board)),
+                "message": BoardText.pyroQuestionMessage(rocket: rocket),
+                "send": BoardText.pyroSendRockets(rocket: rocket), "keep": BoardText.pyroKeepBoards,
+                "keepNote": BoardText.pyroKeepNote(rocket: rocket), "same": BoardText.pyroOnBoth("Off"),
+                "rows": rows.map { "\($0.channel): \($0.onBoard) | \($0.ofRocket)" + ($0.differs ? " *" : "") }
+                    .joined(separator: "\n"),
+            ])
         case "unassignTitle":
             return .text(BoardText.unassignTitle(board: try XCTUnwrap(i.board), rocket: try XCTUnwrap(i.rocket)))
         case "unassignMessage":

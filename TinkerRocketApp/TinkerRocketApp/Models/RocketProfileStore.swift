@@ -175,6 +175,7 @@ final class RocketProfileStore: ObservableObject {
             left[unitID]?.rocketId = nil
             left[unitID]?.lastRocketId = nil
             left[unitID]?.owed = []
+            left[unitID]?.pyroOver = nil
         }
         if left != boards { replaceBoards(left) }
         rockets.removeAll { $0.id == id }
@@ -251,9 +252,12 @@ final class RocketProfileStore: ObservableObject {
         guard Self.encoded(after) != nil else { return }
 
         let owe = after.owned.intersection(changed.union(newly))
+        // Until the change the rocket's pyro settings were what a board held
+        // that was not owed them: sent to it, or read from it.
+        let held = ActiveRocketSyncer.pyroChannels(before)
         var owing = boards
         for unitID in boards(in: rocketId) where unitID != except {
-            owing[unitID]?.owed.formUnion(owe)
+            owing[unitID]?.owe(owe, pyroHeld: held)
         }
         if owing != boards { replaceBoards(owing) }
         if let idx = rockets.firstIndex(where: { $0.id == rocketId }) {
@@ -331,6 +335,8 @@ final class RocketProfileStore: ObservableObject {
         record.lastRocketId = nil
         record.owed = settings.owned
         record.tooOldFor = []
+        // The question before the move said what the board is sent.
+        record.pyroOver = .anything
         unassignReasons[unitID] = nil
         replaceBoard(unitID, record)
     }
@@ -343,6 +349,7 @@ final class RocketProfileStore: ObservableObject {
         record.lastRocketId = rocketId
         record.owed = []
         record.tooOldFor = []
+        record.pyroOver = nil
         unassignReasons[unitID] = reason
         replaceBoard(unitID, record)
     }
@@ -353,13 +360,50 @@ final class RocketProfileStore: ObservableObject {
         guard var record = boards[unitID], !record.owed.isDisjoint(with: groups) else { return }
         record.owed.subtract(groups)
         record.tooOldFor = record.tooOldFor.subtracting(groups).union(tooOldFor)
+        if groups.contains(.pyro) { record.pyroOver = nil }
         replaceBoard(unitID, record)
     }
 
-    /// The board has yet to confirm `groups`.
-    func owe(_ groups: Set<ConfigGroup>, to unitID: String) {
+    /// The board has yet to confirm `groups`. `pyroHeld`: the pyro settings it
+    /// is known to hold, if pyro is new among them.
+    func owe(_ groups: Set<ConfigGroup>, to unitID: String, pyroHeld: [PyroChannelConfig]? = nil) {
         guard var record = boards[unitID], !groups.isSubset(of: record.owed) else { return }
-        record.owed.formUnion(groups)
+        record.owe(groups, pyroHeld: pyroHeld)
+        replaceBoard(unitID, record)
+    }
+
+    // MARK: - Pyro settings the phone has not seen
+
+    /// What the board may be sent its rocket's pyro settings over
+    /// (`BoardRecord.pyroOver`).
+    func pyroOver(of unitID: String) -> PyroOver? { boards[unitID]?.pyroOver }
+
+    /// The board is known to hold one of `settings` now: it reported them as a
+    /// write of the rocket's went out, a person saw them and said to send, or
+    /// they were written to it. Only while it is owed pyro.
+    func pyroHeld(_ settings: [[PyroChannelConfig]], on unitID: String) {
+        guard var record = boards[unitID], record.owed.contains(.pyro) else { return }
+        let over = (record.pyroOver ?? PyroOver()).with(settings)
+        guard over != record.pyroOver else { return }
+        record.pyroOver = over
+        replaceBoard(unitID, record)
+    }
+
+    /// The board was read while it is owed no pyro settings: it and its rocket
+    /// agree on them, and what it was to be sent them over is settled.
+    func pyroAgreed(_ unitID: String) {
+        guard var record = boards[unitID], record.pyroOver != nil, !record.owed.contains(.pyro) else { return }
+        record.pyroOver = nil
+        replaceBoard(unitID, record)
+    }
+
+    /// A person keeps the pyro settings the board has, over the rocket's change
+    /// that was waiting for it: the board is owed none, and is read like any
+    /// board that was changed elsewhere.
+    func keepPyro(ofBoard unitID: String) {
+        guard var record = boards[unitID], record.owed.contains(.pyro) else { return }
+        record.owed.remove(.pyro)
+        record.pyroOver = nil
         replaceBoard(unitID, record)
     }
 
@@ -376,6 +420,11 @@ final class RocketProfileStore: ObservableObject {
         }
         write(rocketId, settings, changed: [], own: groups, except: nil)
         owe(groups, to: unitID)
+        // A person sent them, whatever the board holds.
+        if var record = boards[unitID], record.owed.contains(.pyro), record.pyroOver != .anything {
+            record.pyroOver = .anything
+            replaceBoard(unitID, record)
+        }
         return groups
     }
 
@@ -648,6 +697,15 @@ final class RocketProfileStore: ObservableObject {
                 record.lastRocketId = rocket(id)?.id
             }
             record.owed.formIntersection(record.rocketId.map(owned(by:)) ?? [])
+            if record.rocketId == nil {
+                record.pyroOver = nil
+            } else if record.owed.contains(.pyro) {
+                // A change that waited when a build from before 2026-12-29 was
+                // last run: sent, as that build would have sent it.
+                record.pyroOver = record.pyroOver ?? .anything
+            } else if record.pyroOver?.any != true {
+                record.pyroOver = nil
+            }
             whole[unitID] = record
         }
         if whole != boards { replaceBoards(whole) }
@@ -704,7 +762,9 @@ final class RocketProfileStore: ObservableObject {
                 boards: unrecorded.filter { $0.value == rocket.id && !isForgotten($0.key) }.map(\.key).sorted(),
                 family: boardFamily)
             for (unitID, owed) in converted.staying {
-                boards[unitID] = BoardRecord(rocketId: rocket.id, owed: owed)
+                // What that build kept waiting is sent as it sent it: it kept
+                // nothing of what the board held before.
+                boards[unitID] = BoardRecord(rocketId: rocket.id, owed: owed, pyroOver: .anything)
             }
             for unitID in converted.leaving { unassignReasons[unitID] = .differed }
             settings.append(converted.settings)
