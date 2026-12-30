@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
  */
 class TrColors(
     val savedFlights: Color,
+    val rockets: Color,
     val myDevices: Color,
     val driftCast: Color,
     val preflight: Color,
@@ -72,8 +73,9 @@ class TrColors(
 
 val TrColorsLight = TrColors(
     savedFlights = Color(0xFF0088FF),  // blue
+    rockets = Color(0xFFFF8D28),  // orange
     myDevices = Color(0xFF6155F5),  // indigo
-    driftCast = Color(0xFFFF383C),  // red
+    driftCast = Color(0xFF546E7A),  // slate
     preflight = Color(0xFF00C3D0),  // teal
     scan = Color(0xFF34C759),  // green
     scanActive = Color(0xFFFF383C),  // red
@@ -128,8 +130,9 @@ val TrColorsLight = TrColors(
 
 val TrColorsDark = TrColors(
     savedFlights = Color(0xFF0091FF),  // blue
+    rockets = Color(0xFFFF9230),  // orange
     myDevices = Color(0xFF6D7CFF),  // indigo
-    driftCast = Color(0xFFFF4245),  // red
+    driftCast = Color(0xFF546E7A),  // slate
     preflight = Color(0xFF00D2E0),  // teal
     scan = Color(0xFF30D158),  // green
     scanActive = Color(0xFFFF4245),  // red
