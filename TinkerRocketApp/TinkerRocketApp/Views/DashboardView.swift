@@ -771,7 +771,7 @@ struct ConnectedDashboardView: View {
         } else if let scanDetail = BaseScanCopy.detail(secondsLeft: telemetry.bs_scan_s) {
             BaseScanBanner(detail: scanDetail)
         } else {
-            SearchingBanner()
+            SearchingBanner(region: device.rocketConfig?.loraRegion)
         }
         signal(fix: device.lastValidRocketFix, now: Date())
         // Keep the base station's own battery: a live indicator.
@@ -1097,7 +1097,10 @@ struct ConnectedDashboardView: View {
             now: now,
             oldAfter: Double(LoraPadPacing.staleAfterMs(gapMs: subject?.padGapMs ?? 0)) / 1000,
             trackingHealthy: dataStatus == .live,
-            baseNetworkID: device.unitID.isEmpty ? 0 : Int(device.networkID),
+            baseNetworkID: device.unitID.isEmpty ? nil : Int(device.networkID),
+            canPickChannel: relayed && RadioLines.canPickChannel(
+                hopDisabled: device.rocketConfig?.loraHopDisabled, region: device.rocketConfig?.loraRegion,
+                bwKHz: device.rocketConfig?.loraBwKHz, inFlight: device.hearsRocketInFlight(now: now)),
             gnssDetail: relayed ? nil : device,
             isLost: lost != nil
         )
@@ -1481,14 +1484,18 @@ struct BaseScanBanner: View {
 /// While the base station has yet to catch the rocket it follows (#95): there
 /// are no values to show, and the cards would make some up.
 struct SearchingBanner: View {
+    /// The base station's LoRa region ("lrg"); nil = not reported.
+    var region: UInt8? = nil
+
     var body: some View {
+        let words = RadioLines.waiting(region: region)
         HStack(alignment: .center, spacing: 12) {
             Image(systemName: "antenna.radiowaves.left.and.right.slash")
                 .font(.title2)
                 .foregroundColor(.blue)
             VStack(alignment: .leading, spacing: 2) {
-                Text("Searching for rocket…").font(.headline)
-                Text("No telemetry yet. Power on the rocket and wait for the link.")
+                Text(words.title).font(.headline)
+                Text(words.detail)
                     .font(.caption).foregroundColor(.secondary)
             }
             Spacer()
@@ -3241,9 +3248,11 @@ struct SignalStrengthView: View {
     /// #390: true while the BS is live-tracking its focused rocket — the
     /// netid-drops line renders as info instead of a warning then.
     var trackingHealthy: Bool = false
-    /// The base station's own network ID (0 before its identity readback),
-    /// for the netid-drops line.
-    var baseNetworkID: Int = 0
+    /// The base station's own network ID (nil before its identity readback, 0
+    /// when it is on no network), for the netid-drops line.
+    var baseNetworkID: Int? = nil
+    /// `RadioLines.canPickChannel`, for the same line.
+    var canPickChannel = false
     /// When set (a direct link), the GNSS bar opens this rocket's GNSS page.
     var gnssDetail: BLEDevice? = nil
     /// The link dropped: the bars are of before. The arrow still points.
@@ -3367,14 +3376,15 @@ struct SignalStrengthView: View {
             // on its own network id at the same site), not a fault — render
             // as info. The loud warning stays for the diagnostic case the
             // counter exists for: drops while hearing NO rocket.
-            // Words: NetworkCopy.dropLine, which names the ID heard ("nidh")
-            // and which device to move.
+            // Words: RadioLines, which names the ID heard ("nidh") and which
+            // device to move.
             if isBaseStation,
-               let line = NetworkCopy.dropLine(drops: telemetry.netid_drops,
-                                               heard: telemetry.netid_heard,
-                                               baseID: baseNetworkID,
-                                               appID: appNetworkID,
-                                               trackingHealthy: trackingHealthy) {
+               let line = RadioLines.otherNetwork(drops: telemetry.netid_drops,
+                                                  heard: telemetry.netid_heard,
+                                                  baseID: baseNetworkID,
+                                                  appID: appNetworkID,
+                                                  trackingHealthy: trackingHealthy,
+                                                  canPickChannel: canPickChannel) {
                 if line.warn {
                     Label(line.text, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)

@@ -201,58 +201,6 @@ internal object NetworkCopy {
     fun mismatchCount(n: Int): String =
         "$n device${if (n == 1) " is" else "s are"} on a different network ID " +
             "and can't hear the others. Connected ones move now; the rest at their next connect."
-
-    /**
-     * The base station's line for the LoRa frames it dropped because they
-     * carry another network ID ("nidd", and since 2026-12-11 the ID itself,
-     * "nidh"), and whether it is a warning; null when nothing was dropped.
-     *
-     * While the base station tracks its rocket, another pair nearby is normal
-     * traffic (#390, #1650), so that reads as information. With no rocket
-     * heard it is the fault the counter exists for, and the line names both
-     * IDs and the fix: the 2026-12-11 bench (rocket 153, base station 240)
-     * found the button that moves a board only by searching for it.
-     *
-     * [baseId] is this base station's own network ID (0 before its identity
-     * readback); [appId] the app's network ID (onboarding / My Devices, 0 =
-     * unset). iOS: `NetworkCopy.dropLine`, same words.
-     */
-    fun dropLine(
-        drops: Int?,
-        heard: Int?,
-        baseId: Int,
-        appId: Int,
-        trackingHealthy: Boolean,
-    ): Pair<String, Boolean>? {
-        val n = drops?.takeIf { it > 0 } ?: return null
-        val packets = if (n == 1) "1 packet" else "$n packets"
-        if (trackingHealthy) {
-            val from = heard?.let { "network ID $it" } ?: "other networks"
-            return "Hearing $packets from $from. Normal if another pair is nearby." to false
-        }
-        val text = StringBuilder("Network ID mismatch: ")
-        if (heard != null) {
-            text.append(
-                if (baseId > 0) "this base station is on ID $baseId and dropped $packets from ID $heard."
-                else "this base station dropped $packets from ID $heard.",
-            )
-        } else {
-            text.append("$packets dropped.")
-        }
-        val moveAll = "tap \"Move all devices to ID $appId\" in My Devices."
-        when {
-            appId <= 0 -> text.append(" Give all your devices one network in My Devices.")
-            baseId > 0 && baseId != appId -> text.append(
-                " To move this base station to ID $appId, tap \"Set Base Station to …\" in " +
-                    "Settings ▸ Network, or $moveAll",
-            )
-            else -> text.append(
-                " Connect to ${if (heard == null) "the" else "that"} board and tap " +
-                    "\"Set Rocket to …\" in Settings ▸ Network, or $moveAll",
-            )
-        }
-        return text.toString() to true
-    }
 }
 
 private const val SAME_NETWORK_EXPLAINER = NetworkCopy.SAME_NETWORK_EXPLAINER

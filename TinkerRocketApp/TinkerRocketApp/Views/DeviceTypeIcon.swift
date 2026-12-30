@@ -212,47 +212,4 @@ enum NetworkCopy {
     static func mismatchCount(_ n: Int) -> String {
         "\(n) device\(n == 1 ? " is" : "s are") on a different network ID and can't hear the others. Connected ones move now; the rest at their next connect."
     }
-
-    /// The base station's line for the LoRa frames it dropped because they
-    /// carry another network ID ("nidd", and since 2026-12-11 the ID itself,
-    /// "nidh"), and whether it is a warning; nil when nothing was dropped.
-    ///
-    /// While the base station tracks its rocket, another pair nearby is
-    /// normal traffic (#390), so that reads as information.  With no rocket
-    /// heard it is the fault the counter exists for, and the line names both
-    /// IDs and the fix: the 2026-12-11 bench (rocket 153, base station 240)
-    /// found the button that moves a board only by searching for it.
-    ///
-    /// - baseID: this base station's own network ID; 0 before its identity
-    ///   readback.
-    /// - appID: the app's network ID (onboarding / My Devices); 0 = unset.
-    ///
-    /// Android: `NetworkCopy.dropLine`, same words (NetidDropsLineTest).
-    static func dropLine(drops: Int?, heard: Int?, baseID: Int, appID: Int,
-                         trackingHealthy: Bool) -> (text: String, warn: Bool)? {
-        guard let n = drops, n > 0 else { return nil }
-        let packets = n == 1 ? "1 packet" : "\(n) packets"
-        if trackingHealthy {
-            let from = heard.map { "network ID \($0)" } ?? "other networks"
-            return ("Hearing \(packets) from \(from). Normal if another pair is nearby.", false)
-        }
-        var text = "Network ID mismatch: "
-        if let h = heard {
-            text += baseID > 0
-                ? "this base station is on ID \(baseID) and dropped \(packets) from ID \(h)."
-                : "this base station dropped \(packets) from ID \(h)."
-        } else {
-            text += "\(packets) dropped."
-        }
-        let moveAll = "tap \"Move all devices to ID \(appID)\" in My Devices."
-        if appID <= 0 {
-            text += " Give all your devices one network in My Devices."
-        } else if baseID > 0 && baseID != appID {
-            text += " To move this base station to ID \(appID), tap \"Set Base Station to …\" in Settings ▸ Network, or " + moveAll
-        } else {
-            text += " Connect to " + (heard == nil ? "the" : "that")
-                + " board and tap \"Set Rocket to …\" in Settings ▸ Network, or " + moveAll
-        }
-        return (text, true)
-    }
 }

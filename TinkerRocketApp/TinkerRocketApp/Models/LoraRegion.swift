@@ -251,6 +251,13 @@ enum LoraRegion {
         return (lo, hi)
     }
 
+    /// How many fixed channels lie side by side in the region's bands at a
+    /// bandwidth; 0 at one that the region does not allow.
+    static func fixedChannelRoom(_ p: LoraRegionProfile, bwKHz: Double) -> Int {
+        guard bwKHz > 0, bwKHz <= Double(p.maxBwKHz) + 0.5, bwKHz >= Double(p.minBwKHz) - 0.5 else { return 0 }
+        return p.fixedBands.reduce(0) { $0 + Int(($1.hiMHz - $1.loMHz + edgeSlackMHz) / (bwKHz / 1000)) }
+    }
+
     // MARK: - Commands
 
     /// Payload for cmd 85 (the override: 0 = Automatic) and cmd 86 (the

@@ -284,6 +284,15 @@ public object LoraRegion {
     }
 
     /**
+     * How many fixed channels lie side by side in the region's bands at a
+     * bandwidth; 0 at one that the region does not allow.
+     */
+    public fun fixedChannelRoom(p: LoraRegionProfile, bwKHz: Double): Int {
+        if (!(bwKHz > 0.0) || bwKHz > p.maxBwKHz + 0.5 || bwKHz < p.minBwKHz - 0.5) return 0
+        return p.fixedBands.sumOf { ((it.hiMHz - it.loMHz + EDGE_SLACK_MHZ) / (bwKHz / 1000)).toInt() }
+    }
+
+    /**
      * The byte cmd 85 (override; 0 = Automatic) and cmd 86 (the phone's
      * region) carry. A code the table doesn't know goes as 0.
      */
