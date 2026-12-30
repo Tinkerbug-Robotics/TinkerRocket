@@ -104,23 +104,23 @@ static void logMagBootState(TR_MagAuto& mag)
 #endif
 
 // #1140 item 1: the MMC5983MA's CM_FREQ and filter bandwidth are not
-// independent — the datasheet's register table pairs them, and the two sites
-// that configured this part used two different, both partly wrong, ladders.
+// independent, so begin() and the stall recovery both take the bandwidth from
+// here, keyed off the frequency actually selected. They used to have two
+// different rules, and a recovery could leave the part filtered differently
+// from how begin() brought it up.
 //
-// begin() picked BW=400 for every configured rate below 1000, so the shipping
-// 200 Hz configuration programmed CM_FREQ=200 against BW=400, a pairing the
-// table does not list. The 1000 Hz case in that same expression satisfies the
-// analogous rule exactly (BW=800), which is what makes the 200 Hz case look
-// like an oversight rather than a choice. The stall-recovery path then used a
-// third mapping — 400 at >=200, 100 below — so a recovery at a configured
-// 50/100 Hz silently reprogrammed the filter to a bandwidth begin() had never
-// chosen. The two were never reconciled.
-//
-// One derivation, keyed off the frequency actually selected, used by both.
+// 200 Hz takes BW 400. The datasheet disagrees with itself: its register table
+// lists CM_FREQ 200 with BW 200, but its specification table gives BW 200 a
+// maximum output rate of 100 Hz and BW 400 one of 225 Hz. Measured on a
+// Beetle V3 on 2026-12-30 (projects/bench/mag_rate_test), with the automatic
+// set/reset on, as here: BW 200 makes 105 samples a second, BW 400 makes 210.
+// The mean field moved by 0.2 mG at most between the two, so a calibration
+// taken at one holds at the other. The set/reset stays on: without it BW 200
+// makes 210 too, but the signs flip and an offset of tens of mG appears.
 static inline uint16_t mmcBandwidthForFreq(uint16_t cm_freq_hz)
 {
     if (cm_freq_hz >= 1000U) return 800U;   // CM_FREQ 1000 pairs with BW 800
-    if (cm_freq_hz >= 200U)  return 200U;   // CM_FREQ 200 pairs with BW 200
+    if (cm_freq_hz >= 200U)  return 400U;   // BW 200 would halve the rate
     return 100U;                            // lower rates: the quietest filter
 }
 
@@ -688,9 +688,8 @@ void SensorCollector::begin(uint8_t imu_execution_core)
             [] { return (uint32_t)millis(); }, mmc_budget_ms, mmc_attempts);
 
         bool mmc_ok = mmc_answered;
-        // #1140 item 1: bandwidth derived FROM the selected frequency, so
-        // the datasheet's CM_FREQ/BW pairing holds by construction rather
-        // than by two ladders happening to agree.
+        // #1140 item 1: bandwidth derived FROM the selected frequency, by
+        // the rule the stall recovery uses too (mmcBandwidthForFreq).
         const uint16_t mmc_freq = mmcFreqForRate(MMC5983MA_UPDATE_RATE);
         if (mmc_answered)
         {
