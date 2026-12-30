@@ -23,7 +23,7 @@ public object LoraPadPacing {
     // ── Firmware constants ──────────────────────────────────────────────
 
     public const val FAST_FRAME_BYTES: Int = 55        // SIZE_OF_LORA_FAST
-    public const val SLOW_FRAME_BYTES: Int = 25        // SIZE_OF_LORA_SLOW
+    public const val SLOW_FRAME_BYTES: Int = 27        // SIZE_OF_LORA_SLOW
     public const val PREAMBLE_SYMBOLS: Int = 12        // LORA_TELEM_PREAMBLE_SYMS
     public const val TX_RATE_HZ: Int = 2               // LORA_TX_RATE_HZ
     public const val FLIGHT_RESERVE_S: Int = 300       // LORA_DUTY_FLIGHT_RESERVE_S

@@ -45,7 +45,7 @@ MSG_ISM6HG256 = 0xA2          # carries FC time_us; dates neighbouring records
 # #850: the downlink is two interleaved frames. Both open with the same
 # 7-byte header, so seq — the whole point of this tool — is readable from
 # either without knowing which one arrived.
-# LoRa v8 (SLOW 25 B), v7 (24 B), v6 (23 B) and v5 (22 B): bs_log.telemetry_len_ok.
+# LoRa v8 (SLOW 27 B), v7 (24 B), v6 (23 B) and v5 (22 B): bs_log.telemetry_len_ok.
 SIZE_OF_LORA_FAST = bs_log.SIZE_OF_LORA_FAST
 SIZE_OF_LORA_SLOW = bs_log.SIZE_OF_LORA_SLOW
 LORA_PROTO_VERSION = bs_log.LORA_PROTO_VERSION

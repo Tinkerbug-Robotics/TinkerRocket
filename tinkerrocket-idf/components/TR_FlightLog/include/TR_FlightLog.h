@@ -143,6 +143,21 @@ public:
     uint32_t  activeBlockCount()   const { return active_n_blocks_; }
     uint32_t  activePagesWritten() const { return active_next_page_; }
 
+    // #2210: the flight ID to send over the radio (radioFlightIdFor): that of
+    // the flight prepared last since begin(), so it stays after the flight is
+    // finalized, until the next is prepared. 0 before the first. Read by the
+    // OC's loop for each SLOW frame while the flush task prepares, so it is
+    // one 16-bit value and takes no lock.
+    uint16_t  radioFlightId()      const { return radio_flight_id_; }
+
+    // For a flight that is written from recovered data (the OC's MRAM ring
+    // after a dirty start), between its prepareFlight and its finalizeFlight:
+    // none of it went out under the number that prepare took. So the flight
+    // is stored with none, as the flights the recovery scan puts back are,
+    // and the rocket sends none until a flight is prepared for logging. The
+    // number is not handed out again.
+    void      clearRadioFlightId()       { radio_flight_id_ = RADIO_FLIGHT_ID_NONE; }
+
     // Number of times the pre-allocated range has been extended mid-flight.
     // Useful for post-flight log analysis to spot overflow events.
     uint32_t  overflowExtensionCount() const { return extension_count_; }
@@ -350,6 +365,7 @@ private:
     uint32_t active_start_block_  = 0;
     uint32_t active_n_blocks_     = 0;
     uint32_t active_next_page_    = 0;  // absolute page index within the flight range
+    volatile uint16_t radio_flight_id_ = RADIO_FLIGHT_ID_NONE;  // #2210: see radioFlightId()
     uint32_t extension_count_     = 0;
     uint32_t salvaged_block_count_    = 0;  // #371: bad blocks whose pages were relocated
     uint32_t unrecoverable_page_count_ = 0; // #371: salvage pages that would not re-read

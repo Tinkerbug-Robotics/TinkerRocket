@@ -15,11 +15,13 @@ cannot be converted back to binary (it is derived and lossy).  Callers get the
 same row dicts either way; ``fmt`` says which file they came from.
 
 THE FORWARD-FILL.  A binary log holds two interleaved frame types: a 55-byte
-FAST frame five times out of six and a 25-byte SLOW frame on the sixth (LoRa
-v8; a v7 rocket's SLOW frame is 24 bytes, the same without its pyro byte, a v6
-rocket's 23, without its region byte too, and a v5 rocket's 22, without its
-status byte too; all are still read, as the base station does.  A v8 rocket's
-FAST frames are stamped v7: only the SLOW frame grew).  Each
+FAST frame five times out of six and a 27-byte SLOW frame on the sixth (LoRa
+v8; a v7 rocket's SLOW frame is 24 bytes, the same without its pyro byte and
+flight ID, a v6 rocket's 23, without its region byte too, and a v5 rocket's 22,
+without its status byte too; all are still read, as the base station does.  A
+v8 rocket's FAST frames are stamped v7: only the SLOW frame grew.  v8 was 25
+bytes for two days on bench boards, before the flight ID, #2210: those frames
+are not read, as the base station does not).  Each
 carries a subset, so a row is built by merging the frame into a running
 accumulator per rocket, exactly as the base station does in RAM.  That is what
 makes the rows rectangular, and it is why a slow frame does not blank the
@@ -41,12 +43,12 @@ BS_EVENT_MSG = 0xFD
 
 # --- LoRa frames (#850) ---------------------------------------------------
 SIZE_OF_LORA_FAST = 55
-SIZE_OF_LORA_SLOW = 25           # v8: + pyro (which charges fired, #2157)
-SIZE_OF_LORA_SLOW_V7 = 24        # a v7 rocket's: no pyro byte
+SIZE_OF_LORA_SLOW = 27           # v8: + pyro (which charges fired, #2157) + flight ID (#2210)
+SIZE_OF_LORA_SLOW_V7 = 24        # a v7 rocket's: no pyro byte, no flight ID
 SIZE_OF_LORA_SLOW_V6 = 23        # a v6 rocket's: no region byte either
 SIZE_OF_LORA_SLOW_V5 = 22        # a v5 rocket's: no status byte either
 LORA_PROTO_VERSION = 8           # the SLOW frame's; a v8 rocket's FAST frame is v7's
-LORA_PROTO_VERSION_V7 = 7        # still read: SLOW without pyro
+LORA_PROTO_VERSION_V7 = 7        # still read: SLOW without pyro and flight ID
 LORA_PROTO_VERSION_V6 = 6        # still read: the same FAST frame, SLOW without region
 LORA_PROTO_VERSION_V5 = 5        # still read: the same FAST frame, SLOW without status
 _SLOW_LEN_FOR_VERSION = {LORA_PROTO_VERSION: SIZE_OF_LORA_SLOW,
@@ -217,6 +219,13 @@ def _unpack_slow(frame, row):
     # pulse was sent; bits 0-3 are 0 while the flight computer's word was not
     # current (bit 4).
     row['pyro'] = frame[o + 17] if len(frame) == SIZE_OF_LORA_SLOW else None
+    # v8 (#2210): the flight ID, the number the rocket lists the flight's own
+    # log file with, so the two logs of one flight can be put together.  0: no
+    # flight log prepared since the rocket started, or an older frame.  A hint
+    # and not proof (it wraps at 65,535 and starts over on a wiped chip): check
+    # it against which board sent it and what the logs say.
+    (row['flight_id'],) = (struct.unpack_from('<H', frame, o + 18)
+                           if len(frame) == SIZE_OF_LORA_SLOW else (0,))
 
 
 def read_bs_bin(path):
@@ -279,7 +288,7 @@ def read_bs_bin(path):
         row['snr'] = float('nan') if snr_x10 == BS_RSSI_UNKNOWN else snr_x10 / 10.0
         row['rx_freq_mhz'] = freq_hz / 1e6
         row['frame'] = 'slow' if ftype == LORA_FRAME_SLOW else 'fast'
-        row['frame_len'] = len(frame)          # 22 (v5) to 25 (v8) for a slow frame
+        row['frame_len'] = len(frame)          # 22 (v5), 23, 24 or 27 (v8) for a slow frame
         row['lora_proto'] = ver_type >> 4
 
         prev = last_seq.get(rid)

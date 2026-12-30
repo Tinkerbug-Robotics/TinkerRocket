@@ -306,7 +306,7 @@ MSG_EXPECTED_LEN = {
     MSG_PYRO_FAULT_TRIP:   13,   # sizeof(PyroFaultTripData)
     MSG_OC_IDENTITY:       68,   # sizeof(OcIdentityData)
     MSG_SUPPLY_STATUS:     42,   # sizeof(SupplyStatusData)
-    MSG_LORA:              (22, 23, 24, 25, 55),  # #850: SLOW (LoRa v5 to v8) / FAST frames; sweep on struct-size changes (#227)
+    MSG_LORA:              (22, 23, 24, 25, 27, 55),  # #850: SLOW (LoRa v5 to v8; 25 was v8 on bench boards before #2210) / FAST frames; sweep on struct-size changes (#227)
     MSG_FLIGHT_STABILIZATION_TELEM:    (15, 19),  # legacy (mislabeled) / current (+fin cmds)
     MSG_FIN_STATUS:        22,        # FinStatusData version 1
     MSG_FLIGHT_STABILIZATION_ID: 44,  # FlightStabilizationIdData version 1

@@ -9,10 +9,11 @@ import XCTest
 /// firmware. A round-trip test would happily pass while every implementation
 /// shared the same wrong idea of the layout.
 ///
-/// bs_tiny.bin is a LoRa protocol v8 log (25-byte SLOW frames, status 0x29,
-/// region 1, pyro 0x35; the FAST frames stamped v7) and bs_tiny_v5.bin the same
-/// log as a v5 rocket sent it (22-byte SLOW frames, no status, region or pyro
-/// byte). Both render the ONE golden: none of these bytes adds a column.
+/// bs_tiny.bin is a LoRa protocol v8 log (27-byte SLOW frames, status 0x29,
+/// region 1, pyro 0x35, flight ID 529; the FAST frames stamped v7) and
+/// bs_tiny_v5.bin the same log as a v5 rocket sent it (22-byte SLOW frames, no
+/// status, region or pyro byte, no flight ID). Both render the ONE golden: none
+/// of these bytes adds a column.
 final class BSLogCSVGoldenTest: XCTestCase {
 
     private var goldenDir: URL {
@@ -101,7 +102,8 @@ final class BSLogCSVGoldenTest: XCTestCase {
             guard let firstSlow = rows.firstIndex(where: { $0.frame == "slow" }), firstSlow > 0 else {
                 return XCTFail("\(rel): a fast frame must lead the slow one")
             }
-            XCTAssertTrue(rows[..<firstSlow].allSatisfy { $0.gnssImu == 0 && $0.mount == 0 && $0.noGnssWhy == 0 && $0.region == 0 && $0.pyro == nil },
+            XCTAssertTrue(rows[..<firstSlow].allSatisfy { $0.gnssImu == 0 && $0.mount == 0 && $0.noGnssWhy == 0 && $0.region == 0 && $0.pyro == nil
+                && $0.flightId == 0 },
                           "\(rel): nothing before the first slow frame")
             // Set by the slow frame and forward-filled onto the fast rows after it.
             let want = side.int("gnss_imu")
@@ -123,11 +125,28 @@ final class BSLogCSVGoldenTest: XCTestCase {
             let wantPyro = side.int("pyro") < 0 ? nil : side.int("pyro")
             XCTAssertTrue(rows[firstSlow...].allSatisfy { $0.pyro == wantPyro },
                           "\(rel): pyro \(String(describing: wantPyro)) from the slow frame on")
+            // v8 (#2210): the flight ID, two bytes, low byte first; 0 from a v5 rocket.
+            let wantFlight = side.int("flight_id")
+            XCTAssertTrue(rows[firstSlow...].allSatisfy { $0.flightId == wantFlight },
+                          "\(rel): flight ID \(wantFlight) from the slow frame on")
         }
+        // The fixture's ID has two different bytes, so a swapped pair would show.
+        XCTAssertEqual(WireFixtures.sidecar("csv/bs_tiny.bin").int("flight_id"), 0x0211)
+    }
+
+    func testTheBenchBoards25ByteV8IsNotRead() throws {
+        // #2175's v8 SLOW frame had the pyro byte and no flight ID. It ran on
+        // bench boards for two days and in no release; the base station drops
+        // it, and so does this.
+        XCTAssertTrue(BSLogCSVGenerator.loraTelemetryLenOk(version: 8, frameType: loRaFrameSlow, len: 27))
+        XCTAssertFalse(BSLogCSVGenerator.loraTelemetryLenOk(version: 8, frameType: loRaFrameSlow, len: 25))
+        XCTAssertFalse(BSLogCSVGenerator.loraTelemetryLenOk(version: 8, frameType: loRaFrameSlow, len: 26))
+        XCTAssertFalse(BSLogCSVGenerator.loraTelemetryLenOk(version: 7, frameType: loRaFrameSlow, len: 27))
+        XCTAssertTrue(BSLogCSVGenerator.loraTelemetryLenOk(version: 7, frameType: loRaFrameSlow, len: 24))
     }
 
     func testSlowFrameAtTheOtherVersionsLengthIsSkipped() throws {
-        // v6 header on a 22-byte slow frame, v5 header on a 25-byte one, and v7
+        // v6 header on a 22-byte slow frame, v5 header on a 27-byte one, and v7
         // on it too: rewrite the version nibble of each slow frame.
         for (rel, wrongVersion) in [("csv/bs_tiny_v5.bin", 6), ("csv/bs_tiny.bin", 5), ("csv/bs_tiny.bin", 7)] {
             var bin = try bytes(rel)
@@ -143,7 +162,7 @@ final class BSLogCSVGoldenTest: XCTestCase {
             XCTAssertTrue(rows.allSatisfy { $0.frame == "fast" }, rel)
             // Nothing from a skipped frame leaks into the forward-fill.
             XCTAssertTrue(rows.allSatisfy { $0.camA == 0 && $0.maxAlt == 0 && $0.gnssImu == 0 && $0.mount == 0
-                && $0.noGnssWhy == 0 && $0.pyro == nil }, rel)
+                && $0.noGnssWhy == 0 && $0.pyro == nil && $0.flightId == 0 }, rel)
             XCTAssertEqual(events.count, 1, rel)
             // The CSV still renders, header plus 10 rows plus the event.
             let csv = try BSLogCSVGenerator.writeCSV(bin)

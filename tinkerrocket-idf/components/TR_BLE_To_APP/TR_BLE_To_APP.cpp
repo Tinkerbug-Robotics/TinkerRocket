@@ -2616,6 +2616,15 @@ String TR_BLE_To_APP::buildTelemetryJSON(const TelemetryData& data)
     // ── Tier 2: attitude + IMU detail (dropped only under MTU pressure) ───
     // ("rid" moved to the head of Tier 1 — #570: it is the demux key.)
 
+    // #2210: the flight ID of a relayed rocket, at most 12 B. Not Tier 1: the
+    // base station's log has it in every SLOW frame, so a phone whose link is
+    // too narrow for it loses a shortcut and nothing else. First in Tier 2
+    // because a relayed frame is already cut in Tier 3 at MTU 512: anywhere
+    // lower it would never be sent. The base station sets it on one frame in
+    // a few (bsRelayFlightId), so what it pushes off the tail is back on the
+    // next frame.
+    if (data.flight_id != 0) { addUint("fid", data.flight_id); }
+
     // Roll command + quaternion — quat at 3 decimals gives ~0.06° angle
     // error in the derived Euler display, well under the dashboard's
     // %.1f° formatting.  Saves ~4 B per frame vs 4 decimals.

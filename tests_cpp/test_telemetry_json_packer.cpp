@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -344,8 +345,9 @@ namespace {
 // RelayWithFixKeepsMoreOfTier3's frame as TR_BLE_To_APP builds it now. rui:
 // the ID, "" (not known now), or nullptr (an older rocket: no key). flight:
 // the wider numbers a flight prints. pr: the fired report, or -1 (not
-// reported: no key).
-void packRelay(TelemetryJsonPacker& pk, const char* rui, bool flight, int pr)
+// reported: no key). fid: the flight ID (#2210), or 0 (none, or not this
+// frame's turn: no key).
+void packRelay(TelemetryJsonPacker& pk, const char* rui, bool flight, int pr, uint32_t fid = 0)
 {
     pk.addInt("rid", 7);
     if (rui != nullptr) pk.addString("rui", rui);
@@ -369,6 +371,7 @@ void packRelay(TelemetryJsonPacker& pk, const char* rui, bool flight, int pr)
     pk.addFloat("cur", -285.0f, 1);
     pk.addFloat("vol", 7.90f, 2);
     pk.endTier1();
+    if (fid != 0) pk.addUint("fid", fid);
     pk.addFloat("rcmd", 0.0f, 1);
     pk.addFloat("q0", 0.707f, 3);
     pk.addFloat("q1", -0.012f, 3);
@@ -404,11 +407,11 @@ void packRelay(TelemetryJsonPacker& pk, const char* rui, bool flight, int pr)
 }
 
 std::string relayFrame(size_t window, const char* rui, bool flight, bool* tier1_cut = nullptr,
-                       int pr = -1)
+                       int pr = -1, uint32_t fid = 0)
 {
     char buf[640];
     TelemetryJsonPacker pk(buf, sizeof(buf), window);
-    packRelay(pk, rui, flight, pr);
+    packRelay(pk, rui, flight, pr, fid);
     if (tier1_cut != nullptr) *tier1_cut = pk.tier1Dropped();
     return std::string(buf);
 }
@@ -522,6 +525,86 @@ TEST(TelemetryJsonPacker, AFiredReportOfZeroIsSentAndNoneIsNot)
 {
     EXPECT_TRUE(has(relayFrame(509, "a1b2c3d4", false, nullptr, 0), "\"pr\":0,"));
     EXPECT_FALSE(has(relayFrame(509, "a1b2c3d4", false), "\"pr\""));
+}
+
+// ── The flight ID of a relayed rocket ("fid", #2210) ──
+// The number that joins the rocket's log to the base station's. First in Tier
+// 2, and the base station sets it on one frame in a few (bsRelayFlightId).
+
+namespace {
+
+// The keys of a frame, in order.
+std::vector<std::string> keysOf(const std::string& frame)
+{
+    std::vector<std::string> keys;
+    for (size_t at = 0; (at = frame.find('"', at)) != std::string::npos;)
+    {
+        const size_t end = frame.find('"', at + 1);
+        if (end == std::string::npos) break;
+        if (end + 1 < frame.size() && frame[end + 1] == ':') keys.push_back(frame.substr(at + 1, end - at - 1));
+        at = end + 1;
+    }
+    return keys;
+}
+
+}  // namespace
+
+// MTU 512: it is on the frame, right behind Tier 1 and with Tier 1 whole, at
+// its widest and with the widest fired report beside it. What it costs comes
+// off the bottom of Tier 3: two keys at most, and never one above the base
+// station's battery.
+TEST(TelemetryJsonPacker, RelayedFlightIdLeadsTier2AndCostsTheTailOnly)
+{
+    for (bool flight : {false, true})
+    {
+        bool cut_without = true, cut_with = true;
+        const std::string without = relayFrame(509, "a1b2c3d4", flight, &cut_without, 0x1FF);
+        const std::string with = relayFrame(509, "a1b2c3d4", flight, &cut_with, 0x1FF, 65535);
+        EXPECT_LE(with.size(), 509u);
+        EXPECT_FALSE(cut_without);
+        EXPECT_FALSE(cut_with);
+        EXPECT_TRUE(has(with, ",\"vol\":7.90,\"fid\":65535,\"rcmd\":")) << with;
+        EXPECT_TRUE(has(with, ",\"bcur\":-120,")) << with;
+        EXPECT_TRUE(has(with, "\"tr\":2}")) << with;     // as without it: no advisory
+
+        const std::vector<std::string> a = keysOf(without), b = keysOf(with);
+        std::vector<std::string> lost;
+        for (const std::string& k : a)
+            if (std::find(b.begin(), b.end(), k) == b.end()) lost.push_back(k);
+        EXPECT_LE(lost.size(), 2u) << with;
+        for (const std::string& k : lost)
+            EXPECT_TRUE(k == "pvol" || k == "pc1" || k == "pc2" || k == "rxk" || k == "wrk" ||
+                        k == "frx" || k == "fdr" || k == "hx" || k == "hy" || k == "hz")
+                << "lost " << k << ": " << with;
+        // And nothing came in that the frame without it did not have.
+        for (const std::string& k : b)
+            if (k != "fid") EXPECT_NE(std::find(a.begin(), a.end(), k), a.end()) << k;
+    }
+}
+
+// Not its turn, or none to report: the frame is the one from before the key.
+TEST(TelemetryJsonPacker, ARelayedFrameWithoutAFlightIdIsUnchanged)
+{
+    for (size_t window : {20u, 182u, 244u, 509u})
+        for (bool flight : {false, true})
+            EXPECT_EQ(relayFrame(window, "a1b2c3d4", flight, nullptr, 0x113, 0),
+                      relayFrame(window, "a1b2c3d4", flight, nullptr, 0x113)) << window;
+    EXPECT_FALSE(has(relayFrame(509, "a1b2c3d4", false), "\"fid\""));
+}
+
+// An older iPhone (MTU 185): Tier 1 itself does not fit there, so nothing below
+// it goes in and the frame is the one without the key, byte for byte. That
+// phone reads the flight ID from the base station's log instead.
+TEST(TelemetryJsonPacker, ANarrowLinkCarriesNoFlightIdAndLosesNothingForIt)
+{
+    for (bool flight : {false, true})
+    {
+        bool cut = false;
+        const std::string with = relayFrame(182, "a1b2c3d4", flight, &cut, 0x113, 65535);
+        EXPECT_TRUE(cut);
+        EXPECT_FALSE(has(with, "\"fid\""));
+        EXPECT_EQ(with, relayFrame(182, "a1b2c3d4", flight, nullptr, 0x113));
+    }
 }
 
 // The GNSS IMU dot's reason ("gw", FC_STATUS v4) on the pad: a V10's READY frame

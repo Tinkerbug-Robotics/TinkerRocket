@@ -362,8 +362,13 @@ static std::string flightlogBuildFileListJson(uint8_t page, size_t per_page,
     // `per_page` is what the app asked for, derived from the MTU it
     // negotiated, or 0 when the app sent no per_page byte — which every app
     // predating this does, so 0 has to keep meaning the historical 5.
+    //
+    // #2210: sized for entries with a flight ID ("fid"), which this list has.
+    // An app sizes its request for entries without one, so this may serve a
+    // shorter page than it asked for, which both apps take (#1144).
     const size_t FILES_PER_PAGE = tr_flightlog::wire_format::clampFileListPerPage(
-        per_page, max_notify_bytes);
+        per_page, max_notify_bytes,
+        tr_flightlog::wire_format::kFileListEntryWithIdMaxBytes);
 
     static tr_flightlog::FlightIndexEntry entries[
         tr_flightlog::FlightIndex::MAX_ENTRIES];
@@ -391,7 +396,7 @@ static std::string flightlogBuildFileListJson(uint8_t page, size_t per_page,
     // exact silent-empty failure this issue is about. 512 was already only
     // just enough for 5 entries and nowhere near enough for the new ceiling.
     static char json[tr_flightlog::wire_format::kFileListMaxPerPage *
-                         (tr_flightlog::wire_format::kFileListEntryMaxBytes + 1) +
+                         (tr_flightlog::wire_format::kFileListEntryWithIdMaxBytes + 1) +
                      2];
     const size_t json_len = tr_flightlog::wire_format::encodeFileListJson(
         entries + s, n, json, sizeof(json));
@@ -8723,6 +8728,10 @@ static bool buildLoRaPayload(uint8_t out_payload[SIZE_OF_LORA_BUDGET], uint16_t 
     lora.region = g_lora_active_region;
     // v8: which charges fired, and a pyro fault trip.
     lora.pyro = loraPyroNow(ns);
+    // v8 (#2210): the flight ID, the one this flight's file is listed with
+    // ("fid", flightlogBuildFileListJson). From the flight-log prepare on, so
+    // on the pad too, and after the landing until the next prepare.
+    lora.flight_id = flightlog.radioFlightId();
 
     if (frame_type == LORA_FRAME_SLOW)
     {
@@ -8946,10 +8955,10 @@ static void serviceLoRa()
                                       frame_type == LORA_FRAME_SLOW);
 
         // Persist the exact bytes that just went on the air as a LORA_MSG
-        // (0xF1) record.  #850: that is now 55 B (FAST) or 25 B (SLOW), so
+        // (0xF1) record.  #850: that is now 55 B (FAST) or 27 B (SLOW), so
         // this logs payload_len, NOT sizeof(payload) — the buffer is sized for
         // the larger frame and a slow frame would otherwise be recorded with
-        // 30 bytes of trailing zeros that every parser would read as data.  The type has always been in the wire format and
+        // 28 bytes of trailing zeros that every parser would read as data.  The type has always been in the wire format and
         // every decoder already knows it, but nothing had emitted it — so
         // the rocket log carried no evidence the radio had even keyed up,
         // and a lost base-station log meant the whole downlink measurement
@@ -11757,7 +11766,7 @@ static void printLoRaPayloadDebug()
                   (double)decoded.altitude_rate,
                   (double)decoded.max_alt,
                   (double)decoded.max_speed);
-    ESP_LOGI("LORA", "LoRa tx state/flags=%u/%u%u%u%u | acc=%.1f,%.1f,%.1f | gyro=%.1f,%.1f,%.1f | v/i/soc=%.2f/%.0f/%.0f | pyro=0x%02x",
+    ESP_LOGI("LORA", "LoRa tx state/flags=%u/%u%u%u%u | acc=%.1f,%.1f,%.1f | gyro=%.1f,%.1f,%.1f | v/i/soc=%.2f/%.0f/%.0f | pyro=0x%02x | flight=%u",
                   (unsigned)decoded.rocket_state,
                   decoded.launch_flag ? 1U : 0U,
                   decoded.vel_u_apogee_flag ? 1U : 0U,
@@ -11772,7 +11781,8 @@ static void printLoRaPayloadDebug()
                   (double)decoded.voltage,
                   (double)decoded.current,
                   (double)decoded.soc,
-                  (unsigned)decoded.pyro);
+                  (unsigned)decoded.pyro,
+                  (unsigned)decoded.flight_id);
 }
 
 // #398: per-task CPU utilization sampler.
@@ -13252,6 +13262,10 @@ static bool initLoggingSubsystem()
             uint32_t fid = 0;
             if (flightlog.prepareFlight(fid) == tr_flightlog::Status::Ok)
             {
+                // #2210: these bytes are the end of an earlier session. They
+                // were never on the radio under the flight ID this prepare
+                // took, so the file is listed with none and none is sent.
+                flightlog.clearRadioFlightId();
                 const uint32_t bytes = logger.drainMramToSink();
                 char name[40];
                 // #1155 item 19: "flight_mram_recovered_%lu.bin" was 28+ chars

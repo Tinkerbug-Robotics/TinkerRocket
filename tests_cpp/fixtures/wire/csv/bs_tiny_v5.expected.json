@@ -10,4 +10,5 @@
  "mount": 0,
  "no_gnss_why": 0,
  "region": 0,
- "pyro": -1}
+ "pyro": -1,
+ "flight_id": 0}

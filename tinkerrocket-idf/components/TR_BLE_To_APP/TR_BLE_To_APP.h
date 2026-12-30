@@ -103,6 +103,14 @@ public:
         // rocket's own on a direct link, the v7 SLOW frame's on a relayed one.
         // 0 = none, or a rocket from before v7 (not emitted).
         uint8_t lora_region = 0;
+        // #2210: the flight ID ("fid"), the number that joins a rocket's log to
+        // a base station's, as the rocket's last v8 SLOW frame said. For the
+        // base station, and not on every frame it relays (bsRelayFlightId).
+        // 0 = not emitted: none to report (no flight log prepared since the
+        // rocket started, a rocket from before it) or not this frame's turn.
+        // A rocket never sets it: on a direct link the file list has each
+        // flight's ("fid" there too), and its frames have no room to spare.
+        uint16_t flight_id = 0;
         // #2157: which charges a relayed rocket fired, as its last v8 SLOW
         // frame said, for the base station ("pr"): bits 0-3 CH1 to CH4 fired,
         // bit 4 the flight computer's word was current, bit 5 a pyro fault

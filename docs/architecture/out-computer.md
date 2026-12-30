@@ -471,6 +471,17 @@ back `INFLIGHT`, and a fresh one would refill the budget. A launch that skipped 
 #1659 page turn, so its write can still pay a sector erase. An OC reset between the launch
 and the write, tens of milliseconds, still finds no `INFLIGHT` token.
 
+**Every log the rocket prepares has a flight ID, and it is the one the radio sends (#2210).**
+`TR_FlightLog` takes it in `prepareFlightLocked`, after any old flights were removed for room, from
+the index's save count (`radioFlightIdFor(index_.sequence() + 1)`), and stores it in the flight's
+index entry when the flight is finalized (`FlightIndexEntry.radio_flight_id`, two bytes that were
+spare). Until then it is in RAM only. So nothing is written to the chip for it, and the #1176 flight
+token is not involved. `buildLoRaPayload` puts `radioFlightId()` into every SLOW frame, and
+`flightlogBuildFileListJson` lists it. A flight the recovery scan puts back is listed with none, and
+so is one written from the MRAM ring after a dirty start (`clearRadioFlightId`): none of those bytes
+went out under the number their prepare took. What the number is for, and what a reader may and may
+not conclude from it, is in [Protocols](protocols.md).
+
 **A NAND that fails to mount at power-on is retried, on the ground only (#1228).**
 `initPeripherals()` brings the radio and the FC link up around a dead logger (#1132),
 so the storage row goes red instead of the whole downlink going dark — and the loop
@@ -495,7 +506,7 @@ board's hardware ID behind the name, so the base station can tell the apps which
 on a rocket id (see [Base Station](base-station.md), "Receiving").
 
 Five of six frames are FAST ones, the sixth is SLOW and says, among other things, which charges
-fired. After a firing the next two frames are SLOW ones, whatever their turn
+fired and which flight this is (the flight ID, `flightlog.radioFlightId()`, #2210). After a firing the next two frames are SLOW ones, whatever their turn
 (`fired_first_policy.h`, #2157), and never more than two in a row, so that the position keeps every
 third frame while several channels fire. What that byte means is in [Protocols](protocols.md).
 
@@ -611,7 +622,7 @@ The authoritative list is the dispatch chain itself. A few worth knowing:
 | Cmd | Effect | Rail |
 |---|---|---|
 | 1 | Toggle camera recording | off ok |
-| 2 | File list (paginated, 5/page) — answers `[]` with the rail off (log not initialised; logged, #1145) | on |
+| 2 | File list (paginated, 5/page) — answers `[]` with the rail off (log not initialised; logged, #1145). An entry of a flight with a flight ID ends in `"fid"` (#2210) | on |
 | 3 | Delete file — refused while `INFLIGHT`; refused with the rail off (log not initialised) | on |
 | 5, 6 | Simulation config, simulation start. Refused, and the app told: waited more than 2 s, and a start whose config did. Refused with a line on the console: `INFLIGHT` | on |
 | 7, 16, 25 | Stop the simulation, the ground test, the servo test. Never refused for their age | on |

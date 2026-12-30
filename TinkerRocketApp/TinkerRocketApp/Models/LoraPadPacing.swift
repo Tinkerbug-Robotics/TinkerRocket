@@ -23,7 +23,7 @@ enum LoraPadPacing {
     // MARK: - Firmware constants
 
     static let fastFrameBytes = 55        // SIZE_OF_LORA_FAST
-    static let slowFrameBytes = 25        // SIZE_OF_LORA_SLOW
+    static let slowFrameBytes = 27        // SIZE_OF_LORA_SLOW
     static let preambleSymbols = 12       // LORA_TELEM_PREAMBLE_SYMS
     static let txRateHz = 2               // LORA_TX_RATE_HZ
     static let flightReserveS = 300       // LORA_DUTY_FLIGHT_RESERVE_S

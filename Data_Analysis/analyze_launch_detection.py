@@ -70,7 +70,7 @@ MSG_EXPECTED_LEN = {
     MSG_LORA_UPLINK:      13,   # sizeof(LoRaUplinkData)
     MSG_PYRO_FAULT_TRIP:  13,   # sizeof(PyroFaultTripData)
     MSG_SUPPLY_STATUS:    42,   # sizeof(SupplyStatusData)
-    MSG_LORA:             (22, 23, 24, 25, 55),  # #850: SLOW (LoRa v5 to v8) / FAST frames; sweep on struct-size changes (#227)
+    MSG_LORA:             (22, 23, 24, 25, 27, 55),  # #850: SLOW (LoRa v5 to v8; 25 was v8 on bench boards before #2210) / FAST frames; sweep on struct-size changes (#227)
 }
 
 FMT_ISM6       = '<I hhh hhh hhh'

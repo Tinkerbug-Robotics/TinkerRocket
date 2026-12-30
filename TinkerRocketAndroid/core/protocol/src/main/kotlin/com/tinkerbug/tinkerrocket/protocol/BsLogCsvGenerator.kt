@@ -26,17 +26,20 @@ import kotlin.math.withSign
  * alternate between half-empty rows.
  *
  * FOUR LORA PROTOCOL VERSIONS are read, as the v8 base station reads them
- * (`loraTelemetryLenOk`): v8, whose SLOW frame is 25 bytes (v7's 24 plus a
- * `pyro` byte at offset 24: which charges fired, #2157; its FAST frames are
- * stamped v7); v7, whose SLOW frame is 24 bytes (v6's 23 plus a
+ * (`loraTelemetryLenOk`): v8, whose SLOW frame is 27 bytes (v7's 24 plus a
+ * `pyro` byte at offset 24: which charges fired, #2157, and the flight ID at
+ * offset 25, two bytes, #2210; its FAST frames are stamped v7.  v8 was 25
+ * bytes on bench boards for two days before the flight ID: not read, as the
+ * base station does not); v7, whose SLOW frame is 24 bytes (v6's 23 plus a
  * `region` byte at offset 23: the LoRa region the rocket transmits under);
  * v6, whose SLOW frame is 23 bytes (v5's 22 plus a `status` byte at offset 22:
  * bits 0-1 the gnss-sdr-dev board's IMU aiding, bits 2-3 an AUTO mounting's
  * pad confirmation, #1755, bits 4-5 why the navigation filter started without
  * GNSS); and v5, whose SLOW frame is 22 bytes with no status (read as 0).  The
- * FAST frame is 55 bytes in all four.  The status, region and pyro bytes reach
- * [Row.gnssImu], [Row.mount], [Row.noGnssWhy], [Row.region] and [Row.pyro]
- * only; the CSV layout is the same for every version.
+ * FAST frame is 55 bytes in all four.  The status, region and pyro bytes and
+ * the flight ID reach [Row.gnssImu], [Row.mount], [Row.noGnssWhy],
+ * [Row.region], [Row.pyro] and [Row.flightId] only; the CSV layout is the same
+ * for every version.
  *
  * Ports of [ecefToGeodetic] and [eulerFromQuat] are deliberately literal
  * transcriptions of `TR_Coordinates::ecefToGeodetic` and
@@ -64,8 +67,8 @@ public class BsLogCsvGenerator {
         internal const val BS_EVENT_MSG = 0xFD
 
         internal const val SIZE_OF_LORA_FAST = 55
-        internal const val SIZE_OF_LORA_SLOW = 25      // v8: v7's 24 + pyro
-        internal const val SIZE_OF_LORA_SLOW_V7 = 24   // a v7 rocket: no pyro byte
+        internal const val SIZE_OF_LORA_SLOW = 27      // v8: v7's 24 + pyro + the flight ID (#2210)
+        internal const val SIZE_OF_LORA_SLOW_V7 = 24   // a v7 rocket: no pyro byte, no flight ID
         internal const val SIZE_OF_LORA_SLOW_V6 = 23   // a v6 rocket: no region byte either
         internal const val SIZE_OF_LORA_SLOW_V5 = 22   // a v5 rocket: no status byte either
         internal const val LORA_PROTO_VERSION = 8      // the SLOW frame's; a v8 rocket's FAST frame is v7's
@@ -120,7 +123,7 @@ public class BsLogCsvGenerator {
 
         /**
          * The firmware's `loraTelemetryLenOk`: a frame is telemetry this build
-         * reads only as (v8 to v5, FAST, 55), (v8, SLOW, 25), (v7, SLOW, 24),
+         * reads only as (v8 to v5, FAST, 55), (v8, SLOW, 27), (v7, SLOW, 24),
          * (v6, SLOW, 23) or (v5, SLOW, 22).  Type and length must agree, so a
          * corrupt type nibble can never send a short frame into the fast decoder.
          */
@@ -231,6 +234,14 @@ public class BsLogCsvGenerator {
          * reported, from an older rocket.  No CSV column.
          */
         var pyro: Int? = null
+        /**
+         * v8 (#2210): the flight ID, the number the rocket lists this flight's own log
+         * file with ("fid"), so the two logs of one flight can be put together.  0:
+         * none (no flight log prepared since the rocket started, or an older rocket).
+         * A hint and not proof: check it against which board sent it and what the
+         * logs say.  No CSV column.
+         */
+        var flightId = 0
 
         var gap = -1
 
@@ -248,7 +259,7 @@ public class BsLogCsvGenerator {
             r.maxAlt = maxAlt; r.maxSpeed = maxSpeed
             r.voltage = voltage; r.current = current; r.soc = soc
             r.camA = camA; r.servoA = servoA; r.gnssImu = gnssImu; r.mount = mount
-            r.noGnssWhy = noGnssWhy; r.region = region; r.pyro = pyro
+            r.noGnssWhy = noGnssWhy; r.region = region; r.pyro = pyro; r.flightId = flightId
             return r
         }
     }
@@ -323,8 +334,8 @@ public class BsLogCsvGenerator {
     }
 
     /**
-     * Writes ONLY what the slow frame carries.  [f] is a v8 frame (25 bytes),
-     * a v7 one (24, no pyro byte: not reported), a v6 one (23, no region byte:
+     * Writes ONLY what the slow frame carries.  [f] is a v8 frame (27 bytes),
+     * a v7 one (24, no pyro byte: not reported, and no flight ID: 0), a v6 one (23, no region byte:
      * region 0) or a v5 one (22, no status byte: no board and no mounting state
      * reported either), as the firmware's unpackLoRaSlowV7Bytes,
      * unpackLoRaSlowV6Bytes and unpackLoRaSlowV5Bytes do.
@@ -343,6 +354,7 @@ public class BsLogCsvGenerator {
         r.noGnssWhy = if (f.size >= SIZE_OF_LORA_SLOW_V6) (u8(f, o + 15) and LORA_SLOW_NO_GNSS_MASK) shr LORA_SLOW_NO_GNSS_SHIFT else 0
         r.region = if (f.size >= SIZE_OF_LORA_SLOW_V7) u8(f, o + 16) else 0
         r.pyro = if (f.size == SIZE_OF_LORA_SLOW) u8(f, o + 17) else null
+        r.flightId = if (f.size == SIZE_OF_LORA_SLOW) u16(f, o + 18) else 0
     }
 
     // ---- geodesy / attitude ----------------------------------------------

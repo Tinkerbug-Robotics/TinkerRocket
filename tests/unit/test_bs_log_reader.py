@@ -130,7 +130,7 @@ def _fast_frame(seq, *, palt=1234, sats=11):
 
 
 def _slow_frame(seq, *, cam_ma=1480, servo_ma=340, volt_u8=187, gnss_imu=0, mount=0, no_gnss_why=0,
-                region=1, pyro=0x10, soc=79, v5=False, v6=False, v7=False):
+                region=1, pyro=0x10, flight_id=0, soc=79, v5=False, v6=False, v7=False):
     size = (bs_log.SIZE_OF_LORA_SLOW_V5 if v5 else
             bs_log.SIZE_OF_LORA_SLOW_V6 if v6 else
             bs_log.SIZE_OF_LORA_SLOW_V7 if v7 else bs_log.SIZE_OF_LORA_SLOW)
@@ -145,6 +145,7 @@ def _slow_frame(seq, *, cam_ma=1480, servo_ma=340, volt_u8=187, gnss_imu=0, moun
         b[7 + 16] = region                            # v7 region
     if not v5 and not v6 and not v7:
         b[7 + 17] = pyro                              # v8 pyro
+        struct.pack_into('<H', b, 7 + 18, flight_id)  # v8 flight ID (#2210)
     o = 7
     b[o:o + 3] = (2500).to_bytes(3, 'little')         # max_alt
     struct.pack_into('<h', b, o + 3, 120)             # max_speed
@@ -272,7 +273,7 @@ def test_v6_slow_frame_carries_the_gnss_imu_and_v5_reads_as_none(tmp_path):
     rows, _, _ = bs_log.read_bs_log(p)
     assert [r['frame'] for r in rows] == ['slow', 'fast', 'slow', 'slow']
     assert [r['gnss_imu'] for r in rows] == [2, 2, 3, 0]   # forward-filled across the fast frame
-    assert [r['frame_len'] for r in rows] == [25, 55, 25, 22]
+    assert [r['frame_len'] for r in rows] == [27, 55, 27, 22]
     assert [r['lora_proto'] for r in rows] == [8, 7, 8, 5]
     assert rows[3]['cam_a'] == pytest.approx(0.9)          # every v5 field still read
 
@@ -316,7 +317,7 @@ def test_v7_slow_frame_carries_the_region_and_v6_reads_as_none(tmp_path):
                    _rx_record(1100, _slow_frame(2, v6=True, gnss_imu=1))])
     rows, _, _ = bs_log.read_bs_log(p)
     assert [r['region'] for r in rows] == [9, 9, 0]       # forward-filled; a v6 frame: none
-    assert [r['frame_len'] for r in rows] == [25, 55, 23]
+    assert [r['frame_len'] for r in rows] == [27, 55, 23]
     assert [r['lora_proto'] for r in rows] == [8, 7, 6]
     assert rows[2]['gnss_imu'] == 1                       # v6 status still read
 
@@ -337,6 +338,47 @@ def test_v8_slow_frame_says_which_charges_fired_and_v7_reads_as_not_reported(tmp
     assert rows[1]['pyro'] & bs_log.LORA_PYRO_FC_CURRENT
     assert rows[1]['pyro'] & bs_log.LORA_PYRO_FAULT_TRIP
     assert rows[4]['region'] == 4 and rows[4]['cam_a'] == pytest.approx(0.9)   # all v7 sends is read
+
+
+def test_v8_slow_frame_carries_the_flight_id_and_older_frames_read_as_none(tmp_path):
+    # #2210: two bytes behind the pyro byte, low byte first; 0 is "none", from
+    # a rocket that has prepared no flight log and from every older frame
+    p = tmp_path / 'lora_015.bin'
+    _write_log(p, [_rx_record(50, _fast_frame(0)),
+                   _rx_record(100, _slow_frame(1, flight_id=0x0211)),
+                   _rx_record(600, _fast_frame(2)),
+                   _rx_record(1100, _slow_frame(3, flight_id=65535, pyro=0x35)),
+                   _rx_record(1600, _slow_frame(4, flight_id=0)),
+                   _rx_record(2100, _slow_frame(5, v7=True, region=4, cam_ma=900)),
+                   _rx_record(2600, _slow_frame(6, v6=True)),
+                   _rx_record(3100, _slow_frame(7, v5=True))])
+    rows, _, _ = bs_log.read_bs_log(p)
+    assert [r.get('flight_id') for r in rows] == [None, 529, 529, 65535, 0, 0, 0, 0]   # forward-filled
+    assert rows[3]['pyro'] == 0x35                                   # the byte before it is its own
+    assert rows[5]['region'] == 4 and rows[5]['cam_a'] == pytest.approx(0.9)   # all v7 sends is read
+
+
+def test_the_flight_id_sits_where_the_firmware_puts_it():
+    off = c_offsets('LoRaSlowData')
+    assert off['flight_id'] == bs_log.LORA_HDR_LEN + 18
+    assert off['pyro'] == bs_log.LORA_HDR_LEN + 17
+    assert bs_log.SIZE_OF_LORA_SLOW == off['flight_id'] + 2
+    assert bs_log.SIZE_OF_LORA_SLOW_V7 == off['pyro']
+
+
+def test_the_25_byte_v8_of_the_bench_boards_is_not_read(tmp_path):
+    # #2175's v8 SLOW frame (pyro, no flight ID) ran on bench boards for two
+    # days and in no release; the base station drops it, and so does this
+    p = tmp_path / 'lora_016.bin'
+    bench = _slow_frame(1)[:25]
+    _write_log(p, [_rx_record(50, _fast_frame(0)), _rx_record(100, bench),
+                   _rx_record(600, _fast_frame(2))])
+    rows, _, _ = bs_log.read_bs_log(p)
+    assert [r['seq'] for r in rows] == [0, 2]
+    assert not bs_log.telemetry_len_ok(8, bs_log.LORA_FRAME_SLOW, 25)
+    assert not bs_log.telemetry_len_ok(8, bs_log.LORA_FRAME_SLOW, 26)
+    assert bs_log.telemetry_len_ok(8, bs_log.LORA_FRAME_SLOW, 27)
+    assert sorted(bs_log.TELEMETRY_LENS) == [22, 23, 24, 27, 55]
 
 
 def test_the_pyro_bits_are_the_firmware_s():
@@ -391,7 +433,10 @@ def test_the_v8_and_v5_goldens_read_alike():
     assert all(r.get('region', 0) == 0 for r in v5_rows)
     assert {r['pyro'] for r in v8_rows if r['frame'] == 'slow'} == {0x35}   # v8: CH1 and CH3 fired
     assert all(r.get('pyro') is None for r in v5_rows)
-    skip = {'gnss_imu', 'mount', 'no_gnss_why', 'region', 'pyro', 'frame_len', 'lora_proto'}
+    assert {r['flight_id'] for r in v8_rows if r['frame'] == 'slow'} == {529}   # v8 (#2210)
+    assert all(r.get('flight_id', 0) == 0 for r in v5_rows)
+    skip = {'gnss_imu', 'mount', 'no_gnss_why', 'region', 'pyro', 'flight_id', 'frame_len',
+            'lora_proto'}
 
     def same(r):   # NaN (an unknown RSSI) compares equal to itself here
         return {k: ('nan' if isinstance(v, float) and v != v else v)

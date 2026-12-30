@@ -31,6 +31,14 @@ size_t encodeFileListJson(const FlightIndexEntry* entries, size_t count,
                                     static_cast<unsigned>(entries[i].final_bytes));
         if (written < 0) return 0;
         if (!put_str(numbuf)) return 0;
+        // #2210: the flight ID, when the entry has one.
+        if (entries[i].radio_flight_id != RADIO_FLIGHT_ID_NONE) {
+            if (!put_str(",\"fid\":")) return 0;
+            written = std::snprintf(numbuf, sizeof(numbuf), "%u",
+                                    static_cast<unsigned>(entries[i].radio_flight_id));
+            if (written < 0) return 0;
+            if (!put_str(numbuf)) return 0;
+        }
         if (!put('}')) return 0;
     }
     if (!put(']')) return 0;

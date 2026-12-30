@@ -120,12 +120,18 @@ The rules are in `LoraUplinkMark.h`, the sending half in `bs_uplink_queue.h`. An
 most 44 bytes, of which 33 are payload.
 
 **The downlink is two frames, and only one of them grew at version 8 (#2157).** Five FAST frames
-(55 bytes: position, attitude, health) go to one SLOW frame (25 bytes: battery, maxima, rail
-currents, region, charges). Byte 5 holds the version in its high half and the frame type in its low
-half. A rocket on version 8 stamps its SLOW frames 8 and its FAST frames 7. A base station drops
-every frame of a version it does not know, so one from before version 8 loses the battery, the
-maxima and the region of such a rocket, and keeps its position, altitude and state. A base station
-on version 8 reads 5, 6, 7 and 8, so it is updated first.
+(55 bytes: position, attitude, health) go to one SLOW frame (27 bytes: battery, maxima, rail
+currents, region, charges, flight ID). Byte 5 holds the version in its high half and the frame type
+in its low half. A rocket on version 8 stamps its SLOW frames 8 and its FAST frames 7. A base
+station drops every frame of a version it does not know, so one from before version 8 loses the
+battery, the maxima and the region of such a rocket, and keeps its position, altitude and state. A
+base station on version 8 reads 5, 6, 7 and 8, so it is updated first.
+
+Version 8 had a 25-byte SLOW frame for two days (#2175: the charges, no flight ID), on bench boards
+and in no release. #2210 added the flight ID to version 8 itself and made no version 9. So nothing
+reads a 25-byte SLOW frame: a board that still sends or expects one is flashed again, rockets and
+base stations together. The SLOW frame's lengths are 22, 23, 24 and 27 bytes for versions 5 to 8
+(`loraIsTelemetryLen`), and 25 and 26 are no telemetry.
 
 **Which charges fired rides in the last byte of the SLOW frame (#2157).** The rules are in
 `LoraPyroReport.h`.
@@ -148,6 +154,41 @@ on version 8 reads 5, 6, 7 and 8, so it is updated first.
 - The newest report always wins, also one that takes a FIRED back. A link that goes quiet keeps the
   last one. A launch or a restart ends it, because it then speaks of another flight's charges.
 - No app shows it yet. The base station prints every change on its console (`pyro report 0x...`).
+
+**The flight ID rides in the last two bytes of the SLOW frame (#2210).** One flight leaves two logs:
+the rocket's own, and the base station's log of what it heard. The flight ID is the same number in
+both, so that an app or the analysis page can put the two together without the flier doing it. It is
+a number from 1 to 65535, low byte first. 0 means none.
+
+- **Where the number comes from.** The rocket's flight index counts every time it is saved to the
+  chip: a flight stored, deleted or renamed, a flight put back after a power loss, an old flight
+  removed for room. A flight's ID is one more than that count at the moment its log is prepared
+  (`tr_flightlog::radioFlightIdFor`). The chip keeps the count, so nothing new is written for it.
+  The numbers go up, but not by one, and a number comes round again only after 65535 saves.
+- **When the rocket sends it.** From the moment it prepares a log (at `PRELAUNCH`, at a launch
+  without one, or when logging is started by hand) until it prepares the next. So it also goes out
+  after the landing, and 0 goes out after a restart until a log is prepared.
+- **Where it is kept.** In the frames themselves, which both logs hold: the rocket logs each frame
+  it sends (`0xF1`), the base station each frame it hears. And in the flight's entry of the rocket's
+  file list, as `"fid"` after `"size"` (command 2). An entry without an ID has no key, and is the
+  same bytes as before. An entry with one can be 12 bytes longer, so the rocket fits fewer on a page
+  than the app asked for (at an MTU of 185, 2 instead of 3). Both apps take a shorter page.
+- **To the phone** the base station sends it as `"fid"`, at the head of Tier 2, on the frame it
+  relays for a SLOW frame (one in six) and on every third of its 2 s repeats. A relayed frame is
+  already cut short at an MTU of 512, so a key at the end would never arrive. At an MTU of 185
+  Tier 1 itself is cut and no `"fid"` is sent: such a phone reads it from the base station's log.
+  The rocket never sends the key on a direct link, where the file list has it.
+- **It is a hint, not proof.** Two boards can have the same number, and a number can repeat. A
+  reader checks it against which board sent it (`"rui"`, the unit ID) and against what the two logs
+  say: the times, the launch, the highest altitude.
+- **A flight put back after a power loss** is listed with no ID, because the ID is not written to
+  the chip before the flight is stored. Its log still holds the ID in its own `0xF1` frames. When
+  the rocket restores a flight in the air it logs to a second file, whose ID is the same or the next
+  one, depending on whether the index was saved in between. The base station's log holds every ID
+  the rocket sent, so both files are found from it.
+- A base station forgets a rocket's ID when the rocket's frame counter starts over, until the next
+  SLOW frame brings one. No app reads the ID yet, from the file list, the telemetry or the logs'
+  rows (`Row.flightId` in both apps' base station log readers, `flight_id` in `bs_log.py`).
 
 **Where the rocket last had a fix** (#2157) comes from the base station's memory: `"fla"` and
 `"flo"` in degrees and `"fag"`, its age in seconds. They are sent only on a relayed frame whose own

@@ -897,12 +897,12 @@ TEST_F(ActiveRegion, HopRefusedWhereTheWindowHoldsTooManyVisits)
 
 TEST(LoraRegionWire, SlowFrameCarriesTheRegion)
 {
-    EXPECT_EQ(SIZE_OF_LORA_SLOW, 25u);
+    EXPECT_EQ(SIZE_OF_LORA_SLOW, 27u);
     EXPECT_EQ(SIZE_OF_LORA_SLOW_V7, 24u);
     EXPECT_EQ(SIZE_OF_LORA_SLOW_V6, 23u);
     EXPECT_EQ(SIZE_OF_LORA_SLOW_V5, 22u);
     EXPECT_EQ(offsetof(LoRaSlowData, region), 23u);
-    EXPECT_TRUE(loraTelemetryLenOk(8, LORA_FRAME_SLOW, 25));
+    EXPECT_TRUE(loraTelemetryLenOk(8, LORA_FRAME_SLOW, 27));
     EXPECT_TRUE(loraTelemetryLenOk(7, LORA_FRAME_SLOW, 24));
     EXPECT_TRUE(loraTelemetryLenOk(6, LORA_FRAME_SLOW, 23));
     EXPECT_TRUE(loraTelemetryLenOk(5, LORA_FRAME_SLOW, 22));
@@ -920,11 +920,16 @@ TEST(LoraRegionWire, SlowFrameCarriesTheRegion)
         EXPECT_NE(padded, SIZE_OF_LORA_SLOW_V6);
         EXPECT_NE(padded, SIZE_OF_LORA_SLOW_V5);
     }
-    // 23 -> 24 -> 25 bytes costs no airtime at SF8/BW250 (same symbol count).
+    // 23 -> 24 bytes costs no airtime at SF8/BW250 (same symbol count).
     EXPECT_EQ(loraTimeOnAirMs(24, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS),
               loraTimeOnAirMs(23, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS));
-    EXPECT_EQ(loraTimeOnAirMs(25, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS),
-              loraTimeOnAirMs(24, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS));
+    // v8's 27 (#2210: the pyro byte and the flight ID) takes one more block of
+    // five symbols there, 61 -> 66 ms once in six frames, and nothing at
+    // SF10/BW250, where the low data rate mode packs fewer bits to a symbol.
+    EXPECT_EQ(loraTimeOnAirMs(24, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS), 61u);
+    EXPECT_EQ(loraTimeOnAirMs(SIZE_OF_LORA_SLOW, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS), 66u);
+    EXPECT_EQ(loraTimeOnAirMs(24, 10, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS), 243u);
+    EXPECT_EQ(loraTimeOnAirMs(SIZE_OF_LORA_SLOW, 10, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS), 243u);
 }
 
 // What the latch counts as a fix: 3D (or GNSS + dead reckoning), five

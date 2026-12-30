@@ -84,6 +84,41 @@ TEST(WireFormatFileList, RejectsUndersizedBuffer) {
     EXPECT_EQ(wire::encodeFileListJson(&e, 1, out, sizeof(out)), 0u);
 }
 
+// #2210: an entry with a flight ID ends ,"fid":N} and one without is as it was
+// (the three-file fixture above has none and did not change).
+TEST(WireFormatFileList, FlightIdsMatchFixture) {
+    auto golden = loadFixture("cmd2_list_flight_ids.json");
+    ASSERT_FALSE(golden.empty());
+
+    FlightIndexEntry entries[3] = {
+        makeEntry("flight_20261230_101500.bin", 1234567),
+        makeEntry("flight_recovered_41.bin",    4080),      // put back after a power loss: none
+        makeEntry("flight_7.bin",               99),
+    };
+    entries[0].radio_flight_id = 42;
+    entries[2].radio_flight_id = 65535;
+    char out[256] = {};
+    size_t n = wire::encodeFileListJson(entries, 3, out, sizeof(out));
+    ASSERT_EQ(n, golden.size())
+        << "encoded: " << std::string(out, n) << "\n"
+        << "golden:  " << std::string(reinterpret_cast<const char*>(golden.data()),
+                                      golden.size());
+    EXPECT_EQ(0, std::memcmp(out, golden.data(), n));
+}
+
+TEST(WireFormatFileList, AFlightIdThatDoesNotFitIsNoList) {
+    // Never a list cut short inside the key: 0, as for any buffer too small.
+    FlightIndexEntry e = makeEntry("f.bin", 1);
+    e.radio_flight_id = 65535;
+    char out[64] = {};
+    const size_t whole = wire::encodeFileListJson(&e, 1, out, sizeof(out));
+    ASSERT_EQ(std::string(out, whole), "[{\"name\":\"f.bin\",\"size\":1,\"fid\":65535}]");
+    for (size_t cap = 0; cap < whole; ++cap) {
+        char small[64] = {};
+        EXPECT_EQ(wire::encodeFileListJson(&e, 1, small, cap), 0u) << cap;
+    }
+}
+
 // ================================================================
 // cmd 4 — download chunk framing
 // ================================================================
@@ -191,6 +226,70 @@ TEST(FileListPageSize, TheWorstCaseEntryMatchesTheStructsOwnBounds) {
     ASSERT_GT(n, 0u);
     // n includes the two brackets; the entry itself is n - 2.
     EXPECT_LE(n - 2, tr_flightlog::wire_format::kFileListEntryMaxBytes);
+}
+
+TEST(FileListPageSize, AnEntryWithAFlightIdHasItsOwnWorstCase) {
+    // #2210: ,"fid": is 7 and a uint16 at its widest 5 more.
+    EXPECT_EQ(tr_flightlog::wire_format::kFileListFlightIdMaxBytes, 12u);
+    EXPECT_EQ(tr_flightlog::wire_format::kFileListEntryWithIdMaxBytes, 68u);
+
+    tr_flightlog::FlightIndexEntry e{};
+    std::memset(e.filename, 'x', sizeof(e.filename) - 1);
+    e.filename[sizeof(e.filename) - 1] = '\0';
+    e.final_bytes = 4294967295u;
+    e.radio_flight_id = 65535;
+    char buf[256];
+    const size_t n = tr_flightlog::wire_format::encodeFileListJson(&e, 1, buf, sizeof(buf));
+    ASSERT_GT(n, 0u);
+    EXPECT_LE(n - 2, tr_flightlog::wire_format::kFileListEntryWithIdMaxBytes);
+    // And the narrower bound really is too small for it: a list whose entries
+    // can have an ID must be sized with the wider one.
+    EXPECT_GT(n - 2, tr_flightlog::wire_format::kFileListEntryMaxBytes);
+}
+
+TEST(FileListPageSize, APageOfEntriesWithFlightIdsFitsTheBudgetItWasComputedFor) {
+    // The rocket's list (flightlogBuildFileListJson): whatever page size the
+    // wider entry gives must encode within the budget with every entry at its
+    // widest, or sendFileList refuses the page and the phone sees no flights.
+    namespace wf = tr_flightlog::wire_format;
+    tr_flightlog::FlightIndexEntry widest{};
+    std::memset(widest.filename, 'x', sizeof(widest.filename) - 1);
+    widest.final_bytes = 4294967295u;
+    widest.radio_flight_id = 65535;
+    static tr_flightlog::FlightIndexEntry entries[wf::kFileListMaxPerPage];
+    for (auto& e : entries) e = widest;
+    static char buf[wf::kFileListMaxPerPage * (wf::kFileListEntryWithIdMaxBytes + 1) + 2];
+    for (size_t budget = 70; budget <= 1200; ++budget) {
+        for (size_t asked : {size_t{0}, size_t{1}, size_t{5}, size_t{9}, size_t{16}, size_t{255}}) {
+            const size_t n = wf::clampFileListPerPage(asked, budget, wf::kFileListEntryWithIdMaxBytes);
+            ASSERT_GE(n, 1u);
+            ASSERT_LE(n, wf::kFileListMaxPerPage);
+            const size_t len = wf::encodeFileListJson(entries, n, buf, sizeof(buf));
+            ASSERT_GT(len, 0u) << "budget " << budget << " asked " << asked;
+            EXPECT_LE(len, budget) << "budget " << budget << " asked " << asked << " served " << n;
+        }
+    }
+}
+
+TEST(FileListPageSize, WhatTheFlightIdCostsAPage) {
+    // An app sizes its request for entries without the key (56 B), so the
+    // rocket may serve a shorter page than asked; both apps take the page they
+    // are given (#1144). One entry fewer at the common MTUs, two at the widest.
+    namespace wf = tr_flightlog::wire_format;
+    struct { size_t mtu, was, now; } rows[] = {
+        {185, 3, 2},    // the iPhone case of #1144
+        {247, 4, 3},
+        {517, 9, 7},
+    };
+    for (const auto& r : rows) {
+        const size_t budget = r.mtu - 3;
+        EXPECT_EQ(wf::fileListEntriesThatFit(budget), r.was) << r.mtu;
+        EXPECT_EQ(wf::fileListEntriesThatFit(budget, wf::kFileListEntryWithIdMaxBytes), r.now) << r.mtu;
+        // The app asks for what the narrower entry allows.
+        EXPECT_EQ(wf::clampFileListPerPage(r.was, budget, wf::kFileListEntryWithIdMaxBytes), r.now) << r.mtu;
+    }
+    // An app that sends no per_page still gets five where five fit.
+    EXPECT_EQ(wf::clampFileListPerPage(0, 1000, wf::kFileListEntryWithIdMaxBytes), wf::kFileListDefaultPerPage);
 }
 
 TEST(FileListPageSize, AnEntryCountAlwaysFitsTheBudgetItWasComputedFor) {

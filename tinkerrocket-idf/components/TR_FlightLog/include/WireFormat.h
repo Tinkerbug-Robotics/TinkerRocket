@@ -23,6 +23,11 @@ constexpr uint8_t CHUNK_FLAG_EOF   = 0x01;
 // No whitespace; filename is copied verbatim (no escaping — filenames are
 // restricted to the `flight_*` character set).
 //
+// #2210: an entry that has a flight ID (FlightIndexEntry::radio_flight_id, not
+// 0) ends ,"fid":NUMBER} and one that has none is as it always was. Both apps
+// read the keys they know and pass over the rest, so an app from before the
+// key lists these files as before.
+//
 // Returns number of bytes written (excluding any null terminator). Returns 0
 // if `out_max` is too small to fit the full payload.
 size_t encodeFileListJson(const FlightIndexEntry* entries, size_t count,
@@ -48,16 +53,28 @@ size_t encodeFileListJson(const FlightIndexEntry* entries, size_t count,
 //   }          =  1
 constexpr size_t kFileListEntryMaxBytes = 9 + 27 + 9 + 10 + 1;   // 56
 
+// #2210: an entry with a flight ID is longer by
+//   ,"fid":    =  7      digits  <= 5 (a uint16_t, so 65535)
+// A list whose entries can have one (the rocket's) is sized with this width.
+// One that cannot (the base station's own list, which this encoder does not
+// write) keeps the width above, and so do both apps, which ask for the page
+// size the narrower entry allows: the rocket then serves a shorter page than
+// asked. Both apps take the page they are given (#1144), so nothing is lost.
+constexpr size_t kFileListFlightIdMaxBytes     = 7 + 5;           // 12
+constexpr size_t kFileListEntryWithIdMaxBytes  =
+    kFileListEntryMaxBytes + kFileListFlightIdMaxBytes;           // 68
+
 // Entries that fit a notification budget, with the brackets and separators:
 //   n*E + (n-1) + 2 <= budget   ->   n <= (budget - 1) / (E + 1)
 // Never returns 0 — a budget too small for even one entry still gets a
 // one-entry page, which the caller's own maxNotifyBytes() guard then refuses.
 // Returning 0 would silently turn "MTU too small" into "no flights", which is
 // the failure this whole issue is about.
-constexpr size_t fileListEntriesThatFit(size_t budget_bytes) {
-    return (budget_bytes < (kFileListEntryMaxBytes + 2))
+constexpr size_t fileListEntriesThatFit(size_t budget_bytes,
+                                        size_t entry_max_bytes = kFileListEntryMaxBytes) {
+    return (budget_bytes < (entry_max_bytes + 2))
                ? 1u
-               : ((budget_bytes - 1) / (kFileListEntryMaxBytes + 1));
+               : ((budget_bytes - 1) / (entry_max_bytes + 1));
 }
 
 // What an app that sends no per_page byte gets, and the ceiling for one that
@@ -74,12 +91,16 @@ constexpr size_t kFileListMaxPerPage     = 16;
 // Clamping DOWN on the firmware side rather than trusting the app is the point:
 // the app knows its own ATT MTU, but only this side knows the worst-case entry
 // width, and a page that does not fit is refused outright by sendFileList().
-constexpr size_t clampFileListPerPage(size_t requested, size_t max_notify_bytes) {
+//
+// #2210: entry_max_bytes is the widest entry the list can hold,
+// kFileListEntryWithIdMaxBytes where entries can have a flight ID.
+constexpr size_t clampFileListPerPage(size_t requested, size_t max_notify_bytes,
+                                      size_t entry_max_bytes = kFileListEntryMaxBytes) {
     const size_t want = (requested == 0)
                             ? kFileListDefaultPerPage
                             : (requested > kFileListMaxPerPage ? kFileListMaxPerPage
                                                                : requested);
-    const size_t fits = fileListEntriesThatFit(max_notify_bytes);
+    const size_t fits = fileListEntriesThatFit(max_notify_bytes, entry_max_bytes);
     return (want < fits) ? want : fits;
 }
 

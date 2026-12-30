@@ -844,7 +844,7 @@ TEST_F(LoRaRoundtripTest, AV5SlowFrameReadsAsV6WithoutTheBoard) {
     EXPECT_EQ(b.no_gnss_why, 0u);
 }
 
-/// v8 (#2157): which charges fired rides the SLOW frame's last byte, as it is.
+/// v8 (#2157): which charges fired rides the SLOW frame's byte 24, as it is.
 /// A v7 rocket's frame (no such byte) reads as 0, whatever the accumulator held,
 /// and everything it does send reads as before.
 TEST_F(LoRaRoundtripTest, PyroRidesTheV8SlowFrame) {
@@ -882,6 +882,58 @@ TEST_F(LoRaRoundtripTest, TheFastFrameLeavesPyroAlone) {
     LoRaFastData f{}; conv.packLoRaFast(in, f);
     conv.unpackLoRaFast(f, acc);
     EXPECT_EQ(acc.pyro, 0x13u);
+}
+
+/// v8 (#2210): the flight ID rides the SLOW frame's last two bytes, low byte
+/// first, as it is. Every older rocket's frame reads as 0, no flight ID,
+/// whatever the accumulator held, and what it does send reads as before.
+TEST_F(LoRaRoundtripTest, FlightIdRidesTheV8SlowFrame) {
+    for (uint32_t id : {0u, 1u, 2u, 255u, 256u, 0x1234u, 65534u, 65535u}) {
+        LoRaDataSI in = makeNominal();
+        in.flight_id = (uint16_t)id;
+        in.pyro = 0x21;
+        in.region = 9;
+        uint8_t v8[SIZE_OF_LORA_SLOW] = {};
+        conv.packLoRaSlowBytes(in, v8);
+        EXPECT_EQ(v8[25], id & 0xFFu) << id;
+        EXPECT_EQ(v8[26], id >> 8) << id;
+        EXPECT_EQ(v8[24], 0x21u) << id;
+        EXPECT_EQ(v8[offsetof(LoRaFrameHeader, ver_type)], loraVerType(LORA_PROTO_VERSION, LORA_FRAME_SLOW));
+        LoRaDataSI a{};
+        a.flight_id = 777;
+        conv.unpackLoRaSlowBytes(v8, a);
+        EXPECT_EQ(a.flight_id, id) << id;
+        EXPECT_EQ(a.pyro, 0x21u);
+        EXPECT_EQ(a.region, 9u);
+
+        // The same frame as a v7, a v6 and a v5 rocket would have sent it.
+        LoRaDataSI b{};
+        b.flight_id = 777;
+        conv.unpackLoRaSlowV7Bytes(v8, b);
+        EXPECT_EQ(b.flight_id, 0u) << id;
+        EXPECT_EQ(b.region, 9u);
+        EXPECT_FLOAT_EQ(b.max_alt, a.max_alt);
+        LoRaDataSI c{};
+        c.flight_id = 777;
+        conv.unpackLoRaSlowV6Bytes(v8, c);
+        EXPECT_EQ(c.flight_id, 0u) << id;
+        LoRaDataSI d{};
+        d.flight_id = 777;
+        conv.unpackLoRaSlowV5Bytes(v8, d);
+        EXPECT_EQ(d.flight_id, 0u) << id;
+    }
+}
+
+/// The FAST frame carries no flight ID and leaves the accumulator's alone: a
+/// base station relays the one from the rocket's last SLOW frame.
+TEST_F(LoRaRoundtripTest, TheFastFrameLeavesTheFlightIdAlone) {
+    LoRaDataSI in = makeNominal();
+    in.flight_id = 9;
+    LoRaDataSI acc{};
+    acc.flight_id = 4321;
+    LoRaFastData f{}; conv.packLoRaFast(in, f);
+    conv.unpackLoRaFast(f, acc);
+    EXPECT_EQ(acc.flight_id, 4321u);
 }
 
 /// v7: the LoRa region rides the SLOW frame's byte 23; a v6 rocket's frame

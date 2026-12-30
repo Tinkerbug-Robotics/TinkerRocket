@@ -1490,13 +1490,13 @@ void buildCsvFlight(Builder& b) {
 // position, a fast frame that must not blank the battery, an unknown-RSSI
 // sentinel, a sequence gap, and an event record interleaved with telemetry.
 //
-// Written twice. bs_tiny.bin is today's, LoRa v7 (the slow frames 24 B: their
-// status byte carrying the gnss-sdr-dev board's IMU aiding, 1, and the LoRa
-// region, 1 = United States); bs_tiny_v5.bin is the same log as a v5 rocket
-// sent it (every frame's version 5, the slow frames 22 B: no status, no
-// region), which a reader must still read, as the base station does. Both
-// render the same CSV (bs_tiny.expected.csv): the CSV has no column for the
-// status or the region.
+// Written twice. bs_tiny.bin is today's, LoRa v8 (the slow frames 27 B: their
+// status byte carrying the gnss-sdr-dev board's IMU aiding, 1, the LoRa
+// region, 1 = United States, the pyro byte and the flight ID, 529);
+// bs_tiny_v5.bin is the same log as a v5 rocket sent it (every frame's version
+// 5, the slow frames 22 B: no status, no region, no pyro byte, no flight ID),
+// which a reader must still read, as the base station does. Both render the
+// same CSV (bs_tiny.expected.csv): the CSV has no column for any of them.
 std::vector<uint8_t> bsLogGoldenStream(bool v5) {
     std::vector<uint8_t> stream;
     const uint8_t magic[8] = {'T', 'R', 'B', 'S', 'L', 'O', 'G',
@@ -1540,6 +1540,7 @@ std::vector<uint8_t> bsLogGoldenStream(bool v5) {
     si.no_gnss_why = 2;             // bits 4-5: no usable fix (FCS_NO_GNSS_WHY_NO_FIX): status 0x29
     si.region = 1;                  // v7: the LoRa region, United States
     si.pyro = LORA_PYRO_FC_CURRENT | LORA_PYRO_FAULT_TRIP | 0x05;   // v8: CH1 and CH3 fired, a fault trip: 0x35
+    si.flight_id = 0x0211;          // v8 (#2210): the flight ID, 529; bytes 0x11 then 0x02 on the wire
 
     uint32_t frames = 0;
     // seq 3 is skipped on purpose so a reader has a gap to compute.
@@ -1598,26 +1599,27 @@ void buildBsLogGolden(Builder& b) {
               .u("fast_frames", 10).u("slow_frames", 2)
               .u("skipped_seq", 3).u("lora_proto", LORA_PROTO_VERSION)
               .u("slow_frame_len", SIZE_OF_LORA_SLOW).u("gnss_imu", 1).u("mount", 2)
-              .u("no_gnss_why", 2).u("region", 1).u("pyro", 0x35)
+              .u("no_gnss_why", 2).u("region", 1).u("pyro", 0x35).u("flight_id", 0x0211)
               .done(),
           "base-station binary log built with the real packers; the CSV golden "
           "generated from it lives in tests_cpp/fixtures/csv_golden/ (app "
           "output, not emitter output); slow-frame status 0x29: GNSS IMU 1 "
           "(bits 0-1), mounting 2 (bits 2-3, #1755), no usable fix (bits 4-5, "
-          "why the filter started without GNSS); v8 slow frames, 25 B, region 1 "
-          "(United States) in byte 23 and pyro 0x35 (CH1 and CH3 fired, the "
-          "flight computer's word current, a fault trip) in the last byte; the "
-          "fast frames are v7's");
+          "why the filter started without GNSS); v8 slow frames, 27 B, region 1 "
+          "(United States) in byte 23, pyro 0x35 (CH1 and CH3 fired, the "
+          "flight computer's word current, a fault trip) in byte 24 and the "
+          "flight ID 529 (#2210) in the last two, low byte first; the fast "
+          "frames are v7's");
     b.add("csv", "bs_tiny_v5.bin", bsLogGoldenStream(true),
           Json().u("rx_records", 12).u("event_records", 1)
               .u("fast_frames", 10).u("slow_frames", 2)
               .u("skipped_seq", 3).u("lora_proto", LORA_PROTO_VERSION_V5)
               .u("slow_frame_len", SIZE_OF_LORA_SLOW_V5).u("gnss_imu", 0).u("mount", 0)
-              .u("no_gnss_why", 0).u("region", 0).i("pyro", -1)
+              .u("no_gnss_why", 0).u("region", 0).i("pyro", -1).u("flight_id", 0)
               .done(),
           "bs_tiny.bin as a v5 rocket sent it (version 5, 22-byte slow frames "
           "with no status byte); a v8 reader must render the same CSV, "
-          "bs_tiny.expected.csv; pyro -1: not reported");
+          "bs_tiny.expected.csv; pyro -1: not reported; flight_id 0: none");
 }
 
 }  // namespace
