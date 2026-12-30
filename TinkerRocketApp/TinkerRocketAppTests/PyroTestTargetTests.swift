@@ -75,6 +75,37 @@ final class PyroTestTargetTests: XCTestCase {
         }
     }
 
+    /// Through a base station: by the rocket's own word where it sends one.
+    func testARelayedResultGoesByTheRocketsWord() throws {
+        let cases = try cases("relayed")
+        XCTAssertEqual(cases.count, 9, "the file lost its cases")
+        for one in cases {
+            func reading(_ key: String) -> BLEDevice.PyroContinuity {
+                switch one[key] as? String {
+                case "present": return .present
+                case "open": return .open
+                default: return .noData
+                }
+            }
+            let result = PyroDirectResult.relayed(
+                channel: 1, was: try XCTUnwrap(one["was"] as? Bool),
+                report: (one["pr"] as? Int).map(RadioPyroReport.init(bits:)),
+                before: reading("before"), after: reading("after"))
+            XCTAssertEqual(result?.text(1), one["text"] as? String, "\(one)")
+            XCTAssertEqual(result == .fired, one["good"] as? Bool ?? false, "\(one)")
+        }
+    }
+
+    func testABoardThatIsNotInMyDevicesIsNamedOnlyWhereItsIDIsKnown() throws {
+        let cases = try cases("unknownBoard")
+        XCTAssertEqual(cases.count, 5, "the file lost its cases")
+        for one in cases {
+            let said = PyroTestText.isUnknown(relayedID: one["id"] as? String, known: try XCTUnwrap(one["known"] as? Bool),
+                                              shared: one["shared"] as? Bool ?? false)
+            XCTAssertEqual(said, one["said"] as? Bool, "\(one)")
+        }
+    }
+
     /// Green takes a channel that went from CONT to OPEN, and the rocket's own word.
     func testEveryOtherResultSaysToTreatTheChargeAsLive() {
         for was in [false, true] {
@@ -95,7 +126,7 @@ final class PyroTestTargetTests: XCTestCase {
         XCTAssertEqual([
             "button": PyroTestText.button, "title": PyroTestText.title, "standBack": PyroTestText.standBack,
             "tooLongAgo": PyroTestText.tooLongAgo, "toChange": PyroTestText.toChange,
-            "covered": PyroTestText.covered,
+            "covered": PyroTestText.covered, "unknownBoard": PyroTestText.unknownBoard,
             "heading": PyroRocket(name: "Big Blue", boardID: 1, channels: nil).target(1, .imperial).heading,
         ], try SharedCases.file("pyro_test.json")["texts"] as? [String: String])
     }

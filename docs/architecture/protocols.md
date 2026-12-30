@@ -147,7 +147,9 @@ on version 8 reads 5, 6, 7 and 8, so it is updated first.
   report from before the landing does not name the channel.
 - The newest report always wins, also one that takes a FIRED back. A link that goes quiet keeps the
   last one. A launch or a restart ends it, because it then speaks of another flight's charges.
-- No app shows it yet. The base station prints every change on its console (`pyro report 0x...`).
+- Both apps show it on the pyro tiles and card, in the rocket's row and, for a fault trip, among the
+  reasons not to fly (`RadioPyroReport`, cases in `pyro_card.json` and `pinned_rows.json`). The base
+  station prints every change on its console (`pyro report 0x...`).
 
 **Where the rocket last had a fix** (#2157) comes from the base station's memory: `"fla"` and
 `"flo"` in degrees and `"fag"`, its age in seconds. They are sent only on a relayed frame whose own

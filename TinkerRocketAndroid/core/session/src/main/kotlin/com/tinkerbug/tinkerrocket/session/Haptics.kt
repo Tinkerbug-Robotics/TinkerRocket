@@ -32,6 +32,7 @@ public enum class HapticTap(public val key: String, public val kind: HapticKind 
     SIM_LAUNCH("simLaunch", HapticKind.FIRM),
     SIM_STOP("simStop"),
     GROUND_TEST("groundTest"),
+    END_RESTORED_FLIGHT("endRestoredFlight"),
     PYRO_SAVE("pyroSave"),
     RECONNECT("reconnect"),
     STOP_LOOKING("stopLooking"),

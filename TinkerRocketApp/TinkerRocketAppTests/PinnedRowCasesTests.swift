@@ -22,8 +22,12 @@ final class PinnedRowCasesTests: XCTestCase {
     func testTheSharedCases() throws {
         let file = try fixture()
         let cases = try XCTUnwrap(file["cases"] as? [Object])
-        XCTAssertGreaterThanOrEqual(cases.count, 105, "the file lost its cases")
-        XCTAssertEqual(PadVerdict.notOverRadio, file["notOverRadio"] as? String)
+        XCTAssertGreaterThanOrEqual(cases.count, 116, "the file lost its cases")
+        var frame = TelemetryData()
+        let notReported = PadVerdict.notOverRadio(frame)
+        frame.pyro_radio_report = 0
+        XCTAssertEqual(["notReported": notReported, "reported": PadVerdict.notOverRadio(frame)],
+                       file["notOverRadio"] as? [String: String])
         XCTAssertEqual(["noAnswer": TelemetryData.NoGnssReason.noAnswer.text, "noFix": TelemetryData.NoGnssReason.noFix.text,
                         "leftOut": TelemetryData.NoGnssReason.leftOut.text], file["noGnss"] as? [String: String])
         for one in cases {

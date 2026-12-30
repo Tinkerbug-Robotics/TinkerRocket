@@ -48,9 +48,17 @@ public object SimBanner {
         t.simActive && phase != DisplayPhase.OFF && phase != DisplayPhase.WAITING &&
             phase != DisplayPhase.POWER_OFF_SENT
 
-    public fun title(finished: Boolean): String = if (finished) "SIM FINISHED" else "SIM MODE"
+    /**
+     * [order]: a start or a stop sent through a base station that the rocket
+     * has not been seen to do yet ([RelayOrder]).
+     */
+    public fun title(finished: Boolean, order: RelayOrder.Open? = null): String = when {
+        order?.order?.on == true -> RelayOrder.SIM_SENT
+        finished -> "SIM FINISHED"
+        else -> "SIM MODE"
+    }
 
-    public fun detail(finished: Boolean): String =
-        if (finished) "The simulated flight has landed. Press Stop before you fly."
+    public fun detail(finished: Boolean, order: RelayOrder.Open? = null): String =
+        order?.line?.text ?: if (finished) "The simulated flight has landed. Press Stop before you fly."
         else "Simulated flight. The rocket is not moving."
 }
