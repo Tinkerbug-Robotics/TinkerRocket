@@ -1309,7 +1309,18 @@ struct config : board_pins
     // filter's own ("Raw GNSS", startRawShadow). Each is one block of
     // internal RAM.
     static constexpr uint32_t FLIGHT_TASK_STACK_B = 16u * 1024u;
+#if defined(TR_BOARD_M2) && TR_BOARD_M2
+    // The Beetle's ESP32-S3 needs more: with 8 KB, a Beetle V3 with satellites
+    // had 220 B never used (2026-12-30). The deepest path is the filter's
+    // start (beginGnssRawAs, initClockFrom), about 8,050 B by the image's own
+    // frames, an interrupt's included; the deepest one in flight
+    // (jobDvFinish) is about 6,800 B. The 2 KB come from the GNSS task
+    // (RAW_MEAS_STACK_B): the two together stay 14 KB, all that leaves the
+    // flight task its block.
+    static constexpr uint32_t RAW_FILTER_STACK_B  = 10u * 1024u;
+#else
     static constexpr uint32_t RAW_FILTER_STACK_B  = 8192;
+#endif
 
 #if TR_RAW_NAV_P4
     // The mosaic-only image's one navigation filter, the raw-GNSS filter
@@ -1357,7 +1368,13 @@ struct config : board_pins
     static constexpr double   RAW_RESTORE_VEL_SIGMA_MPS = 20.0;
     static constexpr double   RAW_RESTORE_ATT_SIGMA_DEG = 15.0;
     static constexpr uint8_t  RAW_HEADING_GATE          = 1;
+#if defined(TR_BOARD_M2) && TR_BOARD_M2
+    // the GNSS task, the PX100 alone (no SBF, no RTCM3): about 2,600 B by the
+    // image's frames, 2,440 B seen on a Beetle V3 (2026-12-30)
+    static constexpr uint32_t RAW_MEAS_STACK_B          = 4096;
+#else
     static constexpr uint32_t RAW_MEAS_STACK_B          = 6144;   // the GNSS task: SBF decoding, a 128-entry store
+#endif
     // the Beetle V2's probe (RAW_INTERNAL_PROBE); compiled everywhere, read only there
     static constexpr uint32_t RAW_INTERNAL_SLACK_B      = 1024;          // the tasks' control blocks, alignment
     static constexpr uint32_t RAW_INTERNAL_MARGIN_B     = 8u * 1024u;    // a stand-in: the first Beetle V2 sets it
