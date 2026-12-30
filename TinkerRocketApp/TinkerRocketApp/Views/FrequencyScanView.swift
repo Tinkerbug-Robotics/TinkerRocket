@@ -2,19 +2,20 @@
 //  FrequencyScanView.swift
 //  TinkerRocketApp
 //
-//  Pre-launch RF collision-avoidance tool.  Tells the base station to sweep
-//  the ISM band, reads the RSSI-per-channel result back over BLE, and plots
-//  it as a bar chart so the user can pick a quiet channel.
+//  Which channels are noisy here, and what to do about it (#2157 `GAP-U21`):
+//  the base station goes over its band, and the page leads with the answer
+//  (ScanAnswer), with a chart under it.
 //
-//  On a Fixed Channel link the user then picks a channel (the quietest is
-//  preselected and marked Recommended) by tapping a bar or from the list,
-//  and Apply sends one transactional cmd 10 to the base station.  The rules
-//  for what may be picked live in ScanChannelPick; the Android twin is
-//  FreqScanScreen in ToolsScreens.kt.
+//  On a Fixed Channel it offers the quietest one, or another by a tap on its
+//  bar or from the list; the base station moves both boards, or neither (one
+//  transactional cmd 10).  What may be picked is in ScanChannelPick.  The range
+//  is filled in from the region (ScanRange) and waits under Advanced.  Android
+//  twin: FreqScanScreen.kt.
 //
 
 import SwiftUI
 import Charts
+import Combine
 
 struct FrequencyScanView: View {
     @ObservedObject var device: BLEDevice
@@ -23,23 +24,14 @@ struct FrequencyScanView: View {
     var isPage = false
     @Environment(\.dismiss) var dismiss
 
-    @State private var showApplyConfirm = false
-    /// The channel the user picked from this scan; nil means the recommended
-    /// one.  Cleared by every new scan so the new recommendation shows.
-    @State private var pickMHz: Float? = nil
-    /// The frequency the confirm was opened for, so the alert text and the
-    /// command sent cannot disagree if the pick moves underneath the alert.
-    @State private var confirmMHz: Float? = nil
-
-    // Scan parameters, persisted so the user gets the same range next time.
-    @AppStorage("scanStartMHz")  private var startMHz: Double = 902.0
-    @AppStorage("scanStopMHz")   private var stopMHz:  Double = 928.0
-    @AppStorage("scanStepKHz")   private var stepKHz:  Double = 500.0
-    @AppStorage("scanDwellMs")   private var dwellMs:  Double = 30.0
-
-    // Noise margin = −40 dBm − rssi; bars at or above 70 dB are green.
-    private let quietMarginDb: Int = ScanChannelPick.quietMarginDb
-    private func marginDb(_ rssi: Int) -> Int { ScanChannelPick.marginDb(rssi) }
+    /// The channel the user picked from this scan; nil means the one that the
+    /// answer offers.  Cleared by every new scan so the new answer shows.
+    @State private var pickMHz: Float?
+    /// The frequency the question is about, so its text and the command sent
+    /// cannot disagree if the pick moves underneath it.
+    @State private var confirmMHz: Float?
+    @State private var isAsking = false
+    @StateObject private var typed = ScanRangeText()
 
     var body: some View {
         Form {
@@ -53,122 +45,28 @@ struct FrequencyScanView: View {
                     }
                 }
             }
-
-            Section("Scan Range") {
-                HStack {
-                    Text("Start")
-                    Spacer()
-                    TextField("902.0", value: $startMHz, format: .number.precision(.fractionLength(1)))
-                        .keyboardType(.decimalPad)
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 80)
-                    Text("MHz").foregroundColor(.secondary)
+            if device.isScanning {
+                running
+            } else if let answer {
+                result(answer)
+                Section {
+                    startButton("Scan Again")
+                    whyNot
                 }
-                HStack {
-                    Text("Stop")
-                    Spacer()
-                    TextField("928.0", value: $stopMHz, format: .number.precision(.fractionLength(1)))
-                        .keyboardType(.decimalPad)
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 80)
-                    Text("MHz").foregroundColor(.secondary)
-                }
-                HStack {
-                    Text("Step")
-                    Spacer()
-                    TextField("500", value: $stepKHz, format: .number.precision(.fractionLength(0)))
-                        .keyboardType(.numberPad)
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 80)
-                    Text("kHz").foregroundColor(.secondary)
-                }
-                HStack {
-                    Text("Dwell")
-                    Spacer()
-                    TextField("30", value: $dwellMs, format: .number.precision(.fractionLength(0)))
-                        .keyboardType(.numberPad)
-                        .multilineTextAlignment(.trailing)
-                        .frame(width: 80)
-                    Text("ms").foregroundColor(.secondary)
-                }
-                HStack {
-                    Text("Channels")
-                    Spacer()
-                    Text("\(estimatedChannels)")
-                        .foregroundColor(.secondary)
-                        .font(.system(.body, design: .monospaced))
-                }
-                HStack {
-                    Text("Est. Duration")
-                    Spacer()
-                    Text(ScanStart.duration(channels: estimatedChannels, dwellMs: dwellMs) ?? "—")
-                        .foregroundColor(.secondary)
-                        .font(.system(.body, design: .monospaced))
+            } else {
+                Section {
+                    card(ScanStart.introTitle, ScanStart.intro(channels: range.channels, dwellMs: range.dwellMs))
+                    startButton("Start Scan")
+                    whyNot
                 }
             }
-
             Section {
-                Button {
-                    device.startFrequencyScan(
-                        startMHz: Float(startMHz),
-                        stopMHz:  Float(stopMHz),
-                        stepKHz:  UInt16(clamping: Int(stepKHz)),
-                        dwellMs:  UInt16(clamping: Int(dwellMs))
-                    )
+                NavigationLink {
+                    ScanRangePage(typed: typed, usual: usualRange, note: bandNote)
                 } label: {
-                    HStack {
-                        Spacer()
-                        if device.isScanning {
-                            ProgressView().padding(.trailing, 6)
-                            Text(ScanStart.running(secondsLeft: device.telemetry.bs_scan_s))
-                        } else {
-                            Image(systemName: "waveform.badge.magnifyingglass")
-                            Text("Start Scan")
-                        }
-                        Spacer()
-                    }
+                    LabeledContent("Advanced", value: range.text)
                 }
-                .disabled(device.isScanning || !paramsValid || startRefusal != nil)
-                // Off, gray, with the reason under it (#2157, GAP-U18).
-                if let refusal = startRefusal {
-                    Text(refusal.message)
-                        .font(.footnote).foregroundColor(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                // The base station refused the scan, or nothing came back.
-                if let problem = device.scanProblem {
-                    Text(problem)
-                        .font(.footnote).foregroundColor(.red)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } footer: {
-                Text(ScanStart.deafNote)
-            }
-
-            if !device.scanSamples.isEmpty {
-                Section("Result") {
-                    chart
-                        .frame(height: 240)
-                        .padding(.vertical, 4)
-                    summary
-                }
-
-                if hoppingMode {
-                    // #150: while hopping there is no single frequency to
-                    // move to — the firmware refuses cmd 10 mid-hop, and
-                    // the scan's real product is the channel-quality mask
-                    // it pushes to the rocket automatically (cmd 15).
-                    // Offering Apply here would report success for a
-                    // change the firmware rejects.
-                    Section("Change Channel") {
-                        Label("Hopping: noisy channels from this scan are now skipped automatically. No frequency change needed.",
-                              systemImage: "checkmark.circle")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                } else {
-                    channelSection
-                }
+                .disabled(device.isScanning)
             }
         }
         .navigationTitle("Frequency Scan")
@@ -178,210 +76,223 @@ struct FrequencyScanView: View {
                 if !isPage { Button("Done") { dismiss() } }
             }
         }
-        .alert(ScanChannelPick.confirmTitle, isPresented: $showApplyConfirm, presenting: confirmMHz) { f in
-            Button("Apply", role: .destructive) { device.autoApplyFrequency(f) }
+        .alert(confirmMHz.map(ScanChannelPick.confirmTitle) ?? "", isPresented: $isAsking, presenting: confirmMHz) { f in
+            Button("Change") { device.autoApplyFrequency(f) }
             Button("Cancel", role: .cancel) { }
-        } message: { f in
-            Text(ScanChannelPick.confirmMessage(f))
+        } message: { _ in
+            Text(ScanChannelPick.confirmMessage)
         }
         .onChange(of: device.scanSamples) { _ in pickMHz = nil }
     }
 
-    /// Why a scan may not start now: the base station hears no rocket while
-    /// it scans, and refuses one during a flight itself.
-    private var startRefusal: ScanStartRefusal? {
-        ScanStart.refusal(isConnected: device.isConnected,
-                          heardInFlight: device.hearsRocketInFlight())
+    // MARK: - The scan
+
+    private func card(_ title: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.headline)
+            Text(detail).font(.subheadline)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
     }
 
-    // MARK: - Channel pick (Fixed Channel only)
-
-    @ViewBuilder private var channelSection: some View {
+    private var running: some View {
         Section {
-            if let bw = bandwidthKHz {
-                if let picked = pickedSample {
-                    let recommendedID = recommendedSample?.id
-                    Picker("Channel", selection: pickBinding(picked)) {
-                        ForEach(channelChoices) { s in
-                            Text(rowText(s, isRecommended: s.id == recommendedID)).tag(s.freqMHz)
-                        }
-                    }
-                    .pickerStyle(.navigationLink)
-
-                    Button {
-                        confirmMHz = picked.freqMHz
-                        showApplyConfirm = true
-                    } label: {
-                        HStack {
-                            Spacer()
-                            Image(systemName: "dot.radiowaves.left.and.right")
-                            Text(ScanChannelPick.applyLabel(picked.freqMHz))
-                            Spacer()
-                        }
-                    }
-                    .disabled(applyRefusal != nil || isCurrent(picked) || device.frequencyMove?.failed == false)
-
-                    if let move = device.frequencyMove, !move.failed {
-                        Text(move.text(currentMHz: nil)).font(.caption).foregroundColor(.secondary)
-                    } else if let refusal = applyRefusal {
-                        Text(refusal.rawValue)
-                            .font(.caption).foregroundColor(.orange)
-                    } else if let move = device.frequencyMove {
-                        Text(move.text(currentMHz: device.rocketConfig?.loraFreqMHz))
-                            .font(.caption).foregroundColor(.orange)
-                    } else if isCurrent(picked) {
-                        Text(ScanChannelPick.alreadyOnChannel)
-                            .font(.caption).foregroundColor(.secondary)
-                    } else {
-                        Text(ScanChannelPick.applyHelp)
-                            .font(.caption).foregroundColor(.secondary)
-                    }
+            VStack(alignment: .leading, spacing: 10) {
+                card(ScanStart.runningTitle, ScanStart.running(secondsLeft: device.telemetry.bs_scan_s))
+                if let done = ScanStart.done(secondsLeft: device.telemetry.bs_scan_s, channels: range.channels,
+                                             dwellMs: range.dwellMs) {
+                    ProgressView(value: done)
                 } else {
-                    Text(ScanChannelPick.noChoice(region: regionCode))
-                        .font(.caption).foregroundColor(.orange)
+                    ProgressView()
                 }
-                Text(ScanChannelPick.bandNote(bwKHz: bw, region: regionCode))
-                    .font(.caption).foregroundColor(.secondary)
-            } else {
-                // No bandwidth yet means no readback (or no base station):
-                // the refusal names which.
-                Text((applyRefusal ?? .configMissing).rawValue)
-                    .font(.caption).foregroundColor(.orange)
             }
-        } header: {
-            Text("Change Channel")
         }
     }
 
-    private func pickBinding(_ picked: FrequencyScanSample) -> Binding<Float> {
-        Binding(get: { picked.freqMHz }, set: { pickMHz = $0 })
+    private func startButton(_ title: String) -> some View {
+        Button {
+            device.startFrequencyScan(startMHz: Float(range.startMHz), stopMHz: Float(range.stopMHz),
+                                      stepKHz: UInt16(clamping: Int(range.stepKHz)),
+                                      dwellMs: UInt16(clamping: Int(range.dwellMs)))
+        } label: {
+            Text(title).frame(maxWidth: .infinity)
+        }
+        .disabled(startRefusal != nil || range.problem != nil)
     }
 
-    private func rowText(_ s: FrequencyScanSample, isRecommended: Bool) -> String {
-        ScanChannelPick.rowText(
-            freqMHz: s.freqMHz, rssiDbm: s.rssiDbm,
-            isRecommended: isRecommended,
-            isCurrent: isCurrent(s))
+    /// Why the button is off (#2157, GAP-U18: the base station hears no rocket
+    /// while it scans, and refuses a scan during a flight itself), and what
+    /// became of a scan that brought nothing.
+    @ViewBuilder private var whyNot: some View {
+        ForEach([startRefusal?.message ?? range.problem, device.scanProblem].compactMap { $0 }, id: \.self) {
+            Text($0).font(.footnote).foregroundColor(.red).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
-    private func isCurrent(_ s: FrequencyScanSample) -> Bool {
-        ScanChannelPick.sameChannel(s.freqMHz, device.rocketConfig?.loraFreqMHz)
+    private var startRefusal: ScanStartRefusal? {
+        ScanStart.refusal(isConnected: device.isConnected, heardInFlight: device.hearsRocketInFlight())
     }
 
-    /// Re-evaluated on every view update so the button enables as soon as
-    /// the rocket beacons in and disables again if it goes silent.
-    private var applyRefusal: BLEDevice.AutoApplyRefusal? {
-        device.autoApplyRefusalReason()
+    private var usualRange: ScanRange {
+        ScanRange.of(region: device.rocketConfig?.loraRegion, bwKHz: bandwidthKHz, hopping: isHopping)
     }
 
-    /// #150: link is in frequency-hopping mode (readback truth).
-    private var hoppingMode: Bool {
-        device.rocketConfig?.loraHopDisabled == false
-    }
+    private var range: ScanRange { typed.range ?? usualRange }
 
-    /// The base station's current bandwidth; picking needs it to know which
-    /// channels fit the band.
+    // MARK: - The answer
+
+    /// #150: by what the base station reports; nothing said is not hopping.
+    private var isHopping: Bool { device.rocketConfig?.loraHopDisabled == false }
     private var bandwidthKHz: Float? { device.rocketConfig?.loraBwKHz }
-
+    private var currentMHz: Float? { device.rocketConfig?.loraFreqMHz }
     /// The base station's LoRa region in force ("lrg"); 0 = none or firmware
     /// from before regions, which keeps the 902–928 MHz rule.
-    private var regionCode: UInt8 { device.rocketConfig?.loraRegion ?? 0 }
+    private var region: UInt8 { device.rocketConfig?.loraRegion ?? 0 }
 
-    /// Channels on offer, low to high.  Empty while hopping (nothing to pick)
-    /// or before the readback.
-    private var channelChoices: [FrequencyScanSample] {
-        guard !hoppingMode, let bw = bandwidthKHz else { return [] }
-        return ScanChannelPick.choices(device.scanSamples, bwKHz: bw, region: regionCode)
+    private var answer: ScanAnswer? {
+        ScanAnswer.of(device.scanSamples, hopping: isHopping, bwKHz: bandwidthKHz,
+                      region: device.rocketConfig?.loraRegion, currentMHz: currentMHz,
+                      othersHeard: currentMHz.map { ScanChannelPick.sameChannel($0, device.scanOthersOnMHz) } ?? false)
     }
 
-    private var recommendedSample: FrequencyScanSample? {
-        guard !hoppingMode, let bw = bandwidthKHz else { return nil }
-        return ScanChannelPick.recommended(device.scanSamples, bwKHz: bw, region: regionCode)
+    /// The channels on offer, low to high.  Empty while hopping: the firmware
+    /// refuses a move then, and skips the noisy ones by itself.
+    private var offer: [FrequencyScanSample] {
+        guard !isHopping, let bw = bandwidthKHz else { return [] }
+        return ScanChannelPick.choices(device.scanSamples, bwKHz: bw, region: region)
     }
 
-    /// The channel Apply would send: the user's pick, else the recommendation.
-    private var pickedSample: FrequencyScanSample? {
-        guard !hoppingMode, let bw = bandwidthKHz else { return nil }
-        return ScanChannelPick.resolve(pickMHz: pickMHz, samples: device.scanSamples, bwKHz: bw,
-                                       region: regionCode)
+    private var bandNote: String? {
+        isHopping ? nil : bandwidthKHz.map { ScanChannelPick.bandNote(bwKHz: $0, region: region) }
     }
 
-    // MARK: - Derived values
+    private func isNow(_ mhz: Float) -> Bool { ScanChannelPick.sameChannel(mhz, currentMHz) }
 
-    private var paramsValid: Bool {
-        stopMHz > startMHz && stepKHz > 0 && dwellMs > 0 && estimatedChannels <= 128
+    @ViewBuilder private func result(_ answer: ScanAnswer) -> some View {
+        let offer = offer
+        let picked = offer.isEmpty ? nil : pickMHz ?? answer.moveToMHz ?? currentMHz
+        let change = picked.flatMap { isNow($0) ? nil : $0 }
+        Section {
+            StatusCard(warns: answer.warns, title: answer.title, detail: answer.detail)
+            if let change { changeButton(change) }
+            moveText(isOffered: change != nil)
+        }
+        Section {
+            Text("taller = noisier").font(.caption).foregroundColor(.secondary)
+            chart(answer, picked: change, offer: offer)
+                .frame(height: 220)
+            legend(picks: change != nil)
+            if let picked { channelPicker(picked, offer: offer, answer: answer) }
+        }
+        .listRowSeparator(.hidden)
     }
 
-    private var estimatedChannels: Int {
-        guard stepKHz > 0, stopMHz > startMHz else { return 0 }
-        let span = (stopMHz - startMHz) * 1000.0
-        return Int(span / stepKHz) + 1
+    private func changeButton(_ mhz: Float) -> some View {
+        let isOn = device.autoApplyRefusalReason() == nil && device.frequencyMove?.failed != false
+        return Button {
+            confirmMHz = mhz
+            isAsking = true
+        } label: {
+            Text(ScanChannelPick.changeLabel(mhz))
+                .fontWeight(.semibold)
+                .foregroundColor(isOn ? .white : .secondary)
+                .frame(maxWidth: .infinity)
+        }
+        .listRowBackground(isOn ? Color.accentColor : nil)
+        .disabled(!isOn)
     }
 
-    private var quietestSample: FrequencyScanSample? {
-        device.scanSamples.min(by: { $0.rssiDbm < $1.rssiDbm })
-    }
-
-    @ViewBuilder private var summary: some View {
-        if let quiet = quietestSample {
-            HStack {
-                Text("Quietest channel")
-                Spacer()
-                Text(String(format: "%.2f MHz  \u{00B7}  %d dB",
-                            quiet.freqMHz, marginDb(quiet.rssiDbm)))
-                    .foregroundColor(.green)
-                    .font(.system(.body, design: .monospaced))
-            }
-            let noisy = device.scanSamples.filter { marginDb($0.rssiDbm) < quietMarginDb }
-            HStack {
-                Text("Below \(quietMarginDb) dB margin")
-                Spacer()
-                Text("\(noisy.count) of \(device.scanSamples.count)")
-                    .foregroundColor(noisy.isEmpty ? .green : .orange)
-                    .font(.system(.body, design: .monospaced))
-            }
+    /// How a change goes, or why there can be none now.
+    @ViewBuilder private func moveText(isOffered: Bool) -> some View {
+        if let move = device.frequencyMove, !move.failed {
+            Text(move.text(currentMHz: nil)).font(.caption).foregroundColor(.secondary)
+        } else if isOffered, let refusal = device.autoApplyRefusalReason() {
+            Text(refusal.rawValue).font(.caption).foregroundColor(.orange)
+        } else if isOffered, let move = device.frequencyMove {
+            Text(move.text(currentMHz: currentMHz)).font(.caption).foregroundColor(.orange)
         }
     }
 
-    private var chartDomain: ClosedRange<Double> {
-        // Prefer the actual scanned range; fall back to the form values so
-        // Swift Charts never auto-extends to zero and crushes the bars into
-        // a sliver at the right edge.
-        if let first = device.scanSamples.first, let last = device.scanSamples.last {
-            let lo = Double(min(first.freqMHz, last.freqMHz))
-            let hi = Double(max(first.freqMHz, last.freqMHz))
-            // Pad half a step either side so the first/last bars aren't clipped.
-            let padMHz = Double(last.freqMHz - first.freqMHz) / Double(max(device.scanSamples.count - 1, 1)) * 0.5
-            return (lo - padMHz)...(hi + padMHz)
+    // MARK: - The chart
+
+    private func legend(picks: Bool) -> some View {
+        HStack(spacing: 16) {
+            if picks { legendItem(.blue, "picked") }
+            legendItem(.green, isHopping ? "used" : "quiet")
+            legendItem(.orange, isHopping ? "noisy, skipped" : "noisy")
         }
-        return startMHz...stopMHz
+        .font(.caption)
     }
 
-    /// Green = comfortable, orange = noisy.  On a Fixed Channel link the
-    /// picked bar is blue and bars that cannot be picked (bandwidth would
-    /// leave the band: the region's, or 902–928 MHz with none) are grey.
-    private func barColor(_ s: FrequencyScanSample, picked: FrequencyScanSample?,
-                          pickable: Set<UUID>?) -> Color {
-        if let picked, picked.id == s.id { return .blue }
-        if let pickable, !pickable.contains(s.id) { return Color.gray.opacity(0.4) }
-        return marginDb(s.rssiDbm) >= quietMarginDb ? .green : .orange
+    private func legendItem(_ color: Color, _ text: String) -> some View {
+        HStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 10, height: 10)
+            Text(text).foregroundColor(.secondary)
+        }
     }
 
-    @ViewBuilder private var chart: some View {
-        let offer = channelChoices
-        let picked = pickedSample
-        let pickable: Set<UUID>? = picked == nil ? nil : Set(offer.map(\.id))
-        Chart(device.scanSamples) { s in
-            BarMark(
-                x: .value("Freq", Double(s.freqMHz)),
-                y: .value("Margin", marginDb(s.rssiDbm)),
-                width: .fixed(6)
-            )
-            .foregroundStyle(barColor(s, picked: picked, pickable: pickable))
+    /// The channels on offer, and the one in use.
+    private func channelPicker(_ picked: Float, offer: [FrequencyScanSample], answer: ScanAnswer) -> some View {
+        let quietest = bandwidthKHz.flatMap {
+            ScanChannelPick.recommended(device.scanSamples, bwKHz: $0, region: region)?.freqMHz
+        }
+        var channels = offer.map(\.freqMHz)
+        if let now = currentMHz, !channels.contains(where: isNow) { channels = (channels + [now]).sorted() }
+        // The tag of a channel in use is what the scan calls it.
+        let selected = channels.first { ScanChannelPick.sameChannel($0, picked) } ?? picked
+        return Picker("Channel", selection: Binding(get: { selected }, set: { pickMHz = $0 })) {
+            ForEach(channels, id: \.self) { mhz in
+                Text(ScanChannelPick.rowText(
+                    freqMHz: mhz, isQuietest: ScanChannelPick.sameChannel(mhz, quietest), isNow: isNow(mhz),
+                    isNoisy: offer.contains { ScanChannelPick.sameChannel($0.freqMHz, mhz) && answer.isNoisy($0.rssiDbm) }))
+                    .tag(mhz)
+            }
+        }
+        .pickerStyle(.navigationLink)
+    }
+
+    private func color(_ s: FrequencyScanSample, answer: ScanAnswer, picked: Float?) -> Color {
+        if ScanChannelPick.sameChannel(s.freqMHz, picked) { return .blue }
+        return answer.isNoisy(s.rssiDbm) ? .orange : .green
+    }
+
+    /// A bar for each channel, taller where it is noisier, and "now" over the
+    /// one in use.  Bars are 6 pt wide at most, so a tap picks the nearest
+    /// channel on offer rather than demanding a direct hit.
+    private func chart(_ answer: ScanAnswer, picked: Float?, offer: [FrequencyScanSample]) -> some View {
+        let bars = answer.shown
+        let lo = Double(bars.first?.freqMHz ?? 902), hi = Double(bars.last?.freqMHz ?? 928)
+        let step = bars.count > 1 ? (hi - lo) / Double(bars.count - 1) : 1
+        let now = isHopping ? nil : currentMHz.flatMap { here in
+            bars.firstIndex { abs(Double($0.freqMHz) - Double(here)) <= step / 2 + 0.0001 }
+        }
+        return Chart {
+            ForEach(bars) { s in
+                BarMark(
+                    x: .value("Frequency", Double(s.freqMHz)),
+                    y: .value("Noise", ScanAnswer.barHeight(s.rssiDbm)),
+                    width: .fixed(min(6, 260 / CGFloat(max(bars.count, 1))))
+                )
+                .foregroundStyle(color(s, answer: answer, picked: picked))
+                .accessibilityLabel("\(ScanChannelPick.mhzText(s.freqMHz)) MHz")
+                .accessibilityValue(answer.isNoisy(s.rssiDbm) ? "noisy" : "quiet")
+            }
+            if let now {
+                // Over the bars beside it too, which may be taller.
+                let beside = bars[max(0, now - 3)...min(bars.count - 1, now + 3)]
+                PointMark(
+                    x: .value("Frequency", Double(bars[now].freqMHz)),
+                    y: .value("Noise", beside.map { ScanAnswer.barHeight($0.rssiDbm) }.max() ?? 0)
+                )
+                .opacity(0)
+                .annotation(position: .top, spacing: 0) {
+                    Text("now").font(.caption2).foregroundColor(.secondary)
+                }
+                .accessibilityHidden(true)
+            }
         }
         .chartOverlay { proxy in
-            // Tap a bar to pick it.  Bars are 6 pt wide, so the tap picks the
-            // nearest channel on offer rather than demanding a direct hit.
             GeometryReader { geo in
                 Rectangle().fill(.clear).contentShape(Rectangle())
                     .onTapGesture { location in
@@ -394,18 +305,107 @@ struct FrequencyScanView: View {
                     }
             }
         }
-        .chartXScale(domain: chartDomain)
-        .chartYScale(domain: 0...100)
-        .chartYAxisLabel("Noise Margin (dB)")
-        .chartXAxisLabel("Frequency (MHz)")
+        // Of its own, or Charts starts at zero and crushes the bars into a
+        // sliver at the right edge.
+        .chartXScale(domain: (lo - step / 2)...(hi + step / 2))
+        // Room over the tallest bar for "now".
+        .chartYScale(domain: 0...(ScanAnswer.chartTop + 8))
+        .chartYAxis(.hidden)
+        .chartXAxisLabel("Frequency (MHz)", alignment: .center)
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: 5)) { value in
-                AxisGridLine()
                 AxisTick()
                 if let mhz = value.as(Double.self) {
-                    AxisValueLabel { Text(String(format: "%.0f", mhz)) }
+                    AxisValueLabel { Text(String(format: hi - lo < 8 ? "%.1f" : "%.0f", mhz)) }
                 }
             }
+        }
+    }
+}
+
+// MARK: - Advanced
+
+/// The four fields as they are typed; nil: the region's own range. An object,
+/// so that the page with the fields is redrawn by them alone and not by what
+/// the board sends (#361).
+final class ScanRangeText: ObservableObject {
+    struct Fields: Equatable {
+        var start, stop, step, dwell: String
+
+        init(_ range: ScanRange) {
+            func plain(_ v: Double) -> String { v == v.rounded() ? String(format: "%.0f", v) : "\(v)" }
+            start = ScanRange.mhz(range.startMHz)
+            stop = ScanRange.mhz(range.stopMHz)
+            step = plain(range.stepKHz)
+            dwell = plain(range.dwellMs)
+        }
+
+        var range: ScanRange {
+            func number(_ text: String) -> Double {
+                Double(text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")) ?? 0
+            }
+            return ScanRange(startMHz: number(start), stopMHz: number(stop), stepKHz: number(step), dwellMs: number(dwell))
+        }
+    }
+
+    @Published var fields: Fields?
+    var range: ScanRange? { fields?.range }
+
+    nonisolated deinit {}   // iOS 26.2 aborts in the default one
+}
+
+/// What a scan covers, for who wants to change it: back to the region's own
+/// with one tap.
+struct ScanRangePage: View {
+    @ObservedObject var typed: ScanRangeText
+    let usual: ScanRange
+    let note: String?
+
+    var body: some View {
+        let range = typed.range ?? usual
+        Form {
+            Section {
+                field("Start", "MHz", \.start)
+                field("Stop", "MHz", \.stop)
+                field("Step", "kHz", \.step)
+                field("Dwell", "ms", \.dwell)
+                LabeledContent("Channels", value: "\(range.channels)")
+                LabeledContent("Duration",
+                               value: ScanStart.duration(channels: range.channels, dwellMs: range.dwellMs) ?? "—")
+                if let problem = range.problem {
+                    Text(problem).font(.footnote).foregroundColor(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } footer: {
+                if let note { Text(note) }
+            }
+            Section {
+                Button { typed.fields = nil } label: {
+                    Text(ScanRange.useRegions).frame(maxWidth: .infinity)
+                }
+                .disabled(typed.fields == nil)
+            }
+        }
+        .navigationTitle("Advanced")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func field(_ label: String, _ unit: String, _ part: WritableKeyPath<ScanRangeText.Fields, String>) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            TextField(label, text: Binding(
+                get: { (typed.fields ?? .init(usual))[keyPath: part] },
+                set: { new in
+                    var all = typed.fields ?? .init(usual)
+                    guard all[keyPath: part] != new else { return }
+                    all[keyPath: part] = new
+                    typed.fields = all
+                }))
+                .keyboardType(.decimalPad)
+                .multilineTextAlignment(.trailing)
+                .accessibilityLabel("\(label) in \(unit)")
+            Text(unit).foregroundColor(.secondary)
         }
     }
 }

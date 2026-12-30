@@ -68,8 +68,16 @@ nonisolated enum ScanStart {
         return nil
     }
 
-    /// Always on the scan page: what a scan costs.
-    static let deafNote = "The base station hears no rocket while it scans."
+    /// The card over Start Scan: what a scan is for, and what it costs.
+    static let introTitle = "Find the noisy channels here"
+    static func intro(channels: Int, dwellMs: Double) -> String {
+        guard let time = duration(channels: channels, dwellMs: dwellMs) else {
+            return "The base station hears no rocket until a scan ends."
+        }
+        return "The scan takes \(time). " + deaf
+    }
+
+    private static let deaf = "The base station hears no rocket until it ends."
 
     /// The base station goes over the channels this often, and is on each for
     /// the dwell time and about 2 ms more. It takes a dwell of 5 to 500 ms.
@@ -88,9 +96,18 @@ nonisolated enum ScanStart {
 
     /// In the place of Start Scan while one runs. `secondsLeft` is the base
     /// station's own count ("bscn").
+    static let runningTitle = "Scanning…"
     static func running(secondsLeft: Int?) -> String {
-        guard let s = secondsLeft, s > 0 else { return "Scanning…" }
-        return "Scanning… About \(s) s left"
+        guard let s = secondsLeft, s > 0 else { return deaf }
+        return "About \(s) s left. " + deaf
+    }
+
+    /// How far it is, 0 to 1, by that count and the scan that was started; nil
+    /// before the base station has sent one.
+    static func done(secondsLeft: Int?, channels: Int, dwellMs: Double) -> Double? {
+        let whole = seconds(channels: channels, dwellMs: dwellMs)
+        guard let s = secondsLeft, s > 0, whole > 0 else { return nil }
+        return max(0, 1 - Double(s) / whole)
     }
 
     /// The wait for a result ran out. The base station sends nothing when it

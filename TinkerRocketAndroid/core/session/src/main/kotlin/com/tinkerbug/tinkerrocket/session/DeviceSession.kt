@@ -651,6 +651,13 @@ public class DeviceSession(
     private val _scanSamples = MutableStateFlow<List<FrequencyScanSample>>(emptyList())
     public val scanSamples: StateFlow<List<FrequencyScanSample>> = _scanSamples.asStateFlow()
 
+    /**
+     * The channel on which another network was heard when the scan started: one
+     * that is quiet between two packets is still no good one.
+     */
+    public var scanOthersOnMHz: Float? = null
+        private set
+
     private val _isScanning = MutableStateFlow(false)
     public val isScanning: StateFlow<Boolean> = _isScanning.asStateFlow()
 
@@ -2808,6 +2815,17 @@ public class DeviceSession(
     }
 
     /**
+     * The base station hears a rocket of its own, and packets of another
+     * network beside it. Without the rocket they may well be the rocket's own,
+     * on another network ID ([RadioLines.otherNetwork]).
+     */
+    private fun hearsAnotherNetwork(): Boolean {
+        val now = clock()
+        return (_telemetry.value.netidDrops ?: 0) > 0 &&
+            _remoteRockets.value.any { now - it.lastSeenMs <= RadioLines.BASE_LOOKS_AFTER_SEC * 1000 }
+    }
+
+    /**
      * Kick off a base-station frequency scan (cmd 60).  #385: a 75 s wedge
      * timeout (generation-guarded) clears the spinner if the 0xAA result
      * notification is lost — the BS runs 5 passes, ~10-45 s.
@@ -2817,6 +2835,7 @@ public class DeviceSession(
             _scanSamples.value = emptyList()
             _scanProblem.value = null
             _isScanning.value = true
+            scanOthersOnMHz = if (hearsAnotherNetwork()) _rocketConfig.value?.loraFreqMHz else null
             scanGeneration += 1
             val gen = scanGeneration
             sessionScope.launch {

@@ -144,6 +144,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
 
     // Frequency scan state (base-station pre-launch collision avoidance)
     @Published var scanSamples: [FrequencyScanSample] = []
+    /// The channel on which another network was heard when the scan started:
+    /// one that is quiet between two packets is still no good one.
+    private(set) var scanOthersOnMHz: Float?
     @Published var isScanning: Bool = false
     /// Why the last scan brought no result, for the scan page (#2157,
     /// GAP-U18): the base station refused it (`ScanStart.refused`), or nothing
@@ -1102,6 +1105,14 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         otaWriteGate.signal(.disconnected)
     }
 
+    /// The base station hears a rocket of its own, and packets of another
+    /// network beside it. Without the rocket they may well be the rocket's own,
+    /// on another network ID (`RadioLines.otherNetwork`).
+    private var hearsAnotherNetwork: Bool {
+        (telemetry.netid_drops ?? 0) > 0
+            && remoteRockets.contains { Date().timeIntervalSince($0.lastSeen) <= RadioLines.baseLooksAfterSec }
+    }
+
     /// Kick off a base-station frequency scan.  Clears any previous results
     /// and flips `isScanning` true; the result arrives asynchronously on the
     /// FILE_OPS characteristic and resets `isScanning` when parsed.
@@ -1118,6 +1129,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         scanSamples = []
         scanProblem = nil
         isScanning = true
+        scanOthersOnMHz = hearsAnotherNetwork ? rocketConfig?.loraFreqMHz : nil
         // #385: only a parsed 0xAA result cleared isScanning, so a lost result
         // notification wedged the scan UI until reconnect. The BS runs 5
         // passes (~10-45 s); if nothing arrived well past that, declare the

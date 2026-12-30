@@ -27,8 +27,8 @@
     "",
     "scanStart: why Start Scan is off, or 'ok'. scanRefused: the sentence for",
     "[0xD6][60][reason] from the base station. scanDuration: the five passes",
-    "over all channels, as the page estimates them. scanRunning: the words while",
-    "one runs, with the seconds left that the base station reports (bscn)."
+    "over all channels, as the page estimates them. What the page says before,",
+    "during and after a scan is in scan_answer.json."
   ],
   "heardInFlight": [
     {"name": "no rocket heard",                           "rockets": [], "expect": false},
@@ -156,7 +156,6 @@
       {"refusal": "notConnected",  "text": "Connect to the base station first."},
       {"refusal": "heardInFlight", "text": "A rocket the base station hears is in flight."}
     ],
-    "deaf": "The base station hears no rocket while it scans.",
     "noResult": "The base station sent no scan result. Nothing was changed. Start the scan again."
   },
   "scanRefused": [
@@ -170,10 +169,5 @@
     {"name": "the base station takes 5 ms at least", "channels": 100, "dwellMs": 1, "expect": "about 4 s"},
     {"name": "and 500 ms at most", "channels": 128, "dwellMs": 9000, "expect": "about 6 min"},
     {"name": "no channels", "channels": 0, "dwellMs": 30, "expect": null}
-  ],
-  "scanRunning": [
-    {"secondsLeft": 6, "expect": "Scanning… About 6 s left"},
-    {"secondsLeft": 0, "expect": "Scanning…"},
-    {"secondsLeft": null, "expect": "Scanning…"}
   ]
 }

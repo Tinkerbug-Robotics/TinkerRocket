@@ -151,20 +151,7 @@ final class ScanChannelPickTests: XCTestCase {
         XCTAssertEqual(ScanChannelPick.mhzText(902.3), "902.30")   // not exact in Float
     }
 
-    func test_row_text() {
-        XCTAssertEqual(ScanChannelPick.rowText(freqMHz: 915.0, rssiDbm: -122, isRecommended: true, isCurrent: false),
-                       "915.00 MHz \u{00B7} 82 dB \u{00B7} Recommended")
-        XCTAssertEqual(ScanChannelPick.rowText(freqMHz: 920.5, rssiDbm: -100, isRecommended: false, isCurrent: true),
-                       "920.50 MHz \u{00B7} 60 dB \u{00B7} Current")
-        XCTAssertEqual(ScanChannelPick.rowText(freqMHz: 903.0, rssiDbm: -111, isRecommended: false, isCurrent: false),
-                       "903.00 MHz \u{00B7} 71 dB")
-    }
-
-    func test_apply_and_confirm_text_carry_the_chosen_frequency() {
-        XCTAssertEqual(ScanChannelPick.applyLabel(920.5), "Apply 920.50 MHz to Rocket + Base")
-        XCTAssertEqual(ScanChannelPick.confirmTitle, "Switch frequency?")
-        XCTAssertEqual(ScanChannelPick.confirmMessage(920.5),
-                       "The rocket and base station switch to 920.50 MHz. Both roll back if the rocket doesn't join.")
+    func test_the_words_of_a_change() {
         XCTAssertEqual(ScanChannelPick.applyingText(920.5), "Applying 920.50 MHz…")
         XCTAssertEqual(ScanChannelPick.bandNote(bwKHz: 250),
                        "Only channels whose full 250 kHz bandwidth stays inside 902\u{2013}928 MHz are listed.")

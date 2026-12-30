@@ -135,7 +135,6 @@ class UpdateAndScanChecksTest {
         for (t in refusals) {
             assertEquals(t.text("text"), ScanStartRefusal.entries.first { it.raw == t.text("refusal") }.message)
         }
-        assertEquals(texts.text("deaf"), ScanStart.DEAF_NOTE)
         assertEquals(texts.text("noResult"), ScanStart.NO_RESULT)
         val refused = cases("scanRefused")
         assertTrue(refused.size >= 3, "the file lost its cases")
@@ -156,11 +155,6 @@ class UpdateAndScanChecksTest {
                 ScanStart.duration(c.getValue("channels").jsonPrimitive.int, c.getValue("dwellMs").jsonPrimitive.double),
                 c.text("name"),
             )
-        }
-        val running = cases("scanRunning")
-        assertTrue(running.size >= 3, "the file lost its cases")
-        for (c in running) {
-            assertEquals(c.text("expect"), ScanStart.running(c.getValue("secondsLeft").jsonPrimitive.intOrNull))
         }
     }
 

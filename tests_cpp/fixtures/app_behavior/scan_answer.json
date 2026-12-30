@@ -1,0 +1,99 @@
+{
+  "_comment": [
+    "What a Frequency Scan means and what it covers (#2157, GAP-U21), consumed by BOTH app test suites:",
+    "  iOS     TinkerRocketAppTests/ScanAnswerTests.swift   (ScanAnswer, ScanRange)",
+    "  Android core/session  ScanAnswerTest.kt              (ScanAnswer, ScanRange)",
+    "Changing one platform's rule or words without the other's fails that platform's build.",
+    "",
+    "scan: count points from start (MHz) in steps of step (kHz), each at level (dBm) but for those in at, by index.",
+    "region: a code of tools/lora_regions/regions.json, null for firmware from before regions; bw: kHz, null before",
+    "the base station has reported its settings; current: the channel it is on; others: another network was on it.",
+    "expect: [it is a warning, title, detail], moveTo: the channel the button offers, noisy: how many bars are orange.",
+    "The counts of the hopping cases are those of the firmware's own loraSelectChannelSet for the same scan.",
+    "",
+    "ranges: what a scan covers until somebody changes it: [start MHz, stop MHz, step kHz], how many channels, and",
+    "the text beside Advanced. problems: why Start Scan is off for a range. bars: how tall a bar is, 80 at most.",
+    "intro, running: the card over the button and while a scan runs; done: how far it is, null when nobody knows."
+  ],
+  "answers": [
+    {"name": "hopping, nothing noisy", "scan": {"start": 902, "step": 500, "count": 53, "level": -115}, "hopping": true, "region": 1, "bw": 250, "current": 922.5, "expect": [false, "The band is clear", "No channel is noisy. You have nothing to change."], "moveTo": null, "noisy": 0},
+    {"name": "hopping, three points that stand for four channels", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"16": -80, "17": -85, "36": -90}}, "hopping": true, "region": 1, "bw": 250, "current": 922.5, "expect": [false, "4 of 69 channels are noisy", "The radio skips them by itself. You have nothing to change."], "moveTo": null, "noisy": 3},
+    {"name": "hopping, one", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"36": -90}}, "hopping": true, "region": 1, "bw": 250, "current": 922.5, "expect": [false, "1 of 69 channels is noisy", "The radio skips it by itself. You have nothing to change."], "moveTo": null, "noisy": 1},
+    {"name": "hopping, noise between two of the wide channels", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"1": -90}}, "hopping": true, "region": 1, "bw": 500, "current": 922.5, "expect": [false, "The band is clear", "No channel is noisy. You have nothing to change."], "moveTo": null, "noisy": 0},
+    {"name": "hopping in two bands: what lies between them does not count", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"3": -80, "20": -70}}, "hopping": true, "region": 4, "bw": 250, "current": 922.5, "expect": [false, "1 of 50 channels is noisy", "The radio skips it by itself. You have nothing to change."], "moveTo": null, "noisy": 1},
+    {"name": "hopping, so many noisy that the least number stays in use", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"0": -80, "1": -81, "2": -82, "3": -83, "4": -84, "5": -85, "6": -86, "7": -87, "8": -88, "9": -89, "10": -90, "11": -91, "12": -92, "13": -93, "14": -94, "15": -95, "16": -96, "17": -97, "18": -98, "19": -99}}, "hopping": true, "region": 1, "bw": 250, "current": 922.5, "expect": [false, "18 of 69 channels are noisy", "The radio skips them by itself. You have nothing to change."], "moveTo": null, "noisy": 14},
+    {"name": "hopping, the whole band", "scan": {"start": 902, "step": 500, "count": 53, "level": -85}, "hopping": true, "region": 1, "bw": 250, "current": 922.5, "expect": [true, "The whole band is noisy here", "No channel is much quieter than the rest. Move the base station away from other transmitters and scan again."], "moveTo": null, "noisy": 0},
+    {"name": "hopping, firmware from before regions", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"36": -90}}, "hopping": true, "region": null, "bw": 250, "current": 915, "expect": [false, "1 of 69 channels is noisy", "The radio skips it by itself. You have nothing to change."], "moveTo": null, "noisy": 1},
+    {"name": "hopping, a region newer than this app", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"36": -90}}, "hopping": true, "region": 200, "bw": 250, "current": 915, "expect": [false, "The scan is done", "The radio skips noisy channels by itself. You have nothing to change."], "moveTo": null, "noisy": 1},
+
+    {"name": "fixed, a quiet channel", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"19": -118}}, "hopping": false, "region": 1, "bw": 250, "current": 915, "expect": [false, "Stay on 915.00 MHz", "It is quiet here. You have nothing to change."], "moveTo": null, "noisy": 0},
+    {"name": "fixed, a noisy channel", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"19": -118, "25": -82, "26": -75, "27": -80, "44": -84}}, "hopping": false, "region": 1, "bw": 250, "current": 915, "expect": [true, "Move to 911.50 MHz", "Your channel, 915.00 MHz, is noisy. 911.50 MHz is the quietest here."], "moveTo": 911.5, "noisy": 4},
+    {"name": "fixed, 15 dB over the middle is not noisy yet", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"26": -100}}, "hopping": false, "region": 1, "bw": 250, "current": 915, "expect": [false, "Stay on 915.00 MHz", "It is quiet here. You have nothing to change."], "moveTo": null, "noisy": 0},
+    {"name": "fixed, 16 dB is", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"26": -99, "40": -116}}, "hopping": false, "region": 1, "bw": 250, "current": 915, "expect": [true, "Move to 922.00 MHz", "Your channel, 915.00 MHz, is noisy. 922.00 MHz is the quietest here."], "moveTo": 922.0, "noisy": 1},
+    {"name": "fixed, quiet, but another network is on it", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"19": -118}}, "hopping": false, "region": 1, "bw": 250, "current": 915, "others": true, "expect": [true, "Move to 911.50 MHz", "Your channel, 915.00 MHz, has another network on it. 911.50 MHz is the quietest here."], "moveTo": 911.5, "noisy": 0},
+    {"name": "fixed, another network is on the quietest one", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"26": -120, "40": -116}}, "hopping": false, "region": 1, "bw": 250, "current": 915, "others": true, "expect": [true, "Move to 922.00 MHz", "Your channel, 915.00 MHz, has another network on it. 922.00 MHz is the quietest other one here."], "moveTo": 922.0, "noisy": 0},
+    {"name": "fixed, the edge of the band is no channel", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"0": -125, "26": -80, "52": -125, "3": -117}}, "hopping": false, "region": 1, "bw": 250, "current": 915, "expect": [true, "Move to 903.50 MHz", "Your channel, 915.00 MHz, is noisy. 903.50 MHz is the quietest here."], "moveTo": 903.5, "noisy": 1},
+    {"name": "fixed, between two points", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"26": -80, "3": -117}}, "hopping": false, "region": 1, "bw": 250, "current": 915.2, "expect": [true, "Move to 903.50 MHz", "Your channel, 915.20 MHz, is noisy. 903.50 MHz is the quietest here."], "moveTo": 903.5, "noisy": 1},
+    {"name": "fixed, the scan did not go over the channel", "scan": {"start": 902, "step": 500, "count": 17, "level": -115, "at": {"3": -117}}, "hopping": false, "region": 1, "bw": 250, "current": 915, "expect": [false, "903.50 MHz is the quietest", "Your channel, 915.00 MHz, was not in this scan."], "moveTo": 903.5, "noisy": 0},
+    {"name": "fixed, the channel is not known", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"3": -117}}, "hopping": false, "region": 1, "bw": 250, "current": null, "expect": [false, "903.50 MHz is the quietest", "The base station has not said which channel it is on."], "moveTo": 903.5, "noisy": 0},
+    {"name": "fixed, the whole band", "scan": {"start": 902, "step": 500, "count": 53, "level": -85}, "hopping": false, "region": 1, "bw": 250, "current": 915, "expect": [true, "The whole band is noisy here", "No channel is much quieter than 915.00 MHz. Move the base station away from other transmitters and scan again."], "moveTo": null, "noisy": 0},
+    {"name": "fixed, a region of one channel", "scan": {"start": 869.525, "step": 50, "count": 3, "level": -110}, "hopping": false, "region": 9, "bw": 250, "current": 869.525, "expect": [false, "Stay on 869.525 MHz", "It is quiet here. You have nothing to change."], "moveTo": null, "noisy": 0},
+    {"name": "fixed, a region of one channel with another network on it", "scan": {"start": 869.525, "step": 50, "count": 3, "level": -110}, "hopping": false, "region": 9, "bw": 250, "current": 869.525, "others": true, "expect": [true, "869.525 MHz has another network on it", "There is no other channel to change to here. Move the base station away from other transmitters and scan again."], "moveTo": null, "noisy": 0},
+    {"name": "fixed, IREC gives out the channels", "scan": {"start": 912.6, "step": 800, "count": 16, "level": -115, "at": {"9": -118, "7": -80}}, "hopping": false, "region": 23, "bw": 500, "current": 918.2, "expect": [true, "918.20 MHz is noisy", "IREC assigns the channels, so ask there for another one. 919.80 MHz is the quietest here."], "moveTo": null, "noisy": 1},
+    {"name": "fixed, a scan outside the region", "scan": {"start": 902, "step": 500, "count": 5, "level": -115}, "hopping": false, "region": 7, "bw": 250, "current": 922.5, "expect": [true, "No channel to choose", "No channel in this scan fits the Australia bands at the current bandwidth. Scan 915–928 MHz."], "moveTo": null, "noisy": 0},
+    {"name": "fixed, firmware from before regions", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"26": -80, "3": -117}}, "hopping": false, "region": null, "bw": 250, "current": 915, "expect": [true, "Move to 903.50 MHz", "Your channel, 915.00 MHz, is noisy. 903.50 MHz is the quietest here."], "moveTo": 903.5, "noisy": 1},
+    {"name": "the settings have not come yet", "scan": {"start": 902, "step": 500, "count": 53, "level": -115, "at": {"26": -80}}, "hopping": false, "region": null, "bw": null, "current": null, "expect": [true, "The scan is done", "The base station has not reported its settings yet, so the app can't say which channel to use."], "moveTo": null, "noisy": 1},
+    {"name": "no result", "scan": {"start": 902, "step": 500, "count": 0, "level": -115}, "hopping": true, "region": 1, "bw": 250, "current": 922.5, "expect": null}
+  ],
+  "ranges": [
+    {"name": "United States", "region": 1, "bw": 250, "hopping": true, "range": [902, 928, 500], "channels": 53, "text": "902.0 to 928.0 MHz"},
+    {"name": "Brazil: from end to end", "region": 4, "bw": 250, "hopping": false, "range": [902, 928, 500], "channels": 53, "text": "902.0 to 928.0 MHz"},
+    {"name": "Australia", "region": 7, "bw": 250, "hopping": false, "range": [915, 928, 500], "channels": 27, "text": "915.0 to 928.0 MHz"},
+    {"name": "Singapore: a narrower band in finer steps", "region": 20, "bw": 250, "hopping": false, "range": [917, 925, 250], "channels": 33, "text": "917.0 to 925.0 MHz"},
+    {"name": "European Union: one channel, on its own frequency", "region": 9, "bw": 250, "hopping": false, "range": [869.525, 869.65, 50], "channels": 3, "text": "869.525 to 869.65 MHz"},
+    {"name": "Russia: channels from half the bandwidth in", "region": 11, "bw": 250, "hopping": false, "range": [868.825, 869.075, 50], "channels": 6, "text": "868.825 to 869.075 MHz"},
+    {"name": "Israel at 125 kHz", "region": 12, "bw": 125, "hopping": false, "range": [915.0625, 916.9375, 50], "channels": 38, "text": "915.0625 to 916.9375 MHz"},
+    {"name": "Japan numbers its channels", "region": 16, "bw": 250, "hopping": false, "range": [922.5, 927.975, 200], "channels": 28, "text": "922.5 to 927.975 MHz"},
+    {"name": "South Korea too", "region": 17, "bw": 250, "hopping": false, "range": [922.1, 923.3, 200], "channels": 7, "text": "922.1 to 923.3 MHz"},
+    {"name": "Hong Kong on one channel", "region": 19, "bw": 250, "hopping": false, "range": [919.625, 919.875, 50], "channels": 6, "text": "919.625 to 919.875 MHz"},
+    {"name": "Hong Kong hops in another band", "region": 19, "bw": 250, "hopping": true, "range": [920, 925, 250], "channels": 21, "text": "920.0 to 925.0 MHz"},
+    {"name": "IREC: the channels that it gives out", "region": 23, "bw": 500, "hopping": false, "range": [912.6, 924.6, 800], "channels": 16, "text": "912.6 to 924.6 MHz"},
+    {"name": "the bandwidth is not known", "region": 11, "bw": null, "hopping": false, "range": [868.825, 869.075, 50], "channels": 6, "text": "868.825 to 869.075 MHz"},
+    {"name": "no region yet", "region": 0, "bw": 250, "hopping": false, "range": [902, 928, 500], "channels": 53, "text": "902.0 to 928.0 MHz"},
+    {"name": "firmware from before regions", "region": null, "bw": 250, "hopping": true, "range": [902, 928, 500], "channels": 53, "text": "902.0 to 928.0 MHz"}
+  ],
+  "problems": [
+    {"range": [902, 928, 500], "dwell": 30, "expect": null},
+    {"range": [902, 928, 200], "dwell": 30, "expect": "That is 131 channels, and a scan takes 128 at most. Raise Step."},
+    {"range": [928, 902, 500], "dwell": 30, "expect": "Stop must be above Start, and Step above 0."},
+    {"range": [902, 928, 0], "dwell": 30, "expect": "Stop must be above Start, and Step above 0."},
+    {"range": [902, 928, 500], "dwell": 0, "expect": "Dwell must be above 0."}
+  ],
+  "bars": [[-140, 2], [-130, 2], [-118, 12], [-90, 40], [-50, 80], [-20, 80]],
+  "intro": {
+    "title": "Find the noisy channels here",
+    "cases": [
+      {"channels": 53, "dwell": 30, "expect": "The scan takes about 9 s. The base station hears no rocket until it ends."},
+      {"channels": 0, "dwell": 30, "expect": "The base station hears no rocket until a scan ends."}
+    ]
+  },
+  "running": {
+    "title": "Scanning…",
+    "cases": [
+      {"left": 6, "channels": 53, "dwell": 30, "expect": "About 6 s left. The base station hears no rocket until it ends.", "done": 0.29},
+      {"left": 20, "channels": 53, "dwell": 30, "expect": "About 20 s left. The base station hears no rocket until it ends.", "done": 0},
+      {"left": 0, "channels": 53, "dwell": 30, "expect": "The base station hears no rocket until it ends.", "done": null},
+      {"left": null, "channels": 53, "dwell": 30, "expect": "The base station hears no rocket until it ends.", "done": null},
+      {"left": 6, "channels": 0, "dwell": 30, "expect": "About 6 s left. The base station hears no rocket until it ends.", "done": null}
+    ]
+  },
+  "rows": [
+    {"mhz": 911.5, "quietest": true, "now": false, "noisy": false, "expect": "911.50 MHz, Quietest"},
+    {"mhz": 915.0, "quietest": false, "now": true, "noisy": true, "expect": "915.00 MHz, Now, Noisy"},
+    {"mhz": 869.525, "quietest": true, "now": true, "noisy": false, "expect": "869.525 MHz, Quietest, Now"},
+    {"mhz": 902.5, "quietest": false, "now": false, "noisy": false, "expect": "902.50 MHz"}
+  ],
+  "changes": [
+    {"mhz": 911.5, "button": "Change to 911.50 MHz", "title": "Change to 911.50 MHz?", "message": "The rocket and base station change together. Both go back if the rocket doesn't follow."}
+  ]
+}

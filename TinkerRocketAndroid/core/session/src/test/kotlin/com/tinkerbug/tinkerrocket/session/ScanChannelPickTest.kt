@@ -161,29 +161,7 @@ class ScanChannelPickTest {
     }
 
     @Test
-    fun `row text`() {
-        assertEquals(
-            "915.00 MHz · 82 dB · Recommended",
-            ScanChannelPick.rowText(915.0f, -122, isRecommended = true, isCurrent = false),
-        )
-        assertEquals(
-            "920.50 MHz · 60 dB · Current",
-            ScanChannelPick.rowText(920.5f, -100, isRecommended = false, isCurrent = true),
-        )
-        assertEquals(
-            "903.00 MHz · 71 dB",
-            ScanChannelPick.rowText(903.0f, -111, isRecommended = false, isCurrent = false),
-        )
-    }
-
-    @Test
-    fun `apply and confirm text carry the chosen frequency`() {
-        assertEquals("Apply 920.50 MHz to Rocket + Base", ScanChannelPick.applyLabel(920.5f))
-        assertEquals("Switch frequency?", ScanChannelPick.CONFIRM_TITLE)
-        assertEquals(
-            "The rocket and base station switch to 920.50 MHz. Both roll back if the rocket doesn't join.",
-            ScanChannelPick.confirmMessage(920.5f),
-        )
+    fun `the words of a change`() {
         assertEquals("Applying 920.50 MHz…", ScanChannelPick.applyingText(920.5f))
         assertEquals(
             "Only channels whose full 250 kHz bandwidth stays inside 902–928 MHz are listed.",

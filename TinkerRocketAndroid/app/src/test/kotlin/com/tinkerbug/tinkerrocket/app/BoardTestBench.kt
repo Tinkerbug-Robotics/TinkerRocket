@@ -243,6 +243,14 @@ abstract class BoardTestBench {
         fun didNotStart(command: Int, reason: Int = 4) =
             link.send(TrCharacteristic.FILE_OPS, byteArrayOf(0xD6.toByte(), command.toByte(), reason.toByte()))
 
+        /** The result of a frequency scan: [levels] (dBm) from [startMHz] on in steps of [stepKHz]. */
+        fun scanned(startMHz: Float, stepKHz: Float, levels: List<Int>) = link.send(
+            TrCharacteristic.FILE_OPS,
+            java.nio.ByteBuffer.allocate(10 + levels.size).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .put(0xAA.toByte()).putFloat(startMHz).putFloat(stepKHz).put(levels.size.toByte())
+                .apply { levels.forEach { put(it.toByte()) } }.array(),
+        )
+
         /** Four bytes of a file from its byte [offset] on, the [last] of it or not. */
         fun sendsPiece(offset: Int, last: Boolean = false) = link.send(
             TrCharacteristic.FILE_TRANSFER,

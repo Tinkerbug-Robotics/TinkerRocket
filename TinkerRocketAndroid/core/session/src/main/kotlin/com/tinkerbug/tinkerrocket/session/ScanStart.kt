@@ -55,8 +55,13 @@ public object ScanStart {
         else -> null
     }
 
-    /** Always on the scan page: what a scan costs. */
-    public const val DEAF_NOTE: String = "The base station hears no rocket while it scans."
+    /** The card over Start Scan: what a scan is for, and what it costs. */
+    public const val INTRO_TITLE: String = "Find the noisy channels here"
+    public fun intro(channels: Int, dwellMs: Double): String =
+        duration(channels, dwellMs)?.let { "The scan takes $it. $DEAF" }
+            ?: "The base station hears no rocket until a scan ends."
+
+    private const val DEAF = "The base station hears no rocket until it ends."
 
     /**
      * The base station goes over the channels this often, and is on each for the
@@ -80,8 +85,19 @@ public object ScanStart {
      * In the place of Start Scan while one runs.  [secondsLeft] is the base
      * station's own count ("bscn").
      */
+    public const val RUNNING_TITLE: String = "Scanning…"
     public fun running(secondsLeft: Int?): String =
-        if (secondsLeft == null || secondsLeft <= 0) "Scanning…" else "Scanning… About $secondsLeft s left"
+        if (secondsLeft == null || secondsLeft <= 0) DEAF else "About $secondsLeft s left. $DEAF"
+
+    /**
+     * How far it is, 0 to 1, by that count and the scan that was started; null
+     * before the base station has sent one.
+     */
+    public fun done(secondsLeft: Int?, channels: Int, dwellMs: Double): Double? {
+        val whole = seconds(channels, dwellMs)
+        if (secondsLeft == null || secondsLeft <= 0 || whole <= 0) return null
+        return maxOf(0.0, 1 - secondsLeft / whole)
+    }
 
     /**
      * The wait for a result ran out. The base station sends nothing when it
