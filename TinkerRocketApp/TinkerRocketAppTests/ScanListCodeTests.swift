@@ -146,6 +146,7 @@ final class ScanListCodeTests: XCTestCase {
         board.identify()
         await root.waitForNoSheet(line: line)
         XCTAssertNil(fleet.codeRequest, "asked for a code instead", line: line)
+        XCTAssertNil(fleet.codeNeeded, line: line)
     }
 
     /// The page over the others, once it is up and says `text`.

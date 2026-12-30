@@ -1,10 +1,8 @@
 package com.tinkerbug.tinkerrocket.app
 
 import android.Manifest
-import android.app.Activity
 import android.app.Application
-import android.content.Intent
-import android.content.pm.PackageManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -104,36 +102,25 @@ class DirectionToRocketCardTest {
     private fun lastRequest(): ShadowActivity.PermissionsRequest =
         shadowOf(compose.activity).lastRequestedPermission
 
-    /**
-     * The system's answer to the open request, sent back the way the
-     * permission controller's is: through the activity, which clears its
-     * request-in-flight flag before the registry calls the card.
-     */
     private fun answer(vararg granted: String) {
-        val activity = shadowOf(compose.activity)
-        val request = activity.nextStartedActivityForResult.intent
-        val names = lastRequest().requestedPermissions
-        shadowOf(app).grantPermissions(*granted)
-        val data = Intent()
-            .putExtra(EXTRA_NAMES, names)
-            .putExtra(
-                EXTRA_RESULTS,
-                IntArray(names.size) { i ->
-                    if (names[i] in granted) {
-                        PackageManager.PERMISSION_GRANTED
-                    } else {
-                        PackageManager.PERMISSION_DENIED
-                    }
-                },
-            )
-        compose.runOnUiThread { activity.receiveResult(request, Activity.RESULT_OK, data) }
+        compose.activity.answerPermissions(app, *granted) { compose.runOnUiThread(it) }
         compose.waitForIdle()
     }
 
-    private companion object {
-        // PackageManager's keys for the permission controller's result. They
-        // are hidden from the SDK stubs, so they are spelled out here.
-        const val EXTRA_NAMES = "android.content.pm.extra.REQUEST_PERMISSIONS_NAMES"
-        const val EXTRA_RESULTS = "android.content.pm.extra.REQUEST_PERMISSIONS_RESULTS"
+    /** Android asks no more after a second no: only its settings can allow it. */
+    @Test
+    fun refused_for_good_the_button_opens_the_settings() {
+        showCard()
+        compose.onNodeWithText("Grant location").performClick()
+        shadowOf(app.packageManager).setShouldShowRequestPermissionRationale(fine, true)
+        answer()
+        compose.onNodeWithText("Grant location").performClick()
+        shadowOf(app.packageManager).setShouldShowRequestPermissionRationale(fine, false)
+        answer()
+        compose.onAllNodesWithText("Grant location").assertCountEquals(0)
+        compose.onNodeWithText("Open Settings").performClick()
+        assertEquals(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS, shadowOf(compose.activity).nextStartedActivity.action,
+        )
     }
 }

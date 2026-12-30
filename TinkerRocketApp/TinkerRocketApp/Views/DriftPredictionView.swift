@@ -155,6 +155,7 @@ struct DriftPredictionView: View {
                     if let opening, store.rocket(opening) != nil { savedRocketId = opening.uuidString }
                     didOpen = true
                 }
+                locationManager.ask()
                 locationManager.startUpdates()
                 if let c = launchCoord {
                     centerMap(on: c)
