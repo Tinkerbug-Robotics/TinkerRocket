@@ -1435,6 +1435,8 @@ public class DeviceSession(
             is FileOpsMessage.BsStorage -> _bsStorage.value = msg.stats
             is FileOpsMessage.PyroRefusal -> foldPyroRefusal(msg.cmd, msg.channel, msg.reason)
             is FileOpsMessage.StartRefused -> foldStartRefusal(msg.cmd, msg.reason)
+            is FileOpsMessage.RestoredFlightAnswer ->
+                _restoredFlightAnswer.value = RestoredFlight.Answer.Board(msg.result).takeIf { msg.result != 3 }
             is FileOpsMessage.Owner -> onOwnerHello(msg.hello)
             is FileOpsMessage.Ota -> _otaStatus.value = msg.status
             is FileOpsMessage.FileList -> {
@@ -2767,6 +2769,30 @@ public class DeviceSession(
     }
 
     private val _relayOrders = MutableStateFlow<Map<RelayOrder.Kind, RelayOrder.Open>>(emptyMap())
+
+    private val _restoredFlightAnswer = MutableStateFlow<RestoredFlight.Answer?>(null)
+
+    /**
+     * What came of [endRestoredFlight]; null when it was not asked, or once the
+     * flight has ended.
+     */
+    public val restoredFlightAnswer: StateFlow<RestoredFlight.Answer?> = _restoredFlightAnswer.asStateFlow()
+    private var restoredFlightWait: Job? = null
+
+    /**
+     * End a flight that the board took up again after a restart (cmd 69).  The
+     * flight computer decides, and refuses unless the rocket lies still.
+     */
+    public fun endRestoredFlight() {
+        restoredFlightWait?.cancel()
+        restoredFlightWait = sessionScope.launch {
+            // Before the write: the board's first answer can come during it.
+            _restoredFlightAnswer.value = RestoredFlight.Answer.Asked
+            writeCommand(Commands.bare(BleCommandId.END_RESTORED_FLIGHT))
+            delay(RestoredFlight.WAIT_MS)
+            if (_restoredFlightAnswer.value?.isOpen == true) _restoredFlightAnswer.value = RestoredFlight.Answer.Silent
+        }
+    }
 
     /** What was asked of a rocket through this base station and is not done ([RelayOrder], #2157 T11-S5). */
     public val relayOrders: StateFlow<Map<RelayOrder.Kind, RelayOrder.Open>> = _relayOrders.asStateFlow()

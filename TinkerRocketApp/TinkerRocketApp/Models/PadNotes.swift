@@ -21,7 +21,7 @@ enum PadNotes {
 
     /// What a line is about.  The views choose its icon by it.
     enum Kind: String {
-        case pyroFault, battery, twoBoards, firmware, loraOff, holdup, pyroOverlap, radioBoard, notCalibrated
+        case pyroFault, selfPowered, battery, twoBoards, firmware, loraOff, holdup, pyroOverlap, radioBoard, notCalibrated
         case trimmed, firmwareDiffers, pacing
     }
 
@@ -78,6 +78,11 @@ enum PadNotes {
         // likely did not fire.
         if !said.contains(PadVerdict.faultTrip), let text = t.pyroFaultAdvisoryText {
             notes.append(Note(kind: .pyroFault, level: .stop, text: text))
+        }
+        // Not in the air: a flight it took up again has a card of its own
+        // (`RestoredFlight.cardText`), and one launched since is a real one.
+        if !relayed, t.selfPowered, phase != .off, phase != .powerOffSent, !phase.inFlight, !said.contains(RestoredFlight.short) {
+            notes.append(Note(kind: .selfPowered, level: .stop, text: RestoredFlight.why + " " + RestoredFlight.fix))
         }
         // What the battery's colour does not say.  The best time for it:
         // before the flight computer is on, when nothing judges the pack.

@@ -310,6 +310,13 @@ struct TelemetryData: Codable {
         gnssAbsentMode ? NoGnssReason(rawValue: (flight_status_bits >> 11) & 0x3) : nil
     }
 
+    /// The board switched its flight computer on by itself, from a flight that
+    /// never ended cleanly.  A direct link only, like the next (#2157 T03-S8).
+    var selfPowered: Bool { flight_status_bits & 0x2000 != 0 }
+    /// It took a flight up again after a restart, and that flight goes on: the
+    /// one command 69 can end (`RestoredFlight`).
+    var restoredFlight: Bool { flight_status_bits & 0x4000 != 0 }
+
     // Source rocket identity (base station relay only, nil for direct BLE)
     var source_rocket_id: Int?        // rocket_id from LoRa header
     var source_unit_name: String?     // rocket unit name from LoRa beacon

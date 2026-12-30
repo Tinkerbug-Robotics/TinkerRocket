@@ -57,7 +57,7 @@ extension PadNotes.Kind {
         case .pyroOverlap:          return "bolt.horizontal"
         case .trimmed:              return "chart.bar.doc.horizontal"
         case .pacing:               return "timer"
-        case .battery, .notCalibrated, .firmwareDiffers: return "exclamationmark.triangle"
+        case .battery, .selfPowered, .notCalibrated, .firmwareDiffers: return "exclamationmark.triangle"
         }
     }
 }

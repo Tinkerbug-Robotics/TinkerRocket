@@ -692,6 +692,18 @@ public data class TelemetryData(
             return NoGnssReason.entries.firstOrNull { it.raw == raw }
         }
 
+    /**
+     * The board switched its flight computer on by itself, from a flight that
+     * never ended cleanly.  A direct link only, like the next (#2157 T03-S8).
+     */
+    public val selfPowered: Boolean get() = (flightStatusBits and 0x2000) != 0
+
+    /**
+     * It took a flight up again after a restart, and that flight goes on: the
+     * one command 69 can end.
+     */
+    public val restoredFlight: Boolean get() = (flightStatusBits and 0x4000) != 0
+
     // ── Pyro status bitfield ("ps") ───────────────────────────────────────
     public val pyroArmed: Boolean get() = (pyroStatusBits and 0x001) != 0
     public val pyro1Cont: Boolean get() = (pyroStatusBits and 0x002) != 0

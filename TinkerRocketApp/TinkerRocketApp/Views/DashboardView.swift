@@ -904,6 +904,12 @@ struct ConnectedDashboardView: View {
             UnsupportedBoardBannerView()
         }
 
+        // It decides whether anyone may go near the rocket, so before the rest.
+        if let text = RestoredFlight.cardText(telemetry, relayed: relayed) {
+            RestoredFlightCard(text: text, answer: device.restoredFlightAnswer, connected: device.isConnected,
+                               onEnd: device.endRestoredFlight)
+        }
+
         // #393: gate on the rocket's REPORTED sim state (fs bit 8) OR the
         // local launch latch.  The latch alone dies on BLE reconnect
         // (BLEDevice is recreated), which made the Stop-sim control vanish

@@ -23,6 +23,7 @@ public object PadNotes {
     /** What a line is about.  The views choose its icon by it.  [raw]: its name in the shared cases. */
     public enum class Kind(public val raw: String) {
         PYRO_FAULT("pyroFault"),
+        SELF_POWERED("selfPowered"),
         BATTERY("battery"),
         TWO_BOARDS("twoBoards"),
         FIRMWARE("firmware"),
@@ -103,6 +104,12 @@ public object PadNotes {
         // likely did not fire.
         if (PadVerdict.FAULT_TRIP !in said) {
             t.pyroFaultAdvisoryText?.let { notes += Note(Kind.PYRO_FAULT, StatusLevel.STOP, it) }
+        }
+        // Not in the air: a flight it took up again has a card of its own
+        // ([RestoredFlight.cardText]), and one launched since is a real one.
+        val asked = phase == DisplayPhase.OFF || phase == DisplayPhase.POWER_OFF_SENT
+        if (!relayed && t.selfPowered && !asked && !phase.inFlight && RestoredFlight.SHORT !in said) {
+            notes += Note(Kind.SELF_POWERED, StatusLevel.STOP, "${RestoredFlight.WHY} ${RestoredFlight.FIX}")
         }
         // What the battery's colour does not say.  The best time for it:
         // before the flight computer is on, when nothing judges the pack.

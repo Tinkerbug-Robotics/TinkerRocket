@@ -120,6 +120,7 @@ import com.tinkerbug.tinkerrocket.session.PyroReading
 import com.tinkerbug.tinkerrocket.session.PyroRocket
 import com.tinkerbug.tinkerrocket.session.PyroTestText
 import com.tinkerbug.tinkerrocket.session.RelayOrder
+import com.tinkerbug.tinkerrocket.session.RestoredFlight
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketFreshness
 import com.tinkerbug.tinkerrocket.session.RocketPlateText
@@ -611,6 +612,11 @@ private fun AttentionBanners(
             "Flight computer not supported",
             "This app supports the Beetle only. Settings and tools for this flight computer are hidden.",
         )
+    }
+    // It decides whether anyone may go near the rocket, so before the rest.
+    RestoredFlight.cardText(telemetry, relayed = session.isBaseStation)?.let {
+        val answer by session.restoredFlightAnswer.collectAsState()
+        RestoredFlightCard(it, answer, onEnd = session::endRestoredFlight)
     }
     // #1061: the rocket's REPORTED sim bit OR the local launch latch.  The
     // latch alone dies on a BLE reconnect (a new DeviceSession per reconnect),

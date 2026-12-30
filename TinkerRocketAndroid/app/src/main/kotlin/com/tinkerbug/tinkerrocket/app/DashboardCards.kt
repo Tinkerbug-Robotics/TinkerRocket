@@ -150,7 +150,7 @@ private val PadNotes.Kind.icon: ImageVector
         PadNotes.Kind.BATTERY, PadNotes.Kind.HOLDUP -> Icons.Filled.BatteryAlert
         PadNotes.Kind.TRIMMED -> Icons.Filled.SignalCellularAlt
         PadNotes.Kind.PACING -> Icons.Filled.Timer
-        PadNotes.Kind.PYRO_FAULT, PadNotes.Kind.TWO_BOARDS, PadNotes.Kind.PYRO_OVERLAP,
+        PadNotes.Kind.PYRO_FAULT, PadNotes.Kind.SELF_POWERED, PadNotes.Kind.TWO_BOARDS, PadNotes.Kind.PYRO_OVERLAP,
         PadNotes.Kind.NOT_CALIBRATED, PadNotes.Kind.FIRMWARE_DIFFERS,
         -> Icons.Filled.Warning
     }

@@ -368,6 +368,9 @@ public data class PadVerdict(
                     "Give one of them a different ID in My Devices.",
                 )
             }
+            if (!relayed && t.selfPowered) {
+                stop(null, RestoredFlight.SHORT, RestoredFlight.WHY, RestoredFlight.FIX)
+            }
             if (!relayed) known.firmware?.let { wait(null, it.short, it.why, it.fix) }
 
             // Pyro. A channel is also bad when its stored trigger is not one the

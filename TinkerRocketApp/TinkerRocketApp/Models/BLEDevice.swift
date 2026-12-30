@@ -926,20 +926,18 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     func startSimulation(settings payload: Data) {
         sendTimeSync()  // Fresh phone time for unique sim filenames
         let relayTo = isBaseStation ? focusRocketID : nil
-        func send(_ command: UInt8, _ payload: Data = Data()) {
-            if let relayTo {
-                sendRelayCommand(targetRocketID: relayTo, innerCommand: command, innerPayload: payload)
-            } else {
-                sendRawCommand(command, payload: payload)
-            }
+        if let relayTo {
+            sendRelayCommand(targetRocketID: relayTo, innerCommand: 5, innerPayload: payload)
+        } else {
+            sendRawCommand(5, payload: payload)
         }
-        send(5, payload)
         // The base station sends the settings several times over the radio first.
         DispatchQueue.main.asyncAfter(deadline: .now() + (relayTo == nil ? 0.3 : 1)) { [weak self] in
             guard let self else { return }
             self.markSimLaunched()
-            send(6)
-            if relayTo != nil, relayTo == self.focusRocketID { self.noteRelayOrder(.simulation, on: true) }
+            guard let relayTo else { return self.sendCommand(6) }
+            self.sendRelayCommand(targetRocketID: relayTo, innerCommand: 6)
+            if relayTo == self.focusRocketID { self.noteRelayOrder(.simulation, on: true) }
         }
     }
 
@@ -1603,8 +1601,34 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// command. The outcome arrives as a 0xCF file-ops notification, because
     /// "sent" and "done" are genuinely different claims on a link with no
     /// acknowledgement.
-    func sendEndRestoredFlight() {
-        sendRawCommand(69, payload: Data())
+    func endRestoredFlight() {
+        sendRawCommand(69, payload: Data())   // RestoredFlight.command
+        restoredFlightAnswer = .asked
+        restoredFlightAsks += 1
+        let ask = restoredFlightAsks
+        DispatchQueue.main.asyncAfter(deadline: .now() + RestoredFlight.waitSec) { [weak self] in
+            self?.restoredFlightWaitIsOver(ask: ask)
+        }
+    }
+
+    func restoredFlightWaitIsOver(ask: Int) {
+        if ask == restoredFlightAsks, restoredFlightAnswer?.isOpen == true { restoredFlightAnswer = .silent }
+    }
+
+    /// What came of `endRestoredFlight`; nil when it was not asked, or once the
+    /// flight has ended.
+    @Published private(set) var restoredFlightAnswer: RestoredFlight.Answer?
+    private(set) var restoredFlightAsks = 0
+
+    /// 0xCF: `[marker][69][result]`.
+    private func parseRestoredFlightAnswer(_ data: Data) {
+        let bytes = [UInt8](data)
+        guard bytes.count >= 3, bytes[1] == RestoredFlight.command else {
+            print("[RECOVERY] unknown answer (\(bytes.count) bytes)")
+            return
+        }
+        print("[RECOVERY] end of the restored flight: answer \(bytes[2])")
+        restoredFlightAnswer = bytes[2] == 3 ? nil : .board(bytes[2])
     }
 
     func sendServoConfig(biases: [Int16], hz: Int16, minUs: Int16, maxUs: Int16,
@@ -3329,6 +3353,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         case 0xCC: parseRocketStorageStats(data)
         case 0xCD: parseBaseStationStorageStats(data)
         case 0xCE: parsePyroTestRefusal(data)  // pyro-test refusal
+        case RestoredFlight.answerMarker: parseRestoredFlightAnswer(data)
         case 0xD0: parsePadCalStatus(data)     // pad calibration, #1600 phase 5
         case 0xD1: parseAccelCalStatus(data)   // accelerometer six-face calibration, #1629
         case 0xD2: parseSdrAlignStatus(data)   // the gnss-sdr-dev board's IMU mounting

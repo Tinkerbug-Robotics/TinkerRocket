@@ -319,6 +319,7 @@ struct PadVerdict: Equatable {
                  "Two boards may be using the same board ID, so these readings may come from either one.",
                  "Give one of them a different ID in My Devices.")
         }
+        if !relayed, t.selfPowered { stop(nil, RestoredFlight.short, RestoredFlight.why, RestoredFlight.fix) }
         if !relayed, let firmware = known.firmware {
             wait(nil, firmware.short, firmware.why, firmware.fix)
         }
