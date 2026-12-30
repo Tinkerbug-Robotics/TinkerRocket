@@ -139,7 +139,7 @@ public object AccelCalReadout {
     // ── The Settings entry (iOS SettingsView's Calibration section) ───────
 
     public const val ENTRY: String = "Accelerometer Calibration"
-    public const val ENTRY_POWER: String = "Power on the board to run calibrations."
+    public const val ENTRY_POWER: String = "Power on the flight computer to run calibrations."
 
     // ── Lines from the numbers ────────────────────────────────────────────
 
@@ -523,7 +523,7 @@ public object AccelCalReadout {
         Access.OFF -> "Connect to the board and power it on to calibrate it."
         Access.STARTING -> "Wait for the flight computer to finish starting."
         Access.FLYING -> "Not while the rocket is flying."
-        Access.LANDED -> "Locked after a flight. Power the rocket off and on to calibrate."
+        Access.LANDED -> "The rocket has landed. Restart the flight computer to calibrate."
         Access.MAG_CAL -> "Not while a magnetometer calibration is running."
         Access.SIMULATING -> "Not while a simulation is running."
     }

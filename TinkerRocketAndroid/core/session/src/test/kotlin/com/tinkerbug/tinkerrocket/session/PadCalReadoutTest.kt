@@ -61,7 +61,7 @@ class PadCalReadoutTest {
             PadCalReadout.gyroAccel(status(PadCalState.REFUSED, 0, calGravityMg = 0)),
         )
         assertEquals(
-            "No gyro calibration since the rocket powered up",
+            "No gyro calibration since the flight computer was powered on",
             PadCalReadout.gyroAccel(status(PadCalState.IDLE, 0, calGravityMg = 0)).text,
         )
     }

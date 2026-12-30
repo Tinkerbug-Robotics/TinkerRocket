@@ -43,6 +43,34 @@ HEADER = (
 )
 
 
+# What is read outdoors: small text on every surface, and fills under white text.
+# WCAG AA for text; the dots, bars and tints beside them are not text.
+READABLE = 4.5
+TEXT_ROLES = ("rowOk", "rowCaution", "rowStop", "rowQuiet")
+FILL_ROLES = ("verdictOk", "verdictCaution", "verdictStop", "verdictIdle")
+
+
+def contrast(a, b):
+    def luminance(color):
+        parts = [int(hex6(color)[i : i + 2], 16) / 255 for i in (0, 2, 4)]
+        r, g, b = (p / 12.92 if p <= 0.03928 else ((p + 0.055) / 1.055) ** 2.4 for p in parts)
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+    low, high = sorted((luminance(a), luminance(b)))
+    return (high + 0.05) / (low + 0.05)
+
+
+def check_contrast(palette, roles, surfaces):
+    pairs = [(role, name, mode, palette[roles[role]][mode], surface[mode])
+             for role in TEXT_ROLES for name, surface in surfaces.items() for mode in ("light", "dark")]
+    pairs += [(role, "white text", mode, palette[roles[role]][mode], "#FFFFFF")
+              for role in FILL_ROLES for mode in ("light", "dark")]
+    weak = [f"  {role} with {other}, {mode}: {contrast(a, b):.1f}:1"
+            for role, other, mode, a, b in pairs if contrast(a, b) < READABLE]
+    if weak:
+        sys.exit(f"tokens.json: under {READABLE}:1, too weak to read outdoors:\n" + "\n".join(weak))
+
+
 def load():
     with open(TOKENS) as f:
         t = json.load(f)
@@ -54,6 +82,7 @@ def load():
     for role, ref in roles.items():
         if ref not in palette:
             sys.exit(f"tokens.json: role '{role}' references unknown palette color '{ref}'")
+    check_contrast(palette, roles, surfaces)
     return palette, roles, surfaces, shape, spacing
 
 

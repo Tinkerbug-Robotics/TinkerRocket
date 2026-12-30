@@ -243,7 +243,7 @@ final class PadCalStatusTests: XCTestCase {
                        "Rejected: keep the rocket still and try again. The previous calibration stays.")
         XCTAssertEqual(patched([4: 4]).gyroAccelText,
                        "Not run: the rocket is flying or has landed (or a sim is running)")
-        XCTAssertEqual(patched([4: 0]).gyroAccelText, "No gyro calibration since the rocket powered up")
+        XCTAssertEqual(patched([4: 0]).gyroAccelText, "No gyro calibration since the flight computer was powered on")
     }
 
     func testAWindowMoreThan3PercentOffGravityIsWarnedAbout() {
