@@ -545,10 +545,8 @@ class LoraRegionTest {
         assertTrue(jpOffer.isNotEmpty())
         assertTrue(jpOffer.all { LoraRegion.channelAllowed(code("JP"), it.freqMhz, 250f) })
         assertFalse(jpOffer.any { abs(it.freqMhz - 922.6f) < 0.001f })
-        // The recommendation and the resolve come from the same offer.
         val rec = ScanChannelPick.recommended(jp, 250f, code("JP"))
         assertTrue(rec != null && rec in jpOffer)
-        assertEquals(rec, ScanChannelPick.resolve(922.6f, jp, 250f, code("JP")), "an off-grid pick falls back")
     }
 
     @Test

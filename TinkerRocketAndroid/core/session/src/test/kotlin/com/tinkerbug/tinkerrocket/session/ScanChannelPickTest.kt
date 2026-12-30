@@ -105,32 +105,9 @@ class ScanChannelPickTest {
         val outside = scan(start = 940.0f, stepKHz = 500f, rssi = listOf(-120, -110))
         assertTrue(ScanChannelPick.choices(outside, 250f).isEmpty())
         assertNull(ScanChannelPick.recommended(outside, 250f))
-        assertNull(ScanChannelPick.resolve(940.0f, outside, 250f))
     }
 
     // ── The user's pick ─────────────────────────────────────────────────
-
-    @Test
-    fun `no pick means the recommendation is preselected`() {
-        val r = ScanChannelPick.resolve(null, fullBand(mapOf(26 to -120)), 250f)
-        assertEquals(915.0f, assertNotNull(r).freqMhz, eps)
-    }
-
-    @Test
-    fun `a pick on offer wins over the recommendation`() {
-        val r = ScanChannelPick.resolve(920.5f, fullBand(mapOf(26 to -120)), 250f)
-        assertEquals(920.5f, assertNotNull(r).freqMhz, eps)
-    }
-
-    @Test
-    fun `a pick that is not on offer falls back to the recommendation`() {
-        val samples = fullBand(mapOf(26 to -120))
-        // Out of band at BW250, and a frequency this scan never sampled.
-        for (stale in listOf(902.0f, 916.3f)) {
-            val r = ScanChannelPick.resolve(stale, samples, 250f)
-            assertEquals(915.0f, assertNotNull(r).freqMhz, eps, "$stale")
-        }
-    }
 
     @Test
     fun `tapping the chart picks the nearest channel on offer`() {

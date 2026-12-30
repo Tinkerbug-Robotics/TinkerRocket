@@ -533,10 +533,7 @@ final class LoraRegionTests: XCTestCase {
         XCTAssertFalse(jpOffer.isEmpty)
         XCTAssertTrue(jpOffer.allSatisfy { LoraRegion.channelAllowed(code: code("JP"), freqMHz: $0.freqMHz, bwKHz: 250) })
         XCTAssertFalse(jpOffer.contains { abs($0.freqMHz - 922.6) < 0.001 })
-        let rec = ScanChannelPick.recommended(jp, bwKHz: 250, region: code("JP"))
-        XCTAssertNotNil(rec)
-        XCTAssertEqual(ScanChannelPick.resolve(pickMHz: 922.6, samples: jp, bwKHz: 250, region: code("JP"))?.id,
-                       rec?.id, "an off-grid pick falls back")
+        XCTAssertNotNil(ScanChannelPick.recommended(jp, bwKHz: 250, region: code("JP")))
     }
 
     func testScanPickNoRegionKeepsThe902To928Rule() {

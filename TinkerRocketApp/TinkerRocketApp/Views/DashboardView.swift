@@ -1056,7 +1056,7 @@ struct ConnectedDashboardView: View {
             oldAfter: Double(LoraPadPacing.staleAfterMs(gapMs: subject?.padGapMs ?? 0)) / 1000,
             trackingHealthy: dataStatus == .live,
             baseNetworkID: device.unitID.isEmpty ? nil : Int(device.networkID),
-            canPickChannel: relayed && RadioLines.canPickChannel(
+            canPickChannel: relayed && device.hearsOthersOnChannel && RadioLines.canPickChannel(
                 hopDisabled: device.rocketConfig?.loraHopDisabled, region: device.rocketConfig?.loraRegion,
                 bwKHz: device.rocketConfig?.loraBwKHz, inFlight: device.hearsRocketInFlight(now: now)),
             gnssDetail: relayed ? nil : device,

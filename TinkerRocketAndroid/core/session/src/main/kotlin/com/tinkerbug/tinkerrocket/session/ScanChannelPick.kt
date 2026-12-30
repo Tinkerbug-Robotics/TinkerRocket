@@ -93,24 +93,6 @@ public object ScanChannelPick {
     ): FrequencyScanSample? =
         quietest(choices(samples, bwKHz, region))
 
-    /**
-     * What the screen acts on: the user's pick while it is still on offer,
-     * otherwise the recommendation. A pick that a new scan or a bandwidth
-     * change has taken off the list falls back rather than going stale.
-     */
-    public fun resolve(
-        pickMHz: Float?,
-        samples: List<FrequencyScanSample>,
-        bwKHz: Float,
-        region: Int = 0,
-    ): FrequencyScanSample? {
-        val offer = choices(samples, bwKHz, region)
-        if (pickMHz != null) {
-            offer.firstOrNull { sameChannel(it.freqMhz, pickMHz) }?.let { return it }
-        }
-        return quietest(offer)
-    }
-
     /** The channel on offer nearest a frequency, for a tap on the chart. */
     public fun nearest(toMHz: Double, offer: List<FrequencyScanSample>): FrequencyScanSample? =
         offer.minByOrNull { abs(it.freqMhz.toDouble() - toMHz) }

@@ -96,33 +96,11 @@ final class ScanChannelPickTests: XCTestCase {
         let outside = scan(start: 940.0, stepKHz: 500, rssi: [-120, -110])
         XCTAssertTrue(ScanChannelPick.choices(outside, bwKHz: 250).isEmpty)
         XCTAssertNil(ScanChannelPick.recommended(outside, bwKHz: 250))
-        XCTAssertNil(ScanChannelPick.resolve(pickMHz: 940.0, samples: outside, bwKHz: 250))
     }
 
     // ------------------------------------------------------------------
     // The user's pick
     // ------------------------------------------------------------------
-
-    func test_no_pick_means_the_recommendation_is_preselected() {
-        let samples = fullBand([26: -120])
-        XCTAssertEqual(ScanChannelPick.resolve(pickMHz: nil, samples: samples, bwKHz: 250)!.freqMHz,
-                       915.0, accuracy: 1e-4)
-    }
-
-    func test_a_pick_on_offer_wins_over_the_recommendation() {
-        let samples = fullBand([26: -120])
-        let r = ScanChannelPick.resolve(pickMHz: 920.5, samples: samples, bwKHz: 250)
-        XCTAssertEqual(r!.freqMHz, 920.5, accuracy: 1e-4)
-    }
-
-    func test_a_pick_that_is_not_on_offer_falls_back_to_the_recommendation() {
-        let samples = fullBand([26: -120])
-        // Out of band at BW250, and a frequency this scan never sampled.
-        for stale: Float in [902.0, 916.3] {
-            XCTAssertEqual(ScanChannelPick.resolve(pickMHz: stale, samples: samples, bwKHz: 250)!.freqMHz,
-                           915.0, accuracy: 1e-4, "\(stale)")
-        }
-    }
 
     func test_tapping_the_chart_picks_the_nearest_channel_on_offer() {
         let offer = ScanChannelPick.choices(fullBand(), bwKHz: 250)

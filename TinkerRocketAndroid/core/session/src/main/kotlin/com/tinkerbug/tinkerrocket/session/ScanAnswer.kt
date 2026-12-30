@@ -21,8 +21,28 @@ public data class ScanAnswer(
     val shown: List<FrequencyScanSample>,
     /** A channel is noisy above this. */
     val noisyAboveDbm: Int,
+    /**
+     * The channels to choose from, low to high. Empty while hopping, where the
+     * base station refuses a move and skips the noisy ones by itself, and where
+     * the app can't tell which ones it would take.
+     */
+    val offer: List<FrequencyScanSample> = emptyList(),
 ) {
     public fun isNoisy(rssiDbm: Int): Boolean = rssiDbm > noisyAboveDbm
+
+    /**
+     * The channel the page stands on: the user's pick while it is still on offer
+     * or in use, or else the one to change to, or the one in use. A pick that a
+     * new region or bandwidth took away falls back.
+     */
+    public fun picked(pickMHz: Float?, currentMHz: Float?): Float? {
+        if (offer.isEmpty()) return null
+        if (pickMHz != null) {
+            offer.firstOrNull { ScanChannelPick.sameChannel(it.freqMhz, pickMHz) }?.let { return it.freqMhz }
+            if (ScanChannelPick.sameChannel(pickMHz, currentMHz)) return currentMHz
+        }
+        return moveToMHz ?: currentMHz
+    }
 
     public companion object {
         /**
@@ -43,9 +63,10 @@ public data class ScanAnswer(
 
         /**
          * [bwKHz]: null until the base station has reported its settings.
-         * [region]: its region ("lrg"), null or 0 for firmware from before
-         * regions. [othersHeard]: another network was on this channel just
-         * before the scan. Null without a sample.
+         * [region]: its region ("lrg"), 0 for none yet, null for firmware from
+         * before regions. [ownHeard]: a rocket of this base station was sending
+         * on this channel when the scan started; [othersHeard]: another network
+         * was. Null without a sample.
          */
         public fun of(
             samples: List<FrequencyScanSample>,
@@ -53,18 +74,30 @@ public data class ScanAnswer(
             bwKHz: Float?,
             region: Int?,
             currentMHz: Float?,
+            ownHeard: Boolean,
             othersHeard: Boolean,
         ): ScanAnswer? = when {
             samples.isEmpty() -> null
-            bwKHz == null -> ScanAnswer(
-                warns = true, title = "The scan is done",
-                detail = "The base station has not reported its settings yet, so the app can't say which channel to use.",
-                moveToMHz = null, shown = samples.sortedBy { it.freqMhz },
-                noisyAboveDbm = samples.map { it.rssiDbm }.sorted()[samples.size / 2] + NOISY_OVER_MEDIAN_DB,
+            bwKHz == null -> noAdvice(
+                samples, "The scan is done",
+                "The base station has not reported its settings yet, so the app can't say which channel to use.",
+            )
+            region == LoraRegion.NONE -> noAdvice(
+                samples, RegionStatus.OFF,
+                "The base station has no region yet. Pick one in Settings › Radio Link › Region, then scan again.",
             )
             hopping -> hoppingAnswer(samples, bwKHz, region)
-            else -> fixedAnswer(samples, bwKHz, region ?: 0, currentMHz, othersHeard)
+            region != null && LoraRegion.profile(region) == null -> noAdvice(
+                samples, "The scan is done",
+                "This app does not know the base station's region, so it can't say which channel to use. Update the app.",
+            )
+            else -> fixedAnswer(samples, bwKHz, region ?: 0, currentMHz, ownHeard, othersHeard)
         }
+
+        private fun noAdvice(samples: List<FrequencyScanSample>, title: String, why: String) = ScanAnswer(
+            warns = true, title = title, detail = why, moveToMHz = null, shown = samples.sortedBy { it.freqMhz },
+            noisyAboveDbm = samples.map { it.rssiDbm }.sorted()[samples.size / 2] + NOISY_OVER_MEDIAN_DB,
+        )
 
         // ── Frequency Hopping ───────────────────────────────────────────
 
@@ -77,7 +110,7 @@ public data class ScanAnswer(
          */
         private fun hoppingAnswer(samples: List<FrequencyScanSample>, bwKHz: Float, region: Int?): ScanAnswer {
             // Firmware from before regions hops over 902 to 928 MHz.
-            val profile = LoraRegion.profile(if ((region ?: 0) == 0) 1 else region!!)
+            val profile = LoraRegion.profile(region ?: 1)
             val nearest = profile?.let { hopCenters(it, bwKHz) }.orEmpty().map { nearestIndex(samples, it) }
             val used = nearest.ifEmpty { samples.indices.toList() }
             val levels = used.map { samples[it].rssiDbm }.sorted()
@@ -128,6 +161,7 @@ public data class ScanAnswer(
             bwKHz: Float,
             region: Int,
             currentMHz: Float?,
+            ownHeard: Boolean,
             othersHeard: Boolean,
         ): ScanAnswer {
             val offer = ScanChannelPick.choices(samples, bwKHz, region)
@@ -135,7 +169,9 @@ public data class ScanAnswer(
             val levels = shown.map { it.rssiDbm }.sorted()
             val median = levels[levels.size / 2]
             fun answer(warns: Boolean, title: String, detail: String, moveTo: Float? = null) =
-                ScanAnswer(warns, title, detail, moveTo, shown, noisyAboveDbm = median + NOISY_OVER_MEDIAN_DB)
+                ScanAnswer(warns, title, detail, moveTo, shown, noisyAboveDbm = median + NOISY_OVER_MEDIAN_DB, offer = offer)
+            // It assigns its channels: nothing to change to on the app's word.
+            val assigner = LoraRegion.profile(region)?.takeIf { it.keepsChannel }?.name
             fun text(mhz: Float) = "${ScanChannelPick.mhzText(mhz)} MHz"
             val quietest = ScanChannelPick.recommended(samples, bwKHz, region)
                 ?: return answer(true, "No channel to choose", ScanChannelPick.noChoice(region))
@@ -148,31 +184,56 @@ public data class ScanAnswer(
             if (currentMHz == null || atHere == null) {
                 return answer(
                     false, "${text(quietest.freqMhz)} is the quietest",
-                    currentMHz?.let { "Your channel, ${text(it)}, was not in this scan." }
-                        ?: "The base station has not said which channel it is on.",
-                    moveTo = quietest.freqMhz,
+                    (
+                        currentMHz?.let { "Your channel, ${text(it)}, was not in this scan." }
+                            ?: "The base station has not said which channel it is on."
+                        ) + (assigner?.let { " $it assigns the channels, so ask there before you change." } ?: ""),
+                    moveTo = if (assigner == null) quietest.freqMhz else null,
                 )
             }
             val here: Float = currentMHz
             val isNoisy = atHere.rssiDbm > median + NOISY_OVER_MEDIAN_DB
+            val apart = bwKHz.toDouble() / 1000 - 0.0001
+            val others = offer.filter { abs(it.freqMhz.toDouble() - here.toDouble()) >= apart }
+            val best = others.minByOrNull { it.rssiDbm }
+            val quietestOne =
+                if (best != null && best.rssiDbm > quietest.rssiDbm) "is the quietest other one" else "is the quietest"
+            // On a fixed channel the rocket goes on sending during the scan (the
+            // base station pauses it only when hopping), so what is loud there
+            // may be nothing but the rocket itself.
+            if (ownHeard && !othersHeard && (isNoisy || atHere.rssiDbm > LOUD_BAND_DBM)) {
+                val rest = others.map { it.rssiDbm }.sorted()
+                if (rest.isNotEmpty() && rest[rest.size / 2] > LOUD_BAND_DBM) {
+                    return answer(true, "The whole band is noisy here", "No channel is much quieter than the rest. $ELSEWHERE")
+                }
+                if (best == null || assigner != null) {
+                    return answer(
+                        true, "${text(here)} is not checked",
+                        "Your rocket sends on it, so the scan can judge it only with the rocket off.",
+                    )
+                }
+                return answer(
+                    false, "${text(best.freqMhz)} $quietestOne",
+                    "Your rocket sends on ${text(here)}, so the scan can judge that channel only with the rocket off.",
+                    moveTo = best.freqMhz,
+                )
+            }
             if (isNoisy || othersHeard) {
-                val apart = bwKHz.toDouble() / 1000 - 0.0001
-                val what = if (isNoisy) "is noisy" else "has another network on it"
-                val best = offer.filter { abs(it.freqMhz.toDouble() - here.toDouble()) >= apart }
-                    .minByOrNull { it.rssiDbm }
-                    ?: return answer(true, "${text(here)} $what", "There is no other channel to change to here. $ELSEWHERE")
-                val p = LoraRegion.profile(region)
-                if (p != null && p.keepsChannel) {
+                // Heard for sure; the noise may be the rocket's own.
+                val what = if (isNoisy && !ownHeard) "is noisy" else "has another network on it"
+                if (best == null) {
+                    return answer(true, "${text(here)} $what", "There is no other channel to change to here. $ELSEWHERE")
+                }
+                if (assigner != null) {
                     return answer(
                         true, "${text(here)} $what",
-                        "${p.name} assigns the channels, so ask there for another one. " +
+                        "$assigner assigns the channels, so ask there for another one. " +
                             "${text(best.freqMhz)} is the quietest here.",
                     )
                 }
                 return answer(
                     true, "Move to ${text(best.freqMhz)}",
-                    "Your channel, ${text(here)}, $what. ${text(best.freqMhz)} is the quietest" +
-                        (if (best.rssiDbm <= quietest.rssiDbm) "" else " other one") + " here.",
+                    "Your channel, ${text(here)}, $what. ${text(best.freqMhz)} $quietestOne here.",
                     moveTo = best.freqMhz,
                 )
             }
@@ -198,13 +259,23 @@ public data class ScanRange(
     val dwellMs: Double,
 ) {
     public val channels: Int
-        get() = if (stepKHz > 0 && stopMHz > startMHz) ((stopMHz - startMHz) * 1000 / stepKHz + 1e-6).toInt() + 1 else 0
+        get() = if (stepKHz > 0 && stopMHz > startMHz) {
+            (minOf((stopMHz - startMHz) * 1000 / stepKHz, 1e6) + 1e-6).toInt() + 1
+        } else 0
+
+    /**
+     * What goes to the base station as Stop: half a kHz more, the finest step
+     * being one. It counts the channels in Float and cuts off, so a last one
+     * that ends right on Stop could fall out.
+     */
+    public val sentStopMHz: Float get() = (stopMHz + 0.0005).toFloat()
 
     /** Why the base station would not take it; null: it would. */
     public val problem: String?
         get() = when {
             channels == 0 -> "Stop must be above Start, and Step above 0."
-            dwellMs <= 0 -> "Dwell must be above 0."
+            stepKHz > 65535 -> "Step must be 65535 kHz at most."
+            dwellMs !in 5.0..500.0 -> "Dwell must be from 5 to 500 ms."
             channels > MOST_CHANNELS ->
                 "That is $channels channels, and a scan takes $MOST_CHANNELS at most. Raise Step."
             else -> null
@@ -257,6 +328,15 @@ public data class ScanRange(
         }
 
         private fun round4(value: Double): Double = (value * 1e4).roundToLong() / 1e4
+
+        /**
+         * A number as it is typed, with a point or a comma; 0 for anything that
+         * is none or far out of reach.
+         */
+        public fun number(text: String): Double {
+            val v = text.trim().replace(',', '.').toDoubleOrNull() ?: return 0.0
+            return if (v.isFinite() && abs(v) < 1e6) v else 0.0
+        }
 
         /** "902.0", "869.525": as few decimals as it takes, and one at least. */
         public fun mhz(value: Double): String {

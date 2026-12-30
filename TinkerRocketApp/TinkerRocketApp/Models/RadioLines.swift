@@ -33,7 +33,8 @@ enum RadioLines {
     /// - baseID: this base station's own ID; nil before its identity is read,
     ///   0 when it was never put on a network.
     /// - appID: the app's network ID; 0 = none.
-    /// - canPickChannel: see below.
+    /// - canPickChannel: they came in on the base station's own channel
+    ///   (`OthersOnChannel`), and it can be told to use another one (see below).
     static func otherNetwork(drops: Int?, heard: Int?, baseID: Int?, appID: Int, trackingHealthy: Bool,
                              canPickChannel: Bool) -> Line? {
         guard let n = drops, n > 0 else { return nil }
@@ -74,6 +75,39 @@ enum RadioLines {
         guard let region else { return true }
         guard let profile = LoraRegion.profile(region), !profile.keepsChannel else { return false }
         return LoraRegion.fixedChannelRoom(profile, bwKHz: Double(bwKHz)) > 1
+    }
+
+    /// Whether another network is on the base station's own channel. The count
+    /// that it reports ("nidd") is of all packets since it was switched on, and
+    /// goes on for 30 s after the last one, so what came in on the channel
+    /// before this one is still in it. This counts what is added on the channel
+    /// in use, and wants three packets: a pair that hops comes by now and then.
+    struct OthersOnChannel {
+        struct Channel: Equatable {
+            let mhz: Float?
+            let hopDisabled: Bool?
+        }
+        static let fewest = 3
+        static let windowSec: TimeInterval = 30
+
+        private var channel: Channel?
+        private var count: Int?
+        private var added: [(at: TimeInterval, packets: Int)] = []
+
+        /// With every frame of the base station; `count` nil or 0: it reports none.
+        mutating func report(_ count: Int?, on channel: Channel, at now: TimeInterval) {
+            if channel != self.channel { added = [] }
+            self.channel = channel
+            guard let count, count > 0 else { return }
+            if let last = self.count, count > last { added.append((now, count - last)) }
+            self.count = count
+            added.removeAll { now - $0.at > Self.windowSec }
+        }
+
+        func isHeard(on channel: Channel, at now: TimeInterval) -> Bool {
+            channel == self.channel
+                && added.filter { now - $0.at <= Self.windowSec }.map(\.packets).reduce(0, +) >= Self.fewest
+        }
     }
 
     // MARK: No rocket yet
@@ -117,6 +151,19 @@ enum RadioLines {
 }
 
 extension BLEDevice {
+    private var othersChannel: RadioLines.OthersOnChannel.Channel {
+        .init(mhz: rocketConfig?.loraFreqMHz, hopDisabled: rocketConfig?.loraHopDisabled)
+    }
+
+    func noteOtherNetworks(_ frame: TelemetryData) {
+        othersOnChannel.report(frame.netid_drops, on: othersChannel, at: nowProvider().timeIntervalSinceReferenceDate)
+    }
+
+    /// Another network is on this base station's channel now.
+    var hearsOthersOnChannel: Bool {
+        othersOnChannel.isHeard(on: othersChannel, at: nowProvider().timeIntervalSinceReferenceDate)
+    }
+
     /// `RadioLines.lostOnChannel` for the rocket with this Board ID, by what
     /// this base station heard and reports.
     func lostOnChannelLine(rocketID: UInt8?, now: Date) -> String? {

@@ -112,7 +112,7 @@ struct FrequencyScanView: View {
 
     private func startButton(_ title: String) -> some View {
         Button {
-            device.startFrequencyScan(startMHz: Float(range.startMHz), stopMHz: Float(range.stopMHz),
+            device.startFrequencyScan(startMHz: Float(range.startMHz), stopMHz: range.sentStopMHz,
                                       stepKHz: UInt16(clamping: Int(range.stepKHz)),
                                       dwellMs: UInt16(clamping: Int(range.dwellMs)))
         } label: {
@@ -153,14 +153,8 @@ struct FrequencyScanView: View {
     private var answer: ScanAnswer? {
         ScanAnswer.of(device.scanSamples, hopping: isHopping, bwKHz: bandwidthKHz,
                       region: device.rocketConfig?.loraRegion, currentMHz: currentMHz,
+                      ownHeard: currentMHz.map { ScanChannelPick.sameChannel($0, device.scanOwnOnMHz) } ?? false,
                       othersHeard: currentMHz.map { ScanChannelPick.sameChannel($0, device.scanOthersOnMHz) } ?? false)
-    }
-
-    /// The channels on offer, low to high.  Empty while hopping: the firmware
-    /// refuses a move then, and skips the noisy ones by itself.
-    private var offer: [FrequencyScanSample] {
-        guard !isHopping, let bw = bandwidthKHz else { return [] }
-        return ScanChannelPick.choices(device.scanSamples, bwKHz: bw, region: region)
     }
 
     private var bandNote: String? {
@@ -170,8 +164,8 @@ struct FrequencyScanView: View {
     private func isNow(_ mhz: Float) -> Bool { ScanChannelPick.sameChannel(mhz, currentMHz) }
 
     @ViewBuilder private func result(_ answer: ScanAnswer) -> some View {
-        let offer = offer
-        let picked = offer.isEmpty ? nil : pickMHz ?? answer.moveToMHz ?? currentMHz
+        let offer = answer.offer
+        let picked = answer.picked(pickMHz, currentMHz: currentMHz)
         let change = picked.flatMap { isNow($0) ? nil : $0 }
         Section {
             StatusCard(warns: answer.warns, title: answer.title, detail: answer.detail)
@@ -234,9 +228,7 @@ struct FrequencyScanView: View {
 
     /// The channels on offer, and the one in use.
     private func channelPicker(_ picked: Float, offer: [FrequencyScanSample], answer: ScanAnswer) -> some View {
-        let quietest = bandwidthKHz.flatMap {
-            ScanChannelPick.recommended(device.scanSamples, bwKHz: $0, region: region)?.freqMHz
-        }
+        let quietest = offer.min { $0.rssiDbm < $1.rssiDbm }?.freqMHz
         var channels = offer.map(\.freqMHz)
         if let now = currentMHz, !channels.contains(where: isNow) { channels = (channels + [now]).sorted() }
         // The tag of a channel in use is what the scan calls it.
@@ -341,10 +333,9 @@ final class ScanRangeText: ObservableObject {
         }
 
         var range: ScanRange {
-            func number(_ text: String) -> Double {
-                Double(text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")) ?? 0
-            }
-            return ScanRange(startMHz: number(start), stopMHz: number(stop), stepKHz: number(step), dwellMs: number(dwell))
+            // Whole kHz and ms: the command carries no parts of them.
+            ScanRange(startMHz: ScanRange.number(start), stopMHz: ScanRange.number(stop),
+                      stepKHz: ScanRange.number(step).rounded(.down), dwellMs: ScanRange.number(dwell).rounded(.down))
         }
     }
 

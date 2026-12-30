@@ -106,7 +106,7 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
         ScanStart.refusal(isConnected = connected, heardInFlight = session.hearsRocketInFlight())
     }
     fun start() = session.startFrequencyScan(
-        startMHz = range.startMHz.toFloat(), stopMHz = range.stopMHz.toFloat(),
+        startMHz = range.startMHz.toFloat(), stopMHz = range.sentStopMHz,
         // #1054: both are u16 on the wire; clamp here so the frame carries what
         // the field shows.
         stepKHz = range.stepKHz.toInt().coerceIn(0, 65535),
@@ -130,6 +130,7 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
         }
         val answer = ScanAnswer.of(
             samples, hopping, bw, region, current,
+            ownHeard = current != null && ScanChannelPick.sameChannel(current, session.scanOwnOnMHz),
             othersHeard = current != null && ScanChannelPick.sameChannel(current, session.scanOthersOnMHz),
         )
         when {
@@ -154,7 +155,7 @@ fun FreqScanScreen(session: DeviceSession, onBack: () -> Unit) {
                 }
             }
             else -> {
-                ScanResult(session, answer, samples, hopping, bw, region ?: 0, current)
+                ScanResult(session, answer, samples, hopping, current)
                 OutlinedButton(onClick = ::start, enabled = startOn, modifier = Modifier.fillMaxWidth()) {
                     Text("Scan Again")
                 }
@@ -176,8 +177,6 @@ private fun ScanResult(
     answer: ScanAnswer,
     samples: List<FrequencyScanSample>,
     hopping: Boolean,
-    bw: Float?,
-    region: Int,
     current: Float?,
 ) {
     val tr = TrTheme.colors
@@ -196,9 +195,9 @@ private fun ScanResult(
     // command sent cannot disagree.
     var confirmMHz by remember { mutableStateOf<Float?>(null) }
 
-    val offer = if (!hopping && bw != null) ScanChannelPick.choices(samples, bw, region) else emptyList()
-    val quietest = if (!hopping && bw != null) ScanChannelPick.recommended(samples, bw, region)?.freqMhz else null
-    val picked = if (offer.isEmpty()) null else pickMHz ?: answer.moveToMHz ?: current
+    val offer = answer.offer
+    val quietest = offer.minByOrNull { it.rssiDbm }?.freqMhz
+    val picked = answer.picked(pickMHz, current)
     fun isNow(mhz: Float) = ScanChannelPick.sameChannel(mhz, current)
 
     StatusCard(answer.warns, answer.title, answer.detail) {
@@ -399,8 +398,11 @@ private data class RangeText(val start: String, val stop: String, val step: Stri
 
     val range: ScanRange
         get() {
-            fun number(text: String) = text.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
-            return ScanRange(number(start), number(stop), number(step), number(dwell))
+            // Whole kHz and ms: the command carries no parts of them.
+            return ScanRange(
+                ScanRange.number(start), ScanRange.number(stop),
+                Math.floor(ScanRange.number(step)), Math.floor(ScanRange.number(dwell)),
+            )
         }
 
     companion object {

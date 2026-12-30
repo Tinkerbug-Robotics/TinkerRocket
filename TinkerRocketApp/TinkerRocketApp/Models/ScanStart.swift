@@ -102,6 +102,13 @@ nonisolated enum ScanStart {
         return "About \(s) s left. " + deaf
     }
 
+    /// How long to wait for a result before it counts as lost: half as long
+    /// again as the scan, and what the base station needs to pause a hopping
+    /// rocket first.
+    static func resultWait(channels: Int, dwellMs: Double) -> TimeInterval {
+        max(75, seconds(channels: channels, dwellMs: dwellMs) * 1.5 + 30)
+    }
+
     /// How far it is, 0 to 1, by that count and the scan that was started; nil
     /// before the base station has sent one.
     static func done(secondsLeft: Int?, channels: Int, dwellMs: Double) -> Double? {

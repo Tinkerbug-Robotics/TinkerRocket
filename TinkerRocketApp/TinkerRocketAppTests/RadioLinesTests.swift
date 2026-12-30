@@ -40,6 +40,19 @@ final class RadioLinesTests: XCTestCase {
         }
     }
 
+    func testWhetherAnotherNetworkIsOnTheChannel() throws {
+        func channel(_ mhz: Any?) -> RadioLines.OthersOnChannel.Channel {
+            .init(mhz: (mhz as? Double).map(Float.init), hopDisabled: true)
+        }
+        for c in try cases("onChannel", atLeast: 9) {
+            var others = RadioLines.OthersOnChannel()
+            let frames = try XCTUnwrap(c["frames"] as? [[Any]])
+            for f in frames { others.report(f[1] as? Int, on: channel(f[2]), at: try XCTUnwrap(f[0] as? Double)) }
+            XCTAssertEqual(others.isHeard(on: channel(c["on"] ?? frames.last?[2]), at: try XCTUnwrap(c["now"] as? Double)),
+                           c["expect"] as? Bool, "\(c["name"]!)")
+        }
+    }
+
     func testTheBannerOfABaseStationThatHeardNoRocket() throws {
         for c in try cases("waiting", atLeast: 3) {
             let got = RadioLines.waiting(region: (c["region"] as? Int).map(UInt8.init))

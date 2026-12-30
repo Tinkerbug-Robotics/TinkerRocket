@@ -248,8 +248,8 @@ final class UpdateAndScanChecksTests: XCTestCase {
         return frame
     }
 
-    private func scanPage(_ station: BLEDevice) async -> UIViewController {
-        station.receive(#"{"rid":1,"run":"Booster","st":"PRELAUNCH"}"#)
+    private func scanPage(_ station: BLEDevice, rocketOn: Bool = true) async -> UIViewController {
+        if rocketOn { station.receive(#"{"rid":1,"run":"Booster","st":"PRELAUNCH"}"#) }
         return await host(NavigationStack { FrequencyScanView(device: station, isPage: true) })
     }
 
@@ -279,7 +279,7 @@ final class UpdateAndScanChecksTests: XCTestCase {
         var sent: [Data] = []
         station.commandTap = { cmd, payload in if cmd == 10 { sent.append(payload) } }
         isOn(station, 915, fixed: true)
-        let root = await scanPage(station)
+        let root = await scanPage(station, rocketOn: false)
         func says(_ text: String) -> Bool { root.labels.contains { $0.contains(text) } }
         try await root.tap("Start Scan")
         station.handleFileOpsFrame(scanned([19: -118, 26: -75]))
@@ -287,6 +287,12 @@ final class UpdateAndScanChecksTests: XCTestCase {
         XCTAssertTrue(says("Move to 911.50 MHz")
                       && says("Your channel, 915.00 MHz, is noisy. 911.50 MHz is the quietest here."), "\(root.labels)")
         XCTAssertEqual(try root.element("Channel").accessibilityValue, "911.50 MHz, Quietest")
+
+        // The rocket was off for the scan, and has to be on for the change.
+        try await root.tap("Change to 911.50 MHz", disabled: true)
+        station.receive(#"{"rid":1,"run":"Booster","st":"PRELAUNCH"}"#)
+        await settle()
+        XCTAssertTrue(says("Move to 911.50 MHz"), "the scan keeps its answer: \(root.labels)")
 
         // A question first, and one command for both boards.
         try await root.tap("Change to 911.50 MHz")
@@ -307,6 +313,36 @@ final class UpdateAndScanChecksTests: XCTestCase {
         XCTAssertFalse(says("Change to"), "\(root.labels)")
     }
 
+    /// The rocket goes on sending there during the scan: that is no reason to move.
+    func testYourOwnRocketOnTheChannelIsNotNoise() async throws {
+        let station = station()
+        station.commandTap = { _, _ in }
+        isOn(station, 915, fixed: true)
+        let root = await scanPage(station)
+        func says(_ text: String) -> Bool { root.labels.contains { $0.contains(text) } }
+        try await root.tap("Start Scan")
+        station.handleFileOpsFrame(scanned([19: -118, 26: -60]))
+        await settle()
+        XCTAssertTrue(says("911.50 MHz is the quietest") && says("Your rocket sends on 915.00 MHz, so the scan can"
+                          + " judge that channel only with the rocket off."), "\(root.labels)")
+        XCTAssertFalse(says("Move to"), "\(root.labels)")
+        XCTAssertTrue(says("Change to 911.50 MHz"), "\(root.labels)")
+    }
+
+    /// The base station has no region: its radio is off, and there is nothing to pick.
+    func testWithNoRegionTheScanSaysThatTheRadioIsOff() async throws {
+        let station = station()
+        station.commandTap = { _, _ in }
+        isOn(station, 915, fixed: true, region: 0)
+        let root = await scanPage(station, rocketOn: false)
+        func says(_ text: String) -> Bool { root.labels.contains { $0.contains(text) } }
+        try await root.tap("Start Scan")
+        station.handleFileOpsFrame(scanned([19: -118]))
+        await settle()
+        XCTAssertTrue(says(RegionStatus.off), "\(root.labels)")
+        XCTAssertFalse(says("Change to"), "\(root.labels)")
+    }
+
     /// One that is quiet between two packets of another pair is still no good one.
     func testAnotherNetworkOnTheChannelIsAReasonToMove() async throws {
         let station = station()
@@ -314,7 +350,7 @@ final class UpdateAndScanChecksTests: XCTestCase {
         isOn(station, 915, fixed: true)
         let root = await scanPage(station)
         func says(_ text: String) -> Bool { root.labels.contains { $0.contains(text) } }
-        station.receive(#"{"nidd":3,"nidh":7}"#)
+        for count in [3, 5, 7] { station.receive(#"{"nidd":\#(count),"nidh":7}"#) }
         await settle()
         try await root.tap("Start Scan")
         station.handleFileOpsFrame(scanned([19: -118]))
@@ -348,7 +384,8 @@ final class UpdateAndScanChecksTests: XCTestCase {
         let payload = [UInt8](try XCTUnwrap(sent.first))
         XCTAssertEqual(payload.count, 12)
         func number(_ i: Int) -> Float { payload[i..<(i + 4)].withUnsafeBytes { $0.loadUnaligned(as: Float.self) } }
-        XCTAssertEqual([number(0), number(4)], [917, 920])
+        XCTAssertEqual(number(0), 917)
+        XCTAssertEqual(number(4), 920, accuracy: 0.001)
         XCTAssertEqual(Array(payload[8...]), [250, 0, 30, 0])
     }
 

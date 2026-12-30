@@ -16,6 +16,9 @@
     "reported); region: the base station's (null: firmware from before regions, 0: none); bw: its bandwidth in",
     "kHz (null: not reported); flying: the base station hears a rocket in flight.",
     "",
+    "onChannel: whether another network is on the base station's own channel. frames: [seconds, the count the base",
+    "station reports (null: none), the channel it is on]; the count is of all packets since it was switched on.",
+    "",
     "waiting: the banner of a base station that has heard no rocket yet, by the region the base station reports",
     "(null: not reported yet, or firmware from before regions). expect: [title, detail].",
     "",
@@ -53,6 +56,17 @@
     {"name": "IREC assigns the channel", "hopOff": true, "region": 23, "bw": 500, "flying": false, "expect": false},
     {"name": "the bandwidth is not known", "hopOff": true, "region": 1, "bw": null, "flying": false, "expect": false},
     {"name": "a region this app does not know", "hopOff": true, "region": 200, "bw": 250, "flying": false, "expect": false}
+  ],
+  "onChannel": [
+    {"name": "a pair that sends there twice a second", "frames": [[0, 4, 915], [1, 6, 915], [2, 8, 915]], "now": 3, "expect": true},
+    {"name": "the first count may be an old one", "frames": [[0, 40, 915]], "now": 1, "expect": false},
+    {"name": "a pair that hops comes by now and then", "frames": [[0, 4, 915], [20, 5, 915], [60, 6, 915], [80, 7, 915]], "now": 81, "expect": false},
+    {"name": "it went quiet", "frames": [[0, 4, 915], [1, 6, 915], [2, 8, 915], [32, null, 915]], "now": 33, "expect": false},
+    {"name": "left behind on the channel before", "frames": [[0, 4, 915], [1, 6, 915], [2, 8, 915], [4, 8, 911.5]], "now": 5, "expect": false},
+    {"name": "the channel has changed since the last frame", "frames": [[0, 4, 915], [1, 6, 915], [2, 8, 915]], "now": 3, "on": 911.5, "expect": false},
+    {"name": "and it is on the new one, too", "frames": [[0, 4, 915], [2, 8, 915], [4, 8, 911.5], [5, 10, 911.5], [6, 12, 911.5]], "now": 7, "expect": true},
+    {"name": "the base station was switched off and on", "frames": [[0, 40, 915], [9, 1, 915], [10, 2, 915]], "now": 11, "expect": false},
+    {"name": "nothing was ever dropped", "frames": [[0, null, 915], [1, 0, 915]], "now": 2, "expect": false}
   ],
   "waiting": [
     {"name": "the base station has a region", "region": 1, "expect": ["Searching for rocket…", "No rocket heard yet. The rocket's flight computer must be on. A new rocket has no LoRa region and keeps its radio off: connect to it over Bluetooth once to give it one."]},

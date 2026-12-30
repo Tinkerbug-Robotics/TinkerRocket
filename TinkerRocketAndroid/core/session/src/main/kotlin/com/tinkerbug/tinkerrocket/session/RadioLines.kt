@@ -27,7 +27,9 @@ public object RadioLines {
      *
      * [baseId] is this base station's own ID (null before its identity is
      * read, 0 when it was never put on a network), [appId] the app's network ID
-     * (0 = none), [canPickChannel] as below.
+     * (0 = none), [canPickChannel]: they came in on the base station's own
+     * channel ([OthersOnChannel]), and it can be told to use another one (see
+     * below).
      */
     public fun otherNetwork(
         drops: Int?,
@@ -78,6 +80,41 @@ public object RadioLines {
         if (region == null) return true
         val profile = LoraRegion.profile(region) ?: return false
         return !profile.keepsChannel && LoraRegion.fixedChannelRoom(profile, bwKHz.toDouble()) > 1
+    }
+
+    /**
+     * Whether another network is on the base station's own channel. The count
+     * that it reports ("nidd") is of all packets since it was switched on, and
+     * goes on for 30 s after the last one, so what came in on the channel before
+     * this one is still in it. This counts what is added on the channel in use,
+     * and wants three packets: a pair that hops comes by now and then.
+     */
+    public class OthersOnChannel {
+        public data class Channel(val mhz: Float?, val hopDisabled: Boolean?)
+        private data class Added(val atSec: Double, val packets: Int)
+
+        private var channel: Channel? = null
+        private var count: Int? = null
+        private var added: List<Added> = emptyList()
+
+        /** With every frame of the base station; [count] null or 0: it reports none. */
+        public fun report(count: Int?, on: Channel, atSec: Double) {
+            if (on != channel) added = emptyList()
+            channel = on
+            if (count == null || count <= 0) return
+            val last = this.count
+            if (last != null && count > last) added = added + Added(atSec, count - last)
+            this.count = count
+            added = added.filter { atSec - it.atSec <= WINDOW_SEC }
+        }
+
+        public fun isHeard(on: Channel, atSec: Double): Boolean =
+            on == channel && added.filter { atSec - it.atSec <= WINDOW_SEC }.sumOf { it.packets } >= FEWEST
+
+        private companion object {
+            const val FEWEST = 3
+            const val WINDOW_SEC = 30.0
+        }
     }
 
     // ── No rocket yet ────────────────────────────────────────────────────

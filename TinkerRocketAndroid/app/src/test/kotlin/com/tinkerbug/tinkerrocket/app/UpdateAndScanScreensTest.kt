@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
+import com.tinkerbug.tinkerrocket.session.RegionStatus
 import com.tinkerbug.tinkerrocket.session.RocketUpdateText
 import com.tinkerbug.tinkerrocket.session.ScanChannelPick
 import com.tinkerbug.tinkerrocket.session.ScanRange
@@ -273,13 +274,18 @@ class UpdateAndScanScreensTest : BoardTestBench() {
 
     @Test
     fun onAFixedChannel_theScanOffersTheQuietestOne() {
-        val station = station().apply { isOn(915.0, fixed = true); hears(1, "Booster", state = "PRELAUNCH") }
+        val station = station().apply { isOn(915.0, fixed = true) }
         show { FreqScanScreen(station.session, onBack = {}) }
         tap("Start Scan")
         station.scanned(902f, 500f, levels(19 to -118, 26 to -75))
         assertEquals(1, count("Move to 911.50 MHz"))
         assertEquals(1, count("Your channel, 915.00 MHz, is noisy. 911.50 MHz is the quietest here."))
         assertEquals(1, count("911.50 MHz, Quietest", substring = true))
+
+        // The rocket was off for the scan, and has to be on for the change.
+        compose.onNodeWithText("Change to 911.50 MHz").assertIsNotEnabled()
+        station.hears(1, "Booster", state = "PRELAUNCH")
+        assertEquals("the scan keeps its answer", 1, count("Move to 911.50 MHz"))
 
         // A question first, and one command for both boards.
         tap("Change to 911.50 MHz")
@@ -303,12 +309,39 @@ class UpdateAndScanScreensTest : BoardTestBench() {
         compose.onNodeWithText("Change to 903.00 MHz").assertIsEnabled()
     }
 
+    /** The rocket goes on sending there during the scan: that is no reason to move. */
+    @Test
+    fun yourOwnRocketOnTheChannel_isNotNoise() {
+        val station = station().apply { isOn(915.0, fixed = true); hears(1, "Booster", state = "PRELAUNCH") }
+        show { FreqScanScreen(station.session, onBack = {}) }
+        tap("Start Scan")
+        station.scanned(902f, 500f, levels(19 to -118, 26 to -60))
+        assertEquals(1, count("911.50 MHz is the quietest"))
+        assertEquals(1, count("Your rocket sends on 915.00 MHz, so the scan can judge that channel only with the rocket off."))
+        assertEquals(0, count("Move to", substring = true))
+        assertEquals(1, count("Change to 911.50 MHz"))
+    }
+
+    /** The base station has no region: its radio is off, and there is nothing to pick. */
+    @Test
+    fun withNoRegion_theScanSaysThatTheRadioIsOff() {
+        val station = station().apply {
+            isOn(915.0, fixed = true)
+            says("""{"type":"config_region","lrg":0,"lro":0}""")
+        }
+        show { FreqScanScreen(station.session, onBack = {}) }
+        tap("Start Scan")
+        station.scanned(902f, 500f, levels(19 to -118))
+        assertEquals(1, count(RegionStatus.OFF))
+        assertEquals(0, count("Change to", substring = true))
+    }
+
     /** One that is quiet between two packets of another pair is still no good one. */
     @Test
     fun anotherNetworkOnTheChannel_isAReasonToMove() {
         val station = station().apply { isOn(915.0, fixed = true); hears(1, "Booster", state = "PRELAUNCH") }
         show { FreqScanScreen(station.session, onBack = {}) }
-        station.says("""{"nidd":3,"nidh":7}""")
+        for (count in listOf(3, 5, 7)) station.says("""{"nidd":$count,"nidh":7}""")
         tap("Start Scan")
         station.scanned(902f, 500f, levels(19 to -118))
         assertEquals(1, count("Your channel, 915.00 MHz, has another network on it.", substring = true))
@@ -350,7 +383,8 @@ class UpdateAndScanScreensTest : BoardTestBench() {
         val sent = java.nio.ByteBuffer.wrap(station.sent(BleCommandId.FREQ_SCAN_BS).single().toByteArray())
             .order(java.nio.ByteOrder.LITTLE_ENDIAN)
         val at = sent.capacity() - 12
-        assertEquals(listOf(917f, 920f), listOf(sent.getFloat(at), sent.getFloat(at + 4)))
+        assertEquals(917f, sent.getFloat(at))
+        assertEquals(920f, sent.getFloat(at + 4), 0.001f)
         assertEquals(listOf(250, 30), listOf(sent.getShort(at + 8).toInt(), sent.getShort(at + 10).toInt()))
     }
 }

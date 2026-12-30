@@ -46,7 +46,7 @@ class ScanAnswerTest {
 
     @Test
     fun `what a scan means`() {
-        for (c in file.list("answers", 27)) {
+        for (c in file.list("answers", 37)) {
             val name = c("name").content
             val scan = c.getValue("scan").jsonObject
             val at = scan["at"]?.jsonObject.orEmpty()
@@ -58,6 +58,7 @@ class ScanAnswerTest {
             }
             val got = ScanAnswer.of(
                 samples, c("hopping").boolean, c("bw").floatOrNull, c("region").intOrNull, c("current").floatOrNull,
+                ownHeard = c["own"]?.jsonPrimitive?.boolean ?: false,
                 othersHeard = c["others"]?.jsonPrimitive?.boolean ?: false,
             )
             val want = c.getValue("expect")
@@ -72,6 +73,7 @@ class ScanAnswerTest {
             assertTrue(if (move == null) got.moveToMHz == null else ScanChannelPick.sameChannel(move, got.moveToMHz), "$name: ${got.moveToMHz}")
             assertEquals(c("noisy").int, got.shown.count { got.isNoisy(it.rssiDbm) }, "$name: orange bars")
             assertEquals(got.shown.sortedBy { it.freqMhz }, got.shown, name)
+            c["offers"]?.let { assertEquals(it.jsonPrimitive.int, got.offer.size, "$name: channels to choose from") }
         }
     }
 
@@ -97,10 +99,29 @@ class ScanAnswerTest {
                 FrequencyScanSample(r.startMHz.toFloat() + (r.stepKHz.toFloat() * it) / 1000f, -110)
             }
             assertTrue(ScanChannelPick.choices(samples, bw, p.code).isNotEmpty(), p.name)
+            // The base station counts them as many (firmware startScan, in Float).
+            val span = (r.sentStopMHz - r.startMHz.toFloat()) * 1000f
+            assertEquals(r.channels, (span / r.stepKHz.toFloat()).toInt() + 1, p.name)
         }
-        for (c in file.list("problems", 5)) {
+        for (pair in file.getValue("numbers").jsonArray) {
+            val (typed, number) = pair.jsonArray.map { it.jsonPrimitive }
+            assertEquals(number.double, ScanRange.number(typed.content), typed.content)
+        }
+        for (c in file.list("waits", 3)) {
+            assertEquals(c("seconds").double, ScanStart.resultWaitSec(c("channels").int, c("dwell").double), 0.001)
+        }
+        for (c in file.list("problems", 8)) {
             val r = range(c.getValue("range").jsonArray, c("dwell").double)
             assertEquals(c("expect").contentOrNull, r.problem, "$r")
+        }
+    }
+
+    @Test
+    fun `the channel that the page stands on`() {
+        for (c in file.list("picks", 6)) {
+            val offer = c.getValue("offer").jsonArray.map { FrequencyScanSample(it.jsonPrimitive.float, -110) }
+            val answer = ScanAnswer(false, "", "", c("moveTo").floatOrNull, offer, noisyAboveDbm = -95, offer = offer)
+            assertEquals(c("expect").floatOrNull, answer.picked(c("pick").floatOrNull, c("current").floatOrNull), c("name").content)
         }
     }
 

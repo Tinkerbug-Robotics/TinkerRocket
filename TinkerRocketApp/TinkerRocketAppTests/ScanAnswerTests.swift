@@ -15,7 +15,8 @@ final class ScanAnswerTests: XCTestCase {
             let hopping: Bool
             let region: UInt8?
             let bw, current: Float?
-            let others: Bool?
+            let own, others: Bool?
+            let offers: Int?
             let expect: Expected?
             let moveTo: Float?
             let noisy: Int?
@@ -40,6 +41,16 @@ final class ScanAnswerTests: XCTestCase {
             let text: String
         }
         struct Problem: Decodable { let range: [Double]; let dwell: Double; let expect: String? }
+        struct Typed: Decodable {
+            let text: String, number: Double
+            init(from decoder: Decoder) throws {
+                var list = try decoder.unkeyedContainer()
+                text = try list.decode(String.self)
+                number = try list.decode(Double.self)
+            }
+        }
+        struct Wait: Decodable { let channels: Int; let dwell, seconds: Double }
+        struct Pick: Decodable { let name: String; let offer: [Float]; let pick, moveTo, current, expect: Float? }
         struct Card<Case: Decodable>: Decodable { let title: String; let cases: [Case] }
         struct Intro: Decodable { let channels: Int; let dwell: Double; let expect: String }
         struct Running: Decodable { let left: Int?; let channels: Int; let dwell: Double; let expect: String; let done: Double? }
@@ -48,6 +59,9 @@ final class ScanAnswerTests: XCTestCase {
         let answers: [Answer]
         let ranges: [Range]
         let problems: [Problem]
+        let numbers: [Typed]
+        let waits: [Wait]
+        let picks: [Pick]
         let bars: [[Int]]
         let intro: Card<Intro>
         let running: Card<Running>
@@ -64,14 +78,15 @@ final class ScanAnswerTests: XCTestCase {
 
     func testWhatAScanMeans() throws {
         let cases = try file().answers
-        XCTAssertGreaterThanOrEqual(cases.count, 27, "the file lost its cases")
+        XCTAssertGreaterThanOrEqual(cases.count, 37, "the file lost its cases")
         for c in cases {
             let samples = (0..<c.scan.count).map { i in
                 FrequencyScanSample(freqMHz: c.scan.start + (c.scan.step * Float(i)) / 1000,
                                     rssiDbm: c.scan.at?["\(i)"] ?? c.scan.level)
             }
             let got = ScanAnswer.of(samples, hopping: c.hopping, bwKHz: c.bw, region: c.region,
-                                    currentMHz: c.current, othersHeard: c.others ?? false)
+                                    currentMHz: c.current, ownHeard: c.own ?? false,
+                                    othersHeard: c.others ?? false)
             guard let want = c.expect else {
                 XCTAssertNil(got, c.name)
                 continue
@@ -84,6 +99,7 @@ final class ScanAnswerTests: XCTestCase {
                           "\(c.name): \(String(describing: answer.moveToMHz))")
             XCTAssertEqual(answer.shown.filter { answer.isNoisy($0.rssiDbm) }.count, c.noisy, "\(c.name): orange bars")
             XCTAssertEqual(answer.shown.map(\.freqMHz), answer.shown.map(\.freqMHz).sorted(), c.name)
+            if let offers = c.offers { XCTAssertEqual(answer.offer.count, offers, "\(c.name): channels to choose from") }
         }
     }
 
@@ -110,9 +126,29 @@ final class ScanAnswerTests: XCTestCase {
                 FrequencyScanSample(freqMHz: Float(r.startMHz) + (Float(r.stepKHz) * Float($0)) / 1000, rssiDbm: -110)
             }
             XCTAssertFalse(ScanChannelPick.choices(samples, bwKHz: bw, region: p.code).isEmpty, p.name)
+            // The base station counts them as many (firmware startScan, in Float).
+            let span = (r.sentStopMHz - Float(r.startMHz)) * 1000
+            XCTAssertEqual(Int(span / Float(r.stepKHz)) + 1, r.channels, p.name)
         }
-        XCTAssertGreaterThanOrEqual(f.problems.count, 5, "the file lost its cases")
+        XCTAssertGreaterThanOrEqual(f.numbers.count, 9, "the file lost its cases")
+        for c in f.numbers { XCTAssertEqual(ScanRange.number(c.text), c.number, c.text) }
+        XCTAssertGreaterThanOrEqual(f.waits.count, 3, "the file lost its cases")
+        for c in f.waits {
+            XCTAssertEqual(ScanStart.resultWait(channels: c.channels, dwellMs: c.dwell), c.seconds, accuracy: 0.001)
+        }
+        XCTAssertGreaterThanOrEqual(f.problems.count, 8, "the file lost its cases")
         for c in f.problems { XCTAssertEqual(range(c.range, dwell: c.dwell).problem, c.expect, "\(c.range)") }
+    }
+
+    func testTheChannelThatThePageStandsOn() throws {
+        let cases = try file().picks
+        XCTAssertGreaterThanOrEqual(cases.count, 6, "the file lost its cases")
+        for c in cases {
+            let offer = c.offer.map { FrequencyScanSample(freqMHz: $0, rssiDbm: -110) }
+            let answer = ScanAnswer(warns: false, title: "", detail: "", moveToMHz: c.moveTo, shown: offer,
+                                    noisyAboveDbm: -95, offer: offer)
+            XCTAssertEqual(answer.picked(c.pick, currentMHz: c.current), c.expect, c.name)
+        }
     }
 
     func testTheWordsAndTheBars() throws {

@@ -80,21 +80,6 @@ enum ScanChannelPick {
         quietest(choices(samples, bwKHz: bwKHz, region: region))
     }
 
-    /// What the screen acts on: the user's pick while it is still on offer,
-    /// otherwise the recommendation. A pick that a new scan or a bandwidth
-    /// change has taken off the list falls back rather than going stale.
-    static func resolve(pickMHz: Float?,
-                        samples: [FrequencyScanSample],
-                        bwKHz: Float,
-                        region: UInt8 = 0) -> FrequencyScanSample? {
-        let offer = choices(samples, bwKHz: bwKHz, region: region)
-        if let pick = pickMHz,
-           let hit = offer.first(where: { sameChannel($0.freqMHz, pick) }) {
-            return hit
-        }
-        return quietest(offer)
-    }
-
     /// The channel on offer nearest a frequency, for a tap on the chart.
     static func nearest(toMHz mhz: Double, in offer: [FrequencyScanSample]) -> FrequencyScanSample? {
         offer.min { abs(Double($0.freqMHz) - mhz) < abs(Double($1.freqMHz) - mhz) }

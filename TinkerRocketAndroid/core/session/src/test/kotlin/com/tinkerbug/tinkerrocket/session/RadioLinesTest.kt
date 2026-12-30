@@ -70,6 +70,22 @@ class RadioLinesTest {
     }
 
     @Test
+    fun whetherAnotherNetworkIsOnTheChannel() {
+        for (c in cases("onChannel", 9)) {
+            fun channel(mhz: JsonPrimitive) = RadioLines.OthersOnChannel.Channel(mhz.floatOrNull, hopDisabled = true)
+            val others = RadioLines.OthersOnChannel()
+            var last: JsonPrimitive? = null
+            for (frame in c.getValue("frames").jsonArray) {
+                val (at, count, mhz) = frame.jsonArray.map { it.jsonPrimitive }
+                others.report(count.intOrNull, channel(mhz), at.double)
+                last = mhz
+            }
+            val on = c["on"]?.jsonPrimitive ?: last!!
+            assertEquals(c.value("expect").boolean, others.isHeard(channel(on), c.value("now").double), c.textOrNull("name"))
+        }
+    }
+
+    @Test
     fun theBannerOfABaseStationThatHeardNoRocket() {
         for (c in cases("waiting", 3)) {
             val expect = c.getValue("expect").jsonArray.map { it.jsonPrimitive.content }

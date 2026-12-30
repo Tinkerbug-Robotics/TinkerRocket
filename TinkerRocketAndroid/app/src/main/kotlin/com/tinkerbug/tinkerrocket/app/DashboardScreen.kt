@@ -398,7 +398,7 @@ private fun DeviceCards(
         rssi, relayed,
         trackingHealthy = shownStatus == TelemetryData.DataStatus.LIVE,
         baseNetworkId = identity.networkId.takeIf { identity.unitId.isNotEmpty() },
-        canPickChannel = relayed && RadioLines.canPickChannel(
+        canPickChannel = relayed && session.hearsOthersOnChannel() && RadioLines.canPickChannel(
             radioConfig?.loraHopDisabled, radioConfig?.loraRegion, radioConfig?.loraBwKHz,
             inFlight = session.hearsRocketInFlight(),
         ),

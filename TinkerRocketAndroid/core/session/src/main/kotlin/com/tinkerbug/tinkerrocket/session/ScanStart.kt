@@ -90,6 +90,13 @@ public object ScanStart {
         if (secondsLeft == null || secondsLeft <= 0) DEAF else "About $secondsLeft s left. $DEAF"
 
     /**
+     * How long to wait for a result before it counts as lost: half as long again
+     * as the scan, and what the base station needs to pause a hopping rocket
+     * first.
+     */
+    public fun resultWaitSec(channels: Int, dwellMs: Double): Double = maxOf(75.0, seconds(channels, dwellMs) * 1.5 + 30)
+
+    /**
      * How far it is, 0 to 1, by that count and the scan that was started; null
      * before the base station has sent one.
      */
