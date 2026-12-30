@@ -192,5 +192,15 @@ public data class AppFeatures(val edition: AppEdition, val board: BoardFamily?) 
             val board = image.board ?: return true
             return BoardFamily.fromRevision(board) == BoardFamily.BEETLE
         }
+
+        /**
+         * Whether this edition looks on GitHub for a newer app and offers it
+         * on the front page ("Update available", `UpdateChecker`). Only the
+         * dev edition does: what GitHub holds is the dev edition's APK, which
+         * a phone with the store edition would install as a second app
+         * without its rockets and flights. Google Play updates the store
+         * edition (#2157 `T10-S4`). No iOS twin: that app has no such check.
+         */
+        public fun offersAppUpdate(edition: AppEdition): Boolean = edition == AppEdition.DEV
     }
 }

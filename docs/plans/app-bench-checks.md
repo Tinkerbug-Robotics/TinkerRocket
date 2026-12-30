@@ -178,3 +178,9 @@ Readings on a board, not app checks. The Beetle and Tinker Base guides leave the
 - [ ] **Beetle: running on after unplugging.** With the flight computer off: how long Bluetooth and the PWR light stay on. With it on, the owner read about 5 s. (`T13-S2`)
 - [ ] **Tinker Base: charging.** From a nearly empty cell, the time until the blue light goes off, switched off and then switched on. Leave it plugged in past 10 hours: what the light and the current do, and whether plugging USB in again restarts the charge. (`T13-S5`)
 - [ ] **Tinker Base: the end of the cell.** With a rocket heard, how long it runs from the app's 20% reading, and from 10%, until it switches itself off. (`T11-S6`)
+
+## Calibration at connect, map ages, and the firmware update's words (2026-12-29, #2157)
+
+`T09-S3`, `T05-S1`, `T10-S4`, `GAP-U7`, `GAP-U8`, `T10-S8`. Tests only: none of it has been tried on a phone or a board. No charges connected for any of it.
+
+- [ ] **The store edition never offers the app on GitHub** (`T10-S4`). Needs an `android-v` release on GitHub that is newer than the app on the phone. A Pixel with the store edition, online: after a day of use, the front page has no "Update available" line. The dev edition of the same version on the same phone shows it, and **Get** opens the release page.
