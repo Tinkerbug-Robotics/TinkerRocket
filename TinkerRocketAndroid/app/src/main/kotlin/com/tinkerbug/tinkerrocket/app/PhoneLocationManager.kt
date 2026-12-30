@@ -13,8 +13,11 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Looper
+import android.view.Display
+import android.view.Surface
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -68,6 +71,7 @@ class PhoneLocationManager(private val app: Application) {
 
     private val fused = LocationServices.getFusedLocationProviderClient(app)
     private val sensors = app.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val displays = app.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
     private var refCount = 0
     private var declinationDeg = 0.0
 
@@ -130,7 +134,10 @@ class PhoneLocationManager(private val app: Application) {
         override fun onSensorChanged(event: SensorEvent) {
             SensorManager.getRotationMatrixFromVector(rotation, event.values)
             SensorManager.getOrientation(rotation, orientation)
-            val magnetic = Math.toDegrees(orientation[0].toDouble())
+            // Of the phone's top edge; the arrow is drawn against the top of
+            // the picture, which is another edge on a phone held sideways.
+            val turned = displays.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+            val magnetic = HeadingMath.screenHeading(Math.toDegrees(orientation[0].toDouble()), turned)
             // Math lives in HeadingMath (:core:session) so it is unit-tested —
             // the wrap cases can't be caught by looking at the arrow, since 359°
             // wrong and 1° wrong render identically (Checkpoint A Group 7).

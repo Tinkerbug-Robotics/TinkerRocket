@@ -139,7 +139,9 @@ internal fun PyroChannelPageHost(
 ) {
     val open = page.open ?: return
     Surface(Modifier.fillMaxSize()) {
-        key(open) { PyroChannelScreen(page, open, fleet, store, syncer, known, fleetScope, open.unitId?.let(links::get)) }
+        Box(Modifier.clearOfTheSides()) {
+            key(open) { PyroChannelScreen(page, open, fleet, store, syncer, known, fleetScope, open.unitId?.let(links::get)) }
+        }
     }
 }
 

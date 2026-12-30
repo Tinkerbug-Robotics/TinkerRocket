@@ -28,6 +28,17 @@ public object HeadingMath {
         (magneticDeg + declinationDeg).mod(360.0)
 
     /**
+     * The heading of the top of the PICTURE, from that of the top of the phone,
+     * which is what the compass gives.  [quarterTurns] is how the picture is
+     * turned on the screen, as Android's `Display.getRotation` counts it (0 to
+     * 3): with the phone on its left side (1) the top of the picture is the
+     * phone's right edge, a quarter turn clockwise of its top.  Without it the
+     * arrow to the rocket pointed a quarter turn off on a phone held sideways.
+     */
+    public fun screenHeading(phoneHeadingDeg: Double, quarterTurns: Int): Double =
+        (phoneHeadingDeg + 90.0 * quarterTurns).mod(360.0)
+
+    /**
      * Smallest angular distance between two headings, always in [0, 180].
      *
      * The published-heading guard uses this so 359.5° → 0.5° reads as a 1°
