@@ -39,18 +39,6 @@ public object ScanChannelPick {
     /** Two frequencies this close are the same channel (1 kHz). */
     private const val SAME_CHANNEL_TOLERANCE_MHZ: Double = 0.001
 
-    /**
-     * Converts dBm into a "noise margin" that grows as a channel gets
-     * quieter: margin = REFERENCE_DBM − rssi. −40 dBm is stronger than any
-     * real traffic in free air, so the margin stays ≥ 0 in practice.
-     */
-    public const val REFERENCE_DBM: Int = -40
-
-    /** At or above this margin a channel counts as comfortable (rssi ≤ −110 dBm). */
-    public const val QUIET_MARGIN_DB: Int = 70
-
-    public fun marginDb(rssiDbm: Int): Int = REFERENCE_DBM - rssiDbm
-
     // ── Which channels are on offer ─────────────────────────────────────
 
     /**
@@ -105,24 +93,6 @@ public object ScanChannelPick {
     ): FrequencyScanSample? =
         quietest(choices(samples, bwKHz, region))
 
-    /**
-     * What the screen acts on: the user's pick while it is still on offer,
-     * otherwise the recommendation. A pick that a new scan or a bandwidth
-     * change has taken off the list falls back rather than going stale.
-     */
-    public fun resolve(
-        pickMHz: Float?,
-        samples: List<FrequencyScanSample>,
-        bwKHz: Float,
-        region: Int = 0,
-    ): FrequencyScanSample? {
-        val offer = choices(samples, bwKHz, region)
-        if (pickMHz != null) {
-            offer.firstOrNull { sameChannel(it.freqMhz, pickMHz) }?.let { return it }
-        }
-        return quietest(offer)
-    }
-
     /** The channel on offer nearest a frequency, for a tap on the chart. */
     public fun nearest(toMHz: Double, offer: List<FrequencyScanSample>): FrequencyScanSample? =
         offer.minByOrNull { abs(it.freqMhz.toDouble() - toMHz) }
@@ -149,29 +119,25 @@ public object ScanChannelPick {
         }
     }
 
-    /** One line per channel in the list: "915.00 MHz · 82 dB · Recommended". */
-    public fun rowText(freqMHz: Float, rssiDbm: Int, isRecommended: Boolean, isCurrent: Boolean): String {
-        val parts = mutableListOf("${mhzText(freqMHz)} MHz", "${marginDb(rssiDbm)} dB")
-        if (isRecommended) parts += "Recommended"
-        if (isCurrent) parts += "Current"
-        return parts.joinToString(" · ")
-    }
+    /** One line per channel in the list: "911.50 MHz, Quietest". */
+    public fun rowText(freqMHz: Float, isQuietest: Boolean, isNow: Boolean, isNoisy: Boolean): String =
+        listOfNotNull(
+            "${mhzText(freqMHz)} MHz",
+            "Quietest".takeIf { isQuietest },
+            "Now".takeIf { isNow },
+            "Noisy".takeIf { isNoisy },
+        ).joinToString(", ")
 
-    public fun applyLabel(freqMHz: Float): String = "Apply ${mhzText(freqMHz)} MHz to Rocket + Base"
+    public fun changeLabel(freqMHz: Float): String = "Change to ${mhzText(freqMHz)} MHz"
 
-    public const val CONFIRM_TITLE: String = "Switch frequency?"
+    public fun confirmTitle(freqMHz: Float): String = "${changeLabel(freqMHz)}?"
 
-    public fun confirmMessage(freqMHz: Float): String =
-        "The rocket and base station switch to ${mhzText(freqMHz)} MHz. " +
-            "Both roll back if the rocket doesn't join."
+    public const val CONFIRM_MESSAGE: String =
+        "The rocket and base station change together. Both go back if the rocket doesn't follow."
 
     public fun applyingText(freqMHz: Float): String = "Applying ${mhzText(freqMHz)} MHz…"
 
     public const val ALREADY_ON_CHANNEL: String = "The link is already on this channel."
-
-    public const val APPLY_HELP: String =
-        "Moves every tracked rocket and the base station to this channel. " +
-            "Rolls back if a rocket doesn't follow."
 
     public fun bandNote(bwKHz: Float, region: Int = 0): String {
         LoraRegion.profile(region)?.let { return LoraRegionText.scanBandNote(bwText(bwKHz), it.name) }

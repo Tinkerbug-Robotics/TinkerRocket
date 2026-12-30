@@ -168,7 +168,7 @@ final class PinnedRowCasesTests: XCTestCase {
             let name = try XCTUnwrap(one["name"] as? String)
             let dots: [String: LoraDot] = [
                 "hears": .hears, "lastHeard": .lastHeard(secAgo: (one["sec"] as? NSNumber)?.doubleValue ?? .nan),
-                "neverHeard": .neverHeard, "switchedOff": .switchedOff, "scanning": .scanning,
+                "neverHeard": .neverHeard, "switchedOff": .switchedOff, "noRegion": .noRegion, "scanning": .scanning,
                 "flightComputerOff": .flightComputerOff, "notIdentified": .notIdentified, "noBaseStation": .noBaseStation,
             ]
             let dot = try XCTUnwrap(dots[one["link"] as? String ?? ""], name)

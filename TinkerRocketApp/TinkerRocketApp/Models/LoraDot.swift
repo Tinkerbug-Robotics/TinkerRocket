@@ -20,6 +20,8 @@ enum LoraDot: Equatable {
     case neverHeard
     /// LoRa Telemetry is switched off on the rocket.
     case switchedOff
+    /// It reports that it has no LoRa region, and then sends nothing.
+    case noRegion
     /// The base station looks for radio noise and hears no rocket meanwhile.
     case scanning
     case flightComputerOff
@@ -33,7 +35,7 @@ enum LoraDot: Equatable {
     var state: TelemetryData.SensorHealth {
         switch self {
         case .hears:                                                        return .ok
-        case .lastHeard, .neverHeard, .switchedOff:                         return .degraded
+        case .lastHeard, .neverHeard, .switchedOff, .noRegion:              return .degraded
         case .scanning, .flightComputerOff, .notIdentified, .noBaseStation: return .na
         }
     }
@@ -67,6 +69,10 @@ enum LoraDot: Equatable {
         case .switchedOff:
             return ("LoRa Telemetry is switched off, so the rocket sends nothing over the radio.",
                     "Switch it on in Settings › Radio Link.")
+        case .noRegion:
+            return ("The rocket has no LoRa region yet, so its radio is off and it sends nothing.",
+                    "It gets one when its GNSS finds its position, or from this phone's location."
+                        + " You can also pick one in Settings › Radio Link.")
         case .scanning:
             return ("The base station is checking the band for radio noise, and hears no rocket until it is done.",
                     "Wait for it to finish.")
@@ -91,6 +97,7 @@ extension RocketSubject {
         guard key != nil else { return .notIdentified }
         if radioFrame(by: baseStation, now: now) != nil { return .hears }
         if direct?.rocketConfig?.loraTxDisabled == true { return .switchedOff }
+        if direct?.rocketConfig?.loraRegion == LoraRegion.none { return .noRegion }
         if BaseScanCopy.detail(secondsLeft: baseStation.telemetry.bs_scan_s) != nil { return .scanning }
         guard let remote = relays.first(where: { $0.baseStation === baseStation })?.remote else { return .neverHeard }
         return .lastHeard(secAgo: now.timeIntervalSince(remote.lastSeen))

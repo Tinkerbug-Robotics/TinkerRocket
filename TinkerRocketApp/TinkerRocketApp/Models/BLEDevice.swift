@@ -139,6 +139,13 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
 
     // Frequency scan state (base-station pre-launch collision avoidance)
     @Published var scanSamples: [FrequencyScanSample] = []
+    /// The channel on which a rocket of this base station was sending when the
+    /// scan started.
+    private(set) var scanOwnOnMHz: Float?
+    /// The channel on which another network was heard then: one that is quiet
+    /// between two packets is still no good one.
+    private(set) var scanOthersOnMHz: Float?
+    var othersOnChannel = RadioLines.OthersOnChannel()
     @Published var isScanning: Bool = false
     /// Why the last scan brought no result, for the scan page (#2157,
     /// GAP-U18): the base station refused it (`ScanStart.refused`), or nothing
@@ -1211,14 +1218,22 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         scanSamples = []
         scanProblem = nil
         isScanning = true
+        let hearsOwn = remoteRockets.contains { nowProvider().timeIntervalSince($0.lastSeen) <= RadioLines.baseLooksAfterSec }
+        scanOwnOnMHz = hearsOwn ? rocketConfig?.loraFreqMHz : nil
+        // Without a rocket of its own the others may well be the rocket's own
+        // packets, on another network ID (`RadioLines.otherNetwork`).
+        scanOthersOnMHz = hearsOwn && hearsOthersOnChannel ? rocketConfig?.loraFreqMHz : nil
         // #385: only a parsed 0xAA result cleared isScanning, so a lost result
         // notification wedged the scan UI until reconnect. The BS runs 5
-        // passes (~10-45 s); if nothing arrived well past that, declare the
-        // result lost. The generation guard keeps a stale timeout from
-        // clearing a newer scan.
+        // passes; if nothing arrived well past that, declare the result lost.
+        // The generation guard keeps a stale timeout from clearing a newer
+        // scan.
         scanGeneration += 1
         let gen = scanGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + 75) { [weak self] in
+        let range = ScanRange(startMHz: Double(startMHz), stopMHz: Double(stopMHz), stepKHz: Double(stepKHz),
+                              dwellMs: Double(dwellMs))
+        let wait = ScanStart.resultWait(channels: min(range.channels, ScanRange.mostChannels), dwellMs: range.dwellMs)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
             guard let self, self.isScanning, self.scanGeneration == gen else { return }
             print("[SCAN] result timeout — clearing stuck scan state")
             self.isScanning = false
@@ -3865,6 +3880,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
             if let rid = newTelemetry.source_rocket_id, rid > 0, isBaseStation {
                 let bsID = peripheral?.identifier ?? UUID()
                 let rocketID = UInt8(rid)
+                noteOtherNetworks(newTelemetry)
                 // This rocket's previous frame: the edge reference if voice
                 // hands over to it on this one.
                 var priorFrame: TelemetryData?
@@ -3983,6 +3999,7 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
                 return
             }
 
+            self.noteOtherNetworks(newTelemetry)
             self.updateSimBannerLatch(newTelemetry)
             // Before the frame is published: what the settings sync waits for
             // goes by every frame, and the publish asks it to run.

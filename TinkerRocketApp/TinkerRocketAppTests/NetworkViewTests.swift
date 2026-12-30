@@ -267,7 +267,75 @@ final class NetworkViewTests: XCTestCase {
         XCTAssertTrue(row("Ground", in: root.labels).contains("On this network"), "\(root.labels)")
     }
 
+    /// Its setup was skipped: it hears nobody, and My Devices is out of reach
+    /// while it is connected.
+    func testABaseStationOnNoNetworkIsPutOnTheApps() async throws {
+        let base = connect("c0ffee01", "Ground", .baseStation, on: 0, boardID: 0)
+        let root = await host(SettingsView(device: base))
+        XCTAssertTrue(root.labels.contains(NetworkCopy.settingsFooter(rocketIsOff: false, stationIsOff: true)),
+                      "\(root.labels)")
+        try await root.tap(NetworkCopy.moveBoard("Base Station", to: "Test Field", id: 5))
+        XCTAssertEqual(sent, [.init(41, [5])])
+    }
+
+    func testTheBoardsNameAndIDAreChangedWhileItIsConnected() async throws {
+        let board = connect("a1b2c3d4", "Bench 2", .rocket, on: 5, boardID: 3)
+        let root = await host(SettingsView(device: board))
+        try await root.tap("\(NetworkCopy.nameAndBoardID), Bench 2 · 3")
+        await settle(0.6)
+        let shown = root.labels
+        XCTAssertTrue(shown.isSuperset(of: ["Rename…", "ID: 3"]), "\(shown)")
+        // Its rocket and its network are in Settings itself, and it is not
+        // forgotten while it is connected.
+        XCTAssertTrue(shown.isDisjoint(with: ["Current Rocket", "Forget This Device"]), "\(shown)")
+        XCTAssertFalse(shown.contains { $0.hasPrefix(NetworkCopy.thisDevice) }, "\(shown)")
+
+        try await root.tap("Rename…")
+        let prompt = try await root.alert()
+        prompt.textFields?.first?.text = "Atlas board"
+        prompt.textFields?.first?.sendActions(for: .editingChanged)
+        try await prompt.press("Save")
+        XCTAssertEqual(sent, [.init(40, Array("Atlas board".utf8))])
+        try await root.goBack()
+        XCTAssertTrue(root.buttons.contains("\(NetworkCopy.nameAndBoardID), Atlas board · 3"), "\(root.buttons)")
+    }
+
+    /// It has no Board ID.
+    func testTheBaseStationsPageHasItsNameOnly() async throws {
+        let base = connect("c0ffee01", "Ground", .baseStation, on: 5, boardID: 0)
+        let root = await host(SettingsView(device: base))
+        XCTAssertFalse(root.buttons.contains { $0.hasPrefix(NetworkCopy.nameAndBoardID) }, "\(root.buttons)")
+        try await root.tap("\(NetworkCopy.baseStationName), Ground")
+        await settle(0.6)
+        XCTAssertTrue(root.labels.contains("Rename…"), "\(root.labels)")
+        XCTAssertFalse(root.labels.contains(BoardIDText.title), "\(root.labels)")
+    }
+
     // MARK: - Setup
+
+    private struct Command: Equatable {
+        let id: UInt8
+        let payload: [UInt8]
+        init(_ id: UInt8, _ payload: [UInt8]) { self.id = id; self.payload = payload }
+    }
+    /// The commands that changed who a board is.
+    private var sent: [Command] = []
+
+    /// A device that is connected and has said who it is.
+    private func connect(_ unitID: String, _ name: String, _ type: BLEDeviceType, on networkID: Int,
+                         boardID: Int) -> BLEDevice {
+        let isBase = type == .baseStation
+        let board = BLEDevice(peripheral: nil, name: isBase ? "TR-B-Ground" : "TR-R-Bench")
+        board.isConnected = true
+        fleet.devices.append(board)
+        board.fleet = fleet
+        board.receive(report: "config_identity", ["uid": unitID, "un": name, "nid": networkID, "rid": boardID,
+                                                  "dt": isBase ? "B" : "R"])
+        board.commandTap = { [weak self] cmd, payload in
+            if (40...42).contains(cmd) { self?.sent.append(Command(cmd, Array(payload))) }
+        }
+        return board
+    }
 
     /// A device that is set up, as last read on this network ID.
     private func device(_ unitID: String, _ name: String, _ type: BLEDeviceType, on networkID: UInt8) {

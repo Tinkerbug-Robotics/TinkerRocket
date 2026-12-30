@@ -197,6 +197,7 @@ class PinnedRowCasesTest {
                 "lastHeard" -> LoraDot.LastHeard((one.getValue("sec").jsonPrimitive.double * 1000).toLong())
                 "neverHeard" -> LoraDot.NeverHeard
                 "switchedOff" -> LoraDot.SwitchedOff
+                "noRegion" -> LoraDot.NoRegion
                 "scanning" -> LoraDot.Scanning
                 "flightComputerOff" -> LoraDot.FlightComputerOff
                 "notIdentified" -> LoraDot.NotIdentified

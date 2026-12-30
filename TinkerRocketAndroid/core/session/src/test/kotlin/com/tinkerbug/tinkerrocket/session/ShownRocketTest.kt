@@ -282,6 +282,40 @@ class ShownRocketTest {
     }
 
     /**
+     * `T05-S7`: the base station's own readings go into the line of a rocket
+     * lost on a chosen channel; the rule itself is in the shared cases.
+     */
+    @Test
+    fun aRocketLostOnAChosenChannel_hasALine() = bench {
+        val bs = station()
+        val session = fleet.devices.value.getValue("BASE").session
+        fun fixed(mhz: Double, hopOff: Boolean = true) {
+            bs.emitTelemetryJson("""{"type":"config","lf":$mhz,"lsf":8,"lbw":250,"lcr":5,"lhd":$hopOff}""")
+            bs.emitTelemetryJson("""{"type":"config_region","lrg":1}""")
+            settle()
+        }
+        fun line(): String? = session.lostOnChannelLine(2, now())
+        fixed(911.5)
+        assertNull(line(), "it never heard this one")
+        bs.hears(1, "Booster")
+        bs.hears(2, "Dart")
+        test.advanceTimeBy(30_000)
+        bs.hears(1, "Booster")
+        assertNull(line(), "not lost yet")
+        test.advanceTimeBy(60_000)
+        bs.hears(1, "Booster")
+        assertEquals(true, line()?.contains("922.5 MHz"), "${line()}")
+        bs.hears(1, "Booster", "INFLIGHT")
+        assertNull(line(), "the other one flies")
+        bs.hears(1, "Booster")
+        assertNotNull(line())
+        fixed(922.5)
+        assertNull(line(), "it listens where a restarted rocket waits")
+        fixed(911.5, hopOff = false)
+        assertNull(line(), "it changes channels by itself")
+    }
+
+    /**
      * The LoRa dot, the base station's line and the LoRa bar never contradict
      * each other: the dot is green exactly while the line says "Connected" and
      * the bar has a frame.
@@ -322,6 +356,15 @@ class ShownRocketTest {
         assertEquals(LoraDot.Hears, dot())
         assertEquals(LoraDot.SwitchedOff, dot(afterMs = 4000))
         dart.emitTelemetryJson("""{"type":"config","ltxd":false}""")
+        settle()
+        assertEquals(4, lastHeardSec(dot(afterMs = 4000)))
+        // With no region it sends nothing (T10-S6).  One that says nothing of
+        // regions has a radio that is on.
+        dart.emitTelemetryJson("""{"type":"config_region","lrg":0}""")
+        settle()
+        assertEquals(LoraDot.Hears, dot())
+        assertEquals(LoraDot.NoRegion, dot(afterMs = 4000))
+        dart.emitTelemetryJson("""{"type":"config_region","lrg":1}""")
         settle()
         assertEquals(4, lastHeardSec(dot(afterMs = 4000)))
 
