@@ -115,8 +115,9 @@ struct MagCalView: View {
                 verifyMinUT = nil
                 verifyMaxUT = nil
             }
-            // (#132) save a freshly-accepted cal for this board, so the syncer
-            // can re-apply it on connect.
+            // (#132) keep a copy of a freshly-accepted cal, with the rocket it
+            // was made in: the syncer sends it to this board should it ever
+            // have none.
             guard let s = newStatus, s.subType == .applied, !device.unitID.isEmpty else { return }
             store.saveMagCal(applied: s, after: before, for: device.unitID)
         }

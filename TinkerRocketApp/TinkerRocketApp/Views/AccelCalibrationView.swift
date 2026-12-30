@@ -23,7 +23,7 @@
 //  agreement, and saves it after the offset (80, read back with 77). The
 //  pad calibration then keeps the alignment and re-measures only the
 //  high-g's bias; the sensor cal the app has saved for this board gets the
-//  new bias, so its connect-time push does not put the old one back.
+//  new bias, so the phone's copy does not have the old one.
 //
 //  While the board turns, a live line names the face it is on now (from
 //  telemetry's lx/ly/lz turned back through the mounting, BLEDevice
@@ -626,7 +626,7 @@ struct AccelCalibrationView: View {
     }
 
     /// A confirmed high-g save: the board's saved sensor cal takes the new
-    /// bias, so the connect-time push keeps it.
+    /// bias, so the phone's copy is what the board has.
     private func highGWritten(_ w: AccelCalFlow.HighGWriteReport) {
         guard w.confirmed, case .save(_, let bias) = w.write,
               let updated = ActiveRocketSyncer.sensorCalAfterHighGSave(

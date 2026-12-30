@@ -365,27 +365,38 @@ final class ActiveRocketSyncerTests: XCTestCase {
     /// once itself, when its role is known (#1629).
     private func requests(_ command: UInt8, _ rig: BoardRig) -> Int { rig.payloads(of: command).count - 1 }
 
+    private func noMagCal() -> MagCalStatus {
+        MagCalStatus(subType: .idle, coverageBins: 0, sampleCount: 0, instantaneousFieldUT: 0,
+                     offsetX: 0, offsetY: 0, offsetZ: 0, fieldR_uT: 0, residualUT: 0, rejectCode: .ok,
+                     coverageMask: 0, liveX_uT: 0, liveY_uT: 0, liveZ_uT: 0, partialMask: 0)
+    }
+
     func testNoSavedCalAsksTheBoard() {
         let rig = connectedRig()
         XCTAssertEqual(requests(61, rig), 1)
         XCTAssertEqual(rig.payloads(of: 55), [])
     }
 
-    func testTheBoardsOwnCalIsPushed() {
+    func testTheSavedCalGoesToABoardThatHasNone() {
         let rig = connectedRig { $0.saveMagCal(self.cal(on: "BOARD1"), for: "BOARD1") }
+        XCTAssertEqual(requests(61, rig), 1)
+        XCTAssertEqual(rig.payloads(of: 55), [])
+        rig.device.magCalStatus = noMagCal()
+        settleMainQueue()
         XCTAssertEqual(rig.payloads(of: 55), [Data([1, 0, 2, 0, 3, 0, 0, 0, 0x40, 0x42, 0, 0, 0, 0x40])],
                        "offsets 1, 2, 3, then 48 and 2 as floats")
-        XCTAssertEqual(requests(61, rig), 0)
     }
 
     /// A cal from another board makes heading drift. It cannot be kept for this
-    /// one, so there is nothing to push and nothing to warn of (there was,
+    /// one, so there is nothing to send and nothing to warn of (there was,
     /// while the cal was kept with a rocket's settings).
     func testAnotherBoardsCalIsNotKeptForThisOne() {
         let rig = connectedRig {
             $0.saveMagCal(self.cal(on: "BOARD2"), for: "BOARD1")
             $0.saveMagCal(self.cal(on: "BOARD2"), for: "BOARD2")
         }
+        rig.device.magCalStatus = noMagCal()
+        settleMainQueue()
         XCTAssertNil(rig.store.calibrations(of: "BOARD1").mag)
         XCTAssertEqual(rig.payloads(of: 55), [])
         XCTAssertEqual(requests(61, rig), 1)
@@ -404,11 +415,16 @@ final class ActiveRocketSyncerTests: XCTestCase {
         XCTAssertEqual(rig.payloads(of: 62), [])
     }
 
-    func testTheBoardsOwnSensorCalIsPushed() {
+    private let noSensorCal = SensorCalStatus(valid: false, gyroX: 0, gyroY: 0, gyroZ: 0, hgX: 0, hgY: 0, hgZ: 0)
+
+    func testTheSavedSensorCalGoesToABoardThatHasNone() {
         let rig = connectedRig { $0.saveSensorCal(self.sensorCal(on: "BOARD1"), for: "BOARD1") }
+        XCTAssertEqual(requests(63, rig), 1)
+        XCTAssertEqual(rig.payloads(of: 62), [])
+        rig.device.sensorCalStatus = noSensorCal
+        settleMainQueue()
         XCTAssertEqual(rig.payloads(of: 62), [Data([1, 0, 2, 0, 3, 0, 0, 0, 0, 0x3F, 0, 0, 0x80, 0x3F, 0, 0, 0, 0x40])],
                        "gyro 1, 2, 3, then the high-g bias 0.5, 1, 2 as floats")
-        XCTAssertEqual(requests(63, rig), 0)
     }
 
     func testAnotherBoardsSensorCalIsNotKeptForThisOne() {
@@ -416,6 +432,8 @@ final class ActiveRocketSyncerTests: XCTestCase {
             $0.saveSensorCal(self.sensorCal(on: "BOARD2"), for: "BOARD1")
             $0.saveSensorCal(self.sensorCal(on: "BOARD2"), for: "BOARD2")
         }
+        rig.device.sensorCalStatus = noSensorCal
+        settleMainQueue()
         XCTAssertNil(rig.store.calibrations(of: "BOARD1").sensor)
         XCTAssertEqual(rig.payloads(of: 62), [])
         XCTAssertEqual(requests(63, rig), 1)

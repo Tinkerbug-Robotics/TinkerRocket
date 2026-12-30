@@ -2125,9 +2125,9 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// screen with some gates still red.
     func sendMagCalForceApply()  { sendCommand(58) }
 
-    // Issue #132 — the board's saved calibration.  The app keeps it in the
-    // board's record.  APPLY pushes the saved cal back into FC NVS on connect;
-    // READ queries what's currently in NVS when the record has none.  Both
+    // Issue #132 — the board's saved calibration.  The app keeps a copy in the
+    // board's record.  READ queries what's currently in NVS, on connect;
+    // APPLY sends the copy to a board that has none (CalibrationSync).  Both
     // bypass the sampling / sphere-fit flow — APPLY is gated FC-side to READY.
 
     /// Push a saved cal (hard-iron offsets + R/residual diagnostics) into

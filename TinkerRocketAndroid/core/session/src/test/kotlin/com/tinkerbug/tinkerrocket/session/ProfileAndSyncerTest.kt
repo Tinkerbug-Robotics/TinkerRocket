@@ -1819,53 +1819,39 @@ class BoardSettingsSyncTest {
         runCurrent()
         assertTrue(55 !in r.sentCommandIds())
         // The session's connect-time calibration read (#1629), and the
-        // syncer's own: the app has none of this board.
+        // syncer's own.
         assertEquals(2, r.sentCommandIds().count { it == 61 })
+        r.fw.emitFileOpsFrame(r.fw.magCalStatusFrame(subType = 0))
+        runCurrent()
+        assertTrue(55 !in r.sentCommandIds(), "nor when this board has none")
         assertNull(r.store.calibrationsOf("boardA").mag)
+        assertEquals(CalibrationSync.Advisory.MISSING, r.syncer.magCalAdvisory.value)
     }
 
+    /**
+     * What the board has is the phone's copy from then on, tagged with the
+     * board's id, and nobody is asked (#2157 `T09-S3`).
+     */
     @Test
-    fun rocketAppliedCal_offersImport() = runTest {
-        // The app has no cal of this board → connect-time READ.
+    fun aCalTheBoardHas_isKeptWithTheBoardId() = runTest {
         val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
         assertTrue(61 in r.sentCommandIds(), "mag-cal READ sent")
 
-        // The rocket answers: cal APPLIED → advisory offers import.
-        r.fw.emitFileOpsFrame(
-            byteArrayOf(0xCA.toByte()) + r.fw.magCalStatusFrame(subType = 3).drop(1).toByteArray(),
-        )
-        runCurrent()
-        assertIs<ActiveRocketSyncer.CalAdvisory.RocketHasUnsavedCal>(r.syncer.magCalAdvisory.value)
-    }
-
-    /**
-     * The import stores the cal in the connected board's record, tagged with
-     * its id: the board it is pushed to at the next connect, and no other.
-     */
-    @Test
-    fun import_tagsTheCalWithTheBoardId() = runTest {
-        val r = rig()
-        r.syncer.attach(r.session, r.store)
-        advanceTimeBy(1100)
-        runCurrent()
-
+        val nowMs = r.session.nowMs()
         r.fw.emitFileOpsFrame(r.fw.magCalStatusFrame(subType = 3))
         runCurrent()
-        r.syncer.saveMagCalFromBoard(nowMs = 7)
-        runCurrent()
-
         val cal = assertNotNull(r.store.calibrationsOf("boardA").mag)
         assertEquals("boardA", cal.calibratedOnUnitID)
-        assertEquals(7, cal.calibratedAtMs)
-        assertIs<ActiveRocketSyncer.CalAdvisory.None>(r.syncer.magCalAdvisory.value)
+        assertEquals(nowMs, cal.calibratedAtMs)
+        assertEquals(CalibrationSync.Advisory.NONE, r.syncer.magCalAdvisory.value)
     }
 
     /**
-     * Item 45: the same import BEFORE the identity readback lands must store
-     * nothing.  A cal of the board "" would never be pushed: no real board id
+     * Item 45: an import BEFORE the identity readback lands must store
+     * nothing.  A cal of the board "" would never be sent: no real board id
      * is empty.  iOS refuses the same way (MagCalView.swift:110).
      *
      * Reachable from the Mag Cal screen, which imports on APPLIED as soon as
@@ -1898,35 +1884,31 @@ class BoardSettingsSyncTest {
         assertEquals("boardA", r.store.calibrationsOf("boardA").mag?.calibratedOnUnitID)
     }
 
-    /**
-     * #1059: the SENSOR cal has the same import as the mag cal.
-     */
+    /** #1059: the SENSOR cal as the mag cal. */
     @Test
-    fun sensorCalImport_tagsTheCalWithTheBoardId() = runTest {
+    fun aSensorCalTheBoardHas_isKeptWithTheBoardId() = runTest {
         val r = rig()
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
+        val nowMs = r.session.nowMs()
         r.fw.emitFileOpsFrame(
             r.fw.sensorCalStatusFrame(gyroX = 11, gyroY = -22, gyroZ = 33, hgZ = 9.75f),
         )
-        runCurrent()
-        r.syncer.saveSensorCalFromBoard(nowMs = 7)
         runCurrent()
         val cal = assertNotNull(r.store.calibrationsOf("boardA").sensor)
         assertEquals(11, cal.gyroX)
         assertEquals(-22, cal.gyroY)
         assertEquals(9.75f, cal.hgZ)
         assertEquals("boardA", cal.calibratedOnUnitID)
-        assertEquals(7, cal.calibratedAtMs)
-        assertIs<ActiveRocketSyncer.CalAdvisory.None>(r.syncer.sensorCalAdvisory.value)
+        assertEquals(nowMs, cal.calibratedAtMs)
+        assertEquals(CalibrationSync.Advisory.NONE, r.syncer.sensorCalAdvisory.value)
     }
 
     /**
      * #1629: a confirmed high-g save on the six-face screen hands its bias to
-     * the sensor cal saved for the board it saved to — else the connect-time
-     * push would put the older bias back under the new alignment — and to
-     * nothing else.
+     * the sensor cal saved for the board it saved to — else the phone's copy
+     * would have the older bias — and to nothing else.
      */
     @Test
     fun aHighGSave_givesThisBoardsSensorCalTheNewBias_andNoOtherBoards() = runTest {
@@ -1952,29 +1934,26 @@ class BoardSettingsSyncTest {
         assertNull(r.store.calibrationsOf("boardB").sensor)
     }
 
+    /** A cal of the board "" would never be sent: no real board id is empty. */
     @Test
-    fun sensorCalImport_refusesAnInvalidCalAndAnEmptyBoardId() = runTest {
-        // An invalid cal is not a cal; and a cal of the board "" would never
-        // be pushed (the mag twin above).
+    fun aSensorCalBeforeTheBoardIdLands_isNotKept_andIsAskedForAfterIt() = runTest {
         val r = rig(identityJson = null)
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
-        r.fw.emitFileOpsFrame(r.fw.sensorCalStatusFrame(valid = false, gyroX = 1))
-        runCurrent()
-        r.syncer.saveSensorCalFromBoard(nowMs = 7)
-        runCurrent()
-        assertNull(r.store.calibrationsOf("boardA").sensor, "invalid: nothing stored")
         r.fw.emitFileOpsFrame(r.fw.sensorCalStatusFrame(gyroX = 5))
         runCurrent()
-        r.syncer.saveSensorCalFromBoard(nowMs = 8)
-        runCurrent()
-        assertNull(r.store.calibrationsOf("boardA").sensor, "valid but no board id yet: still nothing")
+        assertNull(r.store.calibrationsOf("boardA").sensor, "valid but no board id yet")
+        assertEquals(setOf("boardA"), r.store.boards.value.keys)
+        assertEquals(0, r.sentCommandIds().count { it == BleCommandId.SENSOR_CAL_READ_OC })
         r.fw.emitTelemetryJson(
             """{"type":"config_identity","uid":"boardA","un":"Atlas","nid":5,"rid":1,"dt":"R"}""",
         )
         runCurrent()
-        r.syncer.saveSensorCalFromBoard(nowMs = 9)
+        assertEquals(
+            2, r.sentCommandIds().count { it == BleCommandId.SENSOR_CAL_READ_OC }, "the session's (#1629), and the syncer's",
+        )
+        r.fw.emitFileOpsFrame(r.fw.sensorCalStatusFrame(gyroX = 5))
         runCurrent()
         assertEquals("boardA", r.store.calibrationsOf("boardA").sensor?.calibratedOnUnitID)
     }
@@ -2012,7 +1991,7 @@ class BoardSettingsSyncTest {
         assertEquals(-22, cal.gyroY)
         assertEquals(9.75f, cal.hgZ)
         assertEquals("boardA", cal.calibratedOnUnitID)
-        assertIs<ActiveRocketSyncer.CalAdvisory.None>(r.syncer.sensorCalAdvisory.value)
+        assertEquals(CalibrationSync.Advisory.NONE, r.syncer.sensorCalAdvisory.value)
     }
 
     @Test
@@ -2029,7 +2008,7 @@ class BoardSettingsSyncTest {
         // The rocket's stored cal as read at connect (cmd 63's answer).
         r.fw.emitFileOpsFrame(r.fw.sensorCalStatusFrame(gyroX = 5))
         runCurrent()
-        assertIs<ActiveRocketSyncer.CalAdvisory.RocketHasUnsavedCal>(r.syncer.sensorCalAdvisory.value)
+        assertEquals(5, r.store.calibrationsOf("boardA").sensor?.gyroX)
 
         val run = async { r.syncer.runOnPadSensorCal { currentTime } }
         runCurrent()
@@ -2040,11 +2019,10 @@ class BoardSettingsSyncTest {
         assertFalse(result.ranWindow, "300 ms cannot have measured anything")
         assertEquals(300, result.elapsedMs)
         // What the rocket holds is still the calibration it is flying on, so
-        // keeping it is right — and the advisory that offered the import is
-        // cleared, not re-raised by the answer.
+        // keeping it is right.
         assertTrue(result.saved)
         assertEquals(5, r.store.calibrationsOf("boardA").sensor?.gyroX)
-        assertIs<ActiveRocketSyncer.CalAdvisory.None>(r.syncer.sensorCalAdvisory.value)
+        assertEquals(CalibrationSync.Advisory.NONE, r.syncer.sensorCalAdvisory.value)
     }
 
     @Test
@@ -3019,9 +2997,14 @@ class SyncGateTest {
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
+        val none = r.fw.magCalStatusFrame(subType = 0)
+        r.fw.emitFileOpsFrame(none)
+        runCurrent()
         assertEquals(0, r.sentCommandIds().count { it == 55 })
 
         r.fw.emitTelemetryJson("""{"type":"config_identity","uid":"boardA","un":"Atlas","nid":5,"rid":1,"dt":"R"}""")
+        runCurrent()
+        r.fw.emitFileOpsFrame(none)
         runCurrent()
         assertEquals(1, r.sentCommandIds().count { it == 55 })
     }

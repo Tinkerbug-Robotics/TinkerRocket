@@ -102,14 +102,6 @@ final class ActiveRocketSyncer: ObservableObject {
         let ofRocket: [StoredPyroChannel]
     }
 
-    /// What the app knows of a calibration the board's record lacks. Shared by
-    /// mag cal and sensor cal.
-    enum CalAdvisory: Equatable {
-        case none
-        case missing               // no cal anywhere — run calibration
-        case rocketHasUnsavedCal   // the board carries a cal the app has not saved
-    }
-
     @Published private(set) var syncState: SyncState = .idle
     /// Not nil exactly while the state is `asksPyro`; `answerPyro` answers it.
     @Published private(set) var pyroQuestion: PyroQuestion?
@@ -137,8 +129,8 @@ final class ActiveRocketSyncer: ObservableObject {
     /// rocket's values for them and cannot check them against the board.
     @Published private(set) var unreportedGroups: [String] = []
 
-    @Published private(set) var magCalAdvisory: CalAdvisory = .none
-    @Published private(set) var sensorCalAdvisory: CalAdvisory = .none
+    @Published private(set) var magCalAdvisory: CalibrationSync.Advisory = .none
+    @Published private(set) var sensorCalAdvisory: CalibrationSync.Advisory = .none
 
     /// Whether the app must send this rocket no settings now: a whole-rocket
     /// firmware update is running on it or was left unfinished, so its two
@@ -159,8 +151,12 @@ final class ActiveRocketSyncer: ObservableObject {
     private var shownRocketId: UUID?
     /// `sentGroups`, with what the rocket would refuse now.
     private var delivered: Set<ConfigGroup> = []
+    /// The board was asked for its calibration, and its next status frame says.
     private var magCalReadPending = false
     private var sensorCalReadPending = false
+    /// The phone's copy that went to a board with none (`syncCalibrations`).
+    private var magCalSent: MagCalData?
+    private var sensorCalSent: SensorCalData?
 
     /// Which role the current attach ran under.  A renamed device can
     /// mis-parse its type from the BLE name until config_identity lands
@@ -308,14 +304,17 @@ final class ActiveRocketSyncer: ObservableObject {
             .sink { [weak self] _ in self?.objectWillChange.send() }
             .store(in: &cancellables)
 
-        // Connect-time cal READ replies (only honoured right after we ask).
+        // The answers to `syncCalibrations`. What the board said before it was
+        // asked is none, and comes first here.
         device.$magCalStatus
+            .dropFirst()
             .compactMap { $0 }
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in self?.handleMagCalStatus(status) }
             .store(in: &cancellables)
 
         device.$sensorCalStatus
+            .dropFirst()
             .compactMap { $0 }
             .receive(on: DispatchQueue.main)
             .sink { [weak self] status in self?.handleSensorCalStatus(status) }
@@ -325,6 +324,10 @@ final class ActiveRocketSyncer: ObservableObject {
     func detach() {
         cancellables.removeAll()
         device?.settingsLink.dropWaits()
+        // Not answered yet: the link asks again if it is attached again.
+        if (magCalReadPending && magCalSent == nil) || (sensorCalReadPending && sensorCalSent == nil) {
+            device?.settingsLink.calibrationsSynced = false
+        }
         // The user's own choice again, where an Unassigned board had none.
         store?.restoreActive()
         device = nil
@@ -333,6 +336,8 @@ final class ActiveRocketSyncer: ObservableObject {
         forgetShown()
         magCalReadPending = false
         sensorCalReadPending = false
+        magCalSent = nil
+        sensorCalSent = nil
         syncState = .idle
         pyroQuestion = nil
         writeFailed = false
@@ -444,7 +449,7 @@ final class ActiveRocketSyncer: ObservableObject {
         // the file does not say it is owed would be read, and what it was sent
         // for one rocket taken for another's.
         if !store.boardsUnsaved { send(applying, from: rocketId, to: device, store: store) }
-        if !device.settingsLink.calibrationsSynced { syncCalibrations(device: device, store: store) }
+        if !device.settingsLink.calibrationsSynced { syncCalibrations(device: device) }
     }
 
     /// Whether what a flight computer with nothing stored reports shows that it
@@ -676,10 +681,10 @@ final class ActiveRocketSyncer: ObservableObject {
             return show(.reading)
         }
         set(\.unreportedGroups, link.report?.unreportedGroups(on: device.boardFamily) ?? [])
-        // The record has it by now, whoever saved it.
+        // One was made since, and its screen has put it in the record.
         let saved = store.calibrations(of: device.unitID)
-        if saved.mag != nil { set(\.magCalAdvisory, .none) }
-        if saved.sensor != nil { set(\.sensorCalAdvisory, .none) }
+        if saved.mag != magCalSent { set(\.magCalAdvisory, .none) }
+        if saved.sensor != sensorCalSent { set(\.sensorCalAdvisory, .none) }
         guard let rocket = store.settings(of: store.rocketOfBoard(device.unitID)) else {
             forgetShown()
             set(\.pyroQuestion, nil)
@@ -926,63 +931,65 @@ final class ActiveRocketSyncer: ObservableObject {
 
     // MARK: - Calibrations
 
-    /// Push the board its own saved calibrations, once per connection, when it
-    /// can take them. Where the app has none, ask the board whether it carries
-    /// one, to offer saving it (rather than silently overwriting either side).
-    private func syncCalibrations(device: BLEDevice, store: RocketProfileStore) {
+    /// Asks the board for its calibrations, once per connection and after Send
+    /// All, when it can take one. What it answers decides (`CalibrationSync`):
+    /// the board's own is the phone's copy from then on, and a board that has
+    /// none is sent the phone's.
+    private func syncCalibrations(device: BLEDevice) {
         device.settingsLink.calibrationsSynced = true
-        let saved = store.calibrations(of: device.unitID)
-        if let cal = saved.mag {
-            device.sendMagCalApply(cx: cal.offsetX, cy: cal.offsetY, cz: cal.offsetZ,
-                                   fieldR_uT: cal.fieldR_uT, residualUT: cal.residualUT)
-        } else {
-            magCalReadPending = true
-            device.sendMagCalRead()
-        }
-        if let cal = saved.sensor {
-            device.sendSensorCalApply(gyroX: cal.gyroX, gyroY: cal.gyroY, gyroZ: cal.gyroZ,
-                                      hgX: cal.hgX, hgY: cal.hgY, hgZ: cal.hgZ)
-        } else {
-            sensorCalReadPending = true
-            device.sendSensorCalRead()
-        }
+        magCalSent = nil
+        magCalReadPending = true
+        device.sendMagCalRead()
+        sensorCalSent = nil
+        sensorCalReadPending = true
+        device.sendSensorCalRead()
     }
 
+    // `unitID` starts "" and is only filled by the config_identity readback
+    // ~1 s after connect; a cal of an empty board id belongs to no board
+    // (#1074).
+
     private func handleMagCalStatus(_ status: MagCalStatus) {
-        guard magCalReadPending else { return }   // only our connect-time READ
-        magCalReadPending = false
-        magCalAdvisory = (status.subType == .applied) ? .rocketHasUnsavedCal : .missing
+        guard magCalReadPending, let device, let store, !device.unitID.isEmpty else { return }
+        let step = CalibrationSync.mag(status, saved: store.calibrations(of: device.unitID).mag,
+                                       sent: magCalSent != nil, unitID: device.unitID, now: device.nowProvider())
+        magCalReadPending = !step.done
+        if let cal = step.send {
+            guard canTake(device) else { return askForCalibrationsLater(device) }
+            magCalSent = cal
+            device.sendMagCalApply(cx: cal.offsetX, cy: cal.offsetY, cz: cal.offsetZ,
+                                   fieldR_uT: cal.fieldR_uT, residualUT: cal.residualUT)
+        }
+        if let advisory = step.advisory { magCalAdvisory = advisory }
+        if let cal = step.keep { store.saveMagCal(cal, for: device.unitID) }
     }
 
     private func handleSensorCalStatus(_ status: SensorCalStatus) {
-        guard sensorCalReadPending else { return }
+        guard sensorCalReadPending, let device, let store, !device.unitID.isEmpty else { return }
+        let step = CalibrationSync.gyro(status, saved: store.calibrations(of: device.unitID).sensor,
+                                        sent: sensorCalSent != nil, unitID: device.unitID, now: device.nowProvider())
+        sensorCalReadPending = !step.done
+        if let cal = step.send {
+            guard canTake(device) else { return askForCalibrationsLater(device) }
+            sensorCalSent = cal
+            device.sendSensorCalApply(gyroX: cal.gyroX, gyroY: cal.gyroY, gyroZ: cal.gyroZ,
+                                      hgX: cal.hgX, hgY: cal.hgY, hgZ: cal.hgZ)
+        }
+        if let advisory = step.advisory { sensorCalAdvisory = advisory }
+        if let cal = step.keep { store.saveSensorCal(cal, for: device.unitID) }
+    }
+
+    /// The board has none, and can't be sent any now (a file is on its way,
+    /// say).
+    private func askForCalibrationsLater(_ device: BLEDevice) {
+        magCalReadPending = false
         sensorCalReadPending = false
-        sensorCalAdvisory = status.valid ? .rocketHasUnsavedCal : .missing
-    }
-
-    /// Save the calibration the board carries into its record: the action of
-    /// the `rocketHasUnsavedCal` advisory, which goes once the record has it.
-    /// Which rocket it was made in nobody knows.
-    func saveMagCalFromBoard() {
-        // #1074: `BLEDevice.unitID` starts "" and is only filled by the
-        // config_identity readback ~1 s after connect; a cal tagged with an
-        // empty board id belongs to no board. The advisory stays up, so the
-        // operator can accept again a moment later.
-        guard let device, let store, !device.unitID.isEmpty,
-              let status = device.magCalStatus, status.subType == .applied else { return }
-        store.saveMagCal(MagCalData(status: status, unitID: device.unitID), for: device.unitID)
-    }
-
-    func saveSensorCalFromBoard() {
-        // #1074: same empty-unit-id guard as the mag cal above.
-        guard let device, let store, !device.unitID.isEmpty,
-              let status = device.sensorCalStatus, status.valid else { return }
-        store.saveSensorCal(SensorCalData(status: status, unitID: device.unitID), for: device.unitID)
+        device.settingsLink.calibrationsSynced = false
     }
 
     /// After the six-face screen saved the high-g's alignment: the board's
     /// saved sensor cal with the bias its flight computer now uses, or the
-    /// connect-time push would put the older bias back under the new alignment.
+    /// phone's copy would have the older one until the next connect reads it.
     /// nil: nothing to change (no cal saved).
     static func sensorCalAfterHighGSave(saved: SensorCalData?, bias: [Float]) -> SensorCalData? {
         guard var cal = saved, bias.count == 3 else { return nil }
@@ -990,34 +997,5 @@ final class ActiveRocketSyncer: ObservableObject {
         cal.hgY = bias[1]
         cal.hgZ = bias[2]
         return cal
-    }
-}
-
-extension MagCalData {
-    /// Snapshot a cal status frame into a savable cal, tagged with the board it
-    /// was captured on. The rocket it was made in is not known from that.
-    init(status: MagCalStatus, unitID: String) {
-        self.init(offsetX: status.offsetX,
-                  offsetY: status.offsetY,
-                  offsetZ: status.offsetZ,
-                  fieldR_uT: status.fieldR_uT,
-                  residualUT: status.residualUT,
-                  calibratedOnUnitID: unitID,
-                  calibratedAt: Date())
-    }
-}
-
-extension SensorCalData {
-    /// Snapshot a sensor cal readback into a savable cal, tagged with the board
-    /// it was captured on.
-    init(status: SensorCalStatus, unitID: String) {
-        self.init(gyroX: status.gyroX,
-                  gyroY: status.gyroY,
-                  gyroZ: status.gyroZ,
-                  hgX: status.hgX,
-                  hgY: status.hgY,
-                  hgZ: status.hgZ,
-                  calibratedOnUnitID: unitID,
-                  calibratedAt: Date())
     }
 }

@@ -179,7 +179,7 @@ struct SettingsLink {
     /// about (`RocketConfig.pyroSend`).
     private(set) var wrotePyro = false
 
-    /// The board's calibrations were pushed, or asked for, on this connection.
+    /// The board was asked for its calibrations on this connection.
     var calibrationsSynced = false
 
     /// `command` was written to the command characteristic.
