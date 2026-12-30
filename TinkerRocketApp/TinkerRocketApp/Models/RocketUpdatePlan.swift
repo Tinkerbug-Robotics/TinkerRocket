@@ -53,6 +53,8 @@ nonisolated enum RocketUpdateRefusal: String, Equatable {
     case inFlight
     case pyroArmed
     case lowBattery
+    /// A base station only: a rocket it hears is in flight (#2157, GAP-U2).
+    case heardInFlight
 
     /// Written for the person at the rocket.
     func message(soc: Float?, battery: BatteryCode = .percent, volts: Float? = nil) -> String {
@@ -61,7 +63,10 @@ nonisolated enum RocketUpdateRefusal: String, Equatable {
         case .baseStation:  return "A base station has no flight computer to update with it."
         case .noTelemetry:  return "Waiting for the board's first telemetry."
         case .inFlight:     return "The rocket reports that it is in flight."
-        case .pyroArmed:    return "The pyro channels are armed. Disarm them first."
+        // The flight computer raises its arm line only around a firing pulse,
+        // and docs/glossary.md has FIRING for that, not "armed".
+        case .pyroArmed:    return "A channel is firing now."
+        case .heardInFlight: return "A rocket the base station hears is in flight."
         case .lowBattery where battery != .percent:
             // A LiFePO4 pack has no percentage to go by.
             return "The battery is at " + (volts.map { String(format: "%.2f V", $0) } ?? "low")
@@ -226,6 +231,45 @@ nonisolated enum RocketUpdatePlan {
         return nil
     }
 
+    // MARK: - Starting one computer, or a base station
+
+    /// Why a one-computer Flash may not start now, or nil when it may (#2157,
+    /// GAP-U2). The cases both apps share are in
+    /// tests_cpp/fixtures/app_behavior/update_and_scan_checks.json.
+    ///
+    /// A rocket's board goes by the whole-board rules above, in flight,
+    /// firing and battery, but does not wait for telemetry: this is the way to
+    /// repair a board that sends none, and the board refuses by itself what it
+    /// must. A base station has no flight or pyro state of its own. It goes by
+    /// the rockets it hears (`heardInFlight`, see `HeardFlight`) and by its own
+    /// battery (`baseSoc`); the rocket's `state`, `pyroArmed` and `soc` in its
+    /// telemetry are the followed rocket's, and say nothing of it.
+    static func computerStartRefusal(isConnected: Bool,
+                                     isBaseStation: Bool,
+                                     state: String,
+                                     pyroArmed: Bool,
+                                     soc: Float?,
+                                     battery: BatteryCode = .percent,
+                                     volts: Float? = nil,
+                                     heardInFlight: Bool,
+                                     baseSoc: Float?) -> RocketUpdateRefusal? {
+        guard isBaseStation else {
+            return startRefusal(isConnected: isConnected, isBaseStation: false, hasTelemetry: true,
+                                state: state, pyroArmed: pyroArmed, soc: soc,
+                                battery: battery, volts: volts)
+        }
+        guard isConnected else { return .notConnected }
+        // The base station refuses it too (`bsOtaVeto`): its restart would
+        // drop the rocket's packets and its log.
+        if heardInFlight { return .heardInFlight }
+        if let baseSoc, baseSoc < minBatteryPercent { return .lowBattery }
+        return nil
+    }
+
+    /// Whether the app asks about connected charges before it flashes. A base
+    /// station has no pyro channels.
+    static func asksAboutCharges(isBaseStation: Bool) -> Bool { !isBaseStation }
+
     // MARK: - Pairing two picked files
 
     /// Sort two images into the out computer's and the flight computer's.
@@ -247,5 +291,42 @@ nonisolated enum RocketUpdatePlan {
             return .refuse(.differentCommits)
         }
         return .pair(oc: oc, fc: fc)
+    }
+}
+
+/// The words of an update that the whole board and one computer share (#2157,
+/// GAP-U2). Android twin: RocketUpdateText in RocketUpdatePlan.kt.
+nonisolated enum RocketUpdateText {
+    /// Asked before the whole board is updated.
+    static let boardTitle = "Update the board?"
+
+    /// Asked before one of a rocket's computers is flashed.
+    static func title(for computer: RocketComputer) -> String { "Update the \(computer.name)?" }
+
+    static let question = "Keep the rocket on, keep the phone next to the rocket, and don't connect "
+        + "any charges."
+    static let chargeUnknown = "The battery's charge is not reported. Make sure it is charged."
+    static let confirm = "Update"
+    static let cancel = "Cancel"
+
+    /// The sentence for a board that refused the update by itself. `err` is
+    /// the word in its ota_status frame (`OtaVetoPolicy`, `bsOtaVeto`). nil for
+    /// a word this app has no sentence for.
+    static func boardRefusal(err: String?, isBaseStation: Bool) -> String? {
+        switch err {
+        case "inflight_refused" where isBaseStation:
+            // The base station holds on to a rocket that restarted in flight
+            // too, so this does not say "is in flight".
+            return "The base station refused the update: a rocket it heard in flight has not "
+                + "reported landing. Nothing was installed. Update it after the rocket has landed."
+        case "inflight_refused":
+            return "The board refused the update: the rocket is in flight. Nothing was installed. "
+                + "Update it after the rocket has landed."
+        case "pyro_armed":
+            return "The board refused the update: a channel is firing now. Nothing was installed. "
+                + "Try again."
+        default:
+            return nil
+        }
     }
 }

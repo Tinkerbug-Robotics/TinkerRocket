@@ -542,7 +542,8 @@ class OtaSessionTest {
 
         val st = r.ota.state.value
         assertIs<OtaSession.State.Failed>(st)
-        assertEquals("Device refused OTA_BEGIN: inflight_refused", st.reason)
+        // #2157, GAP-U2: in plain words, not the board's own word for it.
+        assertEquals(RocketUpdateText.boardRefusal("inflight_refused", isBaseStation = false), st.reason)
         assertEquals(0, r.fw.otaChunks.size, "no chunks after a refused begin")
         assertTrue(
             r.fw.commandFrames.any { it[0].toInt() == BleCommandId.OTA_ABORT },

@@ -170,7 +170,9 @@ public sealed interface FileOpsMessage {
     /**
      * 0xD6 — the rocket did not start a simulation, a ground test or a servo
      * test ([cmd] 6, 15 or 24, the command that starts it).  [reason] is from
-     * the list of [PyroRefusal]; only 4, it waited too long, is sent.
+     * the list of [PyroRefusal]; only 4, it waited too long, is sent.  A base
+     * station answers a frequency scan it does not start the same way
+     * ([cmd] 60), with 2: a rocket is in flight (#2157).
      */
     public data class StartRefused(val cmd: Int, val reason: Int) : FileOpsMessage
 

@@ -232,9 +232,9 @@ abstract class BoardTestBench {
         /** Its firmware knows owner codes, and it has none. */
         fun hasNoOwner() = link.send(TrCharacteristic.FILE_OPS, byteArrayOf(0xD7.toByte(), 1) + ByteArray(18))
 
-        /** The test that [command] starts was not started: it came too late. */
-        fun didNotStart(command: Int) =
-            link.send(TrCharacteristic.FILE_OPS, byteArrayOf(0xD6.toByte(), command.toByte(), 4))
+        /** The test that [command] starts was not started: it came too late, or for another [reason]. */
+        fun didNotStart(command: Int, reason: Int = 4) =
+            link.send(TrCharacteristic.FILE_OPS, byteArrayOf(0xD6.toByte(), command.toByte(), reason.toByte()))
 
         /** Four bytes of a file from its byte [offset] on, the [last] of it or not. */
         fun sendsPiece(offset: Int, last: Boolean = false) = link.send(

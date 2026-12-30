@@ -154,12 +154,12 @@ struct RocketUpdateSection: View {
         // A .trfw opened from another app waits in the inbox for this screen.
         .onAppear { takeFromInbox() }
         .onChange(of: inbox.pending) { _ in takeFromInbox() }
-        .alert("Update the board?", isPresented: $confirmingStart) {
-            Button("Update") { startFull() }
-            Button("Cancel", role: .cancel) {}
+        // The same question as before one computer is flashed (ComputerFlashButton).
+        .alert(RocketUpdateText.boardTitle, isPresented: $confirmingStart) {
+            Button(RocketUpdateText.confirm) { startFull() }
+            Button(RocketUpdateText.cancel, role: .cancel) {}
         } message: {
-            Text("Keep the rocket on, keep the phone next to the rocket, and don't connect "
-                 + "any charges.")
+            Text(RocketUpdateText.question)
         }
         .confirmationDialog("Discard the unfinished update?", isPresented: $confirmingDiscard,
                             titleVisibility: .visible) {
@@ -325,7 +325,7 @@ struct RocketUpdateSection: View {
                     Text(message(of: r))
                         .font(.footnote).foregroundColor(.red)
                 } else if device.telemetry.chargeUnknown {
-                    Text("The battery's charge is not reported. Make sure it is charged.")
+                    Text(RocketUpdateText.chargeUnknown)
                         .font(.footnote).foregroundColor(.orange)
                 }
                 Button {
