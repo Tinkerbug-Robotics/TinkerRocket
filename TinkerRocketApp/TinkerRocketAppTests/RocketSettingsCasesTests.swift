@@ -275,6 +275,9 @@ private final class CasePlayer {
             syncer.refresh()
         case "download":
             device?.isDownloading = try XCTUnwrap(step["on"] as? Bool)
+        case "answer":
+            guard syncer.pyroQuestion != nil else { throw Difference(text: "nothing is asked") }
+            syncer.answerPyro(keepBoards: try text("keep") == "board")
         case "disconnect":
             device?.onDisconnect()
             syncer.detach()
@@ -474,6 +477,7 @@ private final class CasePlayer {
         case .waitingForDownload(let groups): return "waitingForDownload:" + list(groups)
         case .sending(let groups): return "sending:" + list(groups)
         case .confirmingPyro: return "confirming:PYRO"
+        case .asksPyro: return "asks:PYRO"
         case .synced: return "synced"
         case .failed(ActiveRocketSyncer.heldText): return "failed:held"
         case .failed(let text): return failure(text)

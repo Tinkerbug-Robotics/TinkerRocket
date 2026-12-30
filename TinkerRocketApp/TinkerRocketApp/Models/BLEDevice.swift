@@ -46,6 +46,9 @@ enum BoardQuestion {
     case setUp
     /// Which rocket it is in, when it is in none.
     case whichRocket
+    /// Which pyro settings stay, when it holds others than the phone left on it
+    /// and its rocket has a change waiting (`ActiveRocketSyncer.pyroQuestion`).
+    case whichPyro
 }
 
 class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {

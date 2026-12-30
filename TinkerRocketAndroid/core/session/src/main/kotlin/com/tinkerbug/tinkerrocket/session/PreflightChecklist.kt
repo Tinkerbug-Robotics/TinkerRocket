@@ -667,6 +667,7 @@ public object PreflightChecklist {
         is ActiveRocketSyncer.SyncState.WaitingForDownload,
         is ActiveRocketSyncer.SyncState.Sending,
         ActiveRocketSyncer.SyncState.ConfirmingPyro,
+        ActiveRocketSyncer.SyncState.AsksPyro,
         is ActiveRocketSyncer.SyncState.Failed,
         -> true
         ActiveRocketSyncer.SyncState.Idle,
