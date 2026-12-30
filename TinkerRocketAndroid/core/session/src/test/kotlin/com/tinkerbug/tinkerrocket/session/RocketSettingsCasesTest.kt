@@ -219,6 +219,10 @@ private class RocketSettingsReplay(
                 hold = step.flag("on")
                 syncer.refresh()
             }
+            "answer" -> {
+                check(syncer.pyroQuestion.value != null) { "nothing is asked" }
+                syncer.answerPyro(keepBoards = step.text("keep") == "board")
+            }
             "disconnect" -> disconnect()
             "restart" -> restart()
             "olderBuild" -> {
@@ -416,6 +420,7 @@ private class RocketSettingsReplay(
             is SyncState.WaitingForDownload -> "waitingForDownload:" + state.groups.csv()
             is SyncState.Sending -> "sending:" + state.groups.csv()
             SyncState.ConfirmingPyro -> "confirming:PYRO"
+            SyncState.AsksPyro -> "asks:PYRO"
             SyncState.Synced -> "synced"
             is SyncState.Failed -> nameOf(state.message, rocket)
         }

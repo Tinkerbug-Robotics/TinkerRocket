@@ -169,6 +169,75 @@ nonisolated enum BoardText {
     /// The rocket picked is the one it is in.
     static func alreadyIn(board: String) -> String { "\(board) flies in this rocket now." }
 
+    // MARK: - Pyro settings the phone has not seen
+
+    /// The question the sync asks before it sends a pyro change over settings
+    /// on the board that this phone neither sent nor read
+    /// (`ActiveRocketSyncer.PyroQuestion`).
+    static func pyroQuestionTitle(board: String) -> String { "\(board) has other pyro settings" }
+
+    static func pyroQuestionMessage(rocket: String) -> String {
+        "This phone did not send them or read them, so another phone may have set them. "
+            + "\(rocket) has a pyro change waiting for this board. Nothing is sent until you choose."
+    }
+
+    /// The head of the board's side; the rocket's is its name.
+    static let pyroOnBoard = "On the board"
+
+    /// A channel that is the same on the board and in the rocket, on one line.
+    static func pyroOnBoth(_ words: String) -> String { "\(words) on both" }
+
+    static func pyroSendRockets(rocket: String) -> String { "Send \(rocket)'s" }
+    static let pyroKeepBoards = "Keep the Board's"
+
+    static func pyroKeepNote(rocket: String) -> String {
+        "Keeping the board's puts them in \(rocket), and drops the change that was waiting."
+    }
+
+    /// One channel of the question, on both sides.
+    struct PyroRow: Equatable {
+        let channel: String
+        let onBoard: String
+        let ofRocket: String
+        let differs: Bool
+    }
+
+    /// Each channel as the board has it and as the rocket would send it. When
+    /// no channel reads differently, the difference is in what the short words
+    /// leave out: then a channel that is off shows its trigger too, and heights
+    /// and rates have a decimal.
+    static func pyroQuestionRows(onBoard: [PyroChannelConfig], ofRocket: [PyroChannelConfig],
+                                 units: UnitSystem) -> [PyroRow] {
+        func rows(detail: Bool) -> [PyroRow] {
+            zip(onBoard, ofRocket).enumerated().map { index, pair in
+                let board = pyroChannel(pair.0, units: units, detail: detail)
+                let rocket = pyroChannel(pair.1, units: units, detail: detail)
+                return PyroRow(channel: "CH\(index + 1)", onBoard: board, ofRocket: rocket, differs: board != rocket)
+            }
+        }
+        let short = rows(detail: false)
+        return short.contains(where: \.differs) ? short : rows(detail: true)
+    }
+
+    /// One channel in full: its trigger, and an ascent channel's limits.
+    private static func pyroChannel(_ ch: PyroChannelConfig, units: UnitSystem, detail: Bool) -> String {
+        func shown(_ meters: Float) -> String {
+            String(format: detail ? "%.1f" : "%.0f", UnitFormatter.metersToDisplay(Double(meters), system: units))
+        }
+        let trigger = detail && ch.mode == PyroTriggerRule.modeAltitudeOnDescent
+            ? "\(shown(ch.value))\(UnitFormatter.altitudeUnit(units)) on descent"
+            : PyroTriggerRule.triggerDescription(mode: ch.mode, value: ch.value, unitSystem: units)
+        guard ch.enabled else { return detail ? "Off (\(trigger))" : "Off" }
+        guard PyroTriggerRule.isAscent(ch.mode) else { return trigger }
+        var parts = [trigger, "max tilt \(ch.maxTiltDeg)\u{00B0} (\(ch.maxTiltEverDeg)\u{00B0} since launch)",
+                     "min height \(shown(ch.minHeightM))\(UnitFormatter.altitudeUnit(units))",
+                     "min climb \(shown(ch.minClimbMps))\(UnitFormatter.speedUnit(units))"]
+        if ch.untilOn {
+            parts.append("delay until tilt \(ch.untilTiltDeg)\u{00B0} or \(PyroTriggerRule.delayText(ch.untilMaxDelayS))s")
+        }
+        return parts.joined(separator: ", ")
+    }
+
     // MARK: - Taking it out
 
     static func unassignTitle(board: String, rocket: String) -> String { "Take \(board) out of \(rocket)?" }

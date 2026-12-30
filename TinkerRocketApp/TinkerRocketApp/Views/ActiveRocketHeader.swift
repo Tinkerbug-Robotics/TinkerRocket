@@ -66,7 +66,10 @@ struct ActiveRocketHeader: View {
             }
 
             // For a board in no rocket the hint above says it.
-            if text.hint == nil { SyncStatusRow(state: syncer.state(of: device)) }
+            if text.hint == nil {
+                SyncStatusRow(state: syncer.state(of: device))
+                PyroQuestionLink(device: device)
+            }
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)

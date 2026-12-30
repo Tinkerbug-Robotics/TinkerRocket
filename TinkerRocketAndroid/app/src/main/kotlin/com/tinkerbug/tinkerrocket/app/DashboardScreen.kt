@@ -736,6 +736,7 @@ private fun SettingsLine(
     val settings = rememberSettingsOfBoard(profileStore, unitId)
     if (!session.isBaseStation) {
         if (syncState != null) LineWithChevron(onOpenRocket) { SyncStateLine(syncState) }
+        PyroQuestionLink(syncState, session)
         // The flight computer's own word on flight stabilization, when it and
         // the rocket's setting disagree or it has given none.
         if (features.finControl && settings != null && ConfigGroup.FLIGHT_STABILIZATION in settings.ownedGroups) {
@@ -1170,7 +1171,9 @@ private fun BoardHeader(
         // silent nothing — this line is always on the header, but for a board
         // in no rocket, of which the lines above say it.
         if (syncer != null && card.hint == null && !dropped) {
-            SyncStateLine(rememberSyncState(syncer, session, knownDevices))
+            val syncState = rememberSyncState(syncer, session, knownDevices)
+            SyncStateLine(syncState)
+            PyroQuestionLink(syncState, session)
         }
     }
 }

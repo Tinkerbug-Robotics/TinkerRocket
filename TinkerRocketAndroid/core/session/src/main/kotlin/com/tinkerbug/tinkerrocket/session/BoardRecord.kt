@@ -1,10 +1,13 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
+import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import java.util.UUID
@@ -29,10 +32,44 @@ public data class BoardRecord(
      * reports then is a default, and they are sent again.
      */
     val tooOldFor: Set<ConfigGroup> = emptySet(),
+    /**
+     * What the board may be sent the rocket's pyro settings over ([PyroOver]):
+     * kept while it is owed them, and from a move until it has been read.
+     * Null: it is owed none, and has been read since it was put in its rocket.
+     */
+    val pyroOver: PyroOver? = null,
     /** The board's saved calibrations, tagged with its hardware ID. */
     val magCal: MagCalData? = null,
     val sensorCal: SensorCalData? = null,
 )
+
+/**
+ * What a board may be sent its rocket's pyro settings over, without a question
+ * (docs/plans/rockets-and-devices.md, "Pyro settings the phone has not seen").
+ * A phone keeps its own rockets, and a change that waits on it for a board is
+ * sent at the next connect: over what another phone set since, if nobody asks.
+ */
+public data class PyroOver(
+    /** A person said to send them, whatever the board holds: it was put in the rocket, or Send All. */
+    val any: Boolean = false,
+    /**
+     * The pyro settings the board can hold as far as this phone knows, oldest
+     * first: the rocket's when the change was made, what the board reported
+     * when a write went out, and what was written since.
+     */
+    val held: List<List<PyroChannelConfig>> = emptyList(),
+) {
+    /** The same and [more], without what is there already; the oldest go when there are too many. */
+    internal fun with(more: List<List<PyroChannelConfig>>): PyroOver =
+        if (any) this else copy(held = (held + more).distinct().takeLast(MOST_HELD))
+
+    internal companion object {
+        val ANY = PyroOver(any = true)
+
+        /** More than a board is ever sent before it confirms one. */
+        const val MOST_HELD = 8
+    }
+}
 
 public data class MagCalData(
     val offsetX: Int,
@@ -116,6 +153,7 @@ public object BoardRecordCodec {
         b.lastRocketId?.let { put("lastRocketId", jsonOf(it)) }
         put("owed", ConfigGroups.toJson(b.owed))
         if (b.tooOldFor.isNotEmpty()) put("tooOldFor", ConfigGroups.toJson(b.tooOldFor))
+        b.pyroOver?.let { put("pyroOver", encode(it)) }
         b.magCal?.let { cal ->
             put(
                 "magCal",
@@ -153,9 +191,57 @@ public object BoardRecordCodec {
         lastRocketId = o.uuid("lastRocketId"),
         owed = ConfigGroups.fromJson(o["owed"]),
         tooOldFor = ConfigGroups.fromJson(o["tooOldFor"]),
+        pyroOver = (o["pyroOver"] as? JsonObject)?.let(::pyroOver),
         magCal = magCal(o, nowMs),
         sensorCal = sensorCal(o, nowMs),
     )
+
+    private fun encode(over: PyroOver): JsonObject = buildJsonObject {
+        if (over.any) put("any", JsonPrimitive(true))
+        if (over.held.isNotEmpty()) {
+            put("held", JsonArray(over.held.map { channels -> JsonArray(channels.map(::encode)) }))
+        }
+    }
+
+    /** A channel under the names iOS has for its fields. */
+    private fun encode(c: PyroChannelConfig): JsonObject = buildJsonObject {
+        put("enabled", JsonPrimitive(c.enabled))
+        put("mode", JsonPrimitive(c.mode))
+        put("value", JsonPrimitive(c.value))
+        put("maxTiltDeg", JsonPrimitive(c.maxTiltDeg))
+        put("maxTiltEverDeg", JsonPrimitive(c.maxTiltEverDeg))
+        put("minHeightM", JsonPrimitive(c.minHeightM))
+        put("minClimbMps", JsonPrimitive(c.minClimbMps))
+        put("untilOn", JsonPrimitive(c.untilTiltOn))
+        put("untilTiltDeg", JsonPrimitive(c.untilTiltDeg))
+        put("untilMaxDelayS", JsonPrimitive(c.untilMaxDelayS))
+    }
+
+    /** Settings that cannot be read are left out: what is not known to be held is asked about. */
+    private fun pyroOver(o: JsonObject): PyroOver = PyroOver(
+        any = (o["any"] as? JsonPrimitive)?.booleanOrNull == true,
+        held = (o["held"] as? JsonArray).orEmpty().mapNotNull { channels ->
+            (channels as? JsonArray)?.map { (it as? JsonObject)?.let(::channel) ?: return@mapNotNull null }
+                ?.takeIf { it.size == PYRO_CHANNELS }
+        },
+    )
+
+    private fun channel(o: JsonObject): PyroChannelConfig? {
+        return PyroChannelConfig(
+            enabled = (o["enabled"] as? JsonPrimitive)?.booleanOrNull ?: return null,
+            mode = o.int("mode") ?: return null,
+            value = o.float("value") ?: return null,
+            maxTiltDeg = o.int("maxTiltDeg") ?: return null,
+            maxTiltEverDeg = o.int("maxTiltEverDeg") ?: return null,
+            minHeightM = o.float("minHeightM") ?: return null,
+            minClimbMps = o.float("minClimbMps") ?: return null,
+            untilTiltOn = (o["untilOn"] as? JsonPrimitive)?.booleanOrNull ?: return null,
+            untilTiltDeg = o.int("untilTiltDeg") ?: return null,
+            untilMaxDelayS = o.float("untilMaxDelayS") ?: return null,
+        )
+    }
+
+    private const val PYRO_CHANNELS = 4
 
     /** [o]'s "magCal"; older builds kept it in their settings records, in the same shape. */
     internal fun magCal(o: JsonObject, nowMs: Long): MagCalData? = (o["magCal"] as? JsonObject)?.let { c ->

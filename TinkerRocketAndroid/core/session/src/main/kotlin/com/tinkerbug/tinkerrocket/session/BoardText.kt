@@ -4,8 +4,10 @@ import com.tinkerbug.tinkerrocket.protocol.AppEdition
 import com.tinkerbug.tinkerrocket.protocol.AppFeatures
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
+import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.SettingsLimits.NotSent
+import java.util.Locale
 
 /**
  * What the screens say about boards and rockets
@@ -195,6 +197,71 @@ public object BoardText {
             "CH${i + 1} " + if (ch.enabled) UnitFormatter.pyroTrigger(ch.mode, ch.value, units) else "off"
         }
         return "Pyro: ${channels.joinToString()}."
+    }
+
+    // ── Pyro settings the phone has not seen ─────────────────────────────
+
+    /**
+     * The question the sync asks before it sends a pyro change over settings on
+     * the board that this phone neither sent nor read
+     * ([ActiveRocketSyncer.PyroQuestion]).
+     */
+    public fun pyroQuestionTitle(board: String): String = "$board has other pyro settings"
+
+    public fun pyroQuestionMessage(rocket: String): String =
+        "This phone did not send them or read them, so another phone may have set them. " +
+            "$rocket has a pyro change waiting for this board. Nothing is sent until you choose."
+
+    /** The head of the board's side; the rocket's is its name. */
+    public const val PYRO_ON_BOARD: String = "On the board"
+
+    /** A channel that is the same on the board and in the rocket, on one line. */
+    public fun pyroOnBoth(words: String): String = "$words on both"
+
+    public fun pyroSendRockets(rocket: String): String = "Send $rocket's"
+    public const val PYRO_KEEP_BOARDS: String = "Keep the Board's"
+
+    public fun pyroKeepNote(rocket: String): String =
+        "Keeping the board's puts them in $rocket, and drops the change that was waiting."
+
+    /** One channel of the question, on both sides. */
+    public data class PyroRow(val channel: String, val onBoard: String, val ofRocket: String, val differs: Boolean)
+
+    /**
+     * Each channel as the board has it and as the rocket would send it.  When
+     * no channel reads differently, the difference is in what the short words
+     * leave out: then a channel that is off shows its trigger too, and heights
+     * and rates have a decimal.
+     */
+    public fun pyroQuestionRows(
+        onBoard: List<PyroChannelConfig>, ofRocket: List<PyroChannelConfig>, units: UnitSystem,
+    ): List<PyroRow> {
+        fun rows(detail: Boolean) = onBoard.zip(ofRocket).mapIndexed { i, (board, rocket) ->
+            val here = pyroChannel(board, units, detail)
+            val there = pyroChannel(rocket, units, detail)
+            PyroRow("CH${i + 1}", here, there, differs = here != there)
+        }
+        return rows(detail = false).takeIf { short -> short.any { it.differs } } ?: rows(detail = true)
+    }
+
+    /** One channel in full: its trigger, and an ascent channel's limits. */
+    private fun pyroChannel(ch: PyroChannelConfig, units: UnitSystem, detail: Boolean): String {
+        fun shown(display: Double) = String.format(Locale.ROOT, if (detail) "%.1f" else "%.0f", display)
+        val trigger = if (detail && ch.mode == PyroTriggerRule.MODE_ALTITUDE_ON_DESCENT) {
+            shown(UnitFormatter.altitudeValue(ch.value.toDouble(), units)) + UnitFormatter.altitudeUnit(units) + " on descent"
+        } else {
+            UnitFormatter.pyroTrigger(ch.mode, ch.value, units)
+        }
+        if (!ch.enabled) return if (detail) "Off ($trigger)" else "Off"
+        if (!PyroTriggerRule.isAscent(ch.mode)) return trigger
+        return listOfNotNull(
+            trigger,
+            "max tilt ${ch.maxTiltDeg}\u00B0 (${ch.maxTiltEverDeg}\u00B0 since launch)",
+            "min height " + shown(UnitFormatter.altitudeValue(ch.minHeightM.toDouble(), units)) + UnitFormatter.altitudeUnit(units),
+            "min climb " + shown(UnitFormatter.speedValue(ch.minClimbMps.toDouble(), units)) + UnitFormatter.speedUnit(units),
+            "delay until tilt ${ch.untilTiltDeg}\u00B0 or ${PyroTriggerRule.delayText(ch.untilMaxDelayS)}s"
+                .takeIf { ch.untilTiltOn },
+        ).joinToString()
     }
 
     // ── Taking a board out of its rocket ─────────────────────────────────

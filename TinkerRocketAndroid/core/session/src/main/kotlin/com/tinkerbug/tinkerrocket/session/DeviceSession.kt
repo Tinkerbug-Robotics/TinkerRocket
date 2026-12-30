@@ -3136,6 +3136,12 @@ public enum class BoardQuestion {
 
     /** Which rocket it is in, when it is in none. */
     WHICH_ROCKET,
+
+    /**
+     * Which pyro settings stay, when it holds others than the phone left on it
+     * and its rocket has a change waiting ([ActiveRocketSyncer.pyroQuestion]).
+     */
+    WHICH_PYRO,
 }
 
 /** Identity readback mirror (iOS: the @Published identity fields). */

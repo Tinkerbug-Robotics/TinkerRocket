@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
+import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -242,6 +243,8 @@ public class RocketProfileStore(
             .filter { it != ConfigGroup.PYRO || it in settings.ownedGroups || settings.anyPyroOn }.toSet()
         write(rocketId, settings, changed = emptySet(), own = groups, except = null)
         owe(unitId, groups)
+        // A person sent them, whatever the board holds.
+        _boards.value[unitId]?.takeIf { ConfigGroup.PYRO in it.owed }?.let { saveBoard(unitId, it.copy(pyroOver = PyroOver.ANY)) }
         return groups
     }
 
@@ -269,9 +272,11 @@ public class RocketProfileStore(
         // as itself: no board would ever be said to hold it.
         if (!RocketProfileCodec.canHold(after)) return
         val owe = owned intersect (changed + newly)
+        // Until the change the rocket's pyro settings were what a board held
+        // that was not owed them: sent to it, or read from it.
         keep(
             _boards.value.mapValues { (unitId, b) ->
-                if (b.rocketId == rocketId && unitId != except) b.copy(owed = b.owed + owe) else b
+                if (b.rocketId == rocketId && unitId != except) b.owing(owe, before.pyroChannels) else b
             },
         )
         // One main deploy height: where the pyro channel fires ([PyroMain]).
@@ -319,8 +324,10 @@ public class RocketProfileStore(
         reasons -= unitId
         saveBoard(
             unitId,
+            // The question before the move said what the board is sent.
             board.copy(
                 rocketId = rocketId, lastRocketId = null, owed = settings.ownedGroups, tooOldFor = emptySet(),
+                pyroOver = PyroOver.ANY,
             ),
         )
     }
@@ -334,7 +341,18 @@ public class RocketProfileStore(
     }
 
     private fun BoardRecord.unassigned(last: UUID?) =
-        copy(rocketId = null, lastRocketId = last, owed = emptySet(), tooOldFor = emptySet())
+        copy(rocketId = null, lastRocketId = last, owed = emptySet(), tooOldFor = emptySet(), pyroOver = null)
+
+    /**
+     * The same board, owed [groups] too.  When pyro is new among them, [held]
+     * is what the board is known to hold of it; null: not known.  A board that
+     * was put in the rocket and has not been read since is sent them all the
+     * same ([PyroOver.any]).
+     */
+    private fun BoardRecord.owing(groups: Set<ConfigGroup>, held: List<PyroChannelConfig>?): BoardRecord {
+        val new = ConfigGroup.PYRO in groups && ConfigGroup.PYRO !in owed && pyroOver?.any != true
+        return copy(owed = owed + groups, pyroOver = if (new) PyroOver(held = listOfNotNull(held)) else pyroOver)
+    }
 
     private fun saveBoard(unitId: String, board: BoardRecord) {
         if (keep(_boards.value + (unitId to board))) save()
@@ -345,13 +363,52 @@ public class RocketProfileStore(
         val board = _boards.value[unitId] ?: return
         saveBoard(
             unitId,
-            board.copy(owed = board.owed - groups, tooOldFor = board.tooOldFor - groups + tooOldFor),
+            board.copy(
+                owed = board.owed - groups, tooOldFor = board.tooOldFor - groups + tooOldFor,
+                pyroOver = board.pyroOver.takeUnless { ConfigGroup.PYRO in groups },
+            ),
         )
     }
 
-    public fun owe(unitId: String, groups: Set<ConfigGroup>) {
+    /** The board has yet to confirm [groups].  [pyroHeld]: the pyro settings it is known to hold, if pyro is new among them. */
+    public fun owe(unitId: String, groups: Set<ConfigGroup>, pyroHeld: List<PyroChannelConfig>? = null) {
         val board = _boards.value[unitId] ?: return
-        saveBoard(unitId, board.copy(owed = board.owed + groups))
+        saveBoard(unitId, board.owing(groups, pyroHeld))
+    }
+
+    // ── Pyro settings the phone has not seen ─────────────────────────────
+
+    /** What the board may be sent its rocket's pyro settings over ([BoardRecord.pyroOver]). */
+    public fun pyroOverOf(unitId: String): PyroOver? = _boards.value[unitId]?.pyroOver
+
+    /**
+     * The board is known to hold one of [settings] now: it reported them as a
+     * write of the rocket's went out, a person saw them and said to send, or
+     * they were written to it.  Only while it is owed pyro.
+     */
+    public fun pyroHeld(unitId: String, settings: List<List<PyroChannelConfig>>) {
+        val board = _boards.value[unitId]?.takeIf { ConfigGroup.PYRO in it.owed } ?: return
+        val over = (board.pyroOver ?: PyroOver()).with(settings)
+        if (over != board.pyroOver) saveBoard(unitId, board.copy(pyroOver = over))
+    }
+
+    /**
+     * The board was read while it is owed no pyro settings: it and its rocket
+     * agree on them, and what it was to be sent them over is settled.
+     */
+    public fun pyroAgreed(unitId: String) {
+        val board = _boards.value[unitId]?.takeIf { it.pyroOver != null && ConfigGroup.PYRO !in it.owed } ?: return
+        saveBoard(unitId, board.copy(pyroOver = null))
+    }
+
+    /**
+     * A person keeps the pyro settings the board has, over the rocket's change
+     * that was waiting for it: the board is owed none, and is read like any
+     * board that was changed elsewhere.
+     */
+    public fun keepPyroOfBoard(unitId: String) {
+        val board = _boards.value[unitId]?.takeIf { ConfigGroup.PYRO in it.owed } ?: return
+        saveBoard(unitId, board.copy(owed = board.owed - ConfigGroup.PYRO, pyroOver = null))
     }
 
     public fun calibrationsOf(unitId: String): BoardCalibrations =
@@ -482,10 +539,22 @@ public class RocketProfileStore(
         keep(
             _boards.value.mapValues { (unitId, b) ->
                 when {
-                    b.rocketId == null -> if (b.owed.isEmpty()) b else b.copy(owed = emptySet())
+                    b.rocketId == null ->
+                        if (b.owed.isEmpty() && b.pyroOver == null) b else b.copy(owed = emptySet(), pyroOver = null)
                     rocket(b.rocketId) == null -> b.unassigned(last = null)
                     isForgotten(unitId) -> b.unassigned(last = b.rocketId)
-                    else -> b.copy(owed = b.owed intersect ownedBy(b.rocketId))
+                    else -> (b.owed intersect ownedBy(b.rocketId)).let { owed ->
+                        b.copy(
+                            owed = owed,
+                            pyroOver = when {
+                                // A change that waited when a build from before
+                                // 2026-12-29 was last run: sent, as that build
+                                // would have sent it.
+                                ConfigGroup.PYRO in owed -> b.pyroOver ?: PyroOver.ANY
+                                else -> b.pyroOver?.takeIf { it.any }
+                            },
+                        )
+                    }
                 }
             },
         )
@@ -535,7 +604,13 @@ public class RocketProfileStore(
             val converted = ConvertedRocket(rocket, records.filter { it.rocketId == rocket.id }, here, family)
             keep(converted.settings)
             for ((unitId, owed) in converted.owed) {
-                boards[unitId] = if (owed != null) BoardRecord(rocket.id, owed = owed) else BoardRecord(lastRocketId = rocket.id)
+                // What that build kept waiting is sent as it sent it: it kept
+                // nothing of what the board held before.
+                boards[unitId] = if (owed != null) {
+                    BoardRecord(rocket.id, owed = owed, pyroOver = PyroOver.ANY)
+                } else {
+                    BoardRecord(lastRocketId = rocket.id)
+                }
                 if (owed == null) reasons[unitId] = UnassignReason.DIFFERED
             }
         }
