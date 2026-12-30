@@ -47,6 +47,8 @@ enum SettingsScreen: Hashable {
     case board(String)
     case shareAccess
     case region
+    /// Automatic and all the regions, from the region's page.
+    case regionList
     case frequency
     case frequencyScan
     case group(RocketSettingsGroup)
@@ -113,6 +115,8 @@ struct SettingsHome: View {
                 case .board(let unitID): KnownDeviceDetailView(unitID: unitID, fleet: fleet, isInSettings: true)
                 case .shareAccess: ShareAccessView(fleet: fleet)
                 case .region: LoraRegionView(station: station, rocket: device, hasRocket: hasRocket, hasStation: hasStation)
+                case .regionList:
+                    LoraRegionList(station: station, rocket: device, hasRocket: hasRocket, hasStation: hasStation)
                 case .frequency: FrequencyEntryView(device: station)
                 case .frequencyScan: FrequencyScanView(device: station, isPage: true)
                 case .group(let group):

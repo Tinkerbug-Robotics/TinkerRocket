@@ -25,6 +25,8 @@ import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined._3dRotation
 import androidx.compose.material.icons.outlined.ViewInAr
@@ -95,6 +97,7 @@ import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.ProfileRollWaypoint
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
+import com.tinkerbug.tinkerrocket.session.RegionStatus
 import com.tinkerbug.tinkerrocket.session.RocketProfile
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.FlightComputerNotice
@@ -1674,8 +1677,9 @@ private fun RegionRow(station: DeviceSession?, board: DeviceSession?, onOpen: ()
 }
 
 /**
- * What is wrong with the region or the transmitter: beside the region on the
- * Settings page and on its own.  iOS `LoraRegionWarnings`.
+ * What is wrong with the region or the transmitter, beside the region on the
+ * Settings page.  On the region's own page [RegionStatus] says it.  iOS
+ * `LoraRegionWarnings`.
  */
 @Composable
 private fun RegionWarnings(station: DeviceSession?, board: DeviceSession?) {
@@ -1722,9 +1726,9 @@ private fun aboveLimitText(cfg: com.tinkerbug.tinkerrocket.protocol.RocketConfig
 }
 
 /**
- * Settings, Radio Link, Region: the region in force, the limits that region
- * sets, and the user's pick (Automatic or one of the regions).  iOS twin:
- * LoraRegionView.  Words: [LoraRegionText].
+ * Settings, Radio Link, Region: how the region stands ([RegionStatus]), the
+ * user's pick (Automatic or one of the regions), and the limits of the region
+ * in force.  iOS twin: LoraRegionView.  Words: [LoraRegionText].
  */
 @Composable
 internal fun LoraRegionPage(station: DeviceSession?, board: DeviceSession?, inflight: Boolean = false) {
@@ -1734,7 +1738,13 @@ internal fun LoraRegionPage(station: DeviceSession?, board: DeviceSession?, infl
     val peers = LocalLoraRegionPeers.current
     val cfg = config ?: return
     val inUse = cfg.loraRegion ?: return
+    val rockets = board?.rocketConfig?.collectAsState()?.value
 
+    RegionStatus.of(
+        station = if (station === shown) RegionStatus.Board.of(cfg, isRocket = false) else null,
+        rocket = RegionStatus.Board.of(rockets, isRocket = true),
+        heard = if (station === shown) cfg.loraRocketRegion else null,
+    )?.let { StatusCard(it.warns, it.title, it.detail) }
     val codes = LoraRegion.pickerCodes
     DropdownField(
         label = LoraRegionText.PICKER_LABEL,
@@ -1746,15 +1756,11 @@ internal fun LoraRegionPage(station: DeviceSession?, board: DeviceSession?, infl
         modifier = Modifier.fillMaxWidth(),
         enabled = connected && !(inflight && shown === board),
     )
-    Section(LoraRegionText.LIMITS_TITLE) {
-        SummaryRow(
-            LoraRegionText.ROW_IN_USE,
-            LoraRegion.name(inUse)
-                ?: if (inUse == LoraRegion.NONE) LoraRegionText.NONE_IN_USE else LoraRegionText.NEWER_REGION,
-        )
-        // What the region in use limits (user 2026-12-27: in place of which
-        // fix or phone set it).
-        LoraRegion.profile(inUse)?.let { p ->
+    Caption(LoraRegionText.FOOTER)
+    // What the region in use limits (user 2026-12-27: in place of which fix or
+    // phone set it).
+    LoraRegion.profile(inUse)?.let { p ->
+        Section(LoraRegionText.LIMITS_TITLE) {
             LoraRegionText.limits(p, cfg.loraDutyPermille).forEach { SummaryRow(it.label, it.value) }
             if (p.keepsChannel) {
                 SummaryRow(LoraRegionText.ROW_STARTS_ON, LoraRegionText.startsOn(p, cfg.loraKeptMHz))
@@ -1762,11 +1768,35 @@ internal fun LoraRegionPage(station: DeviceSession?, board: DeviceSession?, infl
                     if (station != null) LoraRegionText.STARTS_ON_BOTH else LoraRegionText.startsOnNote(p, cfg.loraKeptMHz),
                 )
             }
+            // The base station shows the power's limit beside its power.
+            if (station == null) aboveLimitText(rockets)?.let { WarnText(it) }
         }
-        RegionWarnings(station, board)
-        Caption(LoraRegionText.FOOTER)
     }
     AirtimeSection(station, board, inflight)
+}
+
+/** How something stands and what to do, over everything else on its page: the region's, and a scan's answer. */
+@Composable
+internal fun StatusCard(warns: Boolean, title: String, detail: String, below: @Composable ColumnScope.() -> Unit = {}) {
+    val colors = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
+    Card {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(
+                        if (warns) Icons.Filled.Error else Icons.Filled.CheckCircle, null,
+                        tint = if (warns) colors.statusWarn else colors.statusOk,
+                    )
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                }
+                Text(detail, style = MaterialTheme.typography.bodyMedium)
+            }
+            below()
+        }
+    }
 }
 
 /**
