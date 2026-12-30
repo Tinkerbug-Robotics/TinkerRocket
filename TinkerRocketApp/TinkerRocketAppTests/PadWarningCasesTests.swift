@@ -39,6 +39,8 @@ final class PadWarningCasesTests: XCTestCase {
             let notes = PadNotes.of(t, relayed: relayed, phase: phase, verdict: verdict, known: .init(
                 firmware: firmware,
                 loraOff: known["loraOff"] as? Bool ?? false,
+                noRegion: known["noRegion"] as? Bool ?? false,
+                lostOnChannel: known["lostOnChannel"] as? String,
                 notCalibrated: known["notCalibrated"] as? String,
                 trimmed: known["trimmed"] as? Bool ?? false,
                 firmwareDiffers: known["firmwareDiffers"] as? String,
@@ -78,7 +80,7 @@ final class PadWarningCasesTests: XCTestCase {
                             let verdict = PadVerdict.of(t, relayed: relayed, known: .init(firmware: firmware))
                             let phase = DisplayPhase.of(t, relayed: relayed)
                             let notes = PadNotes.of(t, relayed: relayed, phase: phase, verdict: verdict, known: .init(
-                                firmware: firmware, loraOff: true, notCalibrated: "Not calibrated: gyro", trimmed: true,
+                                firmware: firmware, loraOff: true, lostOnChannel: "Lost", notCalibrated: "Not calibrated: gyro", trimmed: true,
                                 firmwareDiffers: "Firmware differs", pacing: "Paced"))
                             guard PadNotes.isJudged(verdict, phase: phase) else { continue }
                             judged += 1

@@ -96,6 +96,7 @@ class BoardTextCasesTest {
         "forgetMessage" -> json(BoardText.forgetMessage(i.text("rocket")))
         "lastIn" -> json(BoardText.lastIn(i.text("rocket")!!))
         "erased" -> json(BoardText.erased(i.text("rocket")))
+        "scanListNote" -> json(BoardText.SCAN_LIST_NOTE)
         "leftRocket" -> json(BoardText.leftRocket(i.text("board")!!, i.text("rocket")!!))
         "rocketCaption" -> json(BoardText.rocketCaption(i.text("rocket")))
         "waitingToSend" -> json(BoardText.waitingToSend(i.groups("gs"), i.notSent()))

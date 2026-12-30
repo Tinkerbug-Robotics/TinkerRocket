@@ -294,6 +294,12 @@ public object BoardText {
         "This board's flight computer has no stored settings: it was erased or replaced." +
             if (rocket == null) "" else " Put it back in $rocket to send it $rocket's settings."
 
+    /**
+     * Under the list of boards that a scan found: a board takes one phone at a
+     * time and is silent meanwhile.
+     */
+    public const val SCAN_LIST_NOTE: String = "A board connected to another phone does not appear."
+
     /** On the front page, after an older build's boards were converted ([UnassignReason.DIFFERED]). */
     public fun leftRocket(board: String, rocket: String): String =
         "$board is no longer in $rocket: a rocket now has one set of settings, and this board's were different. " +

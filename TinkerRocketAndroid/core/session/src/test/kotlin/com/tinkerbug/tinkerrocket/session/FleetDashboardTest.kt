@@ -241,7 +241,7 @@ class FleetDashboardTest {
 
         val direct = directRocket(rid = 4)
         val linked = RocketRoster.build(listOf(direct.device), known = emptyList()).single()
-        assertEquals("Direct BLE", FleetDashboard.sourceLine(linked, currentTime))
+        assertEquals("Bluetooth", FleetDashboard.sourceLine(linked, currentTime))
     }
 
     @Test

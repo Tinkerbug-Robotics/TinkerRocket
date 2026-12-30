@@ -1461,23 +1461,24 @@ class ActiveRocketSyncerTest {
     /**
      * The board says that its calibration is applied whenever it is asked, and
      * after it has started again.  Only one that the user has just accepted is
-     * a new one, made in the rocket the board is in.
+     * a new one, made in the rocket the board is in.  The saved one keeps its
+     * date with its rocket: opening the calibration screen makes it no newer.
      */
     @Test
     fun onlyACalibrationMadeNow_isOfTheRocketTheBoardIsIn(): Unit = runTest {
         val rig = Rig(this)
         rig.connect()
-        fun saved(offsetX: Int, before: MagCalSubType?): MagCalData? {
+        fun saved(offsetX: Int, before: MagCalSubType?, nowMs: Long = 5): MagCalData? {
             rig.firmware.emitFileOpsFrame(
                 rig.firmware.magCalStatusFrame(subType = MagCalSubType.APPLIED.raw, offsetX = offsetX),
             )
             runCurrent()
-            rig.syncer.saveMagCalFromBoard(nowMs = 5, before)
+            rig.syncer.saveMagCalFromBoard(nowMs, before)
             runCurrent()
             return rig.store.calibrationsOf(BOARD).mag
         }
         val had = MagCalData(-1, 0, 0, 0f, 0f, BOARD, calibratedAtMs = 5, rocketId = null)
-        assertEquals(had, saved(-1, before = null))
+        assertEquals(had.copy(calibratedAtMs = 0), saved(-1, before = null), "as read when it connected")
         for ((offset, before) in listOf(2 to MagCalSubType.REVIEW, 3 to MagCalSubType.VERIFYING)) {
             assertEquals(had.copy(offsetX = offset, rocketId = rig.rocket), saved(offset, before))
         }
@@ -1485,7 +1486,10 @@ class ActiveRocketSyncerTest {
         val comet = rig.store.addRocket("Comet").id
         rig.store.moveBoard(BOARD, comet)
         for (before in MagCalSubType.entries + null) {
-            assertEquals(rig.rocket, saved(3, before)?.rocketId, "still the one made there, after $before")
+            assertEquals(
+                had.copy(offsetX = 3, rocketId = rig.rocket), saved(3, before, nowMs = 99),
+                "still the one made there and then, after $before",
+            )
         }
         val without = MagCalSubType.entries - setOf(MagCalSubType.REVIEW, MagCalSubType.VERIFYING) + null
         for ((n, before) in without.withIndex()) {

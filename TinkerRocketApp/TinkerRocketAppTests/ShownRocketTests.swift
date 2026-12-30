@@ -258,6 +258,13 @@ final class ShownRocketTests: XCTestCase {
         XCTAssertEqual(try dot(after: 4), .switchedOff)
         dart.receive(report: "config", ["ltxd": false])
         XCTAssertEqual(lastHeard(try dot(after: 4)), 4)
+        // With no region it sends nothing (T10-S6). One that says nothing of
+        // regions has a radio that is on.
+        dart.receive(report: "config_region", ["lrg": 0])
+        XCTAssertEqual(try dot(), .hears)
+        XCTAssertEqual(try dot(after: 4), .noRegion)
+        dart.receive(report: "config_region", ["lrg": 1])
+        XCTAssertEqual(lastHeard(try dot(after: 4)), 4)
 
         // While it looks for noise it hears none, and nobody can say.
         bs.receive(#"{"st":"READY","bscn":12}"#)
@@ -268,6 +275,35 @@ final class ShownRocketTests: XCTestCase {
         // Off, it sends no telemetry.
         dart.receive(BoardPower.off.rawValue)
         XCTAssertEqual(try dot(after: 20), .flightComputerOff)
+    }
+
+    /// `T05-S7`: the base station's own readings go into the line of a rocket
+    /// lost on a chosen channel; the rule itself is in the shared cases.
+    func testARocketLostOnAChosenChannelHasALine() throws {
+        let bs = station()
+        func fixed(at mhz: Double) {
+            bs.receive(report: "config", ["lf": mhz, "lbw": 250, "lhd": true])
+            bs.receive(report: "config_region", ["lrg": 1])
+        }
+        func line(after: TimeInterval = 90) -> String? {
+            let now = Date().addingTimeInterval(after)
+            bs.remoteRockets.first { $0.rocketID == 1 }?.lastSeen = now.addingTimeInterval(-2)
+            return bs.lostOnChannelLine(rocketID: 2, now: now)
+        }
+        fixed(at: 911.5)
+        XCTAssertNil(line(), "it never heard this one")
+        hears(bs, 1, "Booster")
+        hears(bs, 2, "Dart")
+        XCTAssertEqual(line()?.contains("922.5 MHz"), true, line() ?? "no line")
+        XCTAssertNil(line(after: 30), "not lost yet")
+        hears(bs, 1, "Booster", "INFLIGHT")
+        XCTAssertNil(line(), "the other one flies")
+        hears(bs, 1, "Booster")
+        XCTAssertNotNil(line())
+        fixed(at: 922.5)
+        XCTAssertNil(line(), "it listens where a restarted rocket waits")
+        bs.receive(report: "config", ["lf": 911.5, "lbw": 250, "lhd": false])
+        XCTAssertNil(line(), "it changes channels by itself")
     }
 
     /// Before it has said which one it is, nobody can say whether it is heard.

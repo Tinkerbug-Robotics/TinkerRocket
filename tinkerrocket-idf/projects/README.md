@@ -98,10 +98,11 @@ would split every future fix in two.
 
 ## Bench tools
 
-[`bench/`](bench/) — `pyro_channel_test`, `power_test`, `max17205_test`,
-`gpio_wire_rx`/`gpio_wire_tx` and `i2s_rx_test`/`i2s_tx_test`. Hardware
+[`bench/`](bench/) — `pyro_channel_test`, `mag_rate_test`, `power_test`,
+`max17205_test`, `gpio_wire_rx`/`gpio_wire_tx` and `i2s_rx_test`/`i2s_tx_test`. Hardware
 bring-up utilities, never released. `pyro_channel_test` drives squib FETs by
 hand; CI builds it for every rocket-computer map so none of them rots.
 `gpio_wire_rx`/`gpio_wire_tx` and `i2s_rx_test`/`i2s_tx_test` still require the
 `arduino` component the firmware has since dropped, so they do not configure
-today; `power_test` and `max17205_test` build.
+today; `power_test` and `max17205_test` build. `mag_rate_test` measures the
+Tinker-Beetle's magnetometer rate from RAM, without replacing the flight image.

@@ -12364,6 +12364,7 @@ static void loop_fc()
         {
             imu_drop_gauge_zeroed = true;
             sensor_collector_hw.resetIsm6QueueDrops();
+            sensor_collector_hw.resetBmp585QueueDrops();
         }
     }
 
@@ -12493,7 +12494,11 @@ static void loop_fc()
     }
     TR_LP_LAP(IMU_DRAIN);
 
-    if (sensor_collector.getBMP585Data(bmp585_data))
+    // Drain ALL pending barometer samples, like the IMU's: each one is logged,
+    // so the recorded rate follows the chip and not this loop. The estimators
+    // take the freshest good one, once a pass, as they did from the single slot
+    // this replaces.
+    while (sensor_collector.getBMP585Data(bmp585_data))
     {
         dbg_bmp_reads++;
         // #260: validate pressure at the source before it drives the altitude /
@@ -19718,7 +19723,9 @@ static void loop_fc()
             // Not data loss (the part has no FIFO), but it is the same stall
             // imu_q_drops witnesses from the other side, and it used to be
             // spent as one redundant SPI transaction each.
-            ESP_LOGI(TAG, "[GAP DIAG] gaps>10ms=%lu worst=%lu us | gnss calls=%lu >1ms=%lu >5ms=%lu >10ms=%lu | imu_q_drops=%lu bmp_coalesced=%lu (cumulative)",
+            // bmp_q_drops IS data loss: samples this loop took too long to
+            // collect (cumulative, like imu_q_drops).
+            ESP_LOGI(TAG, "[GAP DIAG] gaps>10ms=%lu worst=%lu us | gnss calls=%lu >1ms=%lu >5ms=%lu >10ms=%lu | imu_q_drops=%lu bmp_coalesced=%lu bmp_q_drops=%lu (cumulative)",
                           (unsigned long)pt.gap_count,
                           (unsigned long)pt.gap_worst_us,
                           (unsigned long)pt.gnss_calls,
@@ -19726,7 +19733,8 @@ static void loop_fc()
                           (unsigned long)pt.gnss_over_5ms,
                           (unsigned long)pt.gnss_over_10ms,
                           (unsigned long)pt.ism6_queue_drops,
-                          (unsigned long)sensor_collector_hw.getBmp585StaleIrqDrops());
+                          (unsigned long)sensor_collector_hw.getBmp585StaleIrqDrops(),
+                          (unsigned long)sensor_collector_hw.getBmp585QueueDrops());
             ESP_LOGI(TAG, "[GAP DIAG] i2s enqueue ok/drop=%lu/%lu tx ok/fail=%lu/%lu last_err=%d q_free=%u",
                           (unsigned long)i2s_tx_enqueue_ok.load(std::memory_order_relaxed),
                           (unsigned long)i2s_tx_enqueue_drop.load(std::memory_order_relaxed),

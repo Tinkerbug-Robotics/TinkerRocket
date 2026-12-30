@@ -1,0 +1,42 @@
+{
+  "_comment": [
+    "How the LoRa region stands: the card at the top of Settings, Radio Link, Region (#2157, GAP-U22), consumed by",
+    "BOTH app test suites:",
+    "  iOS     TinkerRocketAppTests/RegionStatusTests.swift   (RegionStatus)",
+    "  Android core/session  RegionStatusTest.kt              (RegionStatus)",
+    "Changing one platform's rule or words without the other's fails that platform's build.",
+    "",
+    "station, rocket: what a connected board reports, null for one that is not connected or reports no region.",
+    "region: a code of tools/lora_regions/regions.json, 0 for none yet; held: why it sends nothing although it has",
+    "one (lrh); outside: the rocket's own fix is in none of the regions; off: LoRa Telemetry is switched off.",
+    "heard: the region of the rocket that the base station heard last, 0 or null when none said.",
+    "expect: [it is a warning, title, detail], or null for no card."
+  ],
+  "cases": [
+    {"name": "the base station and the rocket in one region", "station": {"region": 1}, "rocket": {"region": 1}, "heard": 1, "expect": [false, "United States rules", "The radio is on. The base station and the rocket both use this region."]},
+    {"name": "the rocket is only heard over the radio", "station": {"region": 1}, "rocket": null, "heard": 1, "expect": [false, "United States rules", "The radio is on. The base station and the rocket both use this region."]},
+    {"name": "no rocket has said its region", "station": {"region": 23}, "rocket": null, "heard": 0, "expect": [false, "IREC rules", "The radio is on. The base station uses this region."]},
+    {"name": "the same from firmware that does not send it", "station": {"region": 9}, "rocket": null, "heard": null, "expect": [false, "European Union rules", "The radio is on. The base station uses this region."]},
+    {"name": "the rocket alone", "station": null, "rocket": {"region": 2}, "heard": null, "expect": [false, "Canada rules", "The radio is on. The rocket uses this region."]},
+    {"name": "the rocket has none, and no base station", "station": null, "rocket": {"region": 0}, "heard": null, "expect": [true, "The radio is off", "The rocket has no region yet. It gets one when its GNSS finds its position, or from this phone's location. You can also pick one below."]},
+    {"name": "the rocket has none, the base station has one", "station": {"region": 1}, "rocket": {"region": 0}, "heard": 0, "expect": [true, "The radio is off", "The rocket has no region yet. It gets one when its GNSS finds its position, or from this phone's location. You can also pick one below."]},
+    {"name": "the base station has none", "station": {"region": 0}, "rocket": null, "heard": 0, "expect": [true, "The radio is off", "The base station has no region yet. It gets one from this phone's location. You can also pick one below."]},
+    {"name": "the base station has none, the rocket has one", "station": {"region": 0}, "rocket": {"region": 1}, "heard": 0, "expect": [true, "The radio is off", "The base station has no region yet. It gets one from this phone's location. You can also pick one below."]},
+    {"name": "neither has one", "station": {"region": 0}, "rocket": {"region": 0}, "heard": 0, "expect": [true, "The radio is off", "The base station and the rocket have no region yet. They get one from this phone's location. You can also pick one below."]},
+    {"name": "the rocket is where no region is: waiting does not help", "station": null, "rocket": {"region": 0, "outside": true}, "heard": null, "expect": [true, "The radio is off", "The rocket's position is in none of the regions this app knows. Pick one below."]},
+    {"name": "the same beside a base station with none", "station": {"region": 0}, "rocket": {"region": 0, "outside": true}, "heard": 0, "expect": [true, "The radio is off", "The rocket's position is in none of the regions this app knows. Pick one below."]},
+    {"name": "outside, but one was picked", "station": null, "rocket": {"region": 1, "outside": true}, "heard": null, "expect": [false, "United States rules", "The radio is on. The rocket uses this region."]},
+    {"name": "two regions, the rocket connected", "station": {"region": 1}, "rocket": {"region": 9}, "heard": 9, "expect": [true, "Two regions in use", "The base station uses United States and the rocket uses European Union. Pick one region below for both."]},
+    {"name": "two regions, the rocket on the radio", "station": {"region": 1}, "rocket": null, "heard": 2, "expect": [true, "Two regions in use", "The base station uses United States and a rocket uses Canada. Pick one region below for both."]},
+    {"name": "the connected rocket agrees, another one does not", "station": {"region": 1}, "rocket": {"region": 1}, "heard": 2, "expect": [true, "Two regions in use", "The base station uses United States and a rocket uses Canada. Pick one region below for both."]},
+    {"name": "two regions, one of them newer than this app", "station": {"region": 1}, "rocket": null, "heard": 200, "expect": [true, "Two regions in use", "The base station uses United States and a rocket uses a region that this app does not know. Update the app."]},
+    {"name": "listen before talk is required", "station": {"region": 16, "held": 1}, "rocket": null, "heard": 0, "expect": [true, "The radio is off", "Japan requires listen before talk, which this radio can't do."]},
+    {"name": "the settings do not fit", "station": {"region": 16}, "rocket": {"region": 16, "held": 2}, "heard": 16, "expect": [true, "The radio is off", "The radio's settings do not fit Japan. Switch the base station and the rocket off and on."]},
+    {"name": "held for no reason that this app knows", "station": {"region": 16, "held": 0}, "rocket": null, "heard": 16, "expect": [false, "Japan rules", "The radio is on. The base station and the rocket both use this region."]},
+    {"name": "LoRa Telemetry is switched off", "station": {"region": 1}, "rocket": {"region": 1, "off": true}, "heard": 1, "expect": [true, "The radio is off", "LoRa Telemetry is switched off, so the rocket sends nothing over the radio. Switch it on in Settings › Radio Link."]},
+    {"name": "switched off, and with no region: the region first", "station": null, "rocket": {"region": 0, "off": true}, "heard": null, "expect": [true, "The radio is off", "The rocket has no region yet. It gets one when its GNSS finds its position, or from this phone's location. You can also pick one below."]},
+    {"name": "switched off in another region than the base station's", "station": {"region": 1}, "rocket": {"region": 9, "off": true}, "heard": 0, "expect": [true, "Two regions in use", "The base station uses United States and the rocket uses European Union. Pick one region below for both."]},
+    {"name": "a region newer than this app", "station": {"region": 200}, "rocket": null, "heard": 0, "expect": [true, "Unknown region", "The radio is on, with a region that this app does not know. Update the app."]},
+    {"name": "firmware from before regions", "station": null, "rocket": null, "heard": null, "expect": null}
+  ]
+}

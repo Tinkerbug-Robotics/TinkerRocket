@@ -408,12 +408,17 @@ private struct AddDeviceSheet: View {
 
 struct KnownDeviceDetailView: View {
     let unitID: String
+    /// Opened from Settings, which has the board's rocket and its network
+    /// itself. No Forget there: the board is connected, and would be set up as
+    /// new at once.
+    let isInSettings: Bool
     @ObservedObject var fleet: BLEFleet
     @ObservedObject var store: KnownDeviceStore
     @Environment(\.dismiss) private var dismiss
 
-    init(unitID: String, fleet: BLEFleet) {
+    init(unitID: String, fleet: BLEFleet, isInSettings: Bool = false) {
         self.unitID = unitID
+        self.isInSettings = isInSettings
         _fleet = ObservedObject(initialValue: fleet)
         _store = ObservedObject(initialValue: fleet.knownDevices)
     }
@@ -674,10 +679,10 @@ struct KnownDeviceDetailView: View {
             // base station, which has no board ID to edit and flies in nothing.
             if rec.deviceType == .rocket {
                 boardIDSection(rec, connected: connected)
-                currentRocketSection(rec)
+                if !isInSettings { currentRocketSection(rec) }
             }
 
-            networkSection(rec, mismatch: mismatch, connected: connected)
+            if !isInSettings { networkSection(rec, mismatch: mismatch, connected: connected) }
 
             Section(header: Text("Info")) {
                 if rec.deviceType == .rocket { infoRow("Type", typeName(rec)) }
@@ -691,7 +696,12 @@ struct KnownDeviceDetailView: View {
                     // when it was read. A board never read says so rather
                     // than "not calibrated".
                     let cal = rec.calibration ?? BoardCalibration()
-                    infoRow("Magnetometer", BoardCalibration.rowText(cal.mag))
+                    VStack(alignment: .leading, spacing: 2) {
+                        infoRow("Magnetometer", BoardCalibration.rowText(cal.mag))
+                        if let note = rockets.magCalNote(unitID, cal.mag) {
+                            Text(note.text).font(.caption).foregroundColor(note.isElsewhere ? .orange : .secondary)
+                        }
+                    }
                     infoRow("Accelerometer", BoardCalibration.rowText(cal.accel))
                     infoRow("Gyro", BoardCalibration.rowText(cal.gyro))
                     infoRow("High-g alignment", BoardCalibration.highGRowText(cal.highGAligned))
@@ -710,11 +720,13 @@ struct KnownDeviceDetailView: View {
                 }
             }
 
-            Section(footer: Text("Removes it from this app only. The device keeps its name and IDs and is set up as new at its next connect.")) {
-                Button(role: .destructive) {
-                    ask(.forget)
-                } label: {
-                    Label("Forget This Device", systemImage: "trash")
+            if !isInSettings {
+                Section(footer: Text("Removes it from this app only. The device keeps its name and IDs and is set up as new at its next connect.")) {
+                    Button(role: .destructive) {
+                        ask(.forget)
+                    } label: {
+                        Label("Forget This Device", systemImage: "trash")
+                    }
                 }
             }
         }

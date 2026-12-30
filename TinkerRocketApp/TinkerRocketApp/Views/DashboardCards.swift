@@ -52,7 +52,7 @@ extension PadNotes.Kind {
         case .pyroFault:            return "bolt.trianglebadge.exclamationmark"
         case .twoBoards:            return "exclamationmark.triangle.fill"
         case .firmware:             return "exclamationmark.arrow.triangle.2.circlepath"
-        case .loraOff, .radioBoard: return "antenna.radiowaves.left.and.right.slash"
+        case .loraOff, .noRegion, .lostOnChannel, .radioBoard: return "antenna.radiowaves.left.and.right.slash"
         case .holdup:               return "bolt.slash"
         case .pyroOverlap:          return "bolt.horizontal"
         case .trimmed:              return "chart.bar.doc.horizontal"

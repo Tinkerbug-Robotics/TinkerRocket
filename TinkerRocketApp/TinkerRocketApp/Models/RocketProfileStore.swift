@@ -453,13 +453,32 @@ final class RocketProfileStore: ObservableObject {
     /// that one's, and else nobody knows which rocket it was made in.
     func saveMagCal(applied status: MagCalStatus, after before: MagCalSubType?, for unitID: String) {
         var cal = MagCalData(status: status, unitID: unitID)
-        if let saved = boards[unitID]?.magCal,
-           (saved.offsetX, saved.offsetY, saved.offsetZ) == (cal.offsetX, cal.offsetY, cal.offsetZ) {
-            cal.rocketId = saved.rocketId
-        } else if before == .review || before == .verifying {
-            cal.rocketId = rocketOfBoard(unitID)
-        }
+        // With its own date: opening the screen makes no new one.
+        if boards[unitID]?.magCal?.hasOffset(of: cal) == true { return }
+        if before == .review || before == .verifying { cal.rocketId = rocketOfBoard(unitID) }
         saveMagCal(cal, for: unitID)
+    }
+
+    /// The board's magnetometer calibration, where this phone was there when it
+    /// was made: only then are its date and its rocket known. One that the
+    /// phone read from the board has the date it was read, and no rocket.
+    /// `heard`: what the board says now, which can be another one.
+    func magCalMadeHere(_ unitID: String, heard: MagCalStatus? = nil) -> (at: Date, rocketId: UUID)? {
+        guard let cal = boards[unitID]?.magCal, let rocketId = cal.rocketId else { return nil }
+        if let heard, heard.subType == .applied, !cal.hasOffset(of: MagCalData(status: heard, unitID: unitID)) {
+            return nil
+        }
+        return (cal.calibratedAt, rocketId)
+    }
+
+    /// `BoardCalibration.magNote` for a board whose own word is `value`, and
+    /// whether the calibration is from another rocket than the one it is in.
+    func magCalNote(_ unitID: String, _ value: Bool?, heard: MagCalStatus? = nil) -> (text: String, isElsewhere: Bool)? {
+        guard value == true, let made = magCalMadeHere(unitID, heard: heard) else { return nil }
+        let current = rocketOfBoard(unitID), isElsewhere = current != nil && current != made.rocketId
+        return (BoardCalibration.magNote(date: made.at.formatted(date: .abbreviated, time: .omitted),
+                                         rocket: rocket(made.rocketId)?.name,
+                                         current: isElsewhere ? rocket(current)?.name : nil), isElsewhere)
     }
 
     /// For the question before the board is put in `rocketId` (nil: a new

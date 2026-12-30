@@ -10,8 +10,11 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.float
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -132,13 +135,26 @@ class UpdateAndScanChecksTest {
         for (t in refusals) {
             assertEquals(t.text("text"), ScanStartRefusal.entries.first { it.raw == t.text("refusal") }.message)
         }
-        assertEquals(texts.text("deaf"), ScanStart.DEAF_NOTE)
         assertEquals(texts.text("noResult"), ScanStart.NO_RESULT)
         val refused = cases("scanRefused")
         assertTrue(refused.size >= 3, "the file lost its cases")
         for (c in refused) {
             val reason = c.getValue("reason").jsonPrimitive.int
             assertEquals(c.text("expect"), ScanStart.refused(reason), "reason $reason")
+        }
+    }
+
+    /** GAP-U20: it said 1.7 s for a scan of about nine. */
+    @Test
+    fun howLongAScanTakes() {
+        val durations = cases("scanDuration")
+        assertTrue(durations.size >= 5, "the file lost its cases")
+        for (c in durations) {
+            assertEquals(
+                c.getValue("expect").jsonPrimitive.contentOrNull,
+                ScanStart.duration(c.getValue("channels").jsonPrimitive.int, c.getValue("dwellMs").jsonPrimitive.double),
+                c.text("name"),
+            )
         }
     }
 

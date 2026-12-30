@@ -68,8 +68,54 @@ nonisolated enum ScanStart {
         return nil
     }
 
-    /// Always on the scan page: what a scan costs.
-    static let deafNote = "The base station hears no rocket while it scans."
+    /// The card over Start Scan: what a scan is for, and what it costs.
+    static let introTitle = "Find the noisy channels here"
+    static func intro(channels: Int, dwellMs: Double) -> String {
+        guard let time = duration(channels: channels, dwellMs: dwellMs) else {
+            return "The base station hears no rocket until a scan ends."
+        }
+        return "The scan takes \(time). " + deaf
+    }
+
+    private static let deaf = "The base station hears no rocket until it ends."
+
+    /// The base station goes over the channels this often, and is on each for
+    /// the dwell time and about 2 ms more. It takes a dwell of 5 to 500 ms.
+    static let passes = 5
+    static func seconds(channels: Int, dwellMs: Double) -> Double {
+        Double(passes * channels) * (min(max(dwellMs, 5), 500) + 2) / 1000
+    }
+
+    /// How long a scan takes, as it stands in a row: "about 9 s". Nil without
+    /// a channel to scan.
+    static func duration(channels: Int, dwellMs: Double) -> String? {
+        guard channels > 0 else { return nil }
+        let s = seconds(channels: channels, dwellMs: dwellMs)
+        return s < 120 ? "about \(Int(s.rounded(.up))) s" : "about \(Int((s / 60).rounded(.up))) min"
+    }
+
+    /// In the place of Start Scan while one runs. `secondsLeft` is the base
+    /// station's own count ("bscn").
+    static let runningTitle = "Scanning…"
+    static func running(secondsLeft: Int?) -> String {
+        guard let s = secondsLeft, s > 0 else { return deaf }
+        return "About \(s) s left. " + deaf
+    }
+
+    /// How long to wait for a result before it counts as lost: half as long
+    /// again as the scan, and what the base station needs to pause a hopping
+    /// rocket first.
+    static func resultWait(channels: Int, dwellMs: Double) -> TimeInterval {
+        max(75, seconds(channels: channels, dwellMs: dwellMs) * 1.5 + 30)
+    }
+
+    /// How far it is, 0 to 1, by that count and the scan that was started; nil
+    /// before the base station has sent one.
+    static func done(secondsLeft: Int?, channels: Int, dwellMs: Double) -> Double? {
+        let whole = seconds(channels: channels, dwellMs: dwellMs)
+        guard let s = secondsLeft, s > 0, whole > 0 else { return nil }
+        return max(0, 1 - Double(s) / whole)
+    }
 
     /// The wait for a result ran out. The base station sends nothing when it
     /// drops a scan for another reason than a flight (busy, a range it does

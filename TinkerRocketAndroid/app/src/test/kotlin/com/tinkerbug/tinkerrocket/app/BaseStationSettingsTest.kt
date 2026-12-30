@@ -16,6 +16,7 @@ import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.LoraRegionTable
 import com.tinkerbug.tinkerrocket.session.LoraRegionText
+import com.tinkerbug.tinkerrocket.session.RegionStatus
 import com.tinkerbug.tinkerrocket.session.ScanChannelPick
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -84,12 +85,38 @@ class BaseStationSettingsTest : BoardTestBench() {
         showStation(station("US", automatic = true))
         openRegion("Automatic (United States)")
         for (text in listOf(
-            "In Use", "United States", "902–928 MHz", "Power, One Channel", "Up to -4 dBm", "Power, Hopping", "Up to 22 dBm",
+            "United States rules", "902–928 MHz", "Power, One Channel", "Up to -4 dBm", "Power, Hopping", "Up to 22 dBm",
         )) {
             assertEquals(text, 1, count(text))
         }
         compose.onNodeWithText("← Back").performClick()
         assertEquals(1, count("915.00 MHz"))
+    }
+
+    /**
+     * The page opens with how the region stands, by what the base station says of
+     * itself and of the rocket it heard (`GAP-U22`), and all the regions can be
+     * picked there.
+     */
+    @Test
+    fun theRegionsPage_saysHowItStands() {
+        val station = station("US")
+        showStation(station)
+        openRegion("United States")
+        fun says(title: String, detail: String) =
+            assertEquals("$title: $detail", listOf(1, 1), listOf(count(title), count(detail, substring = true)))
+        says("United States rules", "The base station uses this region.")
+        station.says("""{"type":"config_region","lrg":1,"lro":1,"lrr":2}""")
+        compose.waitForIdle()
+        says("Two regions in use", "The base station uses United States and a rocket uses Canada.")
+        station.says("""{"type":"config_region","lrg":0,"lro":0,"lrr":0}""")
+        compose.waitForIdle()
+        says(RegionStatus.OFF, "The base station has no region yet.")
+        assertEquals("nothing is limited", 0, count(LoraRegionText.LIMITS_TITLE))
+        compose.onNodeWithText("Region: Automatic").performClick()
+        compose.onNodeWithText("IREC").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(1, station.sent(BleCommandId.SET_LORA_REGION).size)
     }
 
     private fun openRegion(says: String) {

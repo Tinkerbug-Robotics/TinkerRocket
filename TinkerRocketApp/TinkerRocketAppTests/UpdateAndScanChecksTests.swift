@@ -20,6 +20,7 @@ final class UpdateAndScanChecksTests: XCTestCase {
         let scanStart: [Scan]
         let scanTexts: ScanTexts
         let scanRefused: [ScanRefused]
+        let scanDuration: [ScanDuration]
     }
     private struct Heard: Decodable {
         struct Rocket: Decodable { let state: String; let ageS: Double }
@@ -49,9 +50,10 @@ final class UpdateAndScanChecksTests: XCTestCase {
     private struct ScanTexts: Decodable {
         struct Refusal: Decodable { let refusal, text: String }
         let refusal: [Refusal]
-        let deaf, noResult: String
+        let noResult: String
     }
     private struct ScanRefused: Decodable { let reason: UInt8; let expect: String }
+    private struct ScanDuration: Decodable { let name: String; let channels: Int; let dwellMs: Double; let expect: String? }
 
     private func file() throws -> File {
         var url = URL(fileURLWithPath: #filePath)
@@ -118,11 +120,19 @@ final class UpdateAndScanChecksTests: XCTestCase {
         for t in f.scanTexts.refusal {
             XCTAssertEqual(try XCTUnwrap(ScanStartRefusal(rawValue: t.refusal), t.refusal).message, t.text)
         }
-        XCTAssertEqual(ScanStart.deafNote, f.scanTexts.deaf)
         XCTAssertEqual(ScanStart.noResult, f.scanTexts.noResult)
         XCTAssertGreaterThanOrEqual(f.scanRefused.count, 3, "the file lost its cases")
         for c in f.scanRefused {
             XCTAssertEqual(ScanStart.refused(reason: c.reason), c.expect, "reason \(c.reason)")
+        }
+    }
+
+    /// GAP-U20: it said 1.7 s for a scan of about nine.
+    func testHowLongAScanTakes() throws {
+        let f = try file()
+        XCTAssertGreaterThanOrEqual(f.scanDuration.count, 5, "the file lost its cases")
+        for c in f.scanDuration {
+            XCTAssertEqual(ScanStart.duration(channels: c.channels, dwellMs: c.dwellMs), c.expect, c.name)
         }
     }
 
@@ -190,14 +200,15 @@ final class UpdateAndScanChecksTests: XCTestCase {
         station.commandTap = { _, _ in }
         station.receive(#"{"rid":1,"run":"Booster","st":"PRELAUNCH"}"#)
         let root = await host(NavigationStack { FrequencyScanView(device: station, isPage: true) })
-        XCTAssertTrue(root.labels.contains(ScanStart.deafNote), "\(root.labels)")
+        let costs = "The scan takes about 9 s. The base station hears no rocket until it ends."
+        func says(_ text: String) -> Bool { root.labels.contains { $0.contains(text) } }
+        XCTAssertTrue(says(ScanStart.introTitle) && says(costs), "\(root.labels)")
         XCTAssertFalse(root.labels.contains(ScanStartRefusal.heardInFlight.message), "\(root.labels)")
         XCTAssertFalse(try root.element("Start Scan").accessibilityTraits.contains(.notEnabled))
 
         station.receive(#"{"rid":2,"run":"Sustainer","st":"INFLIGHT"}"#)
         await settle()
-        XCTAssertTrue(root.labels.isSuperset(of: [ScanStart.deafNote, ScanStartRefusal.heardInFlight.message]),
-                      "\(root.labels)")
+        XCTAssertTrue(says(costs) && says(ScanStartRefusal.heardInFlight.message), "\(root.labels)")
         try await root.tap("Start Scan", disabled: true)
         XCTAssertFalse(station.isScanning)
 
@@ -206,12 +217,176 @@ final class UpdateAndScanChecksTests: XCTestCase {
         XCTAssertFalse(root.labels.contains(ScanStartRefusal.heardInFlight.message), "\(root.labels)")
         try await root.tap("Start Scan")
         XCTAssertTrue(station.isScanning)
+        station.receive(#"{"bscn":6}"#)
+        await settle()
+        XCTAssertTrue(says(ScanStart.runningTitle)
+                      && says("About 6 s left. The base station hears no rocket until it ends."), "\(root.labels)")
+        XCTAssertFalse(root.buttons.contains("Start Scan"), "\(root.buttons)")
 
         // The base station refuses it after all: the page says so at once.
         station.handleFileOpsFrame(Data([0xD6, 60, 2]))
         await settle()
         XCTAssertTrue(root.labels.contains(ScanStart.refused(reason: 2)), "\(root.labels)")
         XCTAssertTrue(root.buttons.contains("Start Scan"), "no longer Scanning…: \(root.buttons)")
+    }
+
+    // MARK: - The answer (GAP-U21; the rule and the words: ScanAnswerTests)
+
+    private func isOn(_ station: BLEDevice, _ mhz: Double, fixed: Bool, region: Int = 1) {
+        for json in [#"{"type":"config","lf":\#(mhz),"lsf":8,"lbw":250,"lcr":5,"lpw":-4,"lhd":\#(fixed),"lts":true}"#,
+                     #"{"type":"config_region","lrg":\#(region),"lro":\#(region)}"#] {
+            station.parseTelemetryData(Data(json.utf8))
+        }
+    }
+
+    /// 902 to 928 MHz in steps of 500 kHz, all of them quiet but those `at` these places.
+    private func scanned(_ at: [Int: Int8]) -> Data {
+        var frame = Data([0xAA])
+        for value in [Float(902), Float(500)] { withUnsafeBytes(of: value) { frame.append(contentsOf: $0) } }
+        frame.append(53)
+        for i in 0..<53 { frame.append(UInt8(bitPattern: at[i] ?? -115)) }
+        return frame
+    }
+
+    private func scanPage(_ station: BLEDevice, rocketOn: Bool = true) async -> UIViewController {
+        if rocketOn { station.receive(#"{"rid":1,"run":"Booster","st":"PRELAUNCH"}"#) }
+        return await host(NavigationStack { FrequencyScanView(device: station, isPage: true) })
+    }
+
+    func testHopping_theScanSaysThatThereIsNothingToDo() async throws {
+        let station = station()
+        station.commandTap = { _, _ in }
+        isOn(station, 922.5, fixed: false)
+        let root = await scanPage(station)
+        func says(_ text: String) -> Bool { root.labels.contains { $0.contains(text) } }
+        try await root.tap("Start Scan")
+        station.handleFileOpsFrame(scanned([16: -80, 17: -85, 36: -90]))
+        await settle()
+        XCTAssertTrue(says("4 of 69 channels are noisy")
+                      && says("The radio skips them by itself. You have nothing to change."), "\(root.labels)")
+        XCTAssertTrue(root.labels.isSuperset(of: ["used", "noisy, skipped"]), "\(root.labels)")
+        XCTAssertFalse(says("Change to") || says(ScanStart.introTitle), "nothing to pick: \(root.labels)")
+
+        try await root.tap("Scan Again")
+        XCTAssertTrue(says(ScanStart.runningTitle), "\(root.labels)")
+        station.handleFileOpsFrame(scanned([:]))
+        await settle()
+        XCTAssertTrue(says("The band is clear"), "\(root.labels)")
+    }
+
+    func testOnAFixedChannel_theScanOffersTheQuietestOne() async throws {
+        let station = station()
+        var sent: [Data] = []
+        station.commandTap = { cmd, payload in if cmd == 10 { sent.append(payload) } }
+        isOn(station, 915, fixed: true)
+        let root = await scanPage(station, rocketOn: false)
+        func says(_ text: String) -> Bool { root.labels.contains { $0.contains(text) } }
+        try await root.tap("Start Scan")
+        station.handleFileOpsFrame(scanned([19: -118, 26: -75]))
+        await settle()
+        XCTAssertTrue(says("Move to 911.50 MHz")
+                      && says("Your channel, 915.00 MHz, is noisy. 911.50 MHz is the quietest here."), "\(root.labels)")
+        XCTAssertEqual(try root.element("Channel").accessibilityValue, "911.50 MHz, Quietest")
+
+        // The rocket was off for the scan, and has to be on for the change.
+        try await root.tap("Change to 911.50 MHz", disabled: true)
+        station.receive(#"{"rid":1,"run":"Booster","st":"PRELAUNCH"}"#)
+        await settle()
+        XCTAssertTrue(says("Move to 911.50 MHz"), "the scan keeps its answer: \(root.labels)")
+
+        // A question first, and one command for both boards.
+        try await root.tap("Change to 911.50 MHz")
+        let question = try await root.alert()
+        XCTAssertEqual(question.title, "Change to 911.50 MHz?")
+        XCTAssertEqual(question.message, ScanChannelPick.confirmMessage)
+        XCTAssertTrue(sent.isEmpty)
+        try await question.press("Change")
+        XCTAssertEqual(sent.count, 1)
+        XCTAssertTrue(says("Applying 911.50 MHz…"), "\(root.labels)")
+        try await root.tap("Change to 911.50 MHz", disabled: true)
+
+        // Moved: the same scan now says to stay.
+        isOn(station, 911.5, fixed: true)
+        await settle()
+        XCTAssertTrue(says("Stay on 911.50 MHz"), "\(root.labels)")
+        XCTAssertEqual(try root.element("Channel").accessibilityValue, "911.50 MHz, Quietest, Now")
+        XCTAssertFalse(says("Change to"), "\(root.labels)")
+    }
+
+    /// The rocket goes on sending there during the scan: that is no reason to move.
+    func testYourOwnRocketOnTheChannelIsNotNoise() async throws {
+        let station = station()
+        station.commandTap = { _, _ in }
+        isOn(station, 915, fixed: true)
+        let root = await scanPage(station)
+        func says(_ text: String) -> Bool { root.labels.contains { $0.contains(text) } }
+        try await root.tap("Start Scan")
+        station.handleFileOpsFrame(scanned([19: -118, 26: -60]))
+        await settle()
+        XCTAssertTrue(says("911.50 MHz is the quietest") && says("Your rocket sends on 915.00 MHz, so the scan can"
+                          + " judge that channel only with the rocket off."), "\(root.labels)")
+        XCTAssertFalse(says("Move to"), "\(root.labels)")
+        XCTAssertTrue(says("Change to 911.50 MHz"), "\(root.labels)")
+    }
+
+    /// The base station has no region: its radio is off, and there is nothing to pick.
+    func testWithNoRegionTheScanSaysThatTheRadioIsOff() async throws {
+        let station = station()
+        station.commandTap = { _, _ in }
+        isOn(station, 915, fixed: true, region: 0)
+        let root = await scanPage(station, rocketOn: false)
+        func says(_ text: String) -> Bool { root.labels.contains { $0.contains(text) } }
+        try await root.tap("Start Scan")
+        station.handleFileOpsFrame(scanned([19: -118]))
+        await settle()
+        XCTAssertTrue(says(RegionStatus.off), "\(root.labels)")
+        XCTAssertFalse(says("Change to"), "\(root.labels)")
+    }
+
+    /// One that is quiet between two packets of another pair is still no good one.
+    func testAnotherNetworkOnTheChannelIsAReasonToMove() async throws {
+        let station = station()
+        station.commandTap = { _, _ in }
+        isOn(station, 915, fixed: true)
+        let root = await scanPage(station)
+        func says(_ text: String) -> Bool { root.labels.contains { $0.contains(text) } }
+        for count in [3, 5, 7] { station.receive(#"{"nidd":\#(count),"nidh":7}"#) }
+        await settle()
+        try await root.tap("Start Scan")
+        station.handleFileOpsFrame(scanned([19: -118]))
+        await settle()
+        XCTAssertTrue(says("Your channel, 915.00 MHz, has another network on it."), "\(root.labels)")
+        // On the channel it moved to, nothing was heard yet.
+        isOn(station, 911.5, fixed: true)
+        await settle()
+        XCTAssertTrue(says("Stay on 911.50 MHz"), "\(root.labels)")
+    }
+
+    /// Start, Stop, Step and Dwell are filled in from the region, and wait behind Advanced.
+    func testTheRangeWaitsUnderAdvanced() async throws {
+        let station = station()
+        var sent: [Data] = []
+        station.commandTap = { cmd, payload in if cmd == ScanStart.command { sent.append(payload) } }
+        isOn(station, 922.5, fixed: true, region: 20)
+        let root = await scanPage(station)
+        XCTAssertFalse(root.labels.contains("Stop"), "\(root.labels)")
+        try await root.tap("Advanced, 917.0 to 925.0 MHz")
+        await settle(0.6)
+        XCTAssertTrue(root.labels.isSuperset(of: ["Start", "Stop", "Step", "Dwell", "Channels, 33"]), "\(root.labels)")
+        XCTAssertTrue(root.labels.contains(ScanChannelPick.bandNote(bwKHz: 250, region: 20)), "\(root.labels)")
+        try await root.tap(ScanRange.useRegions, disabled: true)
+        try await root.type("900", over: "925.0", leave: false)
+        XCTAssertTrue(root.labels.contains("Stop must be above Start, and Step above 0."), "\(root.labels)")
+        try await root.type("920", over: "900", leave: false)
+        try await root.goBack()
+        XCTAssertTrue(root.buttons.contains("Advanced, 917.0 to 920.0 MHz"), "\(root.buttons)")
+        try await root.tap("Start Scan")
+        let payload = [UInt8](try XCTUnwrap(sent.first))
+        XCTAssertEqual(payload.count, 12)
+        func number(_ i: Int) -> Float { payload[i..<(i + 4)].withUnsafeBytes { $0.loadUnaligned(as: Float.self) } }
+        XCTAssertEqual(number(0), 917)
+        XCTAssertEqual(number(4), 920, accuracy: 0.001)
+        XCTAssertEqual(Array(payload[8...]), [250, 0, 30, 0])
     }
 
     // MARK: - The Flash button

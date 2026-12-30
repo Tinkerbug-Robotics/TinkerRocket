@@ -299,10 +299,7 @@ class LoraRegionTest {
         assertEquals("Automatic (United States)", LoraRegionText.rowText(0, code("US")))
         assertEquals("Automatic", LoraRegionText.rowText(null, 0), "no region in use")
         assertEquals("IREC", LoraRegionText.rowText(code("IC"), code("IC")))
-        assertEquals(
-            "Automatic picks the region by location. The limits are those of the region in use.",
-            LoraRegionText.FOOTER,
-        )
+        assertEquals("Automatic picks the region by location.", LoraRegionText.FOOTER)
         assertEquals(LoraRegion.Source.PHONE, LoraRegion.Source.fromWire(2))
         assertNull(LoraRegion.Source.fromWire(5))
         assertNull(LoraRegion.Source.fromWire(null))
@@ -548,10 +545,8 @@ class LoraRegionTest {
         assertTrue(jpOffer.isNotEmpty())
         assertTrue(jpOffer.all { LoraRegion.channelAllowed(code("JP"), it.freqMhz, 250f) })
         assertFalse(jpOffer.any { abs(it.freqMhz - 922.6f) < 0.001f })
-        // The recommendation and the resolve come from the same offer.
         val rec = ScanChannelPick.recommended(jp, 250f, code("JP"))
         assertTrue(rec != null && rec in jpOffer)
-        assertEquals(rec, ScanChannelPick.resolve(922.6f, jp, 250f, code("JP")), "an off-grid pick falls back")
     }
 
     @Test

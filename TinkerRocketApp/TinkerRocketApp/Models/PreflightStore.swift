@@ -137,6 +137,20 @@ final class PreflightStore: ObservableObject {
         }
     }
 
+    /// Put the starter steps on an empty checklist. Each one the Step Menu has
+    /// already is that one, as it is there; the others join the menu.
+    func useStarterList(for list: ChecklistID) {
+        guard effectiveItems(for: list).isEmpty else { return }
+        var added: [PreflightItem] = []
+        let ids = PreflightStarter.steps.map { step -> UUID in
+            if let there = PreflightStarter.existing(step, in: master.items) { return there.id }
+            added.append(step)
+            return step.id
+        }
+        if !added.isEmpty { mutateMaster { $0.items += added } }
+        editAssigned(list) { $0 = ids }
+    }
+
     /// Move a step one place up (-1) or down (+1) on a checklist.
     func moveAssigned(_ stepId: UUID, by delta: Int, for list: ChecklistID) {
         editAssigned(list) { ids in

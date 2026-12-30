@@ -1,84 +1,10 @@
 import XCTest
 @testable import TinkerRocketApp
 
-/// The network-ID words (NetworkCopy): the base station's drop line on the
-/// dashboard's Signal card and the footer of Settings ▸ Network.
-///
-/// 2026-12-11: a rocket on network ID 153 and a base station on 240. The line
-/// said only "Network ID mismatch … Check Settings ▸ Network", and the fix sat
-/// under the last LoRa section, so it now names the ID the base station hears
-/// ("nidh"), its own, and the fix. The words are pinned verbatim here and in
-/// Android NetidDropsLineTest: change both or neither.
+/// The network-ID words of Settings › Network and its page (NetworkCopy),
+/// pinned verbatim here and in Android NetworkCopyTest: change both or neither.
+/// The base station's line for another network's packets is in RadioLinesTests.
 final class NetworkCopyTests: XCTestCase {
-
-    private func line(_ drops: Int?, heard: Int? = nil, baseID: Int = 0, appID: Int = 0,
-                      trackingHealthy: Bool = false) -> (text: String, warn: Bool)? {
-        NetworkCopy.dropLine(drops: drops, heard: heard, baseID: baseID, appID: appID,
-                             trackingHealthy: trackingHealthy)
-    }
-
-    func testNothingDropped_NoLine() {
-        XCTAssertNil(line(nil))
-        XCTAssertNil(line(0, heard: 153, baseID: 240, appID: 240))
-    }
-
-    func testWhileTracking_ItIsInformation() throws {
-        let l = try XCTUnwrap(line(4, trackingHealthy: true))
-        XCTAssertFalse(l.warn)
-        XCTAssertEqual(l.text, "Hearing 4 packets from other networks. Normal if another pair is nearby.")
-    }
-
-    func testWhileTracking_ItNamesTheNetworkItHears() throws {
-        let l = try XCTUnwrap(line(1, heard: 77, baseID: 240, appID: 240, trackingHealthy: true))
-        XCTAssertFalse(l.warn)
-        XCTAssertEqual(l.text, "Hearing 1 packet from network ID 77. Normal if another pair is nearby.")
-    }
-
-    /// The 2026-12-11 bench, with the base station on the app's network.
-    func testTheBoardIsOffTheNetwork_ConnectToIt() throws {
-        let l = try XCTUnwrap(line(37, heard: 153, baseID: 240, appID: 240))
-        XCTAssertTrue(l.warn)
-        XCTAssertEqual(l.text,
-            "Network ID mismatch: this base station is on ID 240 and dropped 37 packets from ID 153. "
-            + "Connect to that board and tap \"Set Rocket to …\" in Settings ▸ Network, "
-            + "or tap \"Move all devices to ID 240\" in My Devices.")
-    }
-
-    /// The same bench the other way round: the base station is the stray.
-    func testTheBaseStationIsOffTheNetwork_MoveIt() throws {
-        let l = try XCTUnwrap(line(37, heard: 153, baseID: 240, appID: 153))
-        XCTAssertTrue(l.warn)
-        XCTAssertEqual(l.text,
-            "Network ID mismatch: this base station is on ID 240 and dropped 37 packets from ID 153. "
-            + "To move this base station to ID 153, tap \"Set Base Station to …\" in Settings ▸ Network, "
-            + "or tap \"Move all devices to ID 153\" in My Devices.")
-    }
-
-    /// Older base station firmware sends the count without the ID.
-    func testOlderFirmware_NoHeardID() throws {
-        let l = try XCTUnwrap(line(4, baseID: 240, appID: 240))
-        XCTAssertTrue(l.warn)
-        XCTAssertEqual(l.text,
-            "Network ID mismatch: 4 packets dropped. "
-            + "Connect to the board and tap \"Set Rocket to …\" in Settings ▸ Network, "
-            + "or tap \"Move all devices to ID 240\" in My Devices.")
-    }
-
-    /// No identity readback yet: say what it heard, not a guessed own ID.
-    func testOwnIDNotReadYet() throws {
-        let l = try XCTUnwrap(line(2, heard: 0, baseID: 0, appID: 240))
-        XCTAssertEqual(l.text,
-            "Network ID mismatch: this base station dropped 2 packets from ID 0. "
-            + "Connect to that board and tap \"Set Rocket to …\" in Settings ▸ Network, "
-            + "or tap \"Move all devices to ID 240\" in My Devices.")
-    }
-
-    func testNoAppNetwork_PointsAtMyDevices() throws {
-        let l = try XCTUnwrap(line(5, heard: 153, baseID: 240, appID: 0))
-        XCTAssertEqual(l.text,
-            "Network ID mismatch: this base station is on ID 240 and dropped 5 packets from ID 153. "
-            + "Give all your devices one network in My Devices.")
-    }
 
     func testSettingsFooter_SameWordsAsAndroid() {
         XCTAssertEqual(NetworkCopy.settingsFooter(rocketIsOff: true, stationIsOff: false),

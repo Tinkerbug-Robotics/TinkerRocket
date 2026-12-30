@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
+import kotlin.math.ceil
 
 /*
  * Whether a base station hears a rocket in flight, and what that means for a
@@ -54,8 +55,56 @@ public object ScanStart {
         else -> null
     }
 
-    /** Always on the scan page: what a scan costs. */
-    public const val DEAF_NOTE: String = "The base station hears no rocket while it scans."
+    /** The card over Start Scan: what a scan is for, and what it costs. */
+    public const val INTRO_TITLE: String = "Find the noisy channels here"
+    public fun intro(channels: Int, dwellMs: Double): String =
+        duration(channels, dwellMs)?.let { "The scan takes $it. $DEAF" }
+            ?: "The base station hears no rocket until a scan ends."
+
+    private const val DEAF = "The base station hears no rocket until it ends."
+
+    /**
+     * The base station goes over the channels this often, and is on each for the
+     * dwell time and about 2 ms more.  It takes a dwell of 5 to 500 ms.
+     */
+    public const val PASSES: Int = 5
+    public fun seconds(channels: Int, dwellMs: Double): Double =
+        PASSES * channels * (dwellMs.coerceIn(5.0, 500.0) + 2) / 1000
+
+    /**
+     * How long a scan takes, as it stands in a row: "about 9 s".  Null without a
+     * channel to scan.
+     */
+    public fun duration(channels: Int, dwellMs: Double): String? {
+        if (channels <= 0) return null
+        val s = seconds(channels, dwellMs)
+        return if (s < 120) "about ${ceil(s).toInt()} s" else "about ${ceil(s / 60).toInt()} min"
+    }
+
+    /**
+     * In the place of Start Scan while one runs.  [secondsLeft] is the base
+     * station's own count ("bscn").
+     */
+    public const val RUNNING_TITLE: String = "Scanning…"
+    public fun running(secondsLeft: Int?): String =
+        if (secondsLeft == null || secondsLeft <= 0) DEAF else "About $secondsLeft s left. $DEAF"
+
+    /**
+     * How long to wait for a result before it counts as lost: half as long again
+     * as the scan, and what the base station needs to pause a hopping rocket
+     * first.
+     */
+    public fun resultWaitSec(channels: Int, dwellMs: Double): Double = maxOf(75.0, seconds(channels, dwellMs) * 1.5 + 30)
+
+    /**
+     * How far it is, 0 to 1, by that count and the scan that was started; null
+     * before the base station has sent one.
+     */
+    public fun done(secondsLeft: Int?, channels: Int, dwellMs: Double): Double? {
+        val whole = seconds(channels, dwellMs)
+        if (secondsLeft == null || secondsLeft <= 0 || whole <= 0) return null
+        return maxOf(0.0, 1 - secondsLeft / whole)
+    }
 
     /**
      * The wait for a result ran out. The base station sends nothing when it

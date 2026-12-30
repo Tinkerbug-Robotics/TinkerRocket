@@ -77,8 +77,10 @@ class LoraSectionsTest {
         AppNetworkStore(ApplicationProvider.getApplicationContext<Application>())
             .also { it.setNetwork(name) }
 
+    private val scope = CoroutineScope(Dispatchers.Unconfined)
+
     private fun session(type: BleDeviceType) = DeviceSession(
-        scope = CoroutineScope(Dispatchers.Unconfined),
+        scope = scope,
         transport = DeadTransport(),
         connectedDeviceName = "TR-Bench",
         initialDeviceType = type,
@@ -133,15 +135,14 @@ class LoraSectionsTest {
     }
 
     @Test
-    fun an_unprovisioned_device_is_not_flagged_as_a_mismatch() {
-        // A device reporting network ID 0 has not been told its network yet;
-        // the provisioning dialog owns that, and warning here would put a
-        // scary orange line on every single first connect.
+    fun a_device_that_has_not_said_what_it_is_is_not_flagged_as_a_mismatch() {
+        // No identity readback yet: its ID 0 is not one it reported.  One that
+        // did report 0 is on no network (BoardScreensTest).
         compose.setContent {
             NetworkSection(
                 null, session(BleDeviceType.BASE_STATION),
                 appNetwork("Bench"),
-                knownDevices(), rockets(),
+                knownDevices(), rockets(), scope,
             )
         }
         compose.onNodeWithText(NetworkCopy.settingsFooter(rocketIsOff = false, stationIsOff = false))
@@ -156,7 +157,7 @@ class LoraSectionsTest {
     @Test
     fun the_network_section_opens_the_network_page() {
         compose.setContent {
-            NetworkSection(null, session(BleDeviceType.BASE_STATION), appNetwork("Bench"), knownDevices(), rockets())
+            NetworkSection(null, session(BleDeviceType.BASE_STATION), appNetwork("Bench"), knownDevices(), rockets(), scope)
         }
         compose.onNodeWithText(NetworkCopy.YOUR_NETWORK).assertIsDisplayed()
         compose.onNodeWithText(SettingsCopy.BASE_STATION).assertIsDisplayed()

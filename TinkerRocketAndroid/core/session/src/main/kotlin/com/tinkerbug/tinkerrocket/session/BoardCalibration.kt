@@ -1,5 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.PadCalState
+
 /**
  * #1629: what one flight computer holds for calibration, as last read from
  * the board itself — never from the app's record of it, which describes what
@@ -83,6 +85,27 @@ public data class BoardCalibration(
             true -> "Calibrated"
             false -> "Not calibrated"
             null -> "Not read yet"
+        }
+
+        /**
+         * Under "Calibrated" for the magnetometer: when it was made and in
+         * which rocket.  The offset is also that of what is mounted around the
+         * board, so one from another rocket is to be made again.  [rocket]
+         * null: that one is deleted.  [current]: the rocket the board is in,
+         * where that is another.
+         */
+        public fun magNote(date: String, rocket: String?, current: String?): String =
+            "Made $date, in ${rocket ?: "another rocket"}." + (current?.let { " Calibrate it again in $it." } ?: "")
+
+        /**
+         * The same for the gyro: whether it was made since the flight computer
+         * started.  Null where that is not known, as while one runs.
+         */
+        public fun gyroNote(value: Boolean?, status: PadCalState?): String? = when {
+            value != true -> null
+            status == PadCalState.DONE -> "Made this power-up."
+            status == PadCalState.IDLE -> "Made at an earlier power-up."
+            else -> null
         }
 
         /** The Settings row's value for the high-g alignment. */

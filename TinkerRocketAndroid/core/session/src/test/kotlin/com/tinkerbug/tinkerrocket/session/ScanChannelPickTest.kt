@@ -105,32 +105,9 @@ class ScanChannelPickTest {
         val outside = scan(start = 940.0f, stepKHz = 500f, rssi = listOf(-120, -110))
         assertTrue(ScanChannelPick.choices(outside, 250f).isEmpty())
         assertNull(ScanChannelPick.recommended(outside, 250f))
-        assertNull(ScanChannelPick.resolve(940.0f, outside, 250f))
     }
 
     // ── The user's pick ─────────────────────────────────────────────────
-
-    @Test
-    fun `no pick means the recommendation is preselected`() {
-        val r = ScanChannelPick.resolve(null, fullBand(mapOf(26 to -120)), 250f)
-        assertEquals(915.0f, assertNotNull(r).freqMhz, eps)
-    }
-
-    @Test
-    fun `a pick on offer wins over the recommendation`() {
-        val r = ScanChannelPick.resolve(920.5f, fullBand(mapOf(26 to -120)), 250f)
-        assertEquals(920.5f, assertNotNull(r).freqMhz, eps)
-    }
-
-    @Test
-    fun `a pick that is not on offer falls back to the recommendation`() {
-        val samples = fullBand(mapOf(26 to -120))
-        // Out of band at BW250, and a frequency this scan never sampled.
-        for (stale in listOf(902.0f, 916.3f)) {
-            val r = ScanChannelPick.resolve(stale, samples, 250f)
-            assertEquals(915.0f, assertNotNull(r).freqMhz, eps, "$stale")
-        }
-    }
 
     @Test
     fun `tapping the chart picks the nearest channel on offer`() {
@@ -161,29 +138,7 @@ class ScanChannelPickTest {
     }
 
     @Test
-    fun `row text`() {
-        assertEquals(
-            "915.00 MHz · 82 dB · Recommended",
-            ScanChannelPick.rowText(915.0f, -122, isRecommended = true, isCurrent = false),
-        )
-        assertEquals(
-            "920.50 MHz · 60 dB · Current",
-            ScanChannelPick.rowText(920.5f, -100, isRecommended = false, isCurrent = true),
-        )
-        assertEquals(
-            "903.00 MHz · 71 dB",
-            ScanChannelPick.rowText(903.0f, -111, isRecommended = false, isCurrent = false),
-        )
-    }
-
-    @Test
-    fun `apply and confirm text carry the chosen frequency`() {
-        assertEquals("Apply 920.50 MHz to Rocket + Base", ScanChannelPick.applyLabel(920.5f))
-        assertEquals("Switch frequency?", ScanChannelPick.CONFIRM_TITLE)
-        assertEquals(
-            "The rocket and base station switch to 920.50 MHz. Both roll back if the rocket doesn't join.",
-            ScanChannelPick.confirmMessage(920.5f),
-        )
+    fun `the words of a change`() {
         assertEquals("Applying 920.50 MHz…", ScanChannelPick.applyingText(920.5f))
         assertEquals(
             "Only channels whose full 250 kHz bandwidth stays inside 902–928 MHz are listed.",

@@ -47,6 +47,7 @@ enum PreflightItemKind: String, Codable, CaseIterable {
     case cameraRecording              // camera reports recording
     case loggingActive                // the flight log runs, or will from launch
     case pyroContinuity               // continuity on every enabled channel
+    case readyToFly                   // the pinned row's verdict is "Ready to fly"
 
     // Not a step: a line that groups the steps under it.  Never ticked,
     // never counted.  An app from before headings reads it as a manual step.
@@ -74,6 +75,7 @@ enum PreflightItemKind: String, Codable, CaseIterable {
         case .cameraRecording: return "Camera recording"
         case .loggingActive:   return "Flight log ready"
         case .pyroContinuity:  return "Pyro continuity good"
+        case .readyToFly:      return "Ready to fly"
         }
     }
 
@@ -87,7 +89,17 @@ enum PreflightItemKind: String, Codable, CaseIterable {
         case .cameraRecording: return "The flight computer reports the camera is recording."
         case .loggingActive:   return "The flight log starts by itself at launch, and the board has room for it."
         case .pyroContinuity:  return "Every enabled channel shows continuity. Checked only on the flight battery: on USB power alone, every channel falsely shows continuity."
+        case .readyToFly:      return "The dashboard says the rocket is ready to fly."
         }
+    }
+
+    /// Whether a list is offered the step: no camera step for a board without a
+    /// camera port. One that is on a list already stays, and says so.
+    func isOffered(for features: AppFeatures) -> Bool { self != .cameraRecording || features.camera }
+
+    /// The auto steps an add menu offers, in its order.
+    static func addable(for features: AppFeatures) -> [PreflightItemKind] {
+        allCases.filter { $0.isAuto && $0.isOffered(for: features) }
     }
 
     /// What older apps called the step, and said of it. A step keeps the words
@@ -106,7 +118,7 @@ enum PreflightItemKind: String, Codable, CaseIterable {
                          "Every enabled channel shows continuity. Needs the flight battery: on USB power alone, every channel falsely shows continuity."])
         case .loggingActive:
             return (["Flight logging active"], ["The flight computer is writing the flight log."])
-        case .manual, .heading, .gnssFix, .loraRegion, .cameraRecording:
+        case .manual, .heading, .gnssFix, .loraRegion, .cameraRecording, .readyToFly:
             return ([], [])
         }
     }
@@ -161,6 +173,39 @@ struct PreflightItem: Codable, Equatable, Identifiable {
         self.title = title
         self.detail = detail
         self.kind = kind
+    }
+}
+
+/// The checklist to start from (#2157 `T01-S7`; the steps are the user's,
+/// 2026-12-30). An empty list offers it; nothing adds it unasked, and every
+/// step can be changed or taken off like any other. Android twin:
+/// `PreflightStarter`. Both apps run the cases in
+/// tests_cpp/fixtures/app_behavior/checklist.json.
+///
+/// It has no GNSS step: "Ready to fly" waits for the fix.
+enum PreflightStarter {
+    static var steps: [PreflightItem] {
+        [
+            .heading("At the table"),
+            PreflightItem(title: "Charges wired, battery unplugged"),
+            PreflightItem(title: "Parachutes packed"),
+            PreflightItem(title: "Battery charged and plugged in"),
+            .heading("On the pad"),
+            .auto(.connected),
+            .auto(.settingsSynced),
+            .auto(.loraRegion),
+            .auto(.pyroContinuity),
+            .auto(.loggingActive),
+            .auto(.readyToFly),
+            PreflightItem(title: "Motor igniter in, last"),
+        ]
+    }
+
+    /// The step of the Step Menu that is `step` already: an auto check exists
+    /// once, whatever it is called, and a hand step or a heading is known by
+    /// its words.
+    static func existing(_ step: PreflightItem, in menu: [PreflightItem]) -> PreflightItem? {
+        menu.first { $0.kind == step.kind && (step.kind.isAuto || $0.title == step.title) }
     }
 }
 
@@ -493,7 +538,8 @@ enum PreflightAutoState: Equatable {
     /// Good right now; `since` is when the run first saw it good, once recorded.
     case good(since: Date?)
     /// Seen good at `since` and nothing has said otherwise: the tick stands
-    /// while the app cannot look (no link, flight over).  `note` says why not.
+    /// while the app cannot look (no link, flight over).  `note` says why not;
+    /// nil: the list is flown, and nothing is waited for.
     case held(since: Date, note: String?)
     /// Seen good at `wasGood`, then found not met before liftoff; `reason` says
     /// why.
@@ -577,6 +623,12 @@ struct PreflightAutoContext {
     /// "lrg" in those settings: the LoRa region in force, 0 = none (its
     /// transmitter is off). nil once read: firmware from before regions.
     var loraRegion: UInt8? = nil
+    /// What the pinned row knows of the board beside its frame, for
+    /// "Ready to fly".
+    var known = PadVerdict.Known()
+
+    /// The verdict of the board's pinned row on this frame.
+    var verdict: PadVerdict { PadVerdict.of(telemetry, relayed: isRelay, known: known) }
 }
 
 struct PreflightProgress: Equatable {
@@ -787,7 +839,25 @@ enum PreflightChecklist {
             // not heard is not "no battery".
             if ctx.telemetry.tier1_trimmed, ctx.telemetry.voltage == nil { return unheard }
             return .waiting(BatteryText.needsFlightBattery(ctx.telemetry.batteryCode.type))
+
+        case .readyToFly:
+            if let noFrame { return .waiting(noFrame) }
+            // Without the health word the verdict has nothing to go by.
+            if relayHalfHeard(ctx) { return unheard }
+            let verdict = ctx.verdict
+            switch verdict.level {
+            case .ok:             return .satisfied
+            case .neutral:        return .waiting(verdict.headline)
+            case .caution, .stop: return .pending(verdict.headline)
+            }
         }
+    }
+
+    /// "Do not fly" is red wherever it is said (`PadVerdict`); what a step
+    /// still waits for is orange.
+    static func isStop(_ kind: PreflightItemKind, in ctx: PreflightAutoContext) -> Bool {
+        kind == .readyToFly && ctx.isConnected && frameWait(ctx) == nil && !relayHalfHeard(ctx)
+            && ctx.verdict.level == .stop
     }
 
     /// Whether the settings sync says the board lacks some of the rocket's
@@ -882,6 +952,12 @@ enum PreflightChecklist {
     /// rocket's word; a set flag is.
     static func relayHalfHeard(_ ctx: PreflightAutoContext) -> Bool {
         ctx.isRelay && ctx.telemetry.sensor_health == 0
+    }
+
+    /// Under a step the run holds (`PreflightAutoState.held`), with when it was
+    /// seen good.
+    static func heldText(at time: String, note: String?) -> String {
+        note.map { "Held, verified \(time) \u{00B7} \($0)" } ?? "Verified \(time)"
     }
 
     static let settingsNotRead = "Board settings not read yet"

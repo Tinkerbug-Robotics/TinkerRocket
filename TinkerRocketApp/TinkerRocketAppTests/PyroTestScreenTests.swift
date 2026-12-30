@@ -96,7 +96,9 @@ final class PyroTestScreenTests: XCTestCase {
         await settle(5)
         XCTAssertEqual(commands(36), [], "it went on by itself")
         try await screen.tap("FIRE")
-        XCTAssertTrue(screen.labels.contains("10") || screen.labels.contains("9"), "\(screen.labels)")
+        // From the top, not on from the 4 it stopped at. How far it has come by
+        // now is the machine's business: a busy one is seconds late to look.
+        XCTAssertTrue(screen.labels.compactMap { Int($0) }.contains { (5...10).contains($0) }, "\(screen.labels)")
         XCTAssertFalse(screen.labels.contains(PyroTestText.covered))
         try await screen.tap("STOP")
         XCTAssertTrue(screen.buttons.contains("FIRE"))

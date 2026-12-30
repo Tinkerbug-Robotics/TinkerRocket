@@ -306,6 +306,7 @@ fun ScannerScreen(
             discovered.forEach { dev ->
                 DeviceRow(dev, rowOf(dev.name)) { connect(dev) }
             }
+            ScanListNote(scanning, bluetooth)
 
             // Virtual Rocket: the no-hardware world, last row of the device
             // card because it connects like a device (iOS placement).  Names
@@ -555,6 +556,7 @@ internal fun AddDeviceDialog(
                         onConnect(dev)
                     }
                 }
+                ScanListNote(scanning, bluetooth)
             }
         },
         confirmButton = { TextButton(onClick = onDone) { Text("Done") } },
@@ -562,4 +564,10 @@ internal fun AddDeviceDialog(
             TextButton(onClick = onScan, enabled = !scanning && bluetooth.canScan) { Text("Scan again") }
         },
     )
+}
+
+/** Not while it searches: a board can still turn up then. */
+@Composable
+private fun ScanListNote(scanning: Boolean, bluetooth: BluetoothAvailability) {
+    if (!scanning && bluetooth.canScan) SettingsCaption(BoardText.SCAN_LIST_NOTE)
 }
