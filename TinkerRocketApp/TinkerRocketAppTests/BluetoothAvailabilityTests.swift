@@ -89,6 +89,9 @@ final class BluetoothAvailabilityTests: XCTestCase {
     /// phone's question, or its settings after a no.
     @MainActor
     func testTheLocationLineSaysHowToAllowIt() async throws {
+        let was = try XCTUnwrap(AccessibilityAutomation.get(), "no accessibility automation setting")
+        AccessibilityAutomation.set(1)
+        defer { AccessibilityAutomation.set(was) }
         for (access, button) in [(LocationManager.Access.notAsked, "Allow Location"), (.denied, "Open Settings"),
                                  (.allowed, nil)] as [(LocationManager.Access, String?)] {
             let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 800))
