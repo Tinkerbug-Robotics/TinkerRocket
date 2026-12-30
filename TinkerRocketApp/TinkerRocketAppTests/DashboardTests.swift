@@ -629,6 +629,62 @@ final class DashboardTests: XCTestCase {
         XCTAssertTrue(root.labels.contains("Powering off…"), "\(root.labels)")
     }
 
+    /// On its own link the card's title is one of the five state words of
+    /// docs/glossary.md, from the Power On tap to the landing (#2157).
+    func testThePyroCardSaysOneStateAtATime() async throws {
+        provision("BOARD1", in: rocket("Atlas"))
+        let root = await host()
+        let board = connect("TR-R-Test")
+        var sent: [Data] = []
+        board.commandTap = { command, payload in if command == 8 { sent.append(payload) } }
+        report(board)
+        let states = PyroLadder.State.allCases.map { "Pyro \($0.word)" }
+        var labels: Set<String> = []
+        /// The board says `frame` until the card has `title` and every one of `lines`.
+        func shows(_ frame: String, _ title: String, _ lines: [String], line: UInt = #line) async {
+            for _ in 0..<60 {
+                board.receive(frame)
+                await settle(0.05)
+                labels = root.labels
+                if labels.contains(title) && lines.allSatisfy(labels.contains) { break }
+            }
+            XCTAssertEqual(states.filter(labels.contains), [title], "\(labels)", line: line)
+            XCTAssertEqual(lines.filter { !labels.contains($0) }, [], "\(labels)", line: line)
+        }
+        /// What stands beside the names of CH1 and CH2.
+        func marks() -> [String?] {
+            (1...2).map { ch in
+                let tile = labels.first { $0.hasPrefix("CH \(ch)") } ?? ""
+                return ["FIRED", "Not Fired", "Not Sent", "Sim"].first { tile.hasPrefix("CH \(ch), \($0)") }
+            }
+        }
+        let twoCharges = 5 << 12
+        let off = #"{"st":"READY","fs":0}"#
+        await shows(off, "Pyro SAFE", [LinkLoss.safe, PowerOnText.caption])
+
+        // Armed from the tap, before the board has answered.
+        try await root.tap("Power On")
+        await shows(off, "Pyro ARMED", [PyroLadder.armedStarting, PowerOnText.busyCaption])
+        XCTAssertEqual(sent, [Data([1])])
+        XCTAssertFalse(labels.contains(PowerOnText.caption), "\(labels)")
+
+        await shows(#"{"st":"PRELAUNCH","fs":16,"h":\#(twoCharges)}"#, "Pyro ARMED", [PyroLadder.armedOn])
+        XCTAssertFalse(labels.contains(PowerOnText.busyCaption), "\(labels)")
+        await shows(#"{"st":"PRELAUNCH","fs":16,"ps":1,"h":\#(twoCharges)}"#, "Pyro FIRING", [PyroLadder.firing])
+        await shows(#"{"st":"INFLIGHT","fs":1617,"ps":4,"h":\#(twoCharges)}"#, "Pyro ARMED", [PyroLadder.armedInFlight])
+        XCTAssertEqual(marks(), ["FIRED", nil], "\(labels)")
+
+        // A charge that got no pulse is said first, and on its tile.
+        await shows(#"{"st":"LANDED","fs":1617,"ps":4,"h":\#(twoCharges)}"#, "Pyro LOCKED",
+                    ["CH2 was not fired. Treat its charge as live.", PyroLadder.locked, "CH1 FIRED.", PyroLadder.firedMeans])
+        XCTAssertEqual(marks(), ["FIRED", "Not Fired"], "\(labels)")
+
+        // A simulation's pulses are dry: no tile says FIRED of them.
+        await shows(#"{"st":"LANDED","fs":1873,"ps":20,"h":\#(twoCharges)}"#, "Pyro LOCKED",
+                    [PyroLadder.lockedSim, PyroLadder.simFiresNothing])
+        XCTAssertEqual(marks(), ["Sim", "Sim"], "\(labels)")
+    }
+
     /// In flight the board keeps its power on: the button says why.
     func testPowerOffIsGreyedInFlight() async throws {
         provision("BOARD1", in: rocket("Atlas"))

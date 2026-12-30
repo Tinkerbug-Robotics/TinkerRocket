@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
+import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
@@ -64,6 +65,8 @@ import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.PreflightStore
+import com.tinkerbug.tinkerrocket.session.PyroChannelText
+import com.tinkerbug.tinkerrocket.session.PyroTestText
 import com.tinkerbug.tinkerrocket.session.Rocket
 import com.tinkerbug.tinkerrocket.session.RocketPick
 import com.tinkerbug.tinkerrocket.session.RocketProfile
@@ -560,6 +563,24 @@ internal fun RocketDetailScreen(
             ),
             onOpenSettings,
         )
+
+        // What each channel does in flight, to read back before a flight; they
+        // are changed under Rocket Settings (#2157).
+        SettingsSectionCard("Pyro channels") {
+            val units = LocalUnitSystem.current
+            if (settings == null || ConfigGroup.PYRO !in settings.ownedGroups) {
+                SettingsCaption(BoardText.PYRO_NOT_SET)
+            } else {
+                settings.pyroChannels.forEachIndexed { i, c ->
+                    Box(Modifier.semantics(mergeDescendants = true) {}) {
+                        SummaryRow(
+                            PyroChannelText.title(i + 1), PyroTestText.trigger(c, units),
+                            refused = PyroTriggerRule.anyRefused(listOf(c)),
+                        )
+                    }
+                }
+            }
+        }
 
         RocketRecoverySection(rocket, main = settings?.pyroMain) { mutate ->
             fleetScope.launch { store.updateRocket(rocket.id, mutate) }

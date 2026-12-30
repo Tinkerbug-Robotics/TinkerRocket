@@ -41,13 +41,13 @@
     {"name": "other units leave a delay alone", "stored": {"enabled": true, "mode": 1, "value": 91.44}, "do": [["trigger", 0], ["value", "1.5"], ["units", "metric"]], "shows": "1.5", "changed": true, "saves": {"enabled": true, "mode": 0, "value": 1.5}}
   ],
   "held": [
-    {"source": "fc", "stored": true, "on": true, "enabled": true, "line": "The flight computer holds: 300ft on descent.", "ask": "The flight computer still has 300ft on descent."},
-    {"source": "fc", "stored": null, "on": true, "enabled": true, "line": "The flight computer holds: 300ft on descent.", "ask": "The flight computer still has 300ft on descent."},
+    {"source": "fc", "stored": true, "on": true, "enabled": true, "line": "The flight computer holds: 300ft AGL on descent.", "ask": "The flight computer still has 300ft AGL on descent."},
+    {"source": "fc", "stored": null, "on": true, "enabled": true, "line": "The flight computer holds: 300ft AGL on descent.", "ask": "The flight computer still has 300ft AGL on descent."},
     {"source": "fc", "stored": true, "on": true, "enabled": false, "line": "The flight computer holds: Disabled.", "ask": "The flight computer still has CH2 disabled."},
     {"source": "fc", "stored": false, "on": true, "enabled": false, "line": "The flight computer has no pyro settings stored.", "ask": "They are not saved yet."},
-    {"source": "fc", "stored": true, "on": false, "enabled": true, "line": "The flight computer is off. It last reported: 300ft on descent.", "ask": "They are not saved yet."},
+    {"source": "fc", "stored": true, "on": false, "enabled": true, "line": "The flight computer is off. It last reported: 300ft AGL on descent.", "ask": "They are not saved yet."},
     {"source": "oc", "stored": null, "on": true, "enabled": true, "line": "Not confirmed by the flight computer.", "ask": "They are not saved yet."},
-    {"source": "oc", "stored": null, "on": false, "enabled": true, "line": "The flight computer is off. It last reported: 300ft on descent.", "ask": "They are not saved yet."},
+    {"source": "oc", "stored": null, "on": false, "enabled": true, "line": "The flight computer is off. It last reported: 300ft AGL on descent.", "ask": "They are not saved yet."},
     {"source": null, "stored": null, "on": true, "enabled": true, "line": "Not confirmed by the flight computer.", "ask": "They are not saved yet."}
   ],
   "texts": {

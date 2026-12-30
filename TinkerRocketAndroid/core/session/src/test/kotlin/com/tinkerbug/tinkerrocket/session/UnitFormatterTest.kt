@@ -73,8 +73,8 @@ class UnitFormatterTest {
 
     @Test
     fun `a pyro channel's trigger has its altitude in the display unit, with no space`() {
-        assertEquals("150m on descent", UnitFormatter.pyroTrigger(1, 150f, UnitSystem.METRIC))
-        assertEquals("492ft on descent", UnitFormatter.pyroTrigger(1, 150f, UnitSystem.IMPERIAL))
+        assertEquals("150m AGL on descent", UnitFormatter.pyroTrigger(1, 150f, UnitSystem.METRIC))
+        assertEquals("492ft AGL on descent", UnitFormatter.pyroTrigger(1, 150f, UnitSystem.IMPERIAL))
         // A time is one in either.
         assertEquals("2.5s after apogee", UnitFormatter.pyroTrigger(0, 2.5f, UnitSystem.IMPERIAL))
         assertEquals("0.75s after launch", UnitFormatter.pyroTrigger(2, 0.75f, UnitSystem.METRIC))

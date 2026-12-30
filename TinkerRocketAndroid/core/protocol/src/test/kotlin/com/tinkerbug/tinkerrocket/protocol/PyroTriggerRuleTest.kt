@@ -288,7 +288,7 @@ class PyroTriggerRuleTest {
         val alt: (Float) -> String = { "${it.toInt()}m" }
         assertEquals("2.5s after apogee", PyroTriggerRule.triggerText(0, 2.5f, alt))
         assertEquals("0.25s after apogee", PyroTriggerRule.triggerText(0, 0.25f, alt))
-        assertEquals("150m on descent", PyroTriggerRule.triggerText(1, 150f, alt))
+        assertEquals("150m AGL on descent", PyroTriggerRule.triggerText(1, 150f, alt))
         assertEquals("0.75s after launch", PyroTriggerRule.triggerText(2, 0.75f, alt))
         assertEquals("1.25s after burnout", PyroTriggerRule.triggerText(3, 1.25f, alt))
         assertTrue(PyroTriggerRule.isAscent(2) && PyroTriggerRule.isAscent(3))
@@ -573,7 +573,7 @@ class PyroTriggerRuleTest {
         assertEquals("Delay", r.valueLabel(r.MODE_TIME_AFTER_BURNOUT, untilOn = false))
         // A recovery channel never waits on the forecast, whatever its stored toggle says.
         assertEquals("Delay", r.valueLabel(r.MODE_TIME_AFTER_APOGEE, untilOn = true))
-        assertEquals("Altitude", r.valueLabel(r.MODE_ALTITUDE_ON_DESCENT, untilOn = true))
+        assertEquals("Altitude AGL", r.valueLabel(r.MODE_ALTITUDE_ON_DESCENT, untilOn = true))
 
         assertEquals("Fires no sooner than this many seconds after the first burnout.",
             r.triggerHelp(r.MODE_TIME_AFTER_BURNOUT, untilOn = true))
