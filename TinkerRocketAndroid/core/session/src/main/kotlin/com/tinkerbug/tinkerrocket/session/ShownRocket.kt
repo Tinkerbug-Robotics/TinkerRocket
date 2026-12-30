@@ -247,6 +247,25 @@ public fun RocketProfileStore.pyroSettings(
     }
 }
 
+/**
+ * What this phone knows of a board and its frame does not say, for the verdict
+ * of its pinned row and of its checklist.  [direct]: its own link; null when it
+ * is heard through a base station.
+ */
+public fun RocketProfileStore.padKnown(
+    unitId: String,
+    frame: TelemetryData,
+    direct: DeviceSession?,
+    known: List<KnownDevice>,
+    syncer: ActiveRocketSyncer?,
+    sharesId: Boolean = false,
+): PadVerdict.Known = PadVerdict.Known(
+    pyroSettings(unitId, frame, direct?.let { syncer?.stateOf(it) }),
+    sharesId = sharesId,
+    updateUnfinished = direct?.let { syncer?.settingsHold?.invoke(it) } == true,
+    family = direct?.boardFamily ?: known.firstOrNull { it.unitID == unitId }?.boardFamily,
+)
+
 /** The state of the flight computer on [session]; null while another one is synced. */
 private fun ActiveRocketSyncer.stateOf(session: DeviceSession): SyncState? {
     val synced = attachedTo.value
@@ -304,12 +323,9 @@ public data class NamedRow(
                     // charge is still live matters more than where it is.
                     away = if (phone == null || fix == null || rocket.direct != null) null
                     else PinnedRow.Away.between(phone, fix),
-                    known = PadVerdict.Known(
-                        store.pyroSettings(units[i], frame, rocket.direct?.let { syncer?.stateOf(it.session) }),
+                    known = store.padKnown(
+                        units[i], frame, rocket.direct?.session, known, syncer,
                         sharesId = FleetDashboard.sharesId(rocket, nowMs),
-                        updateUnfinished = rocket.direct?.let { syncer?.settingsHold?.invoke(it.session) } == true,
-                        family = rocket.direct?.session?.boardFamily
-                            ?: known.firstOrNull { it.unitID == units[i] }?.boardFamily,
                     ),
                     powerOffSent = lost.any { it.deviceId == rocket.lost?.deviceId && it.poweringOff },
                 )

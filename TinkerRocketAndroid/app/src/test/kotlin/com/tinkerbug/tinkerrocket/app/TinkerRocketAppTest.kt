@@ -501,7 +501,8 @@ class TinkerRocketAppTest {
             waitFor("it is gone") { container.fleet.lostLinks.value.size == 1 }
             settle()
 
-            assertEquals(listOf(1, 1, 1, 0), listOf("Bluetooth", "Reconnect", "Start rocket log", "My Devices").map(::count))
+            // The line on the lost link, and the signal bar.
+            assertEquals(listOf(2, 1, 1, 0), listOf("Bluetooth", "Reconnect", "Start rocket log", "My Devices").map(::count))
             for (button in listOf("Start rocket log", "Mag cal", "Power off")) {
                 compose.onNodeWithText(button).assertIsNotEnabled()
             }

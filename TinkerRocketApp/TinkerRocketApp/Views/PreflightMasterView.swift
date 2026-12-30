@@ -47,7 +47,7 @@ struct PreflightMasterView: View {
                     preflight.moveMasterItems(fromOffsets: offsets, toOffset: dest)
                 }
 
-                addMenu
+                StepMenuAdd { editingItem = $0 }
             } header: {
                 SectionHeaderWithNote(
                     title: "Step Menu",
@@ -101,20 +101,31 @@ struct PreflightMasterView: View {
         }
     }
 
-    private var addMenu: some View {
+}
+
+/// The Step Menu's Add Step. A view of its own, as `ChecklistRows` is.
+private struct StepMenuAdd: View {
+    /// Opens a step to write.
+    let edit: (PreflightItem) -> Void
+    @EnvironmentObject private var preflight: PreflightStore
+    @EnvironmentObject private var fleet: BLEFleet
+
+    var body: some View {
+        // The menu is for every rocket, so it goes by all the boards there are.
+        let boards = fleet.knownDevices.devices.filter { $0.deviceType == .rocket }
         Menu {
             Button {
-                editingItem = PreflightItem(title: "")
+                edit(PreflightItem(title: ""))
             } label: {
                 Label("Custom Step…", systemImage: "square.and.pencil")
             }
             Button {
-                editingItem = .heading("")
+                edit(.heading(""))
             } label: {
                 Label("Heading…", systemImage: "text.alignleft")
             }
             Divider()
-            ForEach(PreflightItemKind.allCases.filter(\.isAuto), id: \.self) { kind in
+            ForEach(PreflightItemKind.addable(for: AppFeatures(families: boards.map(\.boardFamily))), id: \.self) { kind in
                 Button {
                     preflight.addMasterItem(.auto(kind))
                 } label: {

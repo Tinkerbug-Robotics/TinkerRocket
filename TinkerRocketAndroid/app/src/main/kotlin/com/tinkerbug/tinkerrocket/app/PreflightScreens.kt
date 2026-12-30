@@ -22,8 +22,10 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Circle
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -52,10 +54,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
+import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.AppFeatures
+import com.tinkerbug.tinkerrocket.session.AboveApogee
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
+import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BoardRecord
 import com.tinkerbug.tinkerrocket.session.BoardText
 import com.tinkerbug.tinkerrocket.session.ChecklistId
@@ -84,6 +90,7 @@ import com.tinkerbug.tinkerrocket.session.boardIdShared
 import com.tinkerbug.tinkerrocket.session.checklistLine
 import com.tinkerbug.tinkerrocket.session.checklistPause
 import com.tinkerbug.tinkerrocket.session.flownRocket
+import com.tinkerbug.tinkerrocket.session.padKnown
 import com.tinkerbug.tinkerrocket.session.preflightFrame
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
@@ -128,6 +135,11 @@ fun PreflightMasterScreen(
     val master by preflight.master.collectAsState()
     val configs by preflight.configs.collectAsState()
     val rocketList by profiles.rockets.collectAsState()
+    // The menu is for every rocket, so it goes by all the boards there are.
+    val known = links.knownDevices?.devices?.collectAsState()?.value.orEmpty()
+    val features = AppFeatures.ofRocket(
+        currentEdition, known.filter { it.deviceType == BleDeviceType.ROCKET }.map { it.boardFamily },
+    )
 
     // A checklist is an internal sub-screen (the SavedFlights →
     // FlightChartScreen pattern) so this page stays one entry point.  It
@@ -197,8 +209,8 @@ fun PreflightMasterScreen(
                 // auto kind once in the menu.
                 PreflightAddMenu(
                     label = "+ Add step",
+                    autoKinds = PreflightItemKind.addable(features),
                     usedAutoKinds = master.autoKinds(),
-                    hideUsed = false,
                     onCustom = { editing = PreflightItem(title = "") },
                     onHeading = { editing = PreflightItem.heading("") },
                     onAuto = { kind ->
@@ -351,6 +363,11 @@ fun PreflightChecklistScreen(
     // flown.  The store materializes the list on its first edit.
     val items = PreflightChecklist.effectiveItems(master, config)
     PreflightRunRecorder(PreflightChecklist.observe(items, config, ctx), list, preflight, fleetScope)
+    // The rocket's own numbers, so it needs no link.
+    val settings = profiles.profiles.collectAsState().value.firstOrNull { it.id == list.rocketId }
+    val rocket = profiles.rockets.collectAsState().value.firstOrNull { it.id == list.rocketId }
+    val aboveApogee = settings?.takeIf { ConfigGroup.PYRO in it.ownedGroups }
+        ?.let { AboveApogee.checklistLine(it.pyroChannels, rocket?.apogeeAglFt, LocalUnitSystem.current) }
 
     var editing by remember { mutableStateOf(false) }
     // The step in the dialog; one not yet in the Step Menu is being made.
@@ -370,7 +387,7 @@ fun PreflightChecklistScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = back) { Text("← Back") }
                 Text(
-                    if (editing) "Edit checklist" else "Preflight",
+                    if (editing) "Edit checklist" else "Preflight Checklist",
                     style = MaterialTheme.typography.titleMedium,
                 )
             }
@@ -394,6 +411,7 @@ fun PreflightChecklistScreen(
                 items = items,
                 master = master,
                 unassigned = PreflightChecklist.unassignedItems(master, config),
+                features = names.features(list),
                 preflight = preflight,
                 fleetScope = fleetScope,
                 onEditItem = { editingItem = it },
@@ -419,7 +437,12 @@ fun PreflightChecklistScreen(
                 onToggle = { item, checked ->
                     fleetScope.launch { preflight.setChecked(item.id, checked, list) }
                 },
+                aboveApogee = aboveApogee,
+                others = names.toCopy(list),
+                nameOf = names::name,
+                onStarterList = { fleetScope.launch { preflight.useStarterList(list) } },
                 onAddSteps = { editing = true },
+                onCopy = { fleetScope.launch { preflight.copyChecklist(it, list) } },
             )
         }
     }
@@ -502,8 +525,15 @@ private fun PreflightRunBody(
     profile: RocketProfile?,
     /** Why the auto steps are not being read through a connected base station. */
     pause: String?,
+    /** [AboveApogee.checklistLine]. */
+    aboveApogee: String?,
+    /** The lists an empty one can be made a copy of. */
+    others: List<ChecklistId>,
+    nameOf: (ChecklistId) -> String,
     onToggle: (PreflightItem, Boolean) -> Unit,
+    onStarterList: () -> Unit,
     onAddSteps: () -> Unit,
+    onCopy: (ChecklistId) -> Unit,
 ) {
     val tr = TrTheme.colors
     val clock = rememberPreflightClock()
@@ -568,7 +598,7 @@ private fun PreflightRunBody(
             }
             // #878: one quiet line, never a block — see
             // PreflightChecklist.deploymentRedundancyAdvisory.
-            PreflightChecklist.deploymentRedundancyAdvisory(profile)?.let { advisory ->
+            listOfNotNull(PreflightChecklist.deploymentRedundancyAdvisory(profile), aboveApogee).forEach { advisory ->
                 Text(
                     advisory,
                     style = MaterialTheme.typography.bodySmall,
@@ -582,13 +612,15 @@ private fun PreflightRunBody(
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    "No steps yet. Add the ones you need: from the Step Menu, new ones, " +
-                        "or another checklist.",
+                    "No steps yet. Start from the starter list and change what you like, " +
+                        "or add your own steps.",
                     style = MaterialTheme.typography.bodySmall,
                 )
+                Button(onClick = onStarterList) { Text("Use the starter list") }
                 OutlinedButton(onClick = onAddSteps) { Text("+ Add steps") }
             }
         }
+        CopyChecklistCard(others, nameOf, onCopy)
     }
 
     PreflightChecklist.sections(items).forEach { section ->
@@ -626,7 +658,7 @@ private fun PreflightRunBody(
                 section.steps.forEach { item ->
                     val state = PreflightChecklist.autoState(item, ctx, config)
                     if (state != null) {
-                        PreflightAutoRunRow(item, state)
+                        PreflightAutoRunRow(item, state, stop = PreflightChecklist.isStop(item.kind, ctx))
                     } else {
                         val checkedAt = config?.checked?.get(item.id.toString().uppercase())
                         PreflightManualRunRow(
@@ -644,7 +676,8 @@ private fun PreflightRunBody(
     if (items.any { it.kind.isAuto }) {
         Text(
             "Steps marked ⚡ are verified by the app, not by hand. Once seen good they " +
-                "stay ticked until you reset. If the rocket reports one bad while it is on " +
+                "stay ticked until you reset. A tick with only an outline is held: it was seen good, " +
+                "and the app cannot look right now. If the rocket reports one bad while it is on " +
                 "the pad, its tick comes off. “Board settings confirmed” also comes off when " +
                 "the board still has to be sent a setting.",
             style = MaterialTheme.typography.bodySmall,
@@ -662,6 +695,8 @@ private fun PreflightEditBody(
     items: List<PreflightItem>,
     master: PreflightMaster,
     unassigned: List<PreflightItem>,
+    /** What the board of this list has, or the boards of its rocket. */
+    features: AppFeatures,
     preflight: PreflightStore,
     fleetScope: CoroutineScope,
     onEditItem: (PreflightItem) -> Unit,
@@ -717,8 +752,7 @@ private fun PreflightEditBody(
             // instead: each auto check exists once.
             PreflightAddMenu(
                 label = "+ New step",
-                usedAutoKinds = master.autoKinds(),
-                hideUsed = true,
+                autoKinds = PreflightItemKind.addable(features) - master.autoKinds(),
                 onCustom = { onEditItem(PreflightItem(title = "")) },
                 onHeading = { onEditItem(PreflightItem.heading("")) },
                 onAuto = { kind ->
@@ -747,7 +781,7 @@ private fun PreflightEditBody(
                     modifier = Modifier.padding(top = 8.dp),
                 )
             }
-            unassigned.forEach { item ->
+            unassigned.filter { it.kind.isOffered(features) }.forEach { item ->
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -767,30 +801,34 @@ private fun PreflightEditBody(
         }
     }
 
-    val others = names.toCopy(list)
-    if (others.isNotEmpty()) {
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                var open by remember { mutableStateOf(false) }
-                Box {
-                    OutlinedButton(onClick = { open = true }) {
-                        Text("Copy another checklist…")
-                    }
-                    DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                        others.forEach { other ->
-                            DropdownMenuItem(
-                                text = { Text(names.name(other)) },
-                                onClick = { open = false; onCopy(other) },
-                            )
-                        }
+    CopyChecklistCard(names.toCopy(list), names::name, onCopy)
+}
+
+/** Nothing where there is no other list. */
+@Composable
+private fun CopyChecklistCard(others: List<ChecklistId>, nameOf: (ChecklistId) -> String, onCopy: (ChecklistId) -> Unit) {
+    if (others.isEmpty()) return
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            var open by remember { mutableStateOf(false) }
+            Box {
+                OutlinedButton(onClick = { open = true }) {
+                    Text("Copy another checklist…")
+                }
+                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                    others.forEach { other ->
+                        DropdownMenuItem(
+                            text = { Text(nameOf(other)) },
+                            onClick = { open = false; onCopy(other) },
+                        )
                     }
                 }
-                Text(
-                    "Gives this checklist the other one’s steps, in its order.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
+            Text(
+                "Gives this checklist the other one’s steps, in its order.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -999,6 +1037,12 @@ internal class ChecklistNames(
     fun rocket(list: ChecklistId): String = rockets.firstOrNull { it.id == list.rocketId }?.name ?: "Rocket"
 
     fun board(list: ChecklistId): String? = list.unitId?.let { boardName(it, known) }
+
+    /** What the board of this list has, or the boards of its rocket. */
+    fun features(list: ChecklistId): AppFeatures = AppFeatures.ofRocket(
+        currentEdition,
+        (list.unitId?.let(::listOf) ?: boardsIn(list.rocketId, boards).keys).map { boardFamily(it, known) },
+    )
 
     /**
      * A list by its rocket, and by its board where the rocket has another one
@@ -1245,7 +1289,13 @@ private fun preflightReading(
     val link = rememberLinkTo(list, profiles, links)
         ?: return PreflightAutoContext(owedSettings = owed)
     val seen = key(link.session) { preflightContext(link, syncer, links.knownDevices) }
-    return seen.copy(owedSettings = owed)
+    return seen.copy(
+        owedSettings = owed,
+        known = profiles.padKnown(
+            link.flown.unitId, seen.telemetry, link.session.takeIf { !it.isBaseStation },
+            links.knownDevices?.devices?.value.orEmpty(), syncer,
+        ),
+    )
 }
 
 /** The auto evaluation's view of a board through [link], the one that speaks for it. */
@@ -1432,22 +1482,20 @@ private fun PreflightEditRow(
 }
 
 /**
- * "Add step" dropdown: a custom step, a heading, and the auto library.  The
- * Step Menu shows an auto check it already has as disabled; a rocket's list
- * leaves it out ([hideUsed]) — there it is under Add from Step Menu.
+ * "Add step" dropdown: a custom step, a heading, and [autoKinds].  The Step
+ * Menu shows an auto check it already has as disabled ([usedAutoKinds]); a
+ * rocket's list leaves it out, since there it is under Add from Step Menu.
  */
 @Composable
 private fun PreflightAddMenu(
     label: String,
-    usedAutoKinds: Set<PreflightItemKind>,
-    hideUsed: Boolean,
+    autoKinds: List<PreflightItemKind>,
+    usedAutoKinds: Set<PreflightItemKind> = emptySet(),
     onCustom: () -> Unit,
     onHeading: () -> Unit,
     onAuto: (PreflightItemKind) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    val autoKinds = PreflightItemKind.entries
-        .filter { it.isAuto && !(hideUsed && it in usedAutoKinds) }
     Box {
         OutlinedButton(onClick = { open = true }) { Text(label) }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
@@ -1586,7 +1634,12 @@ internal fun PreflightManualRunRow(
 
 // `internal` for the module's Compose tests (#624) -- see DeviceRow.
 @Composable
-internal fun PreflightAutoRunRow(item: PreflightItem, state: PreflightAutoState) {
+internal fun PreflightAutoRunRow(
+    item: PreflightItem,
+    state: PreflightAutoState,
+    /** [PreflightChecklist.isStop]. */
+    stop: Boolean = false,
+) {
     val tr = TrTheme.colors
     val clock = rememberPreflightClock()
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1598,8 +1651,12 @@ internal fun PreflightAutoRunRow(item: PreflightItem, state: PreflightAutoState)
             // #624: state, not decoration. A step good right now and not yet
             // recorded prints nothing underneath, so there the label is the
             // only thing that says it passed.
-            is PreflightAutoState.Good, is PreflightAutoState.Held ->
+            is PreflightAutoState.Good ->
                 Icon(Icons.Filled.CheckCircle, "Verified", tint = tr.statusOk)
+            // A flown list is a record: nothing in it is waited for.
+            is PreflightAutoState.Held ->
+                if (state.note == null) Icon(Icons.Filled.CheckCircle, "Verified", tint = tr.statusOk)
+                else Icon(Icons.Outlined.CheckCircle, "Held", tint = tr.statusOk)
             is PreflightAutoState.Lapsed ->
                 Icon(Icons.Filled.Warning, "No longer good", tint = tr.statusBad)
             is PreflightAutoState.Pending ->
@@ -1619,14 +1676,13 @@ internal fun PreflightAutoRunRow(item: PreflightItem, state: PreflightAutoState)
                     (state.sinceMs?.let { "Verified ${clock(it)}" }
                         ?: item.detail.ifEmpty { null })?.let { it to quiet }
                 is PreflightAutoState.Held ->
-                    ("Verified ${clock(state.sinceMs)}" +
-                        (state.note?.let { " · $it" } ?: "")) to quiet
+                    PreflightChecklist.heldText(clock(state.sinceMs), state.note) to quiet
                 is PreflightAutoState.Lapsed -> {
                     // Some of the settings step's reasons are sentences already.
                     val stop = if (state.reason.endsWith(".")) "" else "."
                     "${state.reason}$stop Was good ${clock(state.wasGoodMs)}." to tr.statusBad
                 }
-                is PreflightAutoState.Pending -> state.reason to tr.statusWarn
+                is PreflightAutoState.Pending -> state.reason to if (stop) tr.statusBad else tr.statusWarn
                 is PreflightAutoState.NotApplicable -> state.reason to quiet
             }
             if (caption != null) {

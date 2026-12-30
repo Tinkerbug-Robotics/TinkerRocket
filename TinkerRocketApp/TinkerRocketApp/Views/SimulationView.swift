@@ -72,7 +72,7 @@ struct SimulationView: View {
                             .font(.caption)
                             .foregroundColor(.red)
                     } else if device.simLaunched {
-                        Text("A simulated flight is already running — stop it first")
+                        Text("A simulated flight is already running. Stop it first.")
                             .font(.caption)
                             .foregroundColor(.red)
                     } else if !isOnPadState {
@@ -80,8 +80,7 @@ struct SimulationView: View {
                         // same way and silently: an operator who reached this
                         // sheet through the gear beside it has had no signal at
                         // all until now.
-                        Text("Rocket must be on the pad (READY or PRELAUNCH): "
-                             + "a simulation moves the fins and resets the flight state.")
+                        Text(Self.needsPad(steers: device.features.finControl))
                             .font(.caption)
                             .foregroundColor(.red)
                     }
@@ -103,6 +102,11 @@ struct SimulationView: View {
             .onChange(of: descentRateText) { _ in commitDescentRate() }
             .onChange(of: unitSystem) { _ in syncDescentRateText() }
         }
+    }
+
+    /// `steers`: the board has fins to move (`AppFeatures.finControl`).
+    static func needsPad(steers: Bool) -> String {
+        "The rocket must be ON PAD: a simulation \(steers ? "moves the fins and " : "")resets the flight."
     }
 
     // MARK: - Descent-rate unit sync (#160)

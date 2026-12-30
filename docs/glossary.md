@@ -65,7 +65,7 @@ exactly one of the five lines in the first table shows.
 | followed | The one rocket the base station's radio is pointed at. Commands go only to it. | Follow, Focus, focused, selected, "Current Rocket" in that sense | Row-tap question, pyro test, guides |
 | meeting channel | The fixed radio channel where a rocket and a base station find each other before hopping starts. | factory channel | Settings, guides |
 | now / 12 s old / lost | Data age: fresh / older / nothing for 60 s. | stale, cached, STALE DATA, Link lost; the row's age word "live" | Row, banners, guides |
-| Held | The verdict is frozen because the data is old. | (kept) | Row |
+| Held | The verdict is frozen because the data is old. On a checklist: the app saw the step good, and cannot look right now. | (kept) | Row, checklist |
 
 ## 5. Readiness and flight
 

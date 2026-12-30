@@ -347,6 +347,16 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
             Text("Not connected to a board", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         } else if (!inputsValid) {
             Text("All fields must be positive numbers", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        } else if (simLaunched) {
+            Text(
+                "A simulated flight is already running. Stop it first.",
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+            )
+        } else if (!onPad) {
+            Text(
+                simNeedsPad(rememberFeatures(session).finControl),
+                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall,
+            )
         }
         Text(
             "Runs a 1D flight model on the rocket with synthetic sensor data. " +
@@ -356,6 +366,10 @@ fun SimulationScreen(session: DeviceSession, onBack: () -> Unit) {
         )
     }
 }
+
+/** [steers]: the board has fins to move (`AppFeatures.finControl`). */
+internal fun simNeedsPad(steers: Boolean): String =
+    "The rocket must be ON PAD: a simulation ${if (steers) "moves the fins and " else ""}resets the flight."
 
 @Composable
 private fun SimField(label: String, value: String, modifier: Modifier = Modifier, onChange: (String) -> Unit) {

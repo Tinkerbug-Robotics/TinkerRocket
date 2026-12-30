@@ -65,6 +65,43 @@ final class PinnedRowCasesTests: XCTestCase {
         try (one["family"] as? String).map { try XCTUnwrap(["beetle": .beetle, "mantis": .mantis][$0]) }
     }
 
+    /// The checklist's "Ready to fly" step says what the row says, for every
+    /// row of the file: ticked on "Ready to fly" alone, red where that is red.
+    /// A frame the checklist judges no step by leaves it waiting.
+    func testTheReadyToFlyStepGoesByTheVerdict() throws {
+        let file = try fixture()
+        var unjudged: [String] = [], said: [StatusLevel: Int] = [:]
+        for one in try XCTUnwrap(file["cases"] as? [Object]) where one["fresh"] == nil && one["powerOffSent"] == nil {
+            let name = try XCTUnwrap(one["name"] as? String)
+            let known = PadVerdict.Known(
+                pyroSettings: try XCTUnwrap(PadVerdict.PyroSettings(rawValue: one["pyroSettings"] as? String ?? "onBoard")),
+                sharesID: one["sharesID"] as? Bool ?? false, updateUnfinished: one["updateUnfinished"] as? Bool ?? false,
+                family: try family(one))
+            let ctx = PreflightAutoContext(isConnected: true, hasTelemetry: true, isRelay: one["relayed"] as? Bool ?? false,
+                                           telemetry: try telemetry(one, base: file), known: known)
+            let verdict = PinnedRow.of(ctx.telemetry, relayed: ctx.isRelay, freshness: .live, now: Date(), known: known).verdict
+            let step = PreflightChecklist.autoStatus(.readyToFly, in: ctx)
+            if case .waiting(let why)? = step, why != verdict.headline {
+                unjudged.append(name)
+                XCTAssertFalse(PreflightChecklist.isStop(.readyToFly, in: ctx), name)
+                continue
+            }
+            let want: PreflightAutoStatus
+            switch verdict.level {
+            case .ok:             want = .satisfied
+            case .neutral:        want = .waiting(verdict.headline)
+            case .caution, .stop: want = .pending(verdict.headline)
+            }
+            XCTAssertEqual(step, want, name)
+            XCTAssertEqual(PreflightChecklist.isStop(.readyToFly, in: ctx), verdict.level == .stop, name)
+            said[verdict.level, default: 0] += 1
+        }
+        XCTAssertEqual(unjudged, (file["readyToFly"] as? Object)?["waitsForTelemetry"] as? [String])
+        for level in [StatusLevel.ok, .neutral, .caution, .stop] {
+            XCTAssertGreaterThanOrEqual(said[level] ?? 0, 5, "the file has too few \(level) rows")
+        }
+    }
+
     /// What a tap on a dot that is not green opens.
     func testTheSharedDots() throws {
         let file = try fixture()

@@ -3352,7 +3352,7 @@ struct SignalStrengthView: View {
                     ThermometerIndicator(
                         fillFraction: bleFill,
                         fillColor: bleColor,
-                        label: "BLE",
+                        label: "Bluetooth",
                         valueText: bleText
                     )
                 }

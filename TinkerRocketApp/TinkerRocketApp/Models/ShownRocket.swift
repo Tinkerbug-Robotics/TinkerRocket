@@ -205,6 +205,17 @@ extension RocketProfileStore {
         default:                                  return .notSent
         }
     }
+
+    /// What this phone knows of a board and its frame does not say, for the
+    /// verdict of its pinned row and of its checklist. `direct`: its own link;
+    /// nil when it is heard through a base station.
+    func padKnown(of unitID: String, frame: TelemetryData, direct: BLEDevice?, registry: KnownDeviceStore,
+                  syncer: ActiveRocketSyncer, sharesID: Bool = false) -> PadVerdict.Known {
+        .init(pyroSettings: pyroSettings(of: unitID, frame: frame, state: direct.map(syncer.state)),
+              sharesID: sharesID,
+              updateUnfinished: direct.map(syncer.settingsHold) ?? false,
+              family: direct?.boardFamily ?? registry.device(for: unitID)?.boardFamily)
+    }
 }
 
 extension RocketProfileStore {
@@ -270,10 +281,8 @@ extension BLEFleet {
             let row = PinnedRow.of(
                 frame, relayed: rocket.direct == nil && dropped == nil,
                 freshness: rocket.shownFreshness(now: now), now: now, away: away,
-                known: .init(pyroSettings: store.pyroSettings(of: unit, frame: frame, state: rocket.direct.map(syncer.state)),
-                             sharesID: RocketLink.sharesID(rocket, now: now),
-                             updateUnfinished: rocket.direct.map(syncer.settingsHold) ?? false,
-                             family: rocket.direct?.boardFamily ?? knownDevices.device(for: unit)?.boardFamily),
+                known: store.padKnown(of: unit, frame: frame, direct: rocket.direct, registry: knownDevices,
+                                      syncer: syncer, sharesID: RocketLink.sharesID(rocket, now: now)),
                 powerOffSent: dropped?.poweringOff == true)
             return NamedRow(rocket: rocket, name: names[i] ?? rocket.name,
                             board: names[i] == nil || names[i] == rocket.name ? nil : rocket.name,

@@ -386,6 +386,9 @@ struct PreflightReading {
            let flown = profileStore.flownRocket(by: link, in: fleet) {
             reading.ctx = .live(link: link, flown: flown, fleet: fleet, syncer: syncer,
                                 owedSettings: owed)
+            reading.ctx.known = profileStore.padKnown(
+                of: flown.unitID, frame: reading.ctx.telemetry, direct: link.device.isBaseStation ? nil : link.device,
+                registry: fleet.knownDevices, syncer: syncer)
             reading.profile = flown.settings
         } else {
             reading.ctx = PreflightAutoContext(owedSettings: owed)

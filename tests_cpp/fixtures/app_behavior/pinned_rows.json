@@ -45,7 +45,11 @@
   "",
   "linkLoss: for how long the app looks by itself for a board whose link just dropped (LinkLoss.looksFor), null: not",
   "at all. onDashboard: it is the base station of the page. droppedSecAgo: this board's drops before this one.",
-  "linkWords: what the dashboard and the voice say of it; lost: [seconds since the drop, text]."
+  "linkWords: what the dashboard and the voice say of it; lost: [seconds since the drop, text].",
+  "",
+  "readyToFly: the checklist's \"Ready to fly\" step says what the verdict of every live row says (ok: ticked;",
+  "neutral: waits; caution: orange; stop: red), but for the rows in waitsForTelemetry: the checklist judges no",
+  "step by such a frame."
  ],
  "frame": {"st": "PRELAUNCH", "fs": 16, "vol": 7.9, "nsat": 14},
  "health": {"baro": "ok", "imu": "ok", "ekf": "ok", "mag": "ok", "gnss": "ok", "batt": "ok", "storage": "ok", "absent": "na",
@@ -304,6 +308,7 @@
    "row": {"verdict": "Do not fly — sim landed", "level": "caution", "detail": "Do not fly — the sim's LANDED: press Stop on the SIM banner to re-arm", "pyro": ["Sim", "neutral"]},
    "reasons": []}
  ],
+ "readyToFly": {"waitsForTelemetry": ["landed, Tinker Base, no health word: still live"]},
  "dots": [
   {"name": "Mag: calibrated and still orange", "health": {"mag": "degraded"}, "magCalibrated": true, "dot": "Mag",
    "page": ["Magnetometer", "The board is calibrated, but the strength of the magnetic field it measures does not match Earth's field at this place, or its readings have stopped. Steel or a magnet nearby can cause that, and so can anything added to the rocket since it was calibrated.", "Move the rocket away from cars, tools, steel tables and speakers, and watch this dot. If it stays orange, calibrate again in Settings › Calibration › Magnetometer, with the rocket assembled as it will fly.", "If You Fly Anyway", "You can fly like this: launch, apogee and the channels do not use the magnetometer. The direction the rocket points can be wrong in the app and the flight log."]},

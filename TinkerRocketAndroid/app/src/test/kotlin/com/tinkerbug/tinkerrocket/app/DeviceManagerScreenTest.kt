@@ -234,31 +234,31 @@ class DeviceManagerScreenTest {
         rockets.moveBoard(BEETLE, atlas)
         show()
         assertEquals(
-            listOf("Bench 2", "Network 228", "Beetle · Board ID 3 · A1B2C3D4", "Current Rocket: Atlas", NOT_READ),
+            listOf("Bench 2", "Network ID 228", "Beetle · Board ID 3 · A1B2C3D4", "Current Rocket: Atlas", NOT_READ),
             row("Bench 2"),
         )
         assertEquals(
-            listOf("Main", "Network 228", "Mantis · B7C8E150", "Current Rocket: Unassigned", NOT_READ),
+            listOf("Main", "Network ID 228", "Mantis · B7C8E150", "Current Rocket: Unassigned", NOT_READ),
             row("Main"),
         )
         assertEquals(
             listOf(
-                "Board 1177", "Network 228", "Flight computer · Board ID 5 · C3D41177", "Current Rocket: Unassigned",
+                "Board 1177", "Network ID 228", "Flight computer · Board ID 5 · C3D41177", "Current Rocket: Unassigned",
                 NOT_READ,
             ),
             row("Board 1177"),
         )
         // The other kinds, which a letter stands for, fly in none.  This one is on another network.
         assertEquals(
-            listOf("B", "Field Base", "⚠", "Network 7", "Base Station · E7F877AA", "Different network ID"),
+            listOf("B", "Field Base", "⚠", "Network ID 7", "Base Station · E7F877AA", "Different network ID"),
             row("Field Base"),
         )
-        assertEquals(listOf("?", "Unnamed", "Network 228", "Unknown type · F9A00102"), row("Unnamed"))
+        assertEquals(listOf("?", "Unnamed", "Network ID 228", "Unknown type · F9A00102"), row("Unnamed"))
 
         known.setRocketId(3, MANTIS, pusher = null)
         assertEquals(
             listOf(
-                "Main", "Network 228", "Mantis · Board ID 3 · B7C8E150", "queued", "Current Rocket: Unassigned",
+                "Main", "Network ID 228", "Mantis · Board ID 3 · B7C8E150", "queued", "Current Rocket: Unassigned",
                 NOT_READ, "⚠ Same Board ID as Bench 2",
             ),
             row("Main"),
@@ -272,7 +272,7 @@ class DeviceManagerScreenTest {
         assertEquals(0, count("Drawer"))
         rockets.moveBoard(NOT_SET_UP, atlas)
         assertEquals(
-            listOf("Drawer", "Network 228", "Flight computer · $NOT_SET_UP", "Current Rocket: Atlas", NOT_READ),
+            listOf("Drawer", "Network ID 228", "Flight computer · $NOT_SET_UP", "Current Rocket: Atlas", NOT_READ),
             row("Drawer"),
         )
     }
@@ -286,7 +286,7 @@ class DeviceManagerScreenTest {
         val move = "Set to “Backyard” (ID $BACKYARD)"
         show(store = store)
         assertEquals(
-            listOf("Board C3D4", "Network 0", "Flight computer · $BEETLE", "Current Rocket: Atlas", NOT_READ),
+            listOf("Board C3D4", "Network ID 0", "Flight computer · $BEETLE", "Current Rocket: Atlas", NOT_READ),
             row("Board C3D4"),
         )
         assertEquals(0, count(moveAll))

@@ -56,6 +56,7 @@ import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.KnownDevice
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
+import com.tinkerbug.tinkerrocket.session.MagCalNote
 import com.tinkerbug.tinkerrocket.session.OwnerCopy
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import kotlinx.coroutines.CoroutineScope
@@ -470,7 +471,7 @@ private fun DeviceRow(
                         Text("⚠", Modifier.semantics { contentDescription = "Different network ID" }, color = tr.statusWarn)
                     }
                     Text(
-                        "Network ${rec.effectiveNetworkID}",
+                        "Network ID ${rec.effectiveNetworkID}",
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                         color = if (mismatch) tr.statusWarn else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -547,9 +548,10 @@ internal fun InfoRow(
  * A board never read says so rather than "not calibrated".
  */
 @Composable
-private fun CalibrationDetailRows(cal: BoardCalibration?, connected: Boolean) {
+private fun CalibrationDetailRows(cal: BoardCalibration?, connected: Boolean, mag: MagCalNote?) {
     val c = cal ?: BoardCalibration()
     InfoRow("Magnetometer", BoardCalibration.rowText(c.mag))
+    mag?.let { CalibrationNote(it.text, it.isElsewhere) }
     InfoRow("Accelerometer", BoardCalibration.rowText(c.accel))
     InfoRow("Gyro", BoardCalibration.rowText(c.gyro))
     InfoRow("High-g alignment", BoardCalibration.highGRowText(c.highGAligned))
@@ -761,7 +763,11 @@ private fun KnownDeviceDetail(
                 Text("Info", style = MaterialTheme.typography.titleMedium)
                 if (rec.deviceType == BleDeviceType.ROCKET) InfoRow("Type", BoardText.boardLabel(rec.boardFamily))
                 InfoRow("Hardware ID", rec.unitID, FontFamily.Monospace)
-                if (rec.deviceType == BleDeviceType.ROCKET) CalibrationDetailRows(rec.calibration, connected)
+                if (rec.deviceType == BleDeviceType.ROCKET) {
+                    CalibrationDetailRows(
+                        rec.calibration, connected, rememberMagCalNote(rockets, unitID, rec.calibration?.mag),
+                    )
+                }
                 rec.lastSeenEpochMillis?.let { seen ->
                     InfoRow("Last seen", if (connected) "Now" else DateUtils.getRelativeTimeSpanString(seen).toString())
                 }

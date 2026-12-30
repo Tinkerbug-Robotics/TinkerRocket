@@ -481,11 +481,60 @@ final class BoardScreensTests: XCTestCase {
     func testTheChecklistSaysWhenTheAppTicksAStepAndWhenNot() async throws {
         let atlas = rocket("Atlas")
         let note = "Steps marked “auto” are verified by the app, not by hand. Once seen good they stay ticked until you "
-            + "reset. If the rocket reports one bad while it is on the pad, its tick comes off. “Board settings "
-            + "confirmed” also comes off when the board still has to be sent a setting."
+            + "reset. A tick with only an outline is held: it was seen good, and the app cannot look right now. "
+            + "If the rocket reports one bad while it is on the pad, its tick comes off. “Board settings confirmed” also "
+            + "comes off when the board still has to be sent a setting."
         let root = await host(checklist(atlas, on: fleet(knowing: [])))
         XCTAssertTrue(root.labels.contains(note), "\(root.labels)")
         XCTAssertTrue(note.contains("“\(PreflightItemKind.settingsSynced.defaultTitle)”"), "the step's own name")
+    }
+
+    /// Offered on an empty list, and only there. Nothing is added unasked.
+    func testAnEmptyChecklistOffersTheStarterList() async throws {
+        let atlas = rocket("Atlas"), borealis = rocket("Borealis")
+        preflight.addStep(PreflightItem(title: "Wadding"), to: list(borealis))
+        preflight.unassign(preflight.effectiveItems(for: list(atlas))[0].id, from: list(atlas))
+        XCTAssertEqual(preflight.effectiveItems(for: list(atlas)), [])
+        let root = await host(checklist(atlas, on: fleet(knowing: [])))
+        XCTAssertTrue(root.buttons.isSuperset(of: ["Use the Starter List", "Add Steps", "Copy Another Checklist"]), "\(root.buttons)")
+        XCTAssertEqual(preflight.effectiveItems(for: list(atlas)), [])
+
+        try await root.tap("Use the Starter List")
+        await settle()
+        XCTAssertEqual(preflight.effectiveItems(for: list(atlas)).map(\.title), PreflightStarter.steps.map(\.title))
+        XCTAssertTrue(root.labels.contains { $0.contains("0 of 10 steps done") }, "\(root.labels)")
+        XCTAssertTrue(root.buttons.isDisjoint(with: ["Use the Starter List", "Copy Another Checklist"]), "\(root.buttons)")
+        // The settings step in the Step Menu is the one that is used.
+        XCTAssertEqual(preflight.master.items.filter { $0.kind == .settingsSynced }.count, 1)
+    }
+
+    /// Seen good and not to be seen now is not the same as good now.
+    func testAHeldTickIsDrawnAsOne() async throws {
+        let atlas = rocket("Atlas")
+        let step = preflight.effectiveItems(for: list(atlas))[0]
+        preflight.record(PreflightObservation(verified: [step.id]), for: list(atlas))
+        let root = await host(checklist(atlas, on: fleet(knowing: [])))
+        XCTAssertTrue(root.labels.contains { $0.contains("Held, verified ") && $0.contains("Not connected") }, "\(root.labels)")
+        XCTAssertFalse(root.labels.contains { $0.hasPrefix("Verified") }, "\(root.labels)")
+    }
+
+    /// The main in the wrong unit: said on the list, from the rocket's own
+    /// numbers, with no link.
+    func testTheChecklistPointsOutAMainAboveTheExpectedApogee() async throws {
+        let atlas = rocket("Atlas")
+        func line() -> String? { root.labels.first { $0.contains("set above the expected apogee") } }
+        let root = await host(checklist(atlas, on: fleet(knowing: [])))
+        XCTAssertNil(line())
+        store.edit(atlas, own: [.pyro]) {
+            $0.pyro2Enabled = true
+            $0.pyro2TriggerMode = PyroTriggerRule.modeAltitudeOnDescent
+            $0.pyro2TriggerValue = 2000
+        }
+        await settle()
+        XCTAssertEqual(line()?.hasPrefix("CH2 is set above"), true, "\(root.labels)")
+        store.updateRocket(atlas) { $0.apogeeAglFt = 9000 }
+        await settle()
+        XCTAssertNil(line(), "the rocket flies higher")
     }
 
     /// The step on every rocket's list, after the settings one.
@@ -562,15 +611,24 @@ final class BoardScreensTests: XCTestCase {
     }
 
     /// The magnetometer is calibrated with the rocket around the board. In
-    /// another one that is to be done again: the card does not say it is saved.
+    /// another one that is to be done again. The card goes by what the board
+    /// says it has, never by the phone's copy, and says nothing before it has.
     func testTheRocketCardSaysWhenTheCalibrationIsFromAnotherRocket() async throws {
         let board = board()
         let atlas = rocket("Atlas", board: "BOARD1"), borealis = rocket("Borealis")
         report(board)
-        store.saveMagCal(MagCalData(offsetX: 1, offsetY: 2, offsetZ: 3, fieldR_uT: 48, residualUT: 1,
+        store.saveMagCal(MagCalData(offsetX: 0, offsetY: 0, offsetZ: 0, fieldR_uT: 48, residualUT: 1,
                                     calibratedOnUnitID: "BOARD1", calibratedAt: Date(), rocketId: atlas), for: "BOARD1")
         let root = await host(NavigationStack { ActiveRocketHeader(device: board) })
-        for (rocket, note) in [(atlas, "Cal saved"), (borealis, "Cal from another rocket"), (atlas, "Cal saved")] {
+        XCTAssertFalse(root.labels.contains { $0.contains("Calibrated") }, "\(root.labels)")
+        func boardSays(_ subType: MagCalSubType) {
+            var frame = [UInt8](repeating: 0, count: 1 + 36)   // MagCalStatusData, with no offset
+            frame[0] = 0xCA
+            frame[1 + 4] = subType.rawValue
+            board.handleFileOpsFrame(Data(frame))
+        }
+        boardSays(.applied)
+        for (rocket, note) in [(atlas, "Mag Calibrated"), (borealis, "Mag Calibrated in Another Rocket"), (atlas, "Mag Calibrated")] {
             store.moveBoard("BOARD1", to: rocket)
             await settle()
             XCTAssertTrue(root.labels.contains { $0.contains(", \(note), ") }, "\(root.labels)")
@@ -586,19 +644,18 @@ final class BoardScreensTests: XCTestCase {
         report(board)
         board.receive(report: "config_guid", ["gen": true])
         let root = await host(NavigationStack { ActiveRocketHeader(device: board) })
-        XCTAssertEqual(root.labels, ["Current Rocket, Atlas, Board A · Mantis, Uncalibrated, Reading this board's "
-                                     + "settings..."])
+        XCTAssertEqual(root.labels, ["Current Rocket, Atlas, Board A · Mantis, Reading this board's settings..."])
 
         syncer.attach(device: board, store: store)
         await settle()
         let shown = root.labels.joined(separator: "\n")
-        XCTAssertTrue(shown.contains("Flight Stabilization • RunCam • Pyro: None Enabled • Uncalibrated"), shown)
+        XCTAssertTrue(shown.contains("Flight Stabilization • RunCam • Pyro: None Enabled"), shown)
         XCTAssertFalse(shown.contains("Flight stabilization is"), shown)
 
         // The channels that are on, by name (#2157).
         store.edit(try XCTUnwrap(store.rocketOfBoard("BOARD1"))) { $0.pyro1Enabled = true; $0.pyro3Enabled = true }
         await settle()
-        XCTAssertTrue(root.labels.joined(separator: "\n").contains("RunCam • Pyro: CH1, CH3 • Uncalibrated"), "\(root.labels)")
+        XCTAssertTrue(root.labels.joined(separator: "\n").contains("RunCam • Pyro: CH1, CH3"), "\(root.labels)")
     }
 
     // MARK: - A connected board's settings
@@ -1764,14 +1821,14 @@ final class BoardScreensTests: XCTestCase {
             return labels(root).filter { ($0.hasSuffix(" step") || $0.hasSuffix(" steps")) && seen.insert($0).inserted }
         }
         var page = await rows(RocketDetailView(rocketId: atlas)), all = await rows(PreflightMasterView())
-        XCTAssertEqual(page, ["Pre-flight Checklist, 1 step"])
+        XCTAssertEqual(page, ["Preflight Checklist, 1 step"])
         XCTAssertEqual(all, ["Atlas, 1 step"])
 
         store.moveBoard("BOARD1", to: atlas)
         store.moveBoard("BOARD2", to: atlas)
         page = await rows(RocketDetailView(rocketId: atlas))
         all = await rows(PreflightMasterView())
-        XCTAssertEqual(page, ["Pre-flight Checklist, Board A, 1 step", "Pre-flight Checklist, Board B, 0 steps"])
+        XCTAssertEqual(page, ["Preflight Checklist, Board A, 1 step", "Preflight Checklist, Board B, 0 steps"])
         XCTAssertEqual(all, ["Atlas, Board A, 1 step", "Atlas, Board B, 0 steps"])
     }
 

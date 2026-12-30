@@ -234,7 +234,7 @@ struct RocketDetailView: View {
                 recoverySection(rocket)
 
                 Section {
-                    ChecklistRows(rocketId: rocket.id, title: "Pre-flight Checklist") {
+                    ChecklistRows(rocketId: rocket.id, title: "Preflight Checklist") {
                         Image(systemName: "checklist")
                     }
                 }
