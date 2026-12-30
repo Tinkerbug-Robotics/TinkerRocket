@@ -266,8 +266,19 @@ class TinkerRocketAppTest {
         return this
     }
 
+    /**
+     * A page greys its buttons while it waits for the board, which answers on
+     * the fleet's thread.  A tap in that moment does nothing, and what the test
+     * waits for after it would never come.
+     */
+    private fun SemanticsNodeInteraction.onceItTakesATap(text: String): SemanticsNodeInteraction {
+        fun isGreyed() = SemanticsProperties.Disabled in fetchSemanticsNode().config
+        if (isGreyed()) waitFor("\"$text\" can be tapped") { !isGreyed() }
+        return this
+    }
+
     private fun tap(text: String) {
-        compose.onNodeWithText(text).performScrollTo().performClick()
+        compose.onNodeWithText(text).onceItTakesATap(text).performScrollTo().performClick()
         settle()
         onFleet()
     }
@@ -479,7 +490,7 @@ class TinkerRocketAppTest {
 
     /** A button of the lines that do not scroll. */
     private fun press(text: String) {
-        compose.onNodeWithText(text).performClick()
+        compose.onNodeWithText(text).onceItTakesATap(text).performClick()
         settle()
         onFleet()
         settle()
