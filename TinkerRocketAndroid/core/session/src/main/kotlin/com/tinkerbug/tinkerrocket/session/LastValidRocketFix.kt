@@ -31,7 +31,11 @@ public data class LastValidRocketFix(
     val numSats: Int,
     /** When the rocket was heard with it ([heardAtMs]; injected clock, epoch millis). */
     val fixEpochMillis: Long,
-    /** Its receiver's own height. Only a base station sends it. */
+    /**
+     * Its receiver's own height, from a base station.  Over the rocket's own
+     * Bluetooth the board sends a 0 there, which is no height: with both
+     * connected the line under the arrow came and went (2026-12-30).
+     */
     val altitude: Altitude? = null,
 ) {
     public data class Altitude(val aboveEllipsoidM: Double, val heardAtMs: Long)
@@ -80,7 +84,8 @@ public data class LastValidRocketFix(
                 longitude = lon,
                 numSats = telemetry.numSats,
                 fixEpochMillis = heardAtMs,
-                altitude = telemetry.gnssAlt?.let { Altitude(it.toDouble(), heardAtMs) },
+                altitude = telemetry.gnssAlt?.takeIf { (telemetry.sourceRocketId ?: 0) > 0 }
+                    ?.let { Altitude(it.toDouble(), heardAtMs) },
             )
         }
 

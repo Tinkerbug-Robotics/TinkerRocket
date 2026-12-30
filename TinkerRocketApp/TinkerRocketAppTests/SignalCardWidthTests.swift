@@ -80,4 +80,52 @@ final class SignalCardWidthTests: XCTestCase {
         XCTAssertEqual(height(.large, width: 343), height(.large, width: 700))
         XCTAssertEqual(height(.xLarge, width: 408), height(.xLarge, width: 700))
     }
+
+    // MARK: In flight nothing moves (owner, 2026-12-30)
+
+    private func height(_ view: some View) -> CGFloat {
+        UIHostingController(rootView: view).sizeThatFits(in: CGSize(width: 343, height: 2000)).height
+    }
+
+    /// What the Flight card says in flight has its place before it is there.
+    func testTheFlightCardIsAsHighFromTheLaunchToTheLanding() {
+        let now = Date()
+        let launched = now.addingTimeInterval(-26)
+        var climbing = TelemetryData()
+        climbing.pressure_alt = 120
+        climbing.altitude_rate = 90
+        var falling = climbing
+        falling.altitude_rate = -20
+        falling.max_alt_m = 866
+        falling.max_speed_mps = 167
+        let drogue = FlightSeen.Canopy(kind: .drogue, altAglM: 476, at: now.addingTimeInterval(-3))
+        let main = FlightSeen.Canopy(kind: .main, altAglM: 210, at: now.addingTimeInterval(-1))
+        let down = now.addingTimeInterval(45)
+        let heights = [
+            height(FlightCard(telemetry: climbing, phase: .boost, seen: nil, now: now)),
+            height(FlightCard(telemetry: climbing, phase: .coast, seen: FlightSeen(launchedAt: launched), now: now)),
+            height(FlightCard(telemetry: falling, phase: .descent,
+                              seen: FlightSeen(launchedAt: launched, touchdownAt: down, overdueAt: down), now: now)),
+            height(FlightCard(telemetry: falling, phase: .descent,
+                              seen: FlightSeen(launchedAt: launched, canopies: [drogue, main], touchdownAt: down,
+                                               overdueAt: down), now: now)),
+        ]
+        XCTAssertEqual(Set(heights).count, 1, "\(heights)")
+    }
+
+    /// Nor does the Signal card grow when the rocket climbs above the phone.
+    func testTheHeightUnderTheArrowHasItsPlaceInFlight() {
+        let phone = LocationManager(access: .allowed)
+        phone.locationManager(CLLocationManager(), didUpdateLocations: [
+            CLLocation(coordinate: .init(latitude: 38, longitude: -122), altitude: 100, horizontalAccuracy: 5,
+                       verticalAccuracy: 5, timestamp: Date())])
+        func card(altitude: Double?, holds: Bool = true) -> CGFloat {
+            let fix = LastValidRocketFix(rocketID: 1, latitude: 38.005, longitude: -122, numSats: 14, fixDate: Date(),
+                                         altitude: altitude.map { .init(aboveEllipsoidM: $0, heardAt: Date()) })
+            return height(SignalStrengthView(telemetry: TelemetryData(), radio: TelemetryData(), bleRSSI: -61,
+                                             isBaseStation: true, locationManager: phone, rocketFix: fix, holdsHeight: holds))
+        }
+        XCTAssertEqual(card(altitude: nil), card(altitude: 1732))
+        XCTAssertEqual(card(altitude: nil), card(altitude: nil, holds: false), "its place makes the card no taller")
+    }
 }
