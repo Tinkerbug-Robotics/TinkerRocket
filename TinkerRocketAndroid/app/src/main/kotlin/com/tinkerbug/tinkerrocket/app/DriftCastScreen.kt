@@ -90,6 +90,7 @@ fun DriftCastScreen(
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("driftcast", Context.MODE_PRIVATE) }
 
+    AskForLocation(container.phoneLocation)
     // Phone GPS backs Use GPS + the first-open auto-seed.
     DisposableEffect(Unit) {
         container.phoneLocation.start()

@@ -33,7 +33,6 @@ import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Straighten
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -54,6 +53,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -116,17 +116,17 @@ fun ScannerScreen(
     val reconnecting by fleet.isReconnecting.collectAsState()
     val tr = TrTheme.colors
     // #1413: nothing used to ask the adapter anything — the user found out it
-    // was off by tapping Scan and reading the exception. This screen is only
-    // reached with the permission granted (MainActivity gates on it), so the
-    // adapter is the state left to watch.
-    val bluetooth = rememberBluetoothAvailability()
+    // was off by tapping Scan and reading the exception.
+    val pageBluetooth = rememberPageBluetooth(fleet)
+    val bluetooth = pageBluetooth.availability
     val enableBluetooth = rememberBluetoothEnableLauncher()
+    val context = LocalContext.current
     // #1413: clear a "Bluetooth is off" the fleet was left holding once the
     // radio is back, so the pill stops asserting something that is no longer
     // true. Keyed on the state, so it fires on the change and not on every
     // recomposition.
     LaunchedEffect(bluetooth) {
-        if (bluetooth.canScan) fleet.onBluetoothAvailable()
+        if (bluetooth == BluetoothAvailability.READY) fleet.onBluetoothAvailable()
     }
 
     Column(
@@ -177,6 +177,7 @@ fun ScannerScreen(
             }
         }
 
+        LocalFleetOwner.current?.let { OwnerLines(it) }
         BoardsThatLeftTheirRocket(fleet.knownDevices, rockets)
 
         // docs/plans/rockets-and-devices.md: Rockets at the top, then My
@@ -221,7 +222,7 @@ fun ScannerScreen(
         ) {
             TrCompactButton(
                 "Scan", tr.scan,
-                onClick = { fleet.scan(userInitiated = true) },
+                onClick = pageBluetooth.scan,
                 // #1413: a scan that cannot run should not offer itself.
                 enabled = !scanning && bluetooth.canScan,
             )
@@ -256,7 +257,10 @@ fun ScannerScreen(
                 bluetooth.fix.label?.let { label ->
                     TrCompactButton(
                         label, tr.scan,
-                        onClick = { if (bluetooth.fix == BluetoothFix.ENABLE_BLUETOOTH) enableBluetooth() },
+                        onClick = {
+                            if (bluetooth.fix == BluetoothFix.ENABLE_BLUETOOTH) enableBluetooth()
+                            else context.openAppSettings()
+                        },
                     )
                 }
             }
@@ -469,7 +473,7 @@ internal fun DeviceRow(
 internal fun AddDevice(
     fleet: FleetManager<DeviceSession>,
     rockets: RocketProfileStore,
-    bluetooth: BluetoothAvailability,
+    bluetooth: PageBluetooth,
     onClose: () -> Unit,
     /** Closed by a pick, which is connecting. */
     onPicked: () -> Unit = onClose,
@@ -484,8 +488,8 @@ internal fun AddDevice(
         rowOf = rowOf,
         connectedIds = devices.keys,
         scanning = scanning,
-        bluetooth = bluetooth,
-        onScan = { fleet.scan(userInitiated = true) },
+        bluetooth = bluetooth.availability,
+        onScan = bluetooth.scan,
         onConnect = { dev -> connect(dev); onPicked() },
         onDone = { fleet.stopScanning(); onClose() },
     )
@@ -558,41 +562,4 @@ internal fun AddDeviceDialog(
             TextButton(onClick = onScan, enabled = !scanning && bluetooth.canScan) { Text("Scan again") }
         },
     )
-}
-
-/**
- * #1413: [permanentlyDenied] is the difference between "we have not asked yet"
- * and "you said no twice". In the second case Android auto-denies without
- * showing a dialog, so the Grant button did nothing whatsoever and the screen
- * repeated the same first-run copy — the dead end this issue is about. Settings
- * is the only route left, so offer it.
- */
-@Composable
-fun PermissionScreen(
-    permanentlyDenied: Boolean = false,
-    onRequest: () -> Unit,
-    onOpenSettings: () -> Unit = {},
-) {
-    Column(
-        Modifier.fillMaxSize().padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text("Bluetooth access needed", style = MaterialTheme.typography.titleLarge)
-        Text(
-            "TinkerRocket needs Nearby devices permission to reach your " +
-                "flight computers over Bluetooth.",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        if (permanentlyDenied) {
-            Text(
-                "Android won't ask again. Turn on Nearby devices in " +
-                    "Settings › Permissions.",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Button(onClick = onOpenSettings) { Text("Open Settings") }
-        } else {
-            Button(onClick = onRequest) { Text("Grant") }
-        }
-    }
 }

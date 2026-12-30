@@ -8,7 +8,7 @@ package com.tinkerbug.tinkerrocket.session
  * `BleTransportException("BLE scanner unavailable (adapter off?)")` and
  * [FleetManager] put `e.message` straight into the status pill, question mark
  * and all. Nothing checked the adapter, nothing offered a way to turn it on,
- * and the permission screen could not tell "never asked" from "denied".
+ * and nothing could tell "never asked" from "denied".
  *
  * The decisions live here, free of Android imports, so they can be tested
  * without a device or a robot — the states themselves need a phone with its
@@ -25,7 +25,16 @@ public enum class BluetoothAvailability {
     /** Adapter present and permitted, but switched off. */
     ADAPTER_OFF,
 
-    /** BLUETOOTH_SCAN / BLUETOOTH_CONNECT not granted. */
+    /**
+     * The phone was never asked: a tap on Scan does that (user, 2026-12-30:
+     * nothing is asked as the app opens).
+     */
+    NOT_ASKED,
+
+    /** Refused once. The next Scan asks again. */
+    PERMISSION_REFUSED,
+
+    /** BLUETOOTH_SCAN / BLUETOOTH_CONNECT refused, and Android asks no more. */
     PERMISSION_DENIED,
 
     /** No Bluetooth hardware at all. */
@@ -37,7 +46,8 @@ public enum class BluetoothAvailability {
         get() = when (this) {
             READY -> "Bluetooth ready"
             ADAPTER_OFF -> "Bluetooth is off"
-            PERMISSION_DENIED -> "Bluetooth access needed"
+            NOT_ASKED -> "Not connected"
+            PERMISSION_REFUSED, PERMISSION_DENIED -> "Bluetooth access needed"
             NO_ADAPTER -> "Bluetooth not supported"
             UNKNOWN -> "Bluetooth not ready"
         }
@@ -49,8 +59,10 @@ public enum class BluetoothAvailability {
      */
     public val advice: String?
         get() = when (this) {
-            READY, UNKNOWN -> null
+            READY, UNKNOWN, NOT_ASKED -> null
             ADAPTER_OFF -> "Turn Bluetooth on to find your flight computers."
+            PERMISSION_REFUSED -> "TinkerRocket needs the Nearby devices permission to find your boards. " +
+                "Tap Scan to allow it."
             PERMISSION_DENIED -> "TinkerRocket was denied the Nearby devices permission."
             // Nothing the reader can do, and nothing has gone wrong.
             NO_ADAPTER -> null
@@ -65,11 +77,14 @@ public enum class BluetoothAvailability {
         get() = when (this) {
             ADAPTER_OFF -> BluetoothFix.ENABLE_BLUETOOTH
             PERMISSION_DENIED -> BluetoothFix.APP_SETTINGS
-            READY, NO_ADAPTER, UNKNOWN -> BluetoothFix.NONE
+            READY, NO_ADAPTER, UNKNOWN, NOT_ASKED, PERMISSION_REFUSED -> BluetoothFix.NONE
         }
 
-    /** Whether a scan could actually run; the Scan control gates on it. */
-    public val canScan: Boolean get() = this == READY
+    /**
+     * Whether a scan could actually run, once the phone has asked if it still
+     * can; the Scan control gates on it.
+     */
+    public val canScan: Boolean get() = this == READY || this == NOT_ASKED || this == PERMISSION_REFUSED
 
     public companion object {
         /**
@@ -81,14 +96,26 @@ public enum class BluetoothAvailability {
         public fun of(
             hasAdapter: Boolean,
             adapterOn: Boolean,
-            permissionsGranted: Boolean,
+            nearby: NearbyDevices,
         ): BluetoothAvailability = when {
             !hasAdapter -> NO_ADAPTER
-            !permissionsGranted -> PERMISSION_DENIED
+            nearby == NearbyDevices.NOT_ASKED -> NOT_ASKED
+            nearby == NearbyDevices.REFUSED -> PERMISSION_REFUSED
+            nearby == NearbyDevices.REFUSED_FOR_GOOD -> PERMISSION_DENIED
             !adapterOn -> ADAPTER_OFF
             else -> READY
         }
     }
+}
+
+/** The user's answer when the phone asked about the Nearby devices permission. */
+public enum class NearbyDevices {
+    ALLOWED,
+    NOT_ASKED,
+    REFUSED,
+
+    /** Refused twice: Android answers no by itself from here on. */
+    REFUSED_FOR_GOOD,
 }
 
 /** The action offered next to a [BluetoothAvailability.advice] line. */

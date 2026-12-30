@@ -37,6 +37,9 @@ re-run needlessly.
 
 ## Group 1 — Permissions and cold-start ✅ DONE 2026-07-29 (found a crash)
 
+Since 2026-12-30 the app asks for nothing as it opens, never for notifications, and has no permission page: the first Scan
+asks (`rockets-and-devices.md`, "What the phone asks"). `app-bench-checks.md` has the new check.
+
 - [x] All permissions denied → **PASS**. No crash; the app explains itself — "Bluetooth access
       needed / TinkerRocket finds and talks to your flight computers over Bluetooth.
       Nearby-devices permission is required." with a Grant button. Correctly gates on BLE only

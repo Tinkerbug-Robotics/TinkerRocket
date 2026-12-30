@@ -205,6 +205,7 @@ struct DashboardView: View {
                         .loraRegionSync(fleet)
                     } else {
                         // --- Not connected ---
+                        OwnerLines(fleet: fleet)
                         LeftRocketLines(devices: fleet.knownDevices)
 
                         // Rockets: every rocket and its settings, editable
@@ -350,6 +351,9 @@ struct DashboardView: View {
         .environmentObject(fleet)
         .onAppear {
             attachActiveDevice()
+            // After the first tap on Scan, right behind the question about
+            // Bluetooth.
+            fleet.onBluetoothAllowed = { [locationManager] in locationManager.ask() }
         }
         .onChange(of: fleet.isConnected) { connected in
             attachActiveDevice()
@@ -361,7 +365,8 @@ struct DashboardView: View {
         // The front page looks for boards by itself. Not after a drop: the
         // dashboard is still there, with what the board said last.
         .onChange(of: fleet.showsDashboard) { shows in
-            if !shows && !fleet.isScanning { fleet.startScanning() }
+            // Not before the phone was asked about Bluetooth: Scan does that.
+            if !shows && !fleet.isScanning && fleet.bluetoothAvailability != .notAsked { fleet.startScanning() }
         }
         // #375: the syncer/announcer used to attach only on the fleet's 0→1
         // connection edge, but the real lifecycle is per-BLEDevice — every
@@ -605,6 +610,7 @@ struct ConnectedFleetView: View {
             PairSwitcherView(fleet: fleet)
         }
 
+        OwnerLines(fleet: fleet)
         AttentionCard(notes: warnings)
 
         if let shown = fleet.shownRocket {
@@ -3200,6 +3206,36 @@ extension View {
 
 // MARK: - Signal Strength Tile
 
+/// Why there is no arrow, and the way to it (Android: `LocationAsk`).
+struct LocationAskLine: View {
+    let locationManager: LocationManager
+    @Environment(\.openURL) private var openURL
+
+    static let text = "Allow location to show direction and distance to the rocket."
+    static let allow = "Allow Location"
+    static let settings = "Open Settings"
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text(Self.text)
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+            // iOS asks once. After a no, its own settings are the way.
+            Button(locationManager.access == .notAsked ? Self.allow : Self.settings) {
+                if locationManager.access == .notAsked {
+                    locationManager.ask()
+                } else if let url = URL(string: UIApplication.openSettingsURLString) {
+                    openURL(url)
+                }
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.bordered)
+        }
+    }
+}
+
 struct SignalStrengthView: View {
     let telemetry: TelemetryData
     /// The rocket's newest frame over the radio, for the LoRa bar: `telemetry`
@@ -3287,7 +3323,7 @@ struct SignalStrengthView: View {
                                 .foregroundColor(.secondary)
                         }
                     }
-                } else if let locMgr = locationManager {
+                } else if let locMgr = locationManager, locMgr.access == .allowed {
                     // Say why the arrow is hidden instead of showing nothing.
                     // "phone" = app hasn't received a phone location yet (NOT a
                     // signal-quality problem); "rocket" = no GNSS fix latched yet.
@@ -3336,6 +3372,10 @@ struct SignalStrengthView: View {
                     )
                 }
                 .opacity(isLost ? 0.5 : 1)
+            }
+
+            if let locationManager, locationManager.access != .allowed {
+                LocationAskLine(locationManager: locationManager)
             }
 
             // #150: network-id mismatch drops — the failure that used to be
