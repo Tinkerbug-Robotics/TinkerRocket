@@ -23,7 +23,9 @@ struct LastValidRocketFix: Equatable {
     let numSats: Int
     /// When the rocket was heard with it (`TelemetryData.heardAt`).
     let fixDate: Date
-    /// Its receiver's own height. Only a base station sends it.
+    /// Its receiver's own height, from a base station. Over the rocket's own
+    /// Bluetooth the board sends a 0 there, which is no height: with both
+    /// connected the line under the arrow came and went (2026-12-30).
     var altitude: Altitude? = nil
 
     struct Altitude: Equatable {
@@ -74,7 +76,8 @@ struct LastValidRocketFix: Equatable {
             longitude: lon,
             numSats: telemetry.num_sats,
             fixDate: heardAt,
-            altitude: telemetry.gnss_alt.map { Altitude(aboveEllipsoidM: Double($0), heardAt: heardAt) }
+            altitude: (telemetry.source_rocket_id ?? 0) > 0
+                ? telemetry.gnss_alt.map { Altitude(aboveEllipsoidM: Double($0), heardAt: heardAt) } : nil
         )
     }
 

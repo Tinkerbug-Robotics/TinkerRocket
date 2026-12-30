@@ -57,6 +57,11 @@ enum RocketFreshness: Equatable {
         return age < 60 ? "\(Int(age)) s" : "\(Int(age) / 60) min"
     }
 
+    var isLost: Bool {
+        if case .lost = self { return true }
+        return false
+    }
+
     /// How much to fade the values fed by this stream.
     var cardOpacity: Double {
         switch self {
