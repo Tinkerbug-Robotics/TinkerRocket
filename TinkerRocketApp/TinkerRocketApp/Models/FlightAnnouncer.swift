@@ -47,10 +47,12 @@ protocol TelemetryAnnouncer: AnyObject {
     /// whether the dashboard shows more than this one. Nil when it is not
     /// known which rocket that is.
     var voiceRocket: () -> VoiceRocket? { get set }
-    /// The relayed rocket it was last handed a frame of, over whichever link: a
-    /// base station that is back goes on with that flight, or hands over to
-    /// another.
+    /// The rocket it was last handed a frame of, over whichever link: a base
+    /// station that is back goes on with that flight, or hands over to another.
     var streamRocketID: UInt8? { get set }
+    /// A base station is connected, set by the fleet: without one no real
+    /// flight is called out.
+    var hasBaseStation: () -> Bool { get set }
     /// The recovery settings of the rocket whose frame it was handed, set by
     /// the fleet. Nil when it is not known which rocket that is: a deployment
     /// is called then, but not graded.
@@ -77,6 +79,10 @@ extension TelemetryAnnouncer {
     }
     var recovery: () -> RecoveryProfile? {
         get { { nil } }
+        set {}
+    }
+    var hasBaseStation: () -> Bool {
+        get { { true } }
         set {}
     }
 }
@@ -143,6 +149,9 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
     /// when a callout needs it, never per frame.
     var voiceRocket: () -> VoiceRocket? = { nil }
 
+    /// Read when voice is switched on (`TelemetryAnnouncer.hasBaseStation`).
+    var hasBaseStation: () -> Bool = { true }
+
     // MARK: - Private State
 
     private var cancellables = Set<AnyCancellable>()
@@ -157,7 +166,7 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
     private var lastAltitudeAnnounceTime: Date = .distantPast
     private var lastDescentAnnounceTime: Date = .distantPast
 
-    // One-shot event tracking (reset on PRELAUNCH)
+    // One-shot event tracking (reset by `isNewFlight`)
     private var liftoffAnnounced = false
     /// When the last live frame was handed over, for `liftoffMaxGap`.
     private var lastLiveFrameAt: Date?
@@ -269,7 +278,7 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
                     // current phone volume. Without this the toggle is
                     // silent and the operator can't tell if it's working
                     // until the first in-flight callout fires.
-                    self.speech.speak("Voice ready", interrupt: true)
+                    self.speech.speak(VoiceWords.ready(hasBaseStation: self.hasBaseStation()), interrupt: true)
                 } else {
                     self.speech.stop()
                     self.speech.deactivate()
@@ -370,8 +379,8 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
         let prevAt = lastLiveFrameAt
         lastLiveFrameAt = now()
 
-        // --- Reset on PRELAUNCH transition ---
-        if state == "PRELAUNCH" && prev?.state != "PRELAUNCH" {
+        // --- Reset for a new flight ---
+        if Self.isNewFlight(telemetry, after: prev) {
             resetFlightState()
             // Capture launch location from current GPS
             if let lat = telemetry.latitude, let lon = telemetry.longitude,
@@ -532,6 +541,22 @@ class FlightAnnouncer: NSObject, ObservableObject, TelemetryAnnouncer {
     }
 
     // MARK: - Event Detectors
+
+    /// What was said of the flight before is behind it. PRELAUNCH says so for a
+    /// rocket on the pad, but it needs a GNSS fix: indoors a simulated flight
+    /// goes from READY to INFLIGHT, and a second one stayed mute. So does a
+    /// simulation's start, and its Stop, after which nothing may be called of a
+    /// descent that was broken off.
+    static func isNewFlight(_ telemetry: TelemetryData, after prev: TelemetryData?) -> Bool {
+        if telemetry.state == "PRELAUNCH" { return prev?.state != "PRELAUNCH" }
+        guard let prev else { return false }
+        if telemetry.sim_active {
+            // Started; or started again, its Stop unheard over the radio.
+            return prev.sim_active ? prev.state == "LANDED" && telemetry.state != "LANDED" : prev.state != "INFLIGHT"
+        }
+        // A frame that only lost the flag is the same flight.
+        return prev.sim_active && telemetry.state != "INFLIGHT" && telemetry.state != "LANDED"
+    }
 
     /// The first frame of a flight, straight after one on the pad. A flight
     /// joined later (voice switched on, a link that came back) has no liftoff

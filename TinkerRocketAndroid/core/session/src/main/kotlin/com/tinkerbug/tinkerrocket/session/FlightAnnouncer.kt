@@ -37,9 +37,8 @@ public interface TelemetryAnnouncer {
     public val landingCalled: Boolean get() = false
 
     /**
-     * The relayed rocket it was last handed a frame of, over whichever link: a
-     * base station that is back goes on with that flight, or hands over to
-     * another.
+     * The rocket it was last handed a frame of, over whichever link: a base
+     * station that is back goes on with that flight, or hands over to another.
      */
     public var streamRocketId: Int?
         get() = null
@@ -142,6 +141,11 @@ public class FlightAnnouncer(
      */
     private val voiceRocket: () -> VoiceRocket? = { null },
     /**
+     * A base station is connected: without one no real flight is called out.
+     * Read when voice is switched on.
+     */
+    private val hasBaseStation: () -> Boolean = { true },
+    /**
      * Run an action at a moment on [clock] (ms) on the fleet thread; calling
      * the returned function drops it. The predicted landing call is the one
      * callout that has to fire with no frame arriving. The default schedules
@@ -165,7 +169,7 @@ public class FlightAnnouncer(
     private var lastAltitudeAnnounceMs: Long = Long.MIN_VALUE / 2
     private var lastDescentAnnounceMs: Long = Long.MIN_VALUE / 2
 
-    // One-shot events (reset on the PRELAUNCH transition)
+    // One-shot events (reset by [isNewFlight])
     private var liftoffAnnounced = false
 
     /** When the last live frame was handed over, for [LIFTOFF_MAX_GAP_MS]. */
@@ -211,7 +215,7 @@ public class FlightAnnouncer(
             // Audible confirmation at the current phone volume — without it
             // the toggle is silent and the operator can't tell voice works
             // until the first in-flight callout.
-            announceImmediate("Voice ready")
+            announceImmediate(VoiceWords.ready(hasBaseStation()))
         } else {
             speech.stop()
         }
@@ -259,8 +263,8 @@ public class FlightAnnouncer(
         val prevMs = lastLiveFrameMs
         lastLiveFrameMs = clock()
 
-        // Reset on the PRELAUNCH transition; capture launch position.
-        if (state == "PRELAUNCH" && prev?.state != "PRELAUNCH") {
+        // Reset for a new flight; capture launch position.
+        if (isNewFlight(telemetry, prev)) {
             resetFlightState()
             captureLaunchLocation(telemetry)
         }
@@ -404,6 +408,25 @@ public class FlightAnnouncer(
     }
 
     // ── Event detectors ──────────────────────────────────────────────────
+
+    /**
+     * What was said of the flight before is behind it. PRELAUNCH says so for a
+     * rocket on the pad, but it needs a GNSS fix: indoors a simulated flight
+     * goes from READY to INFLIGHT, and a second one stayed mute. So does a
+     * simulation's start, and its Stop, after which nothing may be called of a
+     * descent that was broken off.
+     */
+    private fun isNewFlight(telemetry: TelemetryData, prev: TelemetryData?): Boolean {
+        val state = telemetry.state
+        if (state == "PRELAUNCH") return prev?.state != "PRELAUNCH"
+        if (prev == null) return false
+        if (telemetry.simActive) {
+            // Started; or started again, its Stop unheard over the radio.
+            return if (prev.simActive) prev.state == "LANDED" && state != "LANDED" else prev.state != "INFLIGHT"
+        }
+        // A frame that only lost the flag is the same flight.
+        return prev.simActive && state != "INFLIGHT" && state != "LANDED"
+    }
 
     /**
      * The first frame of a flight, straight after one on the pad.  A flight

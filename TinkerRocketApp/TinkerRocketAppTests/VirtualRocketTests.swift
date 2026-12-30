@@ -93,8 +93,8 @@ final class VirtualRocketTests: XCTestCase {
         // `device.parseTelemetryData` (VirtualRocket.swift:65), which is also
         // where the #968 past-apogee latch is applied.  Decoding straight to
         // TelemetryData here would skip that and test a path nothing uses.
-        // A base station, as `VirtualRocketDriver`'s device is: voice is
-        // base-station only, so a rocket link would never speak.
+        // A base station, as `VirtualRocketDriver`'s device is: a real flight
+        // is never called out over a rocket's own link.
         let device = BLEDevice(peripheral: nil, name: "TR-B-Virtual")
         device.flightAnnouncer = announcer
 

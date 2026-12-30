@@ -82,9 +82,9 @@ final class FlightAnnouncerDispatchTests: XCTestCase {
                        ["PRELAUNCH", "INFLIGHT", "LANDED"])
     }
 
-    /// Voice is base-station only.  The fleet never routes the announcer to a
-    /// direct rocket link, and if one holds it anyway its frames still must
-    /// not be spoken: that link leaves range at launch.
+    /// With no base station a rocket's own link holds the announcer, for its
+    /// simulated flights (`AnnouncerRoutingTests`).  A real one must not be
+    /// spoken: that link leaves range at launch.
     func testDirectRocketTelemetry_NeverReachesTheAnnouncer() {
         let rocket = makeRocket()
         let spy = SpyAnnouncer()
