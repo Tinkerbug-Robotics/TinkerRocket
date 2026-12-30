@@ -99,6 +99,7 @@ import com.tinkerbug.tinkerrocket.session.FirmwareStamp
 import com.tinkerbug.tinkerrocket.session.FleetDashboard
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.HeadingMath
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
@@ -596,6 +597,7 @@ private fun AttentionBanners(
     phase: DisplayPhase,
     features: AppFeatures,
 ) {
+    val vibrate = rememberHaptics()
     val simLaunched by session.simLaunched.collectAsState()
     val groundTestActive by session.groundTestActive.collectAsState()
     val startRefusal by session.startRefusal.collectAsState()
@@ -616,7 +618,7 @@ private fun AttentionBanners(
     // It decides whether anyone may go near the rocket, so before the rest.
     RestoredFlight.cardText(telemetry, relayed = session.isBaseStation)?.let {
         val answer by session.restoredFlightAnswer.collectAsState()
-        RestoredFlightCard(it, answer, onEnd = session::endRestoredFlight)
+        RestoredFlightCard(it, answer) { vibrate(HapticTap.END_RESTORED_FLIGHT); session.endRestoredFlight() }
     }
     // #1061: the rocket's REPORTED sim bit OR the local launch latch.  The
     // latch alone dies on a BLE reconnect (a new DeviceSession per reconnect),
@@ -624,7 +626,10 @@ private fun AttentionBanners(
     // banner up as long as the sim actually runs.  Same rule as iOS (#393).
     val simOrder = relayOrders[RelayOrder.Kind.SIMULATION]
     if (SimBanner.isShown(phase, simLaunched, telemetry)) {
-        SimModeBanner(SimBanner.isFinished(telemetry), simOrder, onStop = session::stopSimulation)
+        SimModeBanner(
+            SimBanner.isFinished(telemetry), simOrder,
+            onStop = { vibrate(HapticTap.SIM_STOP); session.stopSimulation() },
+        )
     } else {
         // Through a base station: the rocket did not take the start.
         simOrder?.line?.let { StartRefusedBanner(it.text) { session.forgetRelayOrder(RelayOrder.Kind.SIMULATION) } }
@@ -634,6 +639,7 @@ private fun AttentionBanners(
     // banner carrying Stop is part of the feature, not decoration.
     if (groundTestActive) {
         WarningCard("GROUND TEST", "Fins move with live sensors. Keep clear.", "Stop test") {
+            vibrate(HapticTap.GROUND_TEST)
             session.setGroundTestActive(false)
         }
     }
@@ -820,16 +826,19 @@ private fun PowerButton(
     name: () -> String,
 ) {
     val tr = TrTheme.colors
+    val vibrate = rememberHaptics()
     val poweringOn by session.poweringOn.collectAsState()
     // The board it was asked of, whatever is on screen by the time of the answer.
     var asked by remember { mutableStateOf<Pair<DeviceSession, PowerOffPrompt>?>(null) }
     asked?.let { (board, prompt) ->
-        PowerOffQuestion(prompt, onPowerOff = { board.beginPowerOff() }, onClose = { asked = null })
+        PowerOffQuestion(
+            prompt, onPowerOff = { vibrate(HapticTap.POWER_OFF); board.beginPowerOff() }, onClose = { asked = null },
+        )
     }
     if (phase == DisplayPhase.OFF) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Button(
-                onClick = { session.beginPowerOn() }, Modifier.fillMaxWidth(),
+                onClick = { vibrate(HapticTap.POWER_ON); session.beginPowerOn() }, Modifier.fillMaxWidth(),
                 enabled = !poweringOn && !LocalLinkDropped.current,
                 colors = ButtonDefaults.buttonColors(containerColor = tr.verdictOk, contentColor = Color.White),
             ) { Text(if (poweringOn) "Powering on…" else "Power on") }
@@ -1054,6 +1063,7 @@ private fun ToolsCard(
     onTool: (String?) -> Unit,
 ) = RocketCard("Tools") {
     val tr = TrTheme.colors
+    val vibrate = rememberHaptics()
     val connected by session.isConnected.collectAsState()
     val simLaunched by session.simLaunched.collectAsState()
     val groundTestActive by session.groundTestActive.collectAsState()
@@ -1093,7 +1103,7 @@ private fun ToolsCard(
                 TrCompactButton(
                     if (groundTestActive) "Stop test" else "Ground test",
                     if (groundTestActive) tr.statusWarn else tr.servoTest,
-                    { session.setGroundTestActive(!groundTestActive) },
+                    { vibrate(HapticTap.GROUND_TEST); session.setGroundTestActive(!groundTestActive) },
                     enabled = groundTestActive || (onPad && !simLaunched),
                 )
             }

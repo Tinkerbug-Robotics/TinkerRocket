@@ -616,7 +616,10 @@ struct PyroTestView: View {
                 // base-station link has no rail signal (the LoRa packet does
                 // not carry it).
                 let block = device.pyroTestBlock(of: target.boardID)
-                Button(action: startCountdown) {
+                Button {
+                    Haptics.play(.fire)
+                    startCountdown()
+                } label: {
                     Text("FIRE")
                         .font(.title2.weight(.heavy))
                         .foregroundColor(.white)
@@ -632,7 +635,10 @@ struct PyroTestView: View {
                 }
 
             case .countdown:
-                Button(action: safeRocket) {
+                Button {
+                    Haptics.play(.stopFire)
+                    safeRocket()
+                } label: {
                     Text("STOP")
                         .font(.title2.weight(.heavy))
                         .foregroundColor(.white)

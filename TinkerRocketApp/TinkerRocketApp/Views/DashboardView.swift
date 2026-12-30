@@ -494,6 +494,12 @@ struct DashboardView: View {
         // descent rates, by the callouts and on the Flight card, and the
         // landing prediction is made with them.
         fleet.settingsOf = { [weak profileStore] in profileStore?.profile(boundToUnitID: $0) }
+        // #2157: what is said of a rocket goes by the row the dashboard shows
+        // of it, whether or not the dashboard is on screen.
+        fleet.alerts.rows = { [weak fleet, profileStore, syncer] now in
+            fleet?.namedRows(store: profileStore, syncer: syncer, phone: nil, now: now) ?? []
+        }
+        fleet.alerts.start()
 
         // Settings only go over a direct rocket link; the base station is a
         // read-only display and never receives any.
@@ -528,6 +534,7 @@ struct DisconnectQuestion: ViewModifier {
         content.alert(prompt.title, isPresented: $isAsking) {
             ForEach(Array(zip(boards, prompt.buttons)), id: \.0.id) { board, label in
                 Button(label, role: .destructive) {
+                    Haptics.play(.disconnect)
                     // The last one: the page closes, so nothing goes on looking
                     // for a board that dropped, either.
                     if boards.count == 1 { fleet.forgetLostLinks() }
@@ -538,7 +545,10 @@ struct DisconnectQuestion: ViewModifier {
                 }
             }
             if let all = prompt.all {
-                Button(all, role: .destructive) { fleet.disconnectAll() }
+                Button(all, role: .destructive) {
+                    Haptics.play(.disconnect)
+                    fleet.disconnectAll()
+                }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -562,6 +572,7 @@ struct PowerOffQuestion: ViewModifier {
         content.alert(asked?.prompt.title ?? "", isPresented: Binding { asked?.isUp ?? false } set: { asked?.isUp = $0 },
                       presenting: asked) { asked in
             Button("Power Off", role: .destructive) {
+                Haptics.play(.powerOff)
                 asked.device.beginPowerOff()
             }
             Button("Cancel", role: .cancel) {}
@@ -906,8 +917,10 @@ struct ConnectedDashboardView: View {
 
         // It decides whether anyone may go near the rocket, so before the rest.
         if let text = RestoredFlight.cardText(telemetry, relayed: relayed) {
-            RestoredFlightCard(text: text, answer: device.restoredFlightAnswer, connected: device.isConnected,
-                               onEnd: device.endRestoredFlight)
+            RestoredFlightCard(text: text, answer: device.restoredFlightAnswer, connected: device.isConnected) {
+                Haptics.play(.endRestoredFlight)
+                device.endRestoredFlight()
+            }
         }
 
         // #393: gate on the rocket's REPORTED sim state (fs bit 8) OR the
@@ -915,8 +928,10 @@ struct ConnectedDashboardView: View {
         // (BLEDevice is recreated), which made the Stop-sim control vanish
         // mid-sim; telemetry keeps the banner up as long as the sim runs.
         if SimBanner.isShown(phase: phase, started: device.simLaunched, telemetry) {
-            SimModeBannerView(finished: SimBanner.isFinished(telemetry), order: device.relayOrders[.simulation],
-                              onStop: device.stopSimulation)
+            SimModeBannerView(finished: SimBanner.isFinished(telemetry), order: device.relayOrders[.simulation]) {
+                Haptics.play(.simStop)
+                device.stopSimulation()
+            }
         } else if let line = device.relayOrders[.simulation]?.line {
             // Through a base station: the rocket did not take the start.
             StartRefusedBannerView(text: line.text) { device.forgetRelayOrder(.simulation) }
@@ -924,6 +939,7 @@ struct ConnectedDashboardView: View {
 
         if device.groundTestActive {
             GroundTestBannerView {
+                Haptics.play(.groundTest)
                 device.sendCommand(16)
                 device.groundTestActive = false
             }
@@ -1071,6 +1087,7 @@ struct ConnectedDashboardView: View {
         if phase == .off {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
+                    Haptics.play(.powerOn)
                     device.beginPowerOn()
                 } label: {
                     HStack {
@@ -2853,7 +2870,10 @@ struct RecordingCard: View {
 
             // Boards with a camera port only (AppFeatures.camera).
             if device.features.camera {
-                Button(action: { device.setCamera(on: !telemetry.camera_recording) }) {
+                Button(action: {
+                    Haptics.play(.camera)
+                    device.setCamera(on: !telemetry.camera_recording)
+                }) {
                     HStack {
                         Image(systemName: telemetry.camera_recording ? "video.fill" : "video")
                         Text(telemetry.camera_recording ? "Stop Camera" : "Start Camera")
@@ -2877,7 +2897,10 @@ struct RecordingCard: View {
             // (phone-tested): the rocket starts NOT logging while the BS
             // auto-starts on first contact, so the old coupled cmd-23
             // toggle was always fighting one side's state.
-            Button(action: { device.setRocketLog(on: !telemetry.rocketLoggingActive) }) {
+            Button(action: {
+                Haptics.play(.logging)
+                device.setRocketLog(on: !telemetry.rocketLoggingActive)
+            }) {
                 let active = telemetry.rocketLoggingActive
                 HStack {
                     Image(systemName: active ? "stop.circle.fill" : "record.circle")
@@ -2899,6 +2922,7 @@ struct RecordingCard: View {
             // station's line (BaseLineView).
             if relayed {
                 Button(action: {
+                    Haptics.play(.logging)
                     device.sendSetBSLogging(!telemetry.bs_logging_active)
                 }) {
                     let active = telemetry.bs_logging_active
@@ -3104,6 +3128,7 @@ struct TestingControlsView: View {
               let thrustN = Float(thrustNewtons),
               let burnS = Float(burnTimeSeconds),
               let descentR = Float(descentRateMps) else { return }
+        Haptics.play(.simLaunch)
 
         var payload = Data()
         var m = massG, t = thrustN, b = burnS, d = descentR
@@ -3116,6 +3141,7 @@ struct TestingControlsView: View {
     }
 
     private func toggleGroundTest() {
+        Haptics.play(.groundTest)
         if device.groundTestActive {
             device.sendCommand(16)
             device.groundTestActive = false

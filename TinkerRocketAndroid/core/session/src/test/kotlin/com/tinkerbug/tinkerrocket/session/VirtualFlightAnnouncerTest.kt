@@ -74,9 +74,9 @@ class VirtualFlightAnnouncerTest {
             assertEquals(1, calls.count { it.startsWith("Burnout") }, "flight $flight: $calls")
             assertEquals(1, calls.count { it.startsWith("Apogee") }, "flight $flight: $calls")
             assertEquals(1, calls.count { it.startsWith("Landed") }, "flight $flight: $calls")
-            assertTrue(
-                calls.first().startsWith("Burnout"),
-                "nothing may speak before burnout (flight $flight): $calls",
+            assertEquals(
+                listOf("Liftoff", "Burnout"), calls.take(2).map { it.substringBefore('.') },
+                "only the liftoff may speak before burnout (flight $flight): $calls",
             )
             assertTrue(calls.last().startsWith("Landed"), "flight $flight: $calls")
 
@@ -91,12 +91,12 @@ class VirtualFlightAnnouncerTest {
 
             // Ascent altitude cadence between burnout and apogee, climbing.
             val apogeeIx = calls.indexOfFirst { it.startsWith("Apogee") }
-            val ascent = calls.subList(1, apogeeIx)
+            val ascent = calls.subList(2, apogeeIx)
             assertTrue(ascent.isNotEmpty(), "flight $flight: $calls")
             assertTrue(ascent.all { "climbing" in it }, "flight $flight: $calls")
 
             // The drift under canopy gives the landed callout a distance.
-            assertTrue("away" in calls.last(), calls.last())
+            assertTrue("of the pad" in calls.last(), calls.last())
 
             // Back to the READY idle, then the next flight's PRELAUNCH edge
             // must reset the one-shots (the second-flight-mute regression).

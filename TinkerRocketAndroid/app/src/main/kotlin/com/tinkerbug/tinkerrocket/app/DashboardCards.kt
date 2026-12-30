@@ -74,6 +74,7 @@ import com.tinkerbug.tinkerrocket.session.FleetDashboard
 import com.tinkerbug.tinkerrocket.session.FleetDevice
 import com.tinkerbug.tinkerrocket.session.FleetManager
 import com.tinkerbug.tinkerrocket.session.FlightSeen
+import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
 import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.PadNotes
@@ -554,6 +555,7 @@ internal fun PositionCard(
 internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, section: DashboardSection?) =
     RocketCard("Recording") {
         val tr = TrTheme.colors
+        val vibrate = rememberHaptics()
         val relayed = session.isBaseStation
         // A relayed rocket names no board, so on a base station link the
         // edition decides (AppFeatures with a null board).
@@ -598,6 +600,7 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
         if (showsCamera) {
             Button(
                 onClick = {
+                    vibrate(HapticTap.CAMERA)
                     send?.invoke(Commands.cameraToggleWithState(!camera))
                     session.noteRelayOrder(RelayOrder.Kind.CAMERA, on = !camera)
                 },
@@ -608,6 +611,7 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
         }
         Button(
             onClick = {
+                vibrate(HapticTap.LOGGING)
                 send?.invoke(Commands.toggleLoggingWithState(!log))
                 session.noteRelayOrder(RelayOrder.Kind.ROCKET_LOG, on = !log)
             },
@@ -622,7 +626,7 @@ internal fun RecordingCard(session: DeviceSession, telemetry: TelemetryData, sec
         // station's line (BaseStationName).
         if (relayed) {
             Button(
-                onClick = { session.sendCommandFrame(Commands.bsLogging(!baseLog)) },
+                onClick = { vibrate(HapticTap.LOGGING); session.sendCommandFrame(Commands.bsLogging(!baseLog)) },
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !LocalLinkDropped.current,
             ) { Text(if (baseLog) "Stop base stn log" else "Start base stn log") }

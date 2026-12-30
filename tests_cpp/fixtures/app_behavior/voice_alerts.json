@@ -1,0 +1,530 @@
+{
+ "_comment": [
+  "What the phone says, and when it keeps quiet (#2157 'Voice and alerts in one pass': T05-S6, T01-S6, GAP-E5, T11-S8, T06-S9, GAP-E15).",
+  "Both apps play every case: VoiceAlertCasesTests.swift on the iPhone, VoiceAlertCasesTest.kt on Android.",
+  "",
+  "The owner's rules of 2026-12-29 that these cases hold:",
+  "- A Bluetooth link that drops or comes back is never spoken, a base station's or a rocket's. 'Rocket link' is the radio.",
+  "- On the pad the voice is kept for what means do not fly: a rocket that was Ready to fly and turned red, and the radio link.",
+  "  'Ready to fly', an orange 'Not ready' and a rocket that came good again are on the screen only.",
+  "- The app never counts down to a rocket's launch.",
+  "",
+  "flights: the flight's own callouts (FlightAnnouncer). Steps are in order; 't' is seconds on the announcer's clock.",
+  "  A step with 'st' is one telemetry frame: st, flags (launch, apogee, pastApogee, landed), alt and rate (m, m/s, by the",
+  "  barometer). apogee is the live vote with the latch, pastApogee the latch alone, as near the ground, where the votes clear;",
+  "  maxAlt, maxSpeed, lat, lon, and stale for a frame the base station re-sent of a rocket it no longer hears.",
+  "  'rocket' sets which rocket the frames are of and whether the dashboard shows more than this one; null for not known.",
+  "  'follow' moves the voice to another rocket's frames, with that rocket's frame before; 'reset' is a base station taking over.",
+  "  'say' is a line that is not the flight's own, spoken after whatever is playing.",
+  "  'speaks' is how long one sentence keeps the voice busy, in seconds. A readout that comes round while it is busy is dropped.",
+  "  says: what the voice was handed, in order. cut true: over whatever was playing. cut false: after it.",
+  "",
+  "rockets: what is said of a rocket outside a flight (RocketCallouts), looked at once a second from 't' to 'until'.",
+  "  level is the verdict's colour (ok, caution, stop, neutral), headline its words. radio: 'live' while a base station hears it,",
+  "  a number for the second it was last heard, absent for a rocket no base station hears. lostAfter is 60 unless given."
+ ],
+
+ "words": {
+  "liftoff": "Liftoff",
+  "rocketLinkLost": "Rocket link lost",
+  "rocketLinkBack": "Rocket link back",
+  "landed": "Landed",
+  "predictedLanding": "Predicted landing",
+  "nowCalling": ["Atlas", "Now calling Atlas"],
+  "named": [["Atlas", "Liftoff", "Atlas. Liftoff"], [null, "Liftoff", "Liftoff"], ["", "Liftoff", "Liftoff"]]
+ },
+
+ "verdicts": [
+  ["Do not fly — CH2 open", "Do not fly. Channel 2 open."],
+  ["Do not fly — CH1 trigger invalid", "Do not fly. Channel 1 trigger invalid."],
+  ["Do not fly — CH3 not enabled", "Do not fly. Channel 3 not enabled."],
+  ["Do not fly — battery 6.4 V", "Do not fly. Battery 6.4 volts."],
+  ["Do not fly — battery too high", "Do not fly. Battery too high."],
+  ["Do not fly — pyro not sent", "Do not fly. Pyro not sent."],
+  ["Do not fly — pyro fault trip", "Do not fly. Pyro fault trip."],
+  ["Do not fly — switched itself on", "Do not fly. Switched itself on."],
+  ["Do not fly — state unknown", "Do not fly. State unknown."],
+  ["Do not fly — IMU failed", "Do not fly. IMU failed."],
+  ["Ready to fly", "Ready to fly"]
+ ],
+
+ "fromPad": [
+  {"distanceM": 579.12, "bearingDeg": 45, "units": "imperial", "text": "1900 feet north-east of the pad"},
+  {"distanceM": 300, "bearingDeg": -90, "units": "metric", "text": "300 meters west of the pad"},
+  {"distanceM": 300, "bearingDeg": 270, "units": "metric", "text": "300 meters west of the pad"},
+  {"distanceM": 300, "bearingDeg": 22.4, "units": "metric", "text": "300 meters north of the pad"},
+  {"distanceM": 300, "bearingDeg": 22.6, "units": "metric", "text": "300 meters north-east of the pad"},
+  {"distanceM": 300, "bearingDeg": 337.6, "units": "metric", "text": "300 meters north of the pad"},
+  {"distanceM": 300, "bearingDeg": -22.6, "units": "metric", "text": "300 meters north-west of the pad"},
+  {"distanceM": 300, "bearingDeg": 91, "units": "metric", "text": "300 meters east of the pad"},
+  {"distanceM": 300, "bearingDeg": 135, "units": "metric", "text": "300 meters south-east of the pad"},
+  {"distanceM": 300, "bearingDeg": 180, "units": "metric", "text": "300 meters south of the pad"},
+  {"distanceM": 300, "bearingDeg": -180, "units": "metric", "text": "300 meters south of the pad"},
+  {"distanceM": 300, "bearingDeg": -135, "units": "metric", "text": "300 meters south-west of the pad"},
+  {"distanceM": 20, "bearingDeg": 90, "units": "metric", "text": "20 meters east of the pad"},
+  {"distanceM": 19.4, "bearingDeg": 90, "units": "metric", "text": "19 meters from the pad"},
+  {"distanceM": 4, "bearingDeg": 200, "units": "imperial", "text": "13 feet from the pad"}
+ ],
+
+ "flights": [
+  {"name": "a flight heard from the pad to the landing", "units": "imperial", "speaks": 2,
+   "steps": [
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0, "lat": 40.0, "lon": -74.0},
+    {"t": 0.5, "st": "PRELAUNCH", "alt": 0, "rate": 0, "lat": 40.0, "lon": -74.0},
+    {"t": 1, "st": "INFLIGHT", "flags": ["launch"], "alt": 5, "rate": 40, "maxSpeed": 40},
+    {"t": 1.5, "st": "INFLIGHT", "flags": ["launch"], "alt": 40, "rate": 90, "maxSpeed": 90},
+    {"t": 2, "st": "INFLIGHT", "flags": ["launch"], "alt": 100, "rate": 150, "maxSpeed": 150},
+    {"t": 2.5, "st": "INFLIGHT", "flags": ["launch"], "alt": 170, "rate": 140, "maxSpeed": 150},
+    {"t": 3, "st": "INFLIGHT", "flags": ["launch"], "alt": 240, "rate": 130, "maxSpeed": 150},
+    {"t": 3.5, "st": "INFLIGHT", "flags": ["launch"], "alt": 300, "rate": 120, "maxSpeed": 150},
+    {"t": 8.5, "st": "INFLIGHT", "flags": ["launch"], "alt": 800, "rate": 60, "maxSpeed": 150},
+    {"t": 12, "st": "INFLIGHT", "flags": ["launch", "apogee"], "alt": 1000, "rate": -2, "maxAlt": 1000},
+    {"t": 17, "st": "INFLIGHT", "flags": ["launch", "apogee"], "alt": 900, "rate": -20},
+    {"t": 20, "st": "LANDED", "flags": ["launch", "pastApogee", "landed"], "alt": 0, "rate": 0, "lat": 40.0037, "lon": -73.9952}
+   ],
+   "says": [
+    {"t": 1, "text": "Liftoff", "cut": true},
+    {"t": 3.5, "text": "Burnout. Max speed 492 feet per second", "cut": true},
+    {"t": 8.5, "text": "2625 feet, climbing 197 feet per second", "cut": false},
+    {"t": 12, "text": "Apogee. 3281 feet", "cut": true},
+    {"t": 17, "text": "2953 feet, descending 66 feet per second", "cut": false},
+    {"t": 20, "text": "Landed. 1903 feet north-east of the pad", "cut": true}
+   ]},
+
+  {"name": "joined in flight: its liftoff is behind it", "units": "metric",
+   "steps": [
+    {"t": 0, "st": "INFLIGHT", "flags": ["launch"], "alt": 300, "rate": 100},
+    {"t": 0.5, "st": "INFLIGHT", "flags": ["launch"], "alt": 350, "rate": 100}
+   ],
+   "says": []},
+
+  {"name": "the frame before the launch is thirty seconds old: still a liftoff", "units": "metric",
+   "steps": [
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 30, "st": "INFLIGHT", "flags": ["launch"], "alt": 5, "rate": 40}
+   ],
+   "says": [{"t": 30, "text": "Liftoff", "cut": true}]},
+
+  {"name": "the frame before is older than that: the rocket has been flying for a while", "units": "metric",
+   "steps": [
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 31, "st": "INFLIGHT", "flags": ["launch"], "alt": 600, "rate": 40}
+   ],
+   "says": []},
+
+  {"name": "frames the base station re-sent are no pad frames: no liftoff after them", "units": "metric",
+   "steps": [
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 2, "st": "PRELAUNCH", "alt": 0, "rate": 0, "stale": true},
+    {"t": 4, "st": "PRELAUNCH", "alt": 0, "rate": 0, "stale": true},
+    {"t": 5, "st": "INFLIGHT", "flags": ["launch"], "alt": 200, "rate": 80}
+   ],
+   "says": []},
+
+  {"name": "past apogee when it is first heard in flight: no liftoff", "units": "metric",
+   "steps": [
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 20, "st": "INFLIGHT", "flags": ["launch", "apogee"], "alt": 400, "rate": -10, "maxAlt": 450}
+   ],
+   "says": [{"t": 20, "text": "Apogee. 450 meters", "cut": true}]},
+
+  {"name": "two rockets on the dashboard: every event says which, a readout does not", "units": "metric",
+   "steps": [
+    {"t": 0, "rocket": {"name": "Atlas", "several": true}},
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0, "lat": 40.0, "lon": -74.0},
+    {"t": 0.5, "st": "INFLIGHT", "flags": ["launch"], "alt": 5, "rate": 40},
+    {"t": 10, "st": "INFLIGHT", "flags": ["launch", "apogee"], "alt": 500, "rate": -2, "maxAlt": 500},
+    {"t": 15, "st": "INFLIGHT", "flags": ["launch", "apogee"], "alt": 450, "rate": -10},
+    {"t": 18, "st": "LANDED", "flags": ["launch", "pastApogee", "landed"], "alt": 0, "rate": 0, "lat": 40.0, "lon": -74.00352}
+   ],
+   "says": [
+    {"t": 0.5, "text": "Atlas. Liftoff", "cut": true},
+    {"t": 10, "text": "Atlas. Apogee. 500 meters", "cut": true},
+    {"t": 15, "text": "450 meters, descending 10 meters per second", "cut": false},
+    {"t": 18, "text": "Atlas. Landed. 300 meters west of the pad", "cut": true}
+   ]},
+
+  {"name": "the voice moves to another rocket: it says so", "units": "metric",
+   "steps": [
+    {"t": 0, "rocket": {"name": "Atlas", "several": true}},
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 5, "follow": {"st": "PRELAUNCH", "alt": 0, "rate": 0}},
+    {"t": 5, "rocket": {"name": "Bravo", "several": true}},
+    {"t": 5, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 5.5, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 6, "st": "INFLIGHT", "flags": ["launch"], "alt": 5, "rate": 40}
+   ],
+   "says": [
+    {"t": 5, "text": "Now calling Bravo", "cut": true},
+    {"t": 6, "text": "Bravo. Liftoff", "cut": true}
+   ]},
+
+  {"name": "it moves to a rocket on the frame that rocket launches: the liftoff is what is heard", "units": "metric",
+   "steps": [
+    {"t": 0, "rocket": {"name": "Atlas", "several": true}},
+    {"t": 0, "follow": {"st": "LANDED", "flags": ["launch", "pastApogee", "landed"], "alt": 0, "rate": 0}},
+    {"t": 0, "st": "LANDED", "flags": ["launch", "pastApogee", "landed"], "alt": 0, "rate": 0},
+    {"t": 8, "follow": {"st": "PRELAUNCH", "alt": 0, "rate": 0}},
+    {"t": 8, "rocket": {"name": "Bravo", "several": true}},
+    {"t": 8, "st": "INFLIGHT", "flags": ["launch"], "alt": 5, "rate": 40}
+   ],
+   "says": [
+    {"t": 8, "text": "Now calling Bravo", "cut": true},
+    {"t": 8, "text": "Bravo. Liftoff", "cut": true}
+   ]},
+
+  {"name": "one rocket on the dashboard: no names, and a move is not said", "units": "metric",
+   "steps": [
+    {"t": 0, "rocket": {"name": "Atlas", "several": false}},
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 5, "follow": {"st": "PRELAUNCH", "alt": 0, "rate": 0}},
+    {"t": 5, "rocket": {"name": "Bravo", "several": false}},
+    {"t": 5, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 6, "st": "INFLIGHT", "flags": ["launch"], "alt": 5, "rate": 40}
+   ],
+   "says": [{"t": 6, "text": "Liftoff", "cut": true}]},
+
+  {"name": "two boards in one rocket: a move between them is not said", "units": "metric",
+   "steps": [
+    {"t": 0, "rocket": {"name": "Atlas", "several": false}},
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 5, "follow": {"st": "PRELAUNCH", "alt": 0, "rate": 0}},
+    {"t": 5, "st": "PRELAUNCH", "alt": 0, "rate": 0}
+   ],
+   "says": []},
+
+  {"name": "a second rocket joins and the voice moves to it", "units": "metric",
+   "steps": [
+    {"t": 0, "rocket": {"name": "Atlas", "several": false}},
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 5, "follow": null},
+    {"t": 5, "rocket": {"name": "Bravo", "several": true}},
+    {"t": 5, "st": "PRELAUNCH", "alt": 0, "rate": 0}
+   ],
+   "says": [{"t": 5, "text": "Now calling Bravo", "cut": true}]},
+
+  {"name": "another base station takes over with another rocket: said on its first frame", "units": "metric",
+   "steps": [
+    {"t": 0, "rocket": {"name": "Atlas", "several": true}},
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 5, "reset": true},
+    {"t": 5, "rocket": {"name": "Bravo", "several": true}},
+    {"t": 7, "st": "PRELAUNCH", "alt": 0, "rate": 0}
+   ],
+   "says": [{"t": 7, "text": "Now calling Bravo", "cut": true}]},
+
+  {"name": "it is not known which rocket the frames are of: no name, nothing about a move", "units": "metric",
+   "steps": [
+    {"t": 0, "rocket": {"name": "Atlas", "several": true}},
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 5, "follow": {"st": "PRELAUNCH", "alt": 0, "rate": 0}},
+    {"t": 5, "rocket": null},
+    {"t": 5, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 6, "st": "INFLIGHT", "flags": ["launch"], "alt": 5, "rate": 40}
+   ],
+   "says": [{"t": 6, "text": "Liftoff", "cut": true}]},
+
+  {"name": "no position on the pad: the bare word", "units": "imperial",
+   "steps": [
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 1, "st": "INFLIGHT", "flags": ["launch"], "alt": 5, "rate": 40},
+    {"t": 30, "st": "LANDED", "flags": ["launch", "pastApogee", "landed"], "alt": 0, "rate": 0, "lat": 40.001, "lon": -74.0}
+   ],
+   "says": [
+    {"t": 1, "text": "Liftoff", "cut": true},
+    {"t": 30, "text": "Landed.", "cut": true}
+   ]},
+
+  {"name": "the first position comes on the way down: that is not the pad", "units": "imperial",
+   "steps": [
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 1, "st": "INFLIGHT", "flags": ["launch"], "alt": 5, "rate": 40},
+    {"t": 10, "st": "INFLIGHT", "flags": ["launch", "pastApogee"], "alt": 20, "rate": -5, "lat": 40.0, "lon": -74.0},
+    {"t": 15, "st": "LANDED", "flags": ["launch", "pastApogee", "landed"], "alt": 0, "rate": 0, "lat": 40.001, "lon": -74.0}
+   ],
+   "says": [
+    {"t": 1, "text": "Liftoff", "cut": true},
+    {"t": 10, "text": "66 feet, descending 16 feet per second", "cut": false},
+    {"t": 15, "text": "Landed.", "cut": true}
+   ]},
+
+  {"name": "the first position comes on the way up: near enough to the pad", "units": "imperial",
+   "steps": [
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0},
+    {"t": 1, "st": "INFLIGHT", "flags": ["launch"], "alt": 5, "rate": 40, "lat": 40.0, "lon": -74.0},
+    {"t": 30, "st": "LANDED", "flags": ["launch", "pastApogee", "landed"], "alt": 0, "rate": 0, "lat": 40.001, "lon": -74.0}
+   ],
+   "says": [
+    {"t": 1, "text": "Liftoff", "cut": true},
+    {"t": 30, "text": "Landed. 365 feet north of the pad", "cut": true}
+   ]},
+
+  {"name": "landed right beside the pad: how far, and no direction", "units": "imperial",
+   "steps": [
+    {"t": 0, "st": "PRELAUNCH", "alt": 0, "rate": 0, "lat": 40.0, "lon": -74.0},
+    {"t": 1, "st": "INFLIGHT", "flags": ["launch"], "alt": 5, "rate": 40},
+    {"t": 30, "st": "LANDED", "flags": ["launch", "pastApogee", "landed"], "alt": 0, "rate": 0, "lat": 40.00003, "lon": -74.00002}
+   ],
+   "says": [
+    {"t": 1, "text": "Liftoff", "cut": true},
+    {"t": 30, "text": "Landed. 12 feet from the pad", "cut": true}
+   ]},
+
+  {"name": "a line that is not the flight's waits its turn; a readout that comes round meanwhile is dropped", "units": "metric", "speaks": 3,
+   "steps": [
+    {"t": 0, "follow": {"st": "INFLIGHT", "flags": ["launch"], "alt": 450, "rate": 50}},
+    {"t": 0, "st": "INFLIGHT", "flags": ["launch"], "alt": 500, "rate": 50},
+    {"t": 1, "say": "Rocket link lost"},
+    {"t": 5, "st": "INFLIGHT", "flags": ["launch"], "alt": 700, "rate": 40},
+    {"t": 10, "st": "INFLIGHT", "flags": ["launch"], "alt": 850, "rate": 20},
+    {"t": 11, "say": "Rocket link back"},
+    {"t": 12, "st": "INFLIGHT", "flags": ["launch", "apogee"], "alt": 900, "rate": -1, "maxAlt": 900}
+   ],
+   "says": [
+    {"t": 0, "text": "500 meters, climbing 50 meters per second", "cut": false},
+    {"t": 1, "text": "Rocket link lost", "cut": false},
+    {"t": 10, "text": "850 meters, climbing 20 meters per second", "cut": false},
+    {"t": 11, "text": "Rocket link back", "cut": false},
+    {"t": 12, "text": "Apogee. 900 meters", "cut": true}
+   ]}
+ ],
+
+ "rockets": [
+  {"name": "ready, then red: said once it has stood five seconds",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"}]},
+    {"t": 11, "until": 30, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "stop", "headline": "Do not fly — CH2 open", "radio": "live"}]}
+   ],
+   "says": [{"t": 16, "text": "Do not fly. Channel 2 open."}]},
+
+  {"name": "red for less than five seconds: a reading that came and went",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"}]},
+    {"t": 11, "until": 14, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "stop", "headline": "Do not fly — CH2 open", "radio": "live"}]},
+    {"t": 15, "until": 40, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"}]}
+   ],
+   "says": []},
+
+  {"name": "never ready: a rocket that is still being set up says nothing, however red",
+   "steps": [
+    {"t": 0, "until": 20, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "caution", "headline": "Not ready — starting"}]},
+    {"t": 21, "until": 90, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "stop", "headline": "Do not fly — CH1 open"}]},
+    {"t": 91, "until": 120, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "stop", "headline": "Do not fly — pyro not sent"}]}
+   ],
+   "says": []},
+
+  {"name": "ready, orange, ready again: none of it is said",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"}]},
+    {"t": 11, "until": 40, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "caution", "headline": "Not ready — GNSS fix weak", "radio": "live"}]},
+    {"t": 41, "until": 60, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"}]}
+   ],
+   "says": []},
+
+  {"name": "ready, orange, then red: it was ready, so it is said",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly"}]},
+    {"t": 11, "until": 20, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "caution", "headline": "Not ready — GNSS fix weak"}]},
+    {"t": 21, "until": 40, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "stop", "headline": "Do not fly — battery 6.4 V"}]}
+   ],
+   "says": [{"t": 26, "text": "Do not fly. Battery 6.4 volts."}]},
+
+  {"name": "red stays red, and gets another reason: said once",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly"}]},
+    {"t": 11, "until": 40, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "stop", "headline": "Do not fly — CH2 open"}]},
+    {"t": 41, "until": 200, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "stop", "headline": "Do not fly — battery 6.4 V"}]}
+   ],
+   "says": [{"t": 16, "text": "Do not fly. Channel 2 open."}]},
+
+  {"name": "the same fault comes and goes: the same sentence at most once a minute",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly"}]},
+    {"t": 11, "until": 20, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "stop", "headline": "Do not fly — CH2 open"}]},
+    {"t": 21, "until": 30, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly"}]},
+    {"t": 31, "until": 100, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "stop", "headline": "Do not fly — CH2 open"}]}
+   ],
+   "says": [
+    {"t": 16, "text": "Do not fly. Channel 2 open."},
+    {"t": 76, "text": "Do not fly. Channel 2 open."}
+   ]},
+
+  {"name": "ready again, then red for another reason: that one does not wait the minute",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly"}]},
+    {"t": 11, "until": 20, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "stop", "headline": "Do not fly — CH2 open"}]},
+    {"t": 21, "until": 30, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly"}]},
+    {"t": 31, "until": 60, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "stop", "headline": "Do not fly — battery 6.4 V"}]}
+   ],
+   "says": [
+    {"t": 16, "text": "Do not fly. Channel 2 open."},
+    {"t": 36, "text": "Do not fly. Battery 6.4 volts."}
+   ]},
+
+  {"name": "held data says nothing of readiness: a rocket whose Bluetooth link dropped is not called out",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly"}]},
+    {"t": 11, "until": 200, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "neutral", "headline": "Held — data 12 s old"}]}
+   ],
+   "says": []},
+
+  {"name": "two rockets on the dashboard: the one it is about, in front",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [
+      {"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"},
+      {"id": "b", "name": "Bravo", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"}]},
+    {"t": 11, "until": 30, "rockets": [
+      {"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"},
+      {"id": "b", "name": "Bravo", "phase": "pad", "level": "stop", "headline": "Do not fly — CH1 open", "radio": "live"}]}
+   ],
+   "says": [{"t": 16, "text": "Bravo. Do not fly. Channel 1 open."}]},
+
+  {"name": "two boards in one rocket are one rocket: no name",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [
+      {"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly"},
+      {"id": "b", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly"}]},
+    {"t": 11, "until": 30, "rockets": [
+      {"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly"},
+      {"id": "b", "name": "Atlas", "phase": "pad", "level": "stop", "headline": "Do not fly — CH1 open"}]}
+   ],
+   "says": [{"t": 16, "text": "Do not fly. Channel 1 open."}]},
+
+  {"name": "after a flight it is a new stay on the pad: red says nothing until it was ready again",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly"}]},
+    {"t": 11, "until": 60, "rockets": [{"id": "a", "name": "Atlas", "phase": "flight", "level": "neutral", "headline": "In flight"}]},
+    {"t": 61, "until": 90, "rockets": [{"id": "a", "name": "Atlas", "phase": "landed", "level": "stop", "headline": "Do not fly — CH2 not fired"}]},
+    {"t": 91, "until": 120, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "stop", "headline": "Do not fly — CH2 open"}]}
+   ],
+   "says": []},
+
+  {"name": "a rocket taken off the dashboard is forgotten",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly"}]},
+    {"t": 11, "until": 12, "rockets": []},
+    {"t": 13, "until": 40, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "stop", "headline": "Do not fly — CH2 open"}]}
+   ],
+   "says": []},
+
+  {"name": "the radio stops hearing a rocket on the pad: after the row's minute, and when it is back",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"}]},
+    {"t": 11, "until": 100, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "neutral", "headline": "Held — data 12 s old", "radio": 10}]},
+    {"t": 101, "until": 110, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"}]}
+   ],
+   "says": [
+    {"t": 70, "text": "Rocket link lost"},
+    {"t": 101, "text": "Rocket link back"}
+   ]},
+
+  {"name": "a region that spaces the frames on the pad: lost only after its own bound",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live", "lostAfter": 90}]},
+    {"t": 11, "until": 120, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "neutral", "headline": "Held — data 12 s old", "radio": 10, "lostAfter": 90}]}
+   ],
+   "says": [{"t": 100, "text": "Rocket link lost"}]},
+
+  {"name": "silent for less than the minute, then heard again: nothing",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"}]},
+    {"t": 11, "until": 60, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "neutral", "headline": "Held — data 12 s old", "radio": 10}]},
+    {"t": 61, "until": 90, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"}]}
+   ],
+   "says": []},
+
+  {"name": "lost, back, and lost again within the minute: the second time is not said, nor its return",
+   "steps": [
+    {"t": 0, "until": 0, "rockets": [{"id": "a", "name": "Atlas", "phase": "flight", "level": "neutral", "headline": "In flight", "radio": "live", "voice": true}]},
+    {"t": 1, "until": 8, "rockets": [{"id": "a", "name": "Atlas", "phase": "flight", "level": "neutral", "headline": "In flight", "radio": 0, "voice": true}]},
+    {"t": 9, "until": 12, "rockets": [{"id": "a", "name": "Atlas", "phase": "flight", "level": "neutral", "headline": "In flight", "radio": "live", "voice": true}]},
+    {"t": 13, "until": 25, "rockets": [{"id": "a", "name": "Atlas", "phase": "flight", "level": "neutral", "headline": "In flight", "radio": 12, "voice": true}]},
+    {"t": 26, "until": 30, "rockets": [{"id": "a", "name": "Atlas", "phase": "flight", "level": "neutral", "headline": "In flight", "radio": "live", "voice": true}]}
+   ],
+   "says": [
+    {"t": 5, "text": "Rocket link lost"},
+    {"t": 9, "text": "Rocket link back"}
+   ]},
+
+  {"name": "in flight five seconds of silence is a lost link, for the rocket the callouts follow only",
+   "steps": [
+    {"t": 0, "until": 0, "rockets": [
+      {"id": "a", "name": "Atlas", "phase": "flight", "level": "neutral", "headline": "In flight", "radio": "live", "voice": true},
+      {"id": "b", "name": "Bravo", "phase": "flight", "level": "neutral", "headline": "In flight", "radio": "live"}]},
+    {"t": 1, "until": 20, "rockets": [
+      {"id": "a", "name": "Atlas", "phase": "flight", "level": "neutral", "headline": "In flight", "radio": 0, "voice": true},
+      {"id": "b", "name": "Bravo", "phase": "flight", "level": "neutral", "headline": "In flight", "radio": 0}]}
+   ],
+   "says": [{"t": 5, "text": "Atlas. Rocket link lost"}]},
+
+  {"name": "landed, or its landing called from the prediction: going quiet is no news",
+   "steps": [
+    {"t": 0, "until": 0, "rockets": [{"id": "a", "name": "Atlas", "phase": "landed", "level": "caution", "headline": "Do not fly — LANDED", "radio": "live", "voice": true}]},
+    {"t": 1, "until": 300, "rockets": [{"id": "a", "name": "Atlas", "phase": "landed", "level": "neutral", "headline": "Held — data 12 s old", "radio": 0, "voice": true}]}
+   ],
+   "says": []},
+
+  {"name": "lost on the way down, found on the ground: walking back into range says so",
+   "steps": [
+    {"t": 0, "until": 0, "rockets": [{"id": "a", "name": "Atlas", "phase": "flight", "level": "neutral", "headline": "In flight", "radio": "live", "voice": true}]},
+    {"t": 1, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "flight", "level": "neutral", "headline": "In flight", "radio": 0, "voice": true}]},
+    {"t": 11, "until": 200, "rockets": [{"id": "a", "name": "Atlas", "phase": "landed", "level": "neutral", "headline": "Held — data 12 s old", "radio": 0, "voice": true}]},
+    {"t": 201, "until": 205, "rockets": [{"id": "a", "name": "Atlas", "phase": "landed", "level": "caution", "headline": "Do not fly — LANDED", "radio": "live", "voice": true}]}
+   ],
+   "says": [
+    {"t": 5, "text": "Rocket link lost"},
+    {"t": 201, "text": "Rocket link back"}
+   ]},
+
+  {"name": "a rocket on its own Bluetooth link has no radio link to lose",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly"}]},
+    {"t": 11, "until": 300, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "neutral", "headline": "Held — data 12 s old"}]},
+    {"t": 301, "until": 310, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly"}]}
+   ],
+   "says": []},
+
+  {"name": "the base station's Bluetooth link drops: nothing is said, and the silence while it was away does not count",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"}]},
+    {"t": 11, "until": 200, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "neutral", "headline": "Held — data 12 s old", "radio": 10, "baseDown": true}]},
+    {"t": 201, "until": 205, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "neutral", "headline": "Held — data 3 min old", "radio": 10}]},
+    {"t": 206, "until": 220, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"}]}
+   ],
+   "says": []},
+
+  {"name": "the base station is back and still does not hear the rocket: lost, a minute after it came back",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"}]},
+    {"t": 11, "until": 100, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "neutral", "headline": "Held — data 12 s old", "radio": 10, "baseDown": true}]},
+    {"t": 101, "until": 200, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "neutral", "headline": "Held — data 3 min old", "radio": 10}]}
+   ],
+   "says": [{"t": 161, "text": "Rocket link lost"}]},
+
+  {"name": "the flight computer is off: its silence is expected",
+   "steps": [
+    {"t": 0, "until": 10, "rockets": [{"id": "a", "name": "Atlas", "phase": "pad", "level": "ok", "headline": "Ready to fly", "radio": "live"}]},
+    {"t": 11, "until": 300, "rockets": [{"id": "a", "name": "Atlas", "phase": "off", "level": "neutral", "headline": "Flight computer off", "radio": 10}]}
+   ],
+   "says": []}
+ ],
+
+ "taps": {
+  "_comment": "The taps that vibrate when they are taken, and how: 'firm' for what fires, powers or launches, 'tap' for the rest. A tap that only opens a page, or that asks first, does not vibrate; the answer to the question does.",
+  "fire": "firm",
+  "stopFire": "tap",
+  "powerOn": "firm",
+  "powerOff": "firm",
+  "disconnect": "tap",
+  "logging": "tap",
+  "camera": "tap",
+  "voice": "tap",
+  "simLaunch": "firm",
+  "simStop": "tap",
+  "groundTest": "tap", "endRestoredFlight": "tap",
+  "pyroSave": "tap",
+  "reconnect": "tap",
+  "stopLooking": "tap",
+  "switchRocket": "tap"
+ }
+}

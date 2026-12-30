@@ -67,6 +67,7 @@ import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.HapticTap
 import com.tinkerbug.tinkerrocket.session.PyroDirectResult
 import com.tinkerbug.tinkerrocket.session.PyroTestBlock
 import com.tinkerbug.tinkerrocket.session.PyroTestFire
@@ -539,6 +540,7 @@ private fun VerdictLine(text: String, color: Color, bold: Boolean = true) {
 @Composable
 private fun BottomControls(test: PyroTestFire, state: PyroTestFire.State, block: PyroTestBlock?, below: Dp) {
     val tr = TrTheme.colors
+    val vibrate = rememberHaptics()
     Column(
         Modifier.fillMaxWidth().padding(bottom = below),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -551,7 +553,7 @@ private fun BottomControls(test: PyroTestFire, state: PyroTestFire.State, block:
                     "FIRE",
                     if (canFire) tr.statusBad else tr.statusIdle,
                     enabled = canFire,
-                    onClick = { test.fire() },
+                    onClick = { vibrate(HapticTap.FIRE); test.fire() },
                 )
                 if (block != null) {
                     Text(
@@ -562,7 +564,9 @@ private fun BottomControls(test: PyroTestFire, state: PyroTestFire.State, block:
                     )
                 }
             }
-            Phase.COUNTDOWN -> BigRoundButton("STOP", tr.statusOk, enabled = true, onClick = { test.safe() })
+            Phase.COUNTDOWN -> BigRoundButton(
+                "STOP", tr.statusOk, enabled = true, onClick = { vibrate(HapticTap.STOP_FIRE); test.safe() },
+            )
             Phase.AFTER_FIRE -> Text(
                 "Waiting for the charge…",
                 color = Color.White.copy(alpha = 0.7f),
