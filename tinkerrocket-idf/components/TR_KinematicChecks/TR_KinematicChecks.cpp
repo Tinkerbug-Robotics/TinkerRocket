@@ -28,7 +28,8 @@ namespace {
 constexpr float    LANDING_IMPACT_G       = 15.0f;
 constexpr float    LANDING_IMPACT_ALT_M   = 20.0f;
 constexpr float    LANDING_IMPACT_MIN_PEAK_M = 15.0f;  // the baro must have seen the flight (#1103)
-constexpr uint16_t LANDING_IMPACT_COUNT   = 5;       // ~5 ms at 1 kHz
+constexpr uint32_t LANDING_IMPACT_HOLD_MS = 5;       // over the bar this long (PassHold.h)...
+constexpr uint32_t LANDING_IMPACT_MIN_PASSES = 2;    // ...and never on a single reading
 constexpr float    G_MS2                  = 9.80665f;
 
 // Baro rate-gate (#166): rejects |Δpalt|/dt above any plausible rocket
@@ -67,6 +68,9 @@ constexpr uint8_t  MAX_FOLLOW_BARO_SAMPLES  = 25;
 // positive can un-vote once conditions reverse, instead of latching for
 // the rest of the flight. HI thresholds preserve original first-fire
 // timing: ~6 ms at 1 kHz for baro/pitch/vel, ~800 ms at 5 Hz for GPS.
+// These stay counts, of flight-loop passes (GPS: of fixes), where the longer
+// holds are timed (PassHold.h): 6 passes is 14 ms at 420 a second, no delay
+// at apogee, and what they are for is several readings agreeing.
 constexpr uint8_t  APOGEE_COUNT_MAX         = 10;
 constexpr uint8_t  APOGEE_COUNT_HI          = 6;
 constexpr uint8_t  GPS_APOGEE_COUNT_MAX     = 8;
@@ -95,11 +99,11 @@ static_assert(GPS_APOGEE_FRESH_MS == 500, "TR_KinematicChecks.h's gps_apogee_fre
 static_assert(GPS_APOGEE_COUNT_HI == 4, "TR_KinematicChecks.h's gps_apogee_count_hi_ default is 4");
 
 // Launch accel-only fallback (#258, ungated in #1102): latch launch on
-// sustained high-G alone -- LAUNCH_ACCEL_FALLBACK_COUNT consecutive samples
-// above LAUNCH_ACCEL_FALLBACK_MS2.  launch_count_hi is zeroed by ANY sample at
-// or below that bar, and both counters by a sample <= 20 m/s2, so it takes a
+// sustained high-G alone -- LAUNCH_ACCEL_FALLBACK_HOLD_MS without a break
+// above LAUNCH_ACCEL_FALLBACK_MS2.  launch_hold_3g_ is cleared by ANY sample at
+// or below that bar, so it takes a
 // quarter second of UNINTERRUPTED >3 g.  Deliberately a much higher bar than
-// the baro-confirmed path (3 g vs 2 g, 250 vs 50 samples): a missed launch
+// the baro-confirmed path (3 g vs 2 g, 250 vs 50 ms): a missed launch
 // means recovery never arms (ballistic), so we over-confirm rather than never
 // confirm.
 //
@@ -111,7 +115,7 @@ static_assert(GPS_APOGEE_COUNT_HI == 4, "TR_KinematicChecks.h's gps_apogee_count
 // The FC sat in PRELAUNCH for the whole flight: no pyro servicing, no drogue,
 // no main, and no flight log, because NSF_LAUNCH never rose.  The gate bought
 // nothing on a truthful barometer, because the primary of the day (2 g for 50
-// samples with a barometric climb) latched long before this counter fills:
+// samples with a barometric climb) latched long before this hold is up:
 // across the 31 logged boosts in the TestFlights corpus
 // (2026-03..08, replayed by Data_Analysis/analyze_launch_fallback.py) that
 // primary latched a median 60 ms and at most 265 ms after ignition, while this
@@ -124,14 +128,14 @@ static_assert(GPS_APOGEE_COUNT_HI == 4, "TR_KinematicChecks.h's gps_apogee_count
 // blocked port does not stop: behind one, those motors used to be missed
 // altogether, and the fallback is now the second opinion, not the only one.
 //
-// The counter is in flight-loop iterations, and the flight-logic block is
-// gated at flight_loop_period = 1e6 / config::FLIGHT_LOOP_UPDATE_RATE
-// (main.cpp:208, 4051) = 1 kHz, so 250 samples is ~250 ms of wall clock.
+// The hold is wall-clock time (PassHold.h).  It used to be 250 flight-loop
+// passes, 250 ms at the loop's design rate of 1 kHz; at the 420-500 a second
+// of a Beetle V3 with the navigation filter running that was 500-590 ms.
 // Halved from 500 (~500 ms): a short-burn motor's thrust curve tapers, so the
 // *continuous* >3 g window is shorter than the burn time, and a 500 ms gate
 // could sit out an entire small-motor boost and never latch -- the exact
 // ballistic outcome the fallback exists to prevent.  The same corpus replay
-// shows the 250-sample window survives boost vibration on every logged
+// shows the 250 ms window survives boost vibration on every logged
 // flight: the shortest clean >3 g run inside a real boost was 376 ms.
 // RecoveryArmGate's boost arm shares this window since 2026-09-11 (#1179):
 // at its former 1 s hold it carried 2 flights in 27, because these motors
@@ -168,7 +172,7 @@ static_assert(GPS_APOGEE_COUNT_HI == 4, "TR_KinematicChecks.h's gps_apogee_count
 // port-independent evidence of flight (integrated velocity, altitude gain)
 // rather than trust launch_flag alone.
 constexpr float    LAUNCH_ACCEL_FALLBACK_MS2   = 30.0f;  // ~3 g
-constexpr uint16_t LAUNCH_ACCEL_FALLBACK_COUNT = 250;    // sustained samples (~250 ms at 1 kHz)
+constexpr uint32_t LAUNCH_ACCEL_FALLBACK_HOLD_MS = 250;  // for longer than this, unbroken
 
 // The primary launch test: speed gained (#2157, finding E1 of the 2026-12-27
 // user-experience review).
@@ -190,13 +194,14 @@ constexpr uint16_t LAUNCH_ACCEL_FALLBACK_COUNT = 250;    // sustained samples (~
 // of LAUNCH_PUSH_GAP_MS or less forgiven.  Over the push the detector adds up
 // (|a| - g) dt: the speed the vehicle has gained, whichever way it points.
 // Launch latches once that sum passes LAUNCH_SPEED_MPS in a push that has
-// also held 2 g for LAUNCH_ACCEL_COUNT consecutive samples (the old
-// accelerometer test, kept as it was).  A push that ends, or runs
+// also held 2 g for LAUNCH_ACCEL_HOLD_MS without a break (the old
+// accelerometer test, kept as it was, and since 2026-12-30 timed rather than
+// counted: it was 50 samples at 1 kHz).  A push that ends, or runs
 // LAUNCH_PUSH_MAX_MS without getting there, is forgotten.
 //
 //   * 10 m/s is a fall from 5 m.  A hand lift is 1-3 m/s, a rocket set down
 //     hard or dropped from a metre stops 4-5 m/s in a few milliseconds
-//     (and never holds 2 g for 50 samples), a shake gains 2 m/s a stroke and
+//     (and never holds 2 g for 50 ms), a shake gains 2 m/s a stroke and
 //     its slack half ends the push.  No flight worth recovering gains less:
 //     10 m/s straight up coasts to 5 m.
 //   * The push bar is below the start bar on purpose.  A black-powder motor
@@ -239,25 +244,26 @@ constexpr uint16_t LAUNCH_ACCEL_FALLBACK_COUNT = 250;    // sustained samples (~
 // Every flight log starts under 2 s before ignition, so the claims about
 // lifts, shakes and drops above are arithmetic and host tests on made-up
 // traces, and want a bench check.
-constexpr float    LAUNCH_ACCEL_MS2       = 20.0f;   // ~2 g: a push begins, and the 50-sample test's bar
-constexpr uint16_t LAUNCH_ACCEL_COUNT     = 50;      // consecutive samples above it (~50 ms at 1 kHz)
+constexpr float    LAUNCH_ACCEL_MS2       = 20.0f;   // ~2 g: a push begins, and the 50 ms test's bar
+constexpr uint32_t LAUNCH_ACCEL_HOLD_MS   = 50;      // above it for longer than this, unbroken
 constexpr float    LAUNCH_SPEED_MPS       = 10.0f;   // speed gained over the push
 constexpr float    LAUNCH_PUSH_MS2        = 12.0f;   // ~1.2 g: the push goes on above this
 constexpr uint16_t LAUNCH_PUSH_GAP_MS     = 20;      // ...or under it for no longer than this
 constexpr uint16_t LAUNCH_PUSH_MAX_MS     = 3000;    // a push older than this is forgotten
 constexpr uint32_t LAUNCH_SPEED_DT_MAX_MS = 10;      // the most time one sample is credited with
+static_assert(LAUNCH_SPEED_DT_MAX_MS == tr::PassHold::kMaxPassMs,
+              "the speed sum and the holds credit one pass with the same time");
 // The fallback's bar is above the push's start, so its run is always inside a push.
 static_assert(LAUNCH_ACCEL_FALLBACK_MS2 > LAUNCH_ACCEL_MS2 && LAUNCH_ACCEL_MS2 > LAUNCH_PUSH_MS2 &&
               LAUNCH_PUSH_MS2 > G_MS2, "launch bars out of order");
 
 // The recovery interlock's boost arm IS this predicate (#1179, owner's ruling
 // 2026-09-11): a restored flight may claim it is under thrust on exactly the
-// evidence a normal flight claims launch.  Pinned so neither can drift; the
-// count is flight-loop samples at 1 kHz, i.e. milliseconds.
+// evidence a normal flight claims launch.  Pinned so neither can drift.
 static_assert(RecoveryArmGate::Config{}.boost_ms2 == LAUNCH_ACCEL_FALLBACK_MS2,
               "RecoveryArmGate's boost bar must equal the launch accel fallback");
-static_assert(RecoveryArmGate::Config{}.boost_hold_ms == LAUNCH_ACCEL_FALLBACK_COUNT,
-              "RecoveryArmGate's boost hold must equal the launch accel fallback count (ms at 1 kHz)");
+static_assert(RecoveryArmGate::Config{}.boost_hold_ms == LAUNCH_ACCEL_FALLBACK_HOLD_MS,
+              "RecoveryArmGate's boost hold must equal the launch accel fallback's");
 
 // Launch baro-only fallback (#1108): with the IMU stale or absent, latch launch
 // on a sustained barometric climb alone.  The mirror image of #258: every
@@ -269,9 +275,9 @@ static_assert(RecoveryArmGate::Config{}.boost_hold_ms == LAUNCH_ACCEL_FALLBACK_C
 // apogee backstop, then the baro main gate) was one link short: nothing could
 // enter it.
 //
-// The bar: LAUNCH_BARO_COUNT consecutive ticks with the filtered rate above
+// The bar: LAUNCH_BARO_HOLD_MS without a break with the filtered rate above
 // LAUNCH_BARO_RATE_MPS AND the filtered altitude above LAUNCH_BARO_ALT_M,
-// counter zeroed on any miss, and the altitude must have RISEN by at least
+// the hold cleared on any miss, and the altitude must have RISEN by at least
 // LAUNCH_BARO_GAIN_M across the run.  Nothing on the ground does that: lifts
 // and stairs are 1-3 m/s, a car on a grade ~2 m/s, an aircraft cabin ~2.5 m/s
 // equivalent, and pressure steps (a door, HVAC, an ejection-charge ground test
@@ -310,7 +316,7 @@ static_assert(RecoveryArmGate::Config{}.boost_hold_ms == LAUNCH_ACCEL_FALLBACK_C
 constexpr float    LAUNCH_BARO_RATE_MPS = 10.0f;  // filtered climb rate, every tick of the run
 constexpr float    LAUNCH_BARO_ALT_M    = 15.0f;  // filtered altitude, every tick of the run
 constexpr float    LAUNCH_BARO_GAIN_M   = 2.0f;   // net rise across the run (rejects a reseed transient)
-constexpr uint16_t LAUNCH_BARO_COUNT    = 250;    // ticks (~250 ms at 1 kHz)
+constexpr uint32_t LAUNCH_BARO_HOLD_MS  = 250;    // for longer than this, unbroken
 
 // Evidence of flight, for the pitch and GNSS apogee tests (#2157, finding E1
 // of the 2026-12-27 user-experience review).
@@ -477,9 +483,9 @@ TR_KinematicChecks::TR_KinematicChecks()
     apogee_flag = false;
     apogee_backstop_flag = false;
     apogee_single_sensor_flag = false;
-    launch_count = 0;
-    launch_count_hi = 0;
-    launch_count_baro = 0;
+    launch_hold_2g_ = {};
+    launch_hold_3g_ = {};
+    launch_hold_baro_ = {};
     launch_baro_start_alt_ = 0.0f;
     launch_speed = 0.0f;
     launch_run_ = false;
@@ -504,7 +510,7 @@ TR_KinematicChecks::TR_KinematicChecks()
     backstop_descent_count_ = 0;
     single_accel_count_ = 0;
     single_gps_count_ = 0;
-    impact_seen_count = 0;
+    impact_hold_ = {};
     impact_flag = false;
     baro_stable_flag = false;
     gyro_quiet_flag = false;
@@ -562,9 +568,9 @@ void TR_KinematicChecks::reset()
     apogee_flag = false;
     apogee_backstop_flag = false;
     apogee_single_sensor_flag = false;
-    launch_count = 0;
-    launch_count_hi = 0;
-    launch_count_baro = 0;
+    launch_hold_2g_ = {};
+    launch_hold_3g_ = {};
+    launch_hold_baro_ = {};
     launch_baro_start_alt_ = 0.0f;
     launch_speed = 0.0f;
     launch_run_ = false;
@@ -588,7 +594,7 @@ void TR_KinematicChecks::reset()
     backstop_descent_count_ = 0;
     single_accel_count_ = 0;
     single_gps_count_ = 0;
-    impact_seen_count = 0;
+    impact_hold_ = {};
     impact_flag = false;
     baro_stable_flag = false;
     gyro_quiet_flag = false;
@@ -700,8 +706,8 @@ void TR_KinematicChecks::kinematicChecks(float pressure_altitude,
 
     // ### Check for Launch Conditions ###
 
-    // The primary (#2157): a push that has held 2 g for 50 consecutive
-    // readings and gained LAUNCH_SPEED_MPS, by the accelerometer alone -- see
+    // The primary (#2157): a push that has held 2 g for 50 ms unbroken
+    // and gained LAUNCH_SPEED_MPS, by the accelerometer alone -- see
     // LAUNCH_SPEED_MPS for the rule and for why the barometer is no longer in
     // it.  Or, failing that, the accel-only fallback below (#258/#1102).
     if (launch_flag == false)
@@ -741,19 +747,10 @@ void TR_KinematicChecks::kinematicChecks(float pressure_altitude,
         if (launch_run_)
             launch_speed += (acc_mag - G_MS2) * ((float)launch_dt_ms * 0.001f);
 
-        if (acc_mag > LAUNCH_ACCEL_MS2)
-        {
-            launch_count++;
-            if (launch_count > LAUNCH_ACCEL_COUNT) launch_run_ok_ = true;
-            // Separate sustained-high-G counter for the accel-only fallback.
-            if (acc_mag > LAUNCH_ACCEL_FALLBACK_MS2) launch_count_hi++;
-            else                                     launch_count_hi = 0;
-        }
-        else
-        {
-            launch_count = 0;
-            launch_count_hi = 0;
-        }
+        launch_hold_2g_.step(acc_mag > LAUNCH_ACCEL_MS2, launch_now_ms);
+        if (launch_hold_2g_.ms > LAUNCH_ACCEL_HOLD_MS) launch_run_ok_ = true;
+        // The accel-only fallback's own hold, over its higher bar.
+        launch_hold_3g_.step(acc_mag > LAUNCH_ACCEL_FALLBACK_MS2, launch_now_ms);
 
         if (launch_run_ && launch_run_ok_ && launch_speed > LAUNCH_SPEED_MPS)
         {
@@ -762,7 +759,7 @@ void TR_KinematicChecks::kinematicChecks(float pressure_altitude,
             launch_path         = LaunchPath::Speed;
             launch_baro_healthy = baro_healthy;
         }
-        else if (launch_count_hi > LAUNCH_ACCEL_FALLBACK_COUNT)
+        else if (launch_hold_3g_.ms > LAUNCH_ACCEL_FALLBACK_HOLD_MS)
         {
             // #258/#1102 accel-only fallback: a quarter second of
             // UNINTERRUPTED >3 g.  Deliberately NOT gated on baro health --
@@ -784,24 +781,17 @@ void TR_KinematicChecks::kinematicChecks(float pressure_altitude,
         {
             const bool climbing = d_alt_est_ > LAUNCH_BARO_RATE_MPS &&
                                   alt_est    > LAUNCH_BARO_ALT_M;
-            if (!imu_healthy && climbing)
+            launch_hold_baro_.step(!imu_healthy && climbing, launch_now_ms);
+            // The gain term reads the rate-gated RAW altitude, not the
+            // filter: after a pressure step the filter's rate and altitude
+            // both move while the raw reading sits flat at the new level.
+            if (launch_hold_baro_.passes == 1) launch_baro_start_alt_ = pressure_altitude;
+            if (launch_hold_baro_.ms > LAUNCH_BARO_HOLD_MS &&
+                pressure_altitude - launch_baro_start_alt_ > LAUNCH_BARO_GAIN_M)
             {
-                // The gain term reads the rate-gated RAW altitude, not the
-                // filter: after a pressure step the filter's rate and altitude
-                // both move while the raw reading sits flat at the new level.
-                if (launch_count_baro == 0) launch_baro_start_alt_ = pressure_altitude;
-                launch_count_baro++;
-                if (launch_count_baro > LAUNCH_BARO_COUNT &&
-                    pressure_altitude - launch_baro_start_alt_ > LAUNCH_BARO_GAIN_M)
-                {
-                    launch_flag         = true;
-                    launch_path         = LaunchPath::BaroOnly;
-                    launch_baro_healthy = baro_healthy;
-                }
-            }
-            else
-            {
-                launch_count_baro = 0;
+                launch_flag         = true;
+                launch_path         = LaunchPath::BaroOnly;
+                launch_baro_healthy = baro_healthy;
             }
         }
     }
@@ -885,21 +875,16 @@ void TR_KinematicChecks::kinematicChecks(float pressure_altitude,
     // "Ground proximity" is barometric, so it also demands that the baro has
     // seen the flight (#1103) -- a flat one satisfies the window all flight.
     // One-shot latch — impact_flag stays true once a real impact fires.
-    if (apogee_flag
-     && max_altitude > LANDING_IMPACT_MIN_PEAK_M
-     && pressure_altitude > -10.0f
-     && pressure_altitude < LANDING_IMPACT_ALT_M
-     && acc_mag > LANDING_IMPACT_G * G_MS2)
+    impact_hold_.step(apogee_flag
+                          && max_altitude > LANDING_IMPACT_MIN_PEAK_M
+                          && pressure_altitude > -10.0f
+                          && pressure_altitude < LANDING_IMPACT_ALT_M
+                          && acc_mag > LANDING_IMPACT_G * G_MS2,
+                      millis());
+    if (impact_hold_.passes >= LANDING_IMPACT_MIN_PASSES &&
+        impact_hold_.ms >= LANDING_IMPACT_HOLD_MS)
     {
-        impact_seen_count++;
-        if (impact_seen_count >= LANDING_IMPACT_COUNT)
-        {
-            impact_flag = true;
-        }
-    }
-    else
-    {
-        impact_seen_count = 0;
+        impact_flag = true;
     }
 
     // --- Slow detectors: evaluated at 1 Hz inside the existing time gate.

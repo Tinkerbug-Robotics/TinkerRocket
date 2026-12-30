@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include "PassHold.h"
 
 // Single source of truth for the post-launch burnout (motor-cutoff) detector
 // (#197).  Pure, dependency-free logic so the host unit test
@@ -43,31 +44,29 @@ inline bool burnoutAxialInput(const float f_rocket[3], bool axis_measuring,
     return true;
 }
 
-// Advance the burnout detector by one IMU sample.
+// Advance the burnout detector by one flight-loop pass.
 //
-//   detected, neg_count : caller-owned latching state (persist across calls).
+//   detected, neg_hold  : caller-owned latching state (persist across calls).
 //   body_ax_mps2        : forward-axis (FRD body-X) specific force; goes
 //                         negative once the motor stops thrusting.
 //   t_since_launch_ms   : milliseconds since launch was latched.
-//   neg_hysteresis      : consecutive negative samples required to latch
-//                         (config::BURNOUT_NEG_HYSTERESIS).
+//   neg_hold_ms         : how long it must stay negative to latch
+//                         (config::BURNOUT_NEG_HOLD_MS), whatever the loop's
+//                         rate (PassHold.h).
 //
 // Returns true exactly once — on the rising edge that latches burnout — so the
 // caller can stamp the burnout time and log.  Once `detected` is true the
 // function is a no-op and returns false.
-inline bool burnoutDetectStep(bool& detected, uint16_t& neg_count,
+inline bool burnoutDetectStep(bool& detected, PassHold& neg_hold,
                               float body_ax_mps2, uint32_t t_since_launch_ms,
-                              uint16_t neg_hysteresis)
+                              uint32_t neg_hold_ms)
 {
     if (detected) return false;
-    if (t_since_launch_ms <= kBurnoutLaunchLockoutMs) return false;
-    if (body_ax_mps2 < 0.0f) {
-        if (++neg_count >= neg_hysteresis) {
-            detected = true;
-            return true;
-        }
-    } else {
-        neg_count = 0;
+    neg_hold.step(t_since_launch_ms > kBurnoutLaunchLockoutMs && body_ax_mps2 < 0.0f,
+                  t_since_launch_ms);
+    if (neg_hold.passes > 0 && neg_hold.ms >= neg_hold_ms) {
+        detected = true;
+        return true;
     }
     return false;
 }

@@ -90,7 +90,7 @@ def _build_shim() -> Path:
     """
     out = _HERE / "_deployment_detector_shim.so"
     deps = [Path(__file__).resolve(), _SHIM_SRC,
-            _DETECTOR_DIR / "DeploymentDetector.h", _FC_MAIN_DIR / "config.h"]
+            _DETECTOR_DIR / "DeploymentDetector.h", _DETECTOR_DIR / "PassHold.h", _FC_MAIN_DIR / "config.h"]
     deps += sorted((_FC_MAIN_DIR / "board").glob("*.h"))
     if out.exists() and all(out.stat().st_mtime >= d.stat().st_mtime for d in deps):
         return out
@@ -128,9 +128,9 @@ class Detector:
             "shock_ms2": f[0], "baro_step_m": f[1],
             "ballistic_mps": f[2], "canopy_mps": f[3],
             "coast_quiet_ms2": f[4],
-            "shock_count": u[0], "coincidence_ms": u[1],
-            "canopy_count": u[2], "launch_lockout_ms": u[3],
-            "coast_quiet_count": u[5],
+            "shock_hold_ms": u[0], "coincidence_ms": u[1],
+            "canopy_hold_ms": u[2], "launch_lockout_ms": u[3],
+            "coast_quiet_hold_ms": u[5],
             # 1: the flight loop's watch gate (#1733) in front of the detector;
             # 0: burnout alone, the input before it.
             "gate": 1,
@@ -145,12 +145,12 @@ class Detector:
         out_reason = ctypes.c_ubyte(0)
         out_ballistic = ctypes.c_ubyte(0)
         latched = self._lib.tr_deploy_run(
-            ctypes.c_float(cfg["shock_ms2"]), ctypes.c_uint(int(cfg["shock_count"])),
+            ctypes.c_float(cfg["shock_ms2"]), ctypes.c_uint(int(cfg["shock_hold_ms"])),
             ctypes.c_float(cfg["baro_step_m"]), ctypes.c_uint(int(cfg["coincidence_ms"])),
             ctypes.c_float(cfg["ballistic_mps"]), ctypes.c_float(cfg["canopy_mps"]),
-            ctypes.c_uint(int(cfg["canopy_count"])),
+            ctypes.c_uint(int(cfg["canopy_hold_ms"])),
             ctypes.c_uint(int(cfg["launch_lockout_ms"])),
-            ctypes.c_float(cfg["coast_quiet_ms2"]), ctypes.c_uint(int(cfg["coast_quiet_count"])),
+            ctypes.c_float(cfg["coast_quiet_ms2"]), ctypes.c_uint(int(cfg["coast_quiet_hold_ms"])),
             ctypes.c_int(int(cfg["gate"])),
             ticks.t, ticks.acc, ticks.palt, ticks.new_baro,
             ticks.rate, ticks.burnout, ticks.apogee, ticks.stop, ticks.n,
@@ -201,8 +201,8 @@ def build_ticks(records, loop_hz: int):
 
     A tick is emitted per IMU sample but never faster than the loop rate: the
     IMU can log at up to 3840 Hz while loop_fc() runs near 1 kHz and consumes
-    only the freshest sample, so stepping per IMU sample would compress every
-    tick-count threshold. Logs whose IMU rate is below the loop rate (anything
+    only the freshest sample, so stepping per IMU sample would show the detector
+    readings the flight loop never took. Logs whose IMU rate is below the loop rate (anything
     predating the deepened handoff queue) simply tick per sample.
     """
     imu, baro, ns = records["ISM6HG256"], records["BMP585"], records["NonSensor"]
@@ -322,9 +322,9 @@ def sweep(det, ticks):
          lambda v: v * G_MS2),
         ("baro_step_m", "baro step", "m", [0.5, 1, 2, 3, 5, 20, 80, 120],
          lambda v: v),
-        ("shock_count", "shock count", "ticks", [1, 3, 10, 30, 100],
+        ("shock_hold_ms", "shock hold", "ms", [1, 3, 10, 30, 100],
          lambda v: v),
-        ("canopy_count", "canopy count", "ticks", [50, 200, 500, 2000],
+        ("canopy_hold_ms", "canopy hold", "ms", [50, 200, 500, 2000],
          lambda v: v),
         ("ballistic_mps", "ballistic", "m/s", [5, 10, 18, 30],
          lambda v: v),

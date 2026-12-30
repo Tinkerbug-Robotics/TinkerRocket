@@ -1634,23 +1634,22 @@ struct config : board_pins
     static constexpr float FLIGHT_STABILIZATION_MAX_AIM_RADIUS_M = 100.0f;
 
     // ### Burnout Detection ###
-    // Consecutive FLIGHT-LOOP TICKS of negative body-X accel required to
-    // latch burnout_detected. #568: counted per burnoutDetectStep() call —
-    // once per loop_fc() pass (~1 kHz), NOT per IMU sample (the IMU logs at
-    // up to 3840 Hz; the loop consumes the freshest sample each tick). At
-    // ~1 kHz loop rate 50 ticks ≈ 50 ms of sustained deceleration — long
+    // How long body-X accel must stay negative to latch burnout_detected, in
+    // milliseconds (PassHold.h). It used to be 50 loop_fc() passes (#568), 50 ms
+    // at the loop's design rate of 1 kHz but 120 ms at the 420 a second of a
+    // Beetle V3 in a simulated flight. 50 ms of sustained deceleration is long
     // enough to filter vibration / sensor noise / wind gusts that briefly
     // drop body_ax below zero during boost, short enough to catch real
     // motor cutoff within one PN coast delay tick. See issue #197.
-    static constexpr uint16_t BURNOUT_NEG_HYSTERESIS = 50;
+    static constexpr uint32_t BURNOUT_NEG_HOLD_MS = 50;
 
     // ### Deployment Detection ###
     // Tunables for tr::deploymentDetectStep (TR_KinematicChecks/
     // DeploymentDetector.h) — see that header for what each path measures and
-    // where it fails.  Counts are FLIGHT-LOOP TICKS (~1 kHz), same convention
-    // as BURNOUT_NEG_HYSTERESIS above and LANDING_IMPACT_COUNT in
-    // TR_KinematicChecks: the loop steps the detector once per pass no matter
-    // what ODR the IMU is logging at.
+    // where it fails.  Holds are in milliseconds, same convention as
+    // BURNOUT_NEG_HOLD_MS above and LANDING_IMPACT_HOLD_MS in
+    // TR_KinematicChecks: the loop steps the detector once per pass, however
+    // many passes a second it makes (PassHold.h).
     //
     // FAST path — the ejection charge's two coincident signatures.
     // 8 g: post-burnout coast decel is ~1-2 g on the motors we fly and never
@@ -1660,7 +1659,7 @@ struct config : board_pins
     // measured, not clipped.
     static constexpr float    DEPLOY_SHOCK_G          = 8.0f;
     static constexpr float    DEPLOY_SHOCK_MS2        = DEPLOY_SHOCK_G * 9.80665f;
-    static constexpr uint16_t DEPLOY_SHOCK_COUNT      = 3;      // ~3 ms
+    static constexpr uint32_t DEPLOY_SHOCK_HOLD_MS    = 3;      // and two passes at least (kShockMinPasses)
     // 3 m between consecutive BMP585 samples (500 Hz, ~0.1-0.3 m RMS noise).
     // Real motion moves indicated altitude ~0.2 m per sample even at 100 m/s,
     // so this is ~10 sigma of noise and an order of magnitude past flight.
@@ -1678,7 +1677,7 @@ struct config : board_pins
     // in the coast on two 05-17 flights.
     static constexpr float    DEPLOY_BALLISTIC_MPS    = 18.0f;
     static constexpr float    DEPLOY_CANOPY_MPS       = 10.0f;
-    static constexpr uint16_t DEPLOY_CANOPY_COUNT     = 200;    // ~200 ms
+    static constexpr uint32_t DEPLOY_CANOPY_HOLD_MS   = 200;
     //
     // No detection this soon after launch, on top of the burnout gate. Covers
     // a short-burn motor whose burnout latches while the airframe is still in
@@ -1686,14 +1685,14 @@ struct config : board_pins
     static constexpr uint32_t DEPLOY_LAUNCH_LOCKOUT_MS = 1000;
     //
     // #1733: before apogee the detector watches only once the coast is quiet:
-    // under 2 g for ~100 ms, latched (tr::deploymentWatching).  A hard
+    // under 2 g for 100 ms, latched (tr::deploymentWatching).  A hard
     // supersonic coast's drag (16 g at burnout on a Mach 1.7 boost) and the
     // static port's noise at that dynamic pressure otherwise meet both fast
     // features at burnout.  The coasts we fly are ~1-2 g, so this opens about
     // 100 ms after burnout on them.
     static constexpr float    DEPLOY_COAST_QUIET_G     = 2.0f;
     static constexpr float    DEPLOY_COAST_QUIET_MS2   = DEPLOY_COAST_QUIET_G * 9.80665f;
-    static constexpr uint16_t DEPLOY_COAST_QUIET_COUNT = 100;   // ~100 ms
+    static constexpr uint32_t DEPLOY_COAST_QUIET_HOLD_MS = 100;
 
     // ### Ground Test ###
     // Attitude-hold gain: virtual accel command per unit tilt (m/s² per rad)

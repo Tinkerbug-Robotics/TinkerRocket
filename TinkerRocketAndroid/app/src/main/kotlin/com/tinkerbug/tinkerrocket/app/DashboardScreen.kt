@@ -405,7 +405,7 @@ private fun DeviceCards(
     val radioConfig by session.rocketConfig.collectAsState()
 
     @Composable
-    fun Signal(saysTheWay: Boolean = true) = SignalCard(
+    fun Signal(saysTheWay: Boolean = true, holdsHeight: Boolean = false) = SignalCard(
         telemetry,
         // Of a base station whose link dropped the last value, as the rest.
         radio = if (relayed && gone) telemetry else station?.let { section?.subject?.radioFrame(it, nowMs) },
@@ -426,6 +426,7 @@ private fun DeviceCards(
         rocketFix = fix,
         isLost = gone,
         saysTheWay = saysTheWay,
+        holdsHeight = holdsHeight,
         nowMs = nowMs,
         oldAfterMs = LoraPadPacing.staleAfterMs(section?.subject?.padGapMs ?: 0),
     )
@@ -482,7 +483,7 @@ private fun DeviceCards(
     val faded = Modifier.alpha(
         minOf(if (shownStatus == TelemetryData.DataStatus.STALE) 0.5f else 1f, freshness.cardOpacity),
     )
-    val order = DashboardCard.order(phase)
+    val order = DashboardCard.order(phase, lost = freshness is RocketFreshness.Lost)
     val flights by fleet.flightsSeen.collectAsState()
     val seen = FlightWatch.of(section?.subject?.key, flights)?.value
     val phone = phoneLocation?.takeIf { relayed || gone }?.location?.collectAsState()?.value
@@ -528,9 +529,14 @@ private fun DeviceCards(
                     )
                 },
             )
-            DashboardCard.FLIGHT -> FlightCard(telemetry, phase, faded, isLast = gone, seen, nowMs)
+            DashboardCard.FLIGHT -> FlightCard(
+                // Of a landed rocket they are the flight's highest.
+                telemetry, phase, faded, isLast = gone && phase != DisplayPhase.LANDED, seen, nowMs,
+            )
             DashboardCard.RECOVERY -> if (fix != null) RecoveryCard(fix, away, nowMs, onOpenMap = onOpenMap)
-            DashboardCard.SIGNAL -> Signal(saysTheWay = away == null || DashboardCard.RECOVERY !in order)
+            DashboardCard.SIGNAL -> Signal(
+                saysTheWay = away == null || DashboardCard.RECOVERY !in order, holdsHeight = phase.inFlight,
+            )
             DashboardCard.PYRO -> {
                 // One of the five state lines of docs/glossary.md, whatever the phase.
                 val ladder = PyroLadder.of(
@@ -992,7 +998,6 @@ private fun PyroCard(
 
     Card(Modifier.fillMaxWidth().greyedByDrop()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            val landing = phase == DisplayPhase.DESCENT || phase == DisplayPhase.LANDED
             Text(ladder.title, style = MaterialTheme.typography.titleMedium)
             PyroLadderLines(ladder)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1007,7 +1012,8 @@ private fun PyroCard(
             // showing what the flight computer will fire on — or it
             // holds nothing at all.  iOS PyroChannelsView twin.  On a relay
             // not once the charges have had their chance: nobody goes back to
-            // Bluetooth for a trigger then (owner, 2026-12-28).
+            // Bluetooth for a trigger then (owner, 2026-12-28).  Its place stays
+            // until the landing: no card moves in the air (owner, 2026-12-30).
             PyroCardPolicy.provenanceNote(relay, config, telemetry.pwrPinOn, inRocket = inRocket)?.let { note ->
                 Text(
                     note,
@@ -1015,7 +1021,11 @@ private fun PyroCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            if (!landing) PyroRocketNote(pyro)
+            when (phase) {
+                DisplayPhase.LANDED -> Unit
+                DisplayPhase.DESCENT -> Box(Modifier.holdsPlace()) { PyroRocketNote(pyro) }
+                else -> PyroRocketNote(pyro)
+            }
             // What the radio does not carry: a fact, with nothing to tap.
             ladder.footer?.let { footer ->
                 Text(
@@ -1286,7 +1296,9 @@ private fun rememberLocationAsk(phoneLocation: PhoneLocationManager): LocationAs
 /**
  * Which way the rocket is, how far, how much higher, and how old that is: the
  * first of the Signal card's columns.  Without [saysTheWay] the Recovery card,
- * right above, has all but the height.  Arrow angle = bearing(phone→rocket) − phone heading,
+ * right above, has all but the height.  With [holdsHeight] (in the air) the
+ * height has its place also while there is none to say, so that the cards below
+ * stay where they are.  Arrow angle = bearing(phone→rocket) − phone heading,
  * so the arrow points where the operator should walk.  While it cannot be drawn
  * it says WHY instead of showing nothing.
  */
@@ -1295,12 +1307,13 @@ private fun DirectionToRocket(
     phoneLocation: PhoneLocationManager,
     fix: LastValidRocketFix?,
     saysTheWay: Boolean,
+    holdsHeight: Boolean,
     nowMs: Long,
     oldAfterMs: Long,
 ) = Column(
     Modifier.width(96.dp),
     horizontalAlignment = Alignment.CenterHorizontally,
-    verticalArrangement = Arrangement.spacedBy(4.dp),
+    verticalArrangement = Arrangement.spacedBy(2.dp),
 ) {
     val quiet = MaterialTheme.colorScheme.onSurfaceVariant
     val center = androidx.compose.ui.text.style.TextAlign.Center
@@ -1339,6 +1352,12 @@ private fun DirectionToRocket(
         )
     } else if (saysTheWay || height == null) {
         Text("Rocket", style = MaterialTheme.typography.bodySmall, color = quiet)
+    }
+    if (holdsHeight && saysTheWay && height == null) {
+        Text(
+            "1000 ft Above\u00a0You", Modifier.holdsPlace(),
+            style = MaterialTheme.typography.bodySmall, textAlign = center,
+        )
     }
 }
 
@@ -1917,6 +1936,8 @@ internal fun SignalCard(
     isLost: Boolean = false,
     /** False right under the Recovery card, which has the distance, the bearing and the age. */
     saysTheWay: Boolean = true,
+    /** In the air: the height under the arrow has its place also while there is none to say. */
+    holdsHeight: Boolean = false,
     nowMs: Long = 0,
     /** Longer on the pad for a rocket that spaces its packets out there. */
     oldAfterMs: Long = RocketFreshness.STALE_AFTER_MS,
@@ -1937,7 +1958,7 @@ internal fun SignalCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (phoneLocation != null && ask == null) {
-                    DirectionToRocket(phoneLocation, rocketFix, saysTheWay, nowMs, oldAfterMs)
+                    DirectionToRocket(phoneLocation, rocketFix, saysTheWay, holdsHeight, nowMs, oldAfterMs)
                 }
                 if (showsRadio) {
                     val lora = radio?.rssi
