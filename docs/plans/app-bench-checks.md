@@ -200,7 +200,7 @@ Setup: a rocket's board, a base station that hears it, an iPhone and a Pixel. Ch
 - [ ] **A test pulse.** On the pad, test channel 3 with nothing connected: the title is "Pyro FIRING" for a moment, then ARMED again, and only CH 3 says FIRED. It may be too short to see at a slow data rate; say so then. (`T02-S5`)
 - [ ] **Power Off.** Confirm it: "Pyro NOT KNOWN" and "Treat as armed.", with no tiles, until the board is back; then SAFE. Pull the battery on the pad instead: ARMED stays on the old values for a minute, then NOT KNOWN. (`T02-S5`)
 - [ ] **A simulated flight, on Bluetooth.** To LANDED: the card says "Pyro LOCKED" and that a simulation fires nothing, and the channels it "fired" say "Sim", not FIRED. Stop the simulation: ARMED again. (`T03-S4`)
-- [ ] **The same through the base station.** Phone on the base station only. On the pad the card says ARMED, and its last line that the radio does not carry Power Off, and once it has flown that Power Off does not work over the radio. No SAFE and no FIRING at any time, also not while the flight computer is off or a test runs. (`T03-S5`, `T11-S4`)
+- [ ] **The same through the base station.** Phone on the base station only. On the pad the card says ARMED, and its last line says that the radio does not carry Power Off, which needs Bluetooth at the rocket. From launch on, in a simulated flight and after its landing, that line ends at "Power Off.": nothing on the card names Bluetooth. No SAFE and no FIRING at any time, also not while the flight computer is off or a test runs. (`T03-S5`, `T11-S4`)
 - [ ] **A change that waits.** Change channel 1 on the rocket's page with only the base station connected: the tiles say "Trigger unknown", and an orange line says that the board would fire by its old settings. Connect to the board with the flight computer on, then go back to the base station: the tiles have the new trigger and the line is gone. (`GAP-B2`)
 - [ ] **AGL and the smallest screens.** On the narrowest phones at hand, with the text one size up: "700ft AGL on descent" fits the tile, and "213m AGL on descent" in meters. The rocket's page lists CH1 to CH4. On the iPhone the header says "Pyro: CH1, CH2". (`T09-S6`)
 
@@ -223,11 +223,47 @@ Setup: two rockets, a base station, an iPhone, and a Pixel.
 
 ## Orders over the radio, an unknown board, and a board that switched itself on (2026-12-30, #2157)
 
-Tests only. **No charges connected**: 1 ohm / 25 W test loads, or nothing. A Beetle and a Tinker Base with firmware from this change or later, an iPhone, and a Pixel.
+Tests only. **No charge on any channel, in every step.**
 
-- [ ] **The log and the camera.** On the base station only, the rocket on the pad. Start the rocket log: "Sent. Waiting for the rocket." stands under the button and goes when the log runs. Stop it: the same. Unplug the rocket and press Start: after 8 s an orange line says that the rocket did not answer. Then with a rocket on the slowest LoRa setting: the gray line says how often it sends, and no orange line comes while the order is on its way. (`T11-S5`)
-- [ ] **A simulation over the radio.** Start one from the dashboard, and on the iPhone from its Simulation page too: "SIM SENT", then "SIM MODE" once the rocket says so. Stop it: the banner stays until the rocket has stopped. With the rocket unplugged, a start ends in one orange line that can be closed. (`T11-S5`)
-- [ ] **A test fire over the radio.** CH1 into a test load: the result names the channel as FIRED by the rocket's own word. A load still reads CONT, so the line is orange and says to treat the charge as live. (`T03-S7`)
-- [ ] **A board that is not in My Devices.** A second phone that has never had the rocket, on the base station: the orange line is beside Test This Channel, in the picker, and over the countdown, and the test still runs. On the phone that has the rocket there is no such line. (`T10-S1`)
-- [ ] **Switched itself on.** Nothing on the pyro channels, battery only, no USB. Start a simulated flight, and pull the battery while it is in the air. Wait 30 s and plug it in again: the flight computer comes up by itself with a slow blue blink. Over Bluetooth: "Do not fly — switched itself on". Power Off, then Power On: it is gone. Through the base station nothing of it is said. (`T03-S8`)
-- [ ] **A restored flight.** The board does not take up a simulated flight again, so this needs a launch that it believes, with nothing on the pyro channels: swing it hard on a line until it reads In flight, then pull the battery and plug it in again. The red card is over the others. Move the board and press End Restored Flight: "Not ended…". Lay it down for 5 s and press again: the card goes, and the state is LANDED. (`T03-S8`)
+- **Boards:** a Beetle V3 and a Tinker Base V2, both with firmware from `main` after this change; an iPhone and a Pixel with apps from the same `main`.
+- **Connect:** the Beetle on its battery, antennas on both boards, both on one network ID. A 1 ohm / 25 W load on CH1 where a step says so, otherwise nothing on the pyro channels.
+- "On the base station" means that the phone is connected to the Tinker Base only: disconnect it from the Beetle first. "On the Beetle" means its own Bluetooth.
+
+Do each step on both phones. The first four need the apps alone; the last two need the Beetle's new out computer firmware as well.
+
+- [ ] **The rocket log and the camera, over the radio.** (`T11-S5`)
+  - Do: on the base station, the Beetle on and heard. Press Start Rocket Log, wait, then press Stop Rocket Log.
+  - See: "Sent. Waiting for the rocket." under the button each time. It goes when the log runs, or has stopped, within a few seconds.
+  - Do: pull the Beetle's battery and at once press Start Rocket Log.
+  - See: after about 8 s, in orange, "No answer from the rocket. Tap to send again."
+  - Do: battery in, and set the Beetle and the base to a LoRa region with an hourly airtime limit. Press Start Rocket Log.
+  - See: "Sent. Waiting for the rocket, which sends every ~… s." No orange line before two of those intervals are over.
+  - With a camera connected, the first two steps again with its button.
+- [ ] **A simulation over the radio.** (`T11-S5`)
+  - Do: on the base station, flight computer on. Start a simulation from the dashboard. On the iPhone, once more from its Simulation page.
+  - See: "SIM SENT", then "SIM MODE" once the rocket says so. Press Stop: the banner stays until the rocket has stopped, then goes.
+  - Do: pull the Beetle's battery and at once start a simulation.
+  - See: one orange line, "The simulation did not start: no answer from the rocket." It can be closed.
+- [ ] **A test fire over the radio.** (`T03-S7`)
+  - Connect: the load on CH1.
+  - Do: on the base station, test CH1.
+  - See: the result says that CH1 FIRED. The load still reads CONT, so the line is orange and says to treat the charge as live. The tile says FIRED within about a second.
+- [ ] **A board that is not in My Devices.** (`T10-S1`)
+  - Connect: the load on CH1. One phone that has the Beetle in My Devices, and one that has never had it. A spare phone does: do not remove the Beetle for this.
+  - Do: on the base station, open the pyro test of CH1 on each phone, and run it.
+  - See, on the phone without it: "This board is not in My Devices on this phone. Check that it is your rocket." in orange beside the test and over the countdown. The test still runs.
+  - See, on the other phone: no such line.
+- [ ] **The board switched itself on.** (`T03-S8`)
+  - Connect: nothing on the pyro channels. Battery only, no USB cable on the Beetle: USB would keep it running.
+  - Do: on the Beetle, start a simulation. While it is in the air, pull the battery. Wait 30 s and plug it in again. Touch nothing in the app but the connection.
+  - See, on the board: the flight computer comes up by itself, the red light steady, the blue light blinking slowly, half on and half off.
+  - See, in the app, on the Beetle: a red line in Attention that the flight computer switched itself on, and to press Power Off, then Power On. Once the board is ready on the pad, the headline is "Do not fly — switched itself on" and the line is gone. No restored flight card at any time.
+  - See, on the base station: nothing of it. The radio does not carry it.
+  - Do: Power Off, then Power On. See: the red line and the headline's reason are gone, and the lights are back to normal.
+- [ ] **A restored flight, and its button.** (`T03-S8`)
+  - A simulated flight is never taken up again, so the board has to believe in a real launch. **Nothing on the pyro channels.** The board in a closed, padded bag on a strong line, outdoors, with nobody near.
+  - Do: on the Beetle, Power On. Swing the bag hard until the app says "In flight". Pull the battery, wait 30 s, and plug it in again. Keep tilting the board gently by hand from then on: once it has lain still for 30 s it ends the flight by itself.
+  - See: both lights steady, and a red card over the others with End Restored Flight.
+  - Do: press it and confirm, still tilting. See: "Not ended. The rocket must lie still for 5 seconds first…" in orange.
+  - Do: lay the board down, count to 10, and press it again. See: the card goes, the state is LANDED, and the blue light blinks slowly.
+  - If it will not read "In flight", leave this step out and say so. It cannot be done with a simulation.

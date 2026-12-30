@@ -91,7 +91,7 @@ struct PyroLadder: Equatable {
     static let radioNoPowerOff = "The radio does not carry Power Off. It needs Bluetooth at the rocket."
     /// From launch on. The rocket is found through the base station, so nothing
     /// here sends anybody to Bluetooth (owner, 2026-12-28).
-    static let radioNoPowerOffFlown = "Power Off does not work over the radio."
+    static let radioNoPowerOffFlown = "The radio does not carry Power Off."
 
     // MARK: - The rule
 

@@ -82,7 +82,7 @@ public data class PyroLadder(
          * From launch on.  The rocket is found through the base station, so
          * nothing here sends anybody to Bluetooth (owner, 2026-12-28).
          */
-        public const val RADIO_NO_POWER_OFF_FLOWN: String = "Power Off does not work over the radio."
+        public const val RADIO_NO_POWER_OFF_FLOWN: String = "The radio does not carry Power Off."
 
         /**
          * @param freshness how old [t] is on the link it came by
