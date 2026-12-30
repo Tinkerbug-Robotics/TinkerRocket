@@ -34,7 +34,11 @@ final class SavedFlightPairsTests: XCTestCase {
     private func record(_ type: UInt8, _ payload: [UInt8]) -> [UInt8] {
         let body = [type, UInt8(payload.count)] + payload
         let crc = crc16(body)
-        return [0xAA, 0x55, 0xAA, 0x55] + body + [UInt8(crc >> 8), UInt8(crc & 0xFF)]
+        // Each part with its type: the CI's compiler (Xcode 26.3) gives up on
+        // a long sum of array literals.
+        let sync: [UInt8] = [0xAA, 0x55, 0xAA, 0x55]
+        let check: [UInt8] = [UInt8(crc >> 8), UInt8(crc & 0xFF)]
+        return sync + body + check
     }
 
     /// A telemetry frame of rocket 2 on network 3. Every sixth is a v8 SLOW
@@ -42,11 +46,19 @@ final class SavedFlightPairsTests: XCTestCase {
     /// 0x31 in the air, 0x49 landed.
     private func frame(seq: Int, flags: UInt8, flightID: Int, rocket: UInt8 = 2) -> [UInt8] {
         let header: [UInt8] = [3, rocket, 5, UInt8(seq & 0xFF), UInt8(seq >> 8)]
-        if seq % 6 == 5 {
-            return header + [0x81, flags] + (0..<18).map { UInt8(($0 * 7 + seq) & 0xFF) }
-                + [UInt8(flightID & 0xFF), UInt8(flightID >> 8)]
+        /// `count` bytes that differ from frame to frame.
+        func body(_ count: Int, step: Int) -> [UInt8] {
+            var bytes: [UInt8] = []
+            for i in 0..<count { bytes.append(UInt8((i * step + seq) & 0xFF)) }
+            return bytes
         }
-        return header + [0x70, flags] + (0..<48).map { UInt8(($0 * 3 + seq) & 0xFF) }
+        if seq % 6 == 5 {
+            let slow: [UInt8] = [0x81, flags]
+            let id: [UInt8] = [UInt8(flightID & 0xFF), UInt8(flightID >> 8)]
+            return header + slow + body(18, step: 7) + id
+        }
+        let fast: [UInt8] = [0x70, flags]
+        return header + fast + body(48, step: 3)
     }
 
     /// A flight's frames in the order sent: 10 on the pad, `inAir` in the air,
