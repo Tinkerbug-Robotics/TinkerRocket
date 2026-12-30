@@ -428,6 +428,12 @@ public data class PreflightAutoContext(
      */
     val syncState: ActiveRocketSyncer.SyncState = ActiveRocketSyncer.SyncState.Idle,
     /**
+     * The board's two computers do not run one firmware, as after an update
+     * that stopped half-way ([BoardFirmware]); null: they do, or this link
+     * cannot tell.  Its settings are not confirmed then, owed or not.
+     */
+    val firmware: BoardFirmware? = null,
+    /**
      * What the rocket's boards are yet to be sent, in words; null: nothing.
      * It is this phone's own record, so the one thing here that is known with
      * no link too, and all that a context without one holds.
@@ -706,6 +712,9 @@ public object PreflightChecklist {
     private fun settingsStatus(ctx: PreflightAutoContext): PreflightAutoStatus {
         val direct = ctx.isConnected && !ctx.isRelay
         return when {
+            // A half-updated board is not confirmed, whatever was synced: its
+            // two computers may not agree on a setting (#2157 GAP-U6).
+            direct && ctx.firmware != null -> PreflightAutoStatus.Pending(ctx.firmware.text)
             // In step is not enough when the rocket will fly something else: a
             // flight stabilization send can be acknowledged and still not reach the flight
             // computer (GTV Blue, 2026-11-01).  Unverified does not block —

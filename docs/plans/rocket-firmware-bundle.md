@@ -216,7 +216,12 @@ its new firmware…") and shows the transfer's progress bar under it.
   step. A dedicated `firmwareMatched` step for any OC/FC mismatch, and a Finish
   update button on the dashboard, wait for Phase 2: a new auto step is off
   until the user adds it from the step menu, so it would reach fewer rockets
-  than the existing one.)
+  than the existing one.) *Since 2026-12-30 (#2157 `GAP-U6`) the existing step
+  stays open for any OC/FC mismatch, on any phone connected to the board, and
+  also when no setting is owed; the verdict reads "Not ready — firmware does
+  not match" (`BoardFirmware`). There is no `firmwareMatched` step. The
+  dashboard's line opens Settings; Finish update stays on the firmware
+  screen.*
 - **Not in flight, not armed.** The firmware already refuses an update in
   flight (#1106). The app also refuses to start one with the pyro FET armed.
 - **Battery.** The run refuses to start below a state of charge to be set on

@@ -40,7 +40,7 @@ final class PinnedRowCasesTests: XCTestCase {
                 known: .init(
                     pyroSettings: pyroSettings,
                     sharesID: one["sharesID"] as? Bool ?? false,
-                    updateUnfinished: one["updateUnfinished"] as? Bool ?? false,
+                    firmware: one["updateUnfinished"] as? Bool ?? false ? .unfinished : nil,
                     family: try family(one)),
                 powerOffSent: one["powerOffSent"] as? Bool ?? false)
 
@@ -75,7 +75,8 @@ final class PinnedRowCasesTests: XCTestCase {
             let name = try XCTUnwrap(one["name"] as? String)
             let known = PadVerdict.Known(
                 pyroSettings: try XCTUnwrap(PadVerdict.PyroSettings(rawValue: one["pyroSettings"] as? String ?? "onBoard")),
-                sharesID: one["sharesID"] as? Bool ?? false, updateUnfinished: one["updateUnfinished"] as? Bool ?? false,
+                sharesID: one["sharesID"] as? Bool ?? false,
+                firmware: one["updateUnfinished"] as? Bool ?? false ? .unfinished : nil,
                 family: try family(one))
             let ctx = PreflightAutoContext(isConnected: true, hasTelemetry: true, isRelay: one["relayed"] as? Bool ?? false,
                                            telemetry: try telemetry(one, base: file), known: known)

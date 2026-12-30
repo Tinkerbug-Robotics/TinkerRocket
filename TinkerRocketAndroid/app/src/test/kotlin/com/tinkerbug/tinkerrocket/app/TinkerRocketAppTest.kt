@@ -62,6 +62,7 @@ import com.tinkerbug.tinkerrocket.session.DeploymentWatcher
 import com.tinkerbug.tinkerrocket.session.FakeFirmware
 import com.tinkerbug.tinkerrocket.session.FilesText
 import com.tinkerbug.tinkerrocket.session.FlightWatch
+import com.tinkerbug.tinkerrocket.session.LoraDot
 import com.tinkerbug.tinkerrocket.session.PreflightItem
 import com.tinkerbug.tinkerrocket.session.PreflightItemKind
 import com.tinkerbug.tinkerrocket.session.PyroChannelText
@@ -412,7 +413,7 @@ class TinkerRocketAppTest {
             val board = connect("aa:01", "BOARD1")
             board.report(FakeFirmware.DEFAULT_CONFIG_JSON.replace(""""ltxd":false""", """"ltxd":true"""))
             onFleet()
-            tap("LoRa off — no telemetry downlink")
+            tap(LoraDot.SwitchedOff.detail.let { "${it.why} ${it.fix}" })
             assertEquals(listOf(1, 1), listOf(count("Settings"), count("Board ARD1")))
         }
         assertEquals("aa:01", container.fleet.activeDeviceId.value)

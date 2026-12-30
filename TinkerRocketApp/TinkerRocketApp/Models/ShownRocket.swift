@@ -213,7 +213,7 @@ extension RocketProfileStore {
                   syncer: ActiveRocketSyncer, sharesID: Bool = false) -> PadVerdict.Known {
         .init(pyroSettings: pyroSettings(of: unitID, frame: frame, state: direct.map(syncer.state)),
               sharesID: sharesID,
-              updateUnfinished: direct.map(syncer.settingsHold) ?? false,
+              firmware: direct.flatMap(syncer.firmware),
               family: direct?.boardFamily ?? registry.device(for: unitID)?.boardFamily)
     }
 }

@@ -262,7 +262,7 @@ public fun RocketProfileStore.padKnown(
 ): PadVerdict.Known = PadVerdict.Known(
     pyroSettings(unitId, frame, direct?.let { syncer?.stateOf(it) }),
     sharesId = sharesId,
-    updateUnfinished = direct?.let { syncer?.settingsHold?.invoke(it) } == true,
+    firmware = direct?.let { BoardFirmware.of(it, syncer) },
     family = direct?.boardFamily ?: known.firstOrNull { it.unitID == unitId }?.boardFamily,
 )
 

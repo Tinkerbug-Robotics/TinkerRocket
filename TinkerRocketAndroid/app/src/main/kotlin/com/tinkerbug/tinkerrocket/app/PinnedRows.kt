@@ -88,6 +88,7 @@ import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
 import com.tinkerbug.tinkerrocket.session.RocketSubject
 import com.tinkerbug.tinkerrocket.session.RowTap
+import com.tinkerbug.tinkerrocket.session.SimBanner
 import com.tinkerbug.tinkerrocket.session.StatusLevel
 import com.tinkerbug.tinkerrocket.session.UnitFormatter
 import com.tinkerbug.tinkerrocket.session.UnitSystem
@@ -275,7 +276,13 @@ private fun rememberNamedRows(
     syncer?.attachedTo?.collectAsState()?.value
     syncer?.syncState?.collectAsState()?.value
     displayed.forEach { rocket ->
-        rocket.direct?.let { key(it.deviceId) { it.session.telemetry.collectAsState().value } }
+        rocket.direct?.let {
+            key(it.deviceId) {
+                it.session.telemetry.collectAsState().value
+                // Which firmware its two computers run (`BoardFirmware`).
+                it.session.identity.collectAsState().value
+            }
+        }
     }
     return NamedRow.of(
         displayed, station, known, rockets, syncer, fixes, phone?.let { it.lat to it.lon }, rememberNowMs(), lost,
@@ -341,6 +348,7 @@ private fun NamedRow.spoken(isShown: Boolean, speaks: Boolean, showsReasons: Boo
         add(name)
         board?.let(::add)
         if (row.phase != DisplayPhase.POWER_OFF_SENT) add(phase)
+        if (row.sim) add(SimBanner.TAG_SPOKEN)
         add(row.age.text)
         add(headline)
         if (rocket.lost != null) add("Bluetooth Lost")
@@ -480,6 +488,7 @@ private fun TitleLine(
     @Composable
     fun Phase() {
         Text(row.phase.word, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (row.sim) SimTag()
         if (speaks) Icon(Icons.AutoMirrored.Filled.VolumeUp, null, Modifier.size(14.dp), tint = quiet)
     }
 
@@ -519,6 +528,17 @@ private fun TitleLine(
         Age()
     }
 }
+
+/** Beside the phase of a rocket whose flight is a simulated one. */
+@Composable
+private fun SimTag() = Text(
+    SimBanner.TAG,
+    Modifier
+        .background(StatusLevel.CAUTION.fillColor(), RoundedCornerShape(4.dp))
+        .padding(horizontal = 5.dp, vertical = 1.dp),
+    color = Color.White, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Black, maxLines = 1,
+    softWrap = false,
+)
 
 /** Line 2, 32 dp tall: the verdict in its colour, the climb, or the way to the rocket. */
 @OptIn(ExperimentalLayoutApi::class)

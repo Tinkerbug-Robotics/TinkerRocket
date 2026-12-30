@@ -63,7 +63,7 @@ class PinnedRowCasesTest {
                 known = PadVerdict.Known(
                     pyroSettings = pyroSettings,
                     sharesId = one.flag("sharesID"),
-                    updateUnfinished = one.flag("updateUnfinished"),
+                    firmware = BoardFirmware.UNFINISHED.takeIf { one.flag("updateUnfinished") },
                     family = family(one),
                 ),
                 powerOffSent = one.flag("powerOffSent"),
@@ -102,7 +102,10 @@ class PinnedRowCasesTest {
             val name = one.text("name")
             val ctx = PreflightAutoContext(
                 isConnected = true, hasTelemetry = true, isRelay = one.flag("relayed"), telemetry = telemetry(one),
-                known = PadVerdict.Known(pyroSettings(one), one.flag("sharesID"), one.flag("updateUnfinished"), family = family(one)),
+                known = PadVerdict.Known(
+                    pyroSettings(one), one.flag("sharesID"),
+                    firmware = BoardFirmware.UNFINISHED.takeIf { one.flag("updateUnfinished") }, family = family(one),
+                ),
             )
             val row = PinnedRow.of(ctx.telemetry, ctx.isRelay, RocketFreshness.Live, nowMs = 0, known = ctx.known)
             val step = PreflightChecklist.autoStatus(PreflightItemKind.READY_TO_FLY, ctx)

@@ -87,7 +87,8 @@ struct SimulationView: View {
                 }
 
                 Section {
-                    Text("Runs a 1D flight model on the rocket with synthetic sensor data. Voice, LoRa, and logging all work. Pyro channels don't fire.")
+                    Text("Runs a 1D flight model on the rocket with synthetic sensor data. Voice, LoRa, and logging all work. Pyro channels don't fire. "
+                         + SimBanner.beforeStart)
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
