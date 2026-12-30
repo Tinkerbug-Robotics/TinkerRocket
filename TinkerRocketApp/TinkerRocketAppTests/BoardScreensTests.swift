@@ -492,8 +492,9 @@ final class BoardScreensTests: XCTestCase {
     /// Offered on an empty list, and only there. Nothing is added unasked.
     func testAnEmptyChecklistOffersTheStarterList() async throws {
         let atlas = rocket("Atlas"), borealis = rocket("Borealis")
+        // As the app does at its start: from then on a rocket has the steps its list says.
+        preflight.migrateToStepMenu(rocketIds: [])
         preflight.addStep(PreflightItem(title: "Wadding"), to: list(borealis))
-        preflight.unassign(preflight.effectiveItems(for: list(atlas))[0].id, from: list(atlas))
         XCTAssertEqual(preflight.effectiveItems(for: list(atlas)), [])
         let root = await host(checklist(atlas, on: fleet(knowing: [])))
         XCTAssertTrue(root.buttons.isSuperset(of: ["Use the Starter List", "Add Steps", "Copy Another Checklist"]), "\(root.buttons)")
