@@ -2652,8 +2652,8 @@ struct PyroChannelsView: View {
     /// The test fire, from the button under the tiles.
     let test: () -> Void
 
-    /// The LoRa downlink carries no pyro_status, so the pulse and fired bits do
-    /// not exist on this path.
+    /// The pulse bits do not exist on this path, and which channels fired is
+    /// what the rocket last reported (RadioPyroReport).
     private var relayMode: Bool { device.isBaseStation }
 
     /// The charges have had their chance: coming down, or on the ground.

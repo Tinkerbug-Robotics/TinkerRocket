@@ -125,12 +125,13 @@ struct PinnedRow: Equatable {
         case .waiting, .powerOffSent: return Slot("—")
         case .descent, .landed:
             if t.sim_active { return Slot("Sim") }
-            if PadVerdict.firedUnknown(t, relayed: relayed) {
-                return down ? Slot("Treat as Live", .caution) : Slot("Not Sent")
+            if !PadVerdict.firedUnknown(t, relayed: relayed, lost: down).isEmpty {
+                return down ? Slot("Treat as Live", .caution) : Slot(PyroLadder.Mark.notReported.text)
             }
             if enabled.isEmpty { return Slot("None Enabled") }
             if phase == .descent {
-                return Slot("\(enabled.filter { t.pyroFired(channel: $0) }.count)/\(enabled.count) FIRED")
+                let fired = PadVerdict.firedChannels(t, relayed: relayed)
+                return Slot("\(enabled.filter(fired.contains).count)/\(enabled.count) FIRED")
             }
             if let live = PadVerdict.unfiredChannels(t, relayed: relayed).first {
                 return Slot("CH\(live) Not Fired", .stop)

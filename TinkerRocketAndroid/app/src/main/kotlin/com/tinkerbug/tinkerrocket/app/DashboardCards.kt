@@ -196,7 +196,7 @@ internal fun ReadinessCard(
             HealthDots(telemetry, relayed, known, lora)
             // It matters under a green verdict. Until then there are reasons to
             // see to first.
-            if (relayed && verdict.reasons.isEmpty()) QuietText(PadVerdict.NOT_OVER_RADIO)
+            if (relayed && verdict.reasons.isEmpty()) QuietText(PadVerdict.notOverRadio(telemetry))
         }
         if (pacing != null) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

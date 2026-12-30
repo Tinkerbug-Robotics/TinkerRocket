@@ -173,7 +173,7 @@ struct ReadinessCard<Checklist: View, Settings: View>: View {
                 // It matters under a green verdict. Until then there are
                 // reasons to see to first.
                 if relayed && verdict.reasons.isEmpty {
-                    Text(PadVerdict.notOverRadio)
+                    Text(PadVerdict.notOverRadio(telemetry))
                         .font(.caption).foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

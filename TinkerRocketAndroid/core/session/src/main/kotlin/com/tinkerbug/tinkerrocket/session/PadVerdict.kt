@@ -140,8 +140,9 @@ public data class PadVerdict(
 
     public companion object {
         /** Under the health dots of a relayed rocket: what no reason can name there. */
-        public const val NOT_OVER_RADIO: String =
-            "Not checked over the radio: pyro fault protection, hold-up backup, calibration."
+        public fun notOverRadio(t: TelemetryData): String =
+            if (t.radioPyro == null) "Not checked over the radio: pyro fault protection, hold-up backup, calibration."
+            else "Not checked over the radio: hold-up backup, calibration."
 
         /**
          * The health dots under the verdict.  For a pyro channel the board's
@@ -255,26 +256,50 @@ public data class PadVerdict(
                     Reason(
                         StatusLevel.STOP, "CH$live not fired",
                         "$names did not fire: the charge may still be live.",
-                        "Keep clear of it, and power the rocket off before you touch it.",
+                        // Power Off is not sent over the radio, and after a
+                        // landing the radio may be all there is (owner,
+                        // 2026-12-28).
+                        if (relayed) "Keep clear of it."
+                        else "Keep clear of it, and power the rocket off before you touch it.",
                     ),
                 ),
             )
         }
 
         /**
-         * Enabled channels that never fired, once the flight is over. Whether a
-         * channel fired is not sent over LoRa, and a sim fires nothing.
+         * The channels whose pulse the flight computer sent: its own word, or
+         * the last one a base station heard.
          */
-        public fun unfiredChannels(t: TelemetryData, relayed: Boolean): List<Int> =
-            if (relayed || t.simActive || t.state != "LANDED") emptyList()
-            else enabledChannels(t).filter { !t.pyroFired(it) }
+        public fun firedChannels(t: TelemetryData, relayed: Boolean): List<Int> =
+            (1..4).filter { if (relayed) t.radioPyro?.fired(it) == true else t.pyroFired(it) }
 
         /**
-         * Heard over the radio, so nobody can say which of its charges fired.
-         * Not of a rocket that flew without any.
+         * Enabled channels that never fired, once the flight is over; a sim
+         * fires nothing. Through a base station only the rocket's own word from
+         * after the landing counts (owner, 2026-12-28).
          */
-        public fun firedUnknown(t: TelemetryData, relayed: Boolean): Boolean =
-            relayed && !t.simActive && !(t.hasSensorHealth && enabledChannels(t).isEmpty())
+        public fun unfiredChannels(t: TelemetryData, relayed: Boolean): List<Int> =
+            if (t.simActive || t.state != "LANDED" || (relayed && t.radioPyro?.isFinal != true)) emptyList()
+            else enabledChannels(t) - firedChannels(t, relayed).toSet()
+
+        /**
+         * The channels of a relayed rocket that flew of which nobody can say
+         * whether they fired: it has not reported it (older firmware, or
+         * nothing was heard), or it went silent before its last word on it.
+         * None of a rocket that flew without any.
+         *
+         * [lost]: nothing more is heard of it, so one that had not fired yet
+         * may have since.
+         */
+        public fun firedUnknown(t: TelemetryData, relayed: Boolean, lost: Boolean): List<Int> {
+            if (!relayed || t.simActive) return emptyList()
+            // Without a health word nobody knows which channels are enabled.
+            val mayHave = if (t.hasSensorHealth) enabledChannels(t) else (1..4).toList()
+            val report = t.radioPyro?.takeIf { it.isCurrent } ?: return mayHave
+            val rest = mayHave.filter { !report.fired(it) }
+            if (t.state == "LANDED") return if (report.isFinal && t.hasSensorHealth) emptyList() else rest
+            return if (lost) rest else emptyList()
+        }
 
         /** The channels the flight computer has enabled for this flight. */
         public fun enabledChannels(t: TelemetryData): List<Int> =
@@ -376,7 +401,7 @@ public data class PadVerdict(
                     SensorHealth.OK -> {}
                 }
             }
-            if (!relayed) t.pyroFaultAdvisoryText?.let { stop(null, "pyro fault trip", it) }
+            t.pyroFaultAdvisoryText?.let { stop(null, "pyro fault trip", it) }
             when (known.pyroSettings) {
                 PyroSettings.ON_BOARD -> {}
                 PyroSettings.SENDING ->

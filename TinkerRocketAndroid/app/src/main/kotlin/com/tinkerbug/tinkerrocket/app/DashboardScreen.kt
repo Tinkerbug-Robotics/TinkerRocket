@@ -1418,7 +1418,7 @@ private fun PyroTile(
                 val fill = when (mark) {
                     PyroLadder.Mark.FIRED -> tr.pyroFired
                     PyroLadder.Mark.NOT_FIRED -> tr.statusBad
-                    PyroLadder.Mark.NOT_SENT, PyroLadder.Mark.SIM, null -> null
+                    PyroLadder.Mark.NOT_REPORTED, PyroLadder.Mark.SIM, null -> null
                 }
                 if (mark != null) {
                     Text(
