@@ -11,6 +11,10 @@ Components:
     3. Fin set: Barrowman formula with fin-body interference factor
     4. Transition: conical transition lift (if diameter changes)
 
+Barrowman has no lift from the body tube.  At angle of attack a long body does
+make some, from the crossflow over its length; ``body_planform`` gives the area
+and centroid for that optional term (``body_lift_K`` in ``sixdof.py``).
+
 All CNα values are per radian, referenced to body cross-section area (S_ref).
 """
 import math
@@ -271,6 +275,44 @@ def pitch_damping_sum(CNa_nose_val: float, cp_nose_pos: float,
 # ============================================================================
 # Total Aerodynamics
 # ============================================================================
+
+def body_planform(rocket_def) -> tuple[float, float]:
+    """Side-view area of the body without fins, and its centroid from the nose tip.
+
+    Used by the crossflow body lift, CN = K * (planform / S_ref) * sin^2(alpha),
+    which acts at the centroid.  The nose is taken as a parabola (2/3 of its
+    bounding rectangle, centroid at 5/8 of its length) or, for a conical nose, a
+    triangle; transitions are trapezoids.
+
+    Returns:
+        (area in m^2, centroid from the nose tip in m)
+    """
+    d_body = rocket_def.body_diameter
+    nose = rocket_def.nose_length
+    conical = rocket_def.nose_shape.lower() in ('conical', 'cone')
+    fill, centre = (1.0 / 2.0, 2.0 / 3.0) if conical else (2.0 / 3.0, 5.0 / 8.0)
+    pieces = [(fill * nose * d_body, centre * nose)]
+
+    x, d = nose, d_body
+    for tr in sorted(getattr(rocket_def, '_transitions', []),
+                     key=lambda tr: tr['position_from_nose']):
+        start, length = tr['position_from_nose'], tr['length']
+        d1, d2 = tr['fore_diameter'], tr['aft_diameter']
+        if start > x:
+            pieces.append(((start - x) * d, 0.5 * (x + start)))
+        if length > 0 and d1 + d2 > 0:
+            pieces.append((0.5 * (d1 + d2) * length,
+                           start + length * (d1 + 2.0 * d2) / (3.0 * (d1 + d2))))
+        x, d = max(x, start + length), d2
+    if rocket_def.body_length > x:
+        pieces.append(((rocket_def.body_length - x) * d,
+                       0.5 * (x + rocket_def.body_length)))
+
+    area = sum(a for a, _ in pieces)
+    if area <= 0.0:
+        return 0.0, 0.0
+    return area, sum(a * xc for a, xc in pieces) / area
+
 
 def compute_aero_properties(rocket_def) -> dict:
     """Compute all aerodynamic properties from rocket geometry.

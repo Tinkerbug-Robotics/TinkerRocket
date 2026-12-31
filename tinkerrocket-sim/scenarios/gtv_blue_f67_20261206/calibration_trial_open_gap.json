@@ -1,0 +1,105 @@
+{
+  "airframe": "asflown",
+  "control_scale": 0.58,
+  "control_arm_scale": 1.0,
+  "cna_scale": 1.2102518674001315,
+  "cp_shift_m": -0.028143069290141723,
+  "damp_scale": 1.6963088885583766,
+  "body_lift_K": 1.1,
+  "cd_scale": 0.44639527089139575,
+  "induced_drag_scale": 0.0,
+  "tab_drag_per_deg2": 0.000301129490966794,
+  "thrust_offset_y_mm": -0.9336158306925202,
+  "thrust_offset_z_mm": 1.875814814970337,
+  "wind_alt_m": [
+    2.0,
+    10.0,
+    30.0,
+    60.0,
+    90.0,
+    125.0
+  ],
+  "wind_east_mps": [
+    -3.582394554071261,
+    -4.975547991765641,
+    -5.321280195773846,
+    -5.664960408694788,
+    -8.14245443354531,
+    -8.751699445903952
+  ],
+  "wind_north_mps": [
+    1.1117596904182954,
+    1.5441106811365213,
+    -0.9311613901744407,
+    -1.8495120869709896,
+    -1.5110298586979216,
+    0.2520485970789508
+  ],
+  "source": "scripts/fit_gtv_blue_20261206.py (open-loop output-error fit to the flight log)",
+  "fit_window_s": [
+    0.3,
+    4.0
+  ],
+  "fit_cost": 3541.5,
+  "open_loop_rms": {
+    "tilt_e_deg_rms": 1.2178,
+    "tilt_n_deg_rms": 2.88,
+    "e_m_rms": 0.2581,
+    "n_m_rms": 0.3569,
+    "u_m_rms": 0.031,
+    "e_vel_rms": 0.339,
+    "n_vel_rms": 0.3522,
+    "u_vel_rms": 0.0393
+  },
+  "one_sigma": {
+    "cna_scale": 0.0324,
+    "cp_shift_m": 0.0024,
+    "damp_scale": 0.1197,
+    "cd_scale": 0.0084,
+    "thrust_offset_y_mm": 0.2821,
+    "thrust_offset_z_mm": 0.3027,
+    "tab_drag_per_deg2": 0.0,
+    "wind_e_10m": 0.2207,
+    "wind_e_30m": 0.1639,
+    "wind_e_60m": 0.1192,
+    "wind_e_90m": 0.0862,
+    "wind_e_125m": 0.1345,
+    "wind_n_10m": 0.2302,
+    "wind_n_30m": 0.1426,
+    "wind_n_60m": 0.1091,
+    "wind_n_90m": 0.0786,
+    "wind_n_125m": 0.1116
+  },
+  "held": {
+    "control_scale": 0.58,
+    "control_arm_scale": 1.0,
+    "induced_drag_scale": 0.0,
+    "body_lift_K": 1.1
+  },
+  "parachute_drift": {
+    "used_in_fit": false,
+    "rows": [
+      {
+        "alt_m": 20.0,
+        "east_mps": -7.08,
+        "north_mps": 1.63,
+        "fitted_east_mps": -5.15,
+        "fitted_north_mps": 0.31
+      },
+      {
+        "alt_m": 40.0,
+        "east_mps": -7.74,
+        "north_mps": 1.77,
+        "fitted_east_mps": -5.44,
+        "fitted_north_mps": -1.24
+      },
+      {
+        "alt_m": 62.0,
+        "east_mps": -7.41,
+        "north_mps": 1.15,
+        "fitted_east_mps": -5.83,
+        "fitted_north_mps": -1.83
+      }
+    ]
+  }
+}

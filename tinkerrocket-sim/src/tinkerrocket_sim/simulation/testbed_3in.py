@@ -1,0 +1,209 @@
+"""3 in Blue Tube Guidance Testbed: first simulator model, built from estimates.
+
+Every number is in ``scenarios/testbed_3in/vehicle_estimate.json`` with its low
+and high value, where it comes from, and which CFD case or test replaces it.
+Change the file, not this module, when a result arrives.
+
+``build_rocket`` gives the 6-DOF's rocket for the H242 or the J350, with
+what-if factors on each quantity.  ``linear_plant`` / ``feedback`` /
+``closed_loop`` / ``swing`` are the one-plane model used for stability margins.
+Nothing here is validated by a flight; the controller settings and the pad
+attitude are those of ``gtv_blue_f67_20261206``.
+"""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+from ..control.rate_tilt import RateTiltGains
+from ..physics.aero import CNa_nose, body_planform, cp_nose
+from ..physics.drag import compute_Cd
+from ..rocket.definition import CruciformFinConfig, FinTabConfig, MotorConfig, RocketDefinition
+from . import gtv_blue_f67_20261206 as gtv
+
+SCENARIO_DIR = Path(__file__).resolve().parents[3] / "scenarios" / "testbed_3in"
+VEHICLE_PATH = SCENARIO_DIR / "vehicle_estimate.json"
+MOTORS = ("H242", "J350")
+
+
+def load_vehicle(path: Path | None = None) -> dict:
+    return json.loads((VEHICLE_PATH if path is None else Path(path)).read_text())
+
+
+@dataclass
+class TestbedRocket(RocketDefinition):
+    """RocketDefinition with the balance point given at launch and at burnout."""
+
+    __test__ = False      # not a pytest class
+    cg_launch: float = 0.0
+
+    def cg_at(self, t: float) -> float:
+        burn = self.motor.burn_time
+        burnt = min(1.0, max(0.0, t / burn)) if burn > 0 else 1.0
+        return self.cg_launch + burnt * (self.cg_from_nose - self.cg_launch)
+
+
+def build_rocket(motor: str = "H242", *, vehicle: dict | None = None, tab: float = 1.0, cna: float = 1.0,
+                 cp_shift_m: float = 0.0, cg_shift_m: float = 0.0, damping: float | None = None,
+                 inertia: float = 1.0, mass: float = 1.0, body_lift_K: float | None = None, drag: float = 1.0,
+                 thrust_offset_mm: tuple = (0.0, 0.0), roll_misalign_deg: float = 0.0) -> TestbedRocket:
+    """The rocket on ``motor``.
+
+    ``tab``, ``cna``, ``inertia``, ``mass`` and ``drag`` are factors, the shifts
+    are in metres (+ = aft), ``damping`` and ``body_lift_K`` replace the file's
+    values, ``thrust_offset_mm`` is in the simulator's left / up body axes.
+    """
+    v = load_vehicle() if vehicle is None else vehicle
+
+    def val(block: str, key: str) -> float:
+        return float(v[block][key]["value"])
+
+    g, fin, tail, mo = v["geometry"], v["geometry"]["fin"], v["geometry"]["tail"], v["motors"][motor]
+    th = np.array(mo["thrust"], dtype=float)
+    cg0, cg1 = mo["cg_launch_m"] + cg_shift_m, mo["cg_burnout_m"] + cg_shift_m
+    cg = 0.5 * (cg0 + cg1)
+    v_ref = float(v["tab"]["V_ref_mps"])
+    # For the differential command d1 - d3 the moment is Kt * 2 delta: Kf is one tab's force per degree.
+    kf = val("tab", "force_N_per_deg") * tab
+    kt = kf * (val("tab", "station_from_nose_m") - cg)
+    kr = kf * val("tab", "roll_radius_m")
+    i_roll = val("roll", "I_roll_kg_m2")
+    rd = TestbedRocket(
+        name=f"{v['name']} ({motor})",
+        body_diameter=g["body_diameter_m"], body_length=g["length_m"],
+        nose_length=g["nose_length_m"], nose_shape="ogive",
+        fin_count=fin["count"], fin_root_chord=fin["root_chord_m"], fin_tip_chord=fin["tip_chord_m"],
+        fin_span=fin["semi_span_m"], fin_sweep=fin["sweep_m"], fin_thickness=fin["thickness_m"],
+        fin_position_from_nose=fin["root_le_from_nose_m"],
+        dry_mass=mo["mass_burnout_kg"] * mass, cg_from_nose=cg1, cg_launch=cg0,
+        I_transverse_launch=mo["I_launch"] * inertia, I_transverse_burnout=mo["I_burnout"] * inertia,
+        I_roll_launch=i_roll, I_roll_burnout=i_roll,
+        roll_damping_K=val("roll", "damping_K"), roll_misalign_deg=roll_misalign_deg,
+        _transitions=[dict(length=tail["length_m"], fore_diameter=g["body_diameter_m"],
+                           aft_diameter=tail["aft_diameter_m"], position_from_nose=tail["position_from_nose_m"])],
+        motor=MotorConfig(thrust_times=th[:, 0], thrust_forces=th[:, 1], total_mass=mo["total_kg"],
+                          propellant_mass=mo["propellant_kg"], designation=mo["designation"]),
+        fin_tabs=FinTabConfig(Kt_ref=kr, V_ref=v_ref, n_tabs=4),
+        cruciform_fins=CruciformFinConfig(Kt_roll=4.0 * kr, Kt_pitch=kt, Kt_yaw=kt, Kf_pitch=kf, Kf_yaw=kf,
+                                          V_ref=v_ref),
+    )
+    rd.barrowman = (rd.CNa_total, rd.cp_from_nose)      # for comparison only
+    rd.CNa_total = val("aero", "CNa_per_rad") * cna
+    rd.cp_from_nose = val("aero", "cp_from_nose_m") + cp_shift_m
+    # Damping: the nose's normal force at the nose, the rest where it puts the
+    # total at the centre of pressure.
+    nose, x_nose = CNa_nose(), cp_nose("ogive", g["nose_length_m"])
+    fins = rd.CNa_total - nose
+    x_fins = (rd.CNa_total * rd.cp_from_nose - nose * x_nose) / fins
+    rd.C_pitch_damp = (nose * (x_nose - cg) ** 2 + fins * (x_fins - cg) ** 2) * (
+        val("aero", "damping_scale") if damping is None else damping)
+    rd.body_lift_K = val("aero", "body_lift_K") if body_lift_K is None else body_lift_K
+    rd.body_planform = body_planform(rd)
+    rd.Cd_scale = val("aero", "CA_80mps") * drag / compute_Cd(rd, 80.0, 0.0)
+    rd.induced_drag_scale = 0.0
+    rd.tab_drag_per_deg2 = val("aero", "tab_drag_per_deg2")
+    rd.thrust_offset_m = (thrust_offset_mm[0] * 1e-3, thrust_offset_mm[1] * 1e-3)
+    return rd
+
+
+def make_config(*, vehicle: dict | None = None, wind_mult: float = 1.0, servo_tau_s: float | None = None,
+                servo_delay_s: float | None = None, servo_rate_dps: float | None = None,
+                play_deg: float | None = None, seed: int = 1, duration: float = 10.0, law: str = "rate_tilt",
+                schedule_map: bool = False, map_v_ref: float = 35.0, rate_gain: float | None = None, tilt_gain: float | None = None,
+                max_fin_deg: float | None = None, **kw):
+    """The Dec 6 controller settings and pad attitude, with this rocket's servos.
+
+    The wind is ``wind_mult`` times the Dec 6 wind (7 to 8.5 m/s above 10 m).
+    ``schedule_map`` lets the acceleration-to-tab gain fall with speed squared
+    above ``map_v_ref``; below that it stays the flown 4 deg per m/s2.
+    """
+    v = load_vehicle() if vehicle is None else vehicle
+
+    def servo(key: str, given):
+        return float(v["servo"][key]["value"]) if given is None else float(given)
+
+    cfg = gtv.make_config(duration=duration, law=law, sensor_seed=seed, **kw)
+    cfg.pn_max_fin_deg = float(v["tab"]["max_deg"] if max_fin_deg is None else max_fin_deg)
+    cfg.wind_profile = [(h, w * wind_mult, d) for h, w, d in cfg.wind_profile] if wind_mult else None
+    cfg.guided_servo_tau_s = cfg.servo_tau_s = servo("tau_s", servo_tau_s)
+    cfg.guided_servo_cmd_delay_s = cfg.servo_cmd_delay_s = servo("delay_s", servo_delay_s)
+    cfg.servo_rate_limit = servo("rate_dps", servo_rate_dps)
+    cfg.servo_backlash_deg = servo("play_deg", play_deg)
+    cfg.pn_accel_to_fin_qbar = bool(schedule_map)
+    cfg.pn_accel_to_fin_max_scale = 1.0        # only ever reduce the flown gain
+    cfg.pn_accel_to_fin_v_ref = float(map_v_ref)
+    if rate_gain is not None:
+        cfg.pn_rate_damp_deg_per_rps = float(rate_gain)
+    if tilt_gain is not None:
+        cfg.pn_boost_tilt_deg_per_rad = float(tilt_gain)
+    cfg.physics_dt = 4e-4
+    return cfg
+
+
+# --------------------------------------------------------------------------
+# One plane, frozen speed.  States: offset, sideways speed, tilt, tilt rate,
+# then the servo and its delay.
+# --------------------------------------------------------------------------
+def linear_plant(rd, speed: float, t: float, rho: float = 1.21):
+    """A and B of [offset, velocity, tilt, tilt rate] for one tab pair's angle in degrees."""
+    m, inertia, thrust = rd.mass_at(t), rd.I_transverse_at(t), rd.motor.thrust_at(t)
+    qs = 0.5 * rho * speed ** 2 * rd.reference_area
+    normal, arm = rd.CNa_total * qs, rd.cp_from_nose - rd.cg_at(t)
+    f = rd.cruciform_fins
+    push, turn = (2.0 * k * (speed / f.V_ref) ** 2 for k in (f.Kf_pitch, f.Kt_pitch))
+    A = np.array([[0, 1, 0, 0],
+                  [0, -normal / speed / m, (normal + thrust) / m, 0],
+                  [0, 0, 0, 1],
+                  [0, normal * arm / speed / inertia, -normal * arm / inertia,
+                   -rd.C_pitch_damp * qs / speed / inertia]])
+    return A, np.array([0.0, -push / m, 0.0, turn / inertia])
+
+
+def feedback(speed: float, burning: bool, *, rate_gain: float = 10.0, tilt_gain: float = 60.0,
+             accel_map: float = 4.0, schedule_map: bool = False, map_v_ref: float = 35.0,
+             tilt_fade_mps: float | None = None,
+             kp: float = 0.8, kd: float = 1.5) -> np.ndarray:
+    """Tab degrees per unit of each state: the flown command, rate damping, and the tilt hold in the boost.
+
+    ``schedule_map``: the command's gain falls with speed squared above ``map_v_ref``.  ``tilt_fade_mps``: so does
+    the tilt hold, above that speed (not in the closed-loop simulator, where the tilt gain is constant).
+    """
+    g = RateTiltGains()
+    scale = (g.v_ref_mps / max(speed, g.v_min_mps)) ** 2
+    k_map = accel_map * (min(1.0, (map_v_ref / speed) ** 2) if schedule_map else 1.0)
+    k_tilt = tilt_gain * (1.0 if tilt_fade_mps is None else min(1.0, (tilt_fade_mps / speed) ** 2))
+    return np.array([k_map * kp, k_map * kd, k_tilt if burning else 0.0, rate_gain * min(g.max_scale, scale)])
+
+
+def closed_loop(A, B, k, tau: float, delay: float, gain: float = 1.0) -> np.ndarray:
+    """System matrix with a first-order servo lag and a pure delay (third-order Pade)."""
+    tau = max(tau, 1e-4)
+    if delay <= 1e-5:
+        M = np.zeros((5, 5))
+        M[:4, :4], M[:4, 4] = A, B
+        M[4, :4], M[4, 4] = -gain * k / tau, -1.0 / tau
+        return M
+    den = np.array([1.0, 12.0 / delay, 60.0 / delay ** 2, 120.0 / delay ** 3])
+    num = den * np.array([-1.0, 1.0, -1.0, 1.0])
+    c = num[1:] - num[0] * den[1:]
+    M = np.zeros((8, 8))
+    M[:4, :4], M[:4, 4] = A, B
+    M[4, :4], M[4, 4], M[4, 5:] = -gain * num[0] * k / tau, -1.0 / tau, c / tau
+    M[5, 5:], M[5, :4] = -den[1:], -gain * k
+    M[6, 5] = M[7, 6] = 1.0
+    return M
+
+
+def swing(M: np.ndarray, w_airframe: float) -> tuple[float, float, float]:
+    """Of the oscillating modes within a factor 2 of the airframe's own swing, the least damped one's frequency
+    (rad/s) and damping ratio; and the growth rate (1/s) of the least stable root of all."""
+    e = np.linalg.eigvals(M)
+    osc = e[(e.imag > 0.1 * w_airframe) & (np.abs(e) > 0.5 * w_airframe) & (np.abs(e) < 2.0 * w_airframe)]
+    if not len(osc):
+        return float("nan"), 1.0, float(e.real.max())
+    zeta = -osc.real / np.abs(osc)
+    i = int(np.argmin(zeta))
+    return float(np.abs(osc[i])), float(zeta[i]), float(e.real.max())

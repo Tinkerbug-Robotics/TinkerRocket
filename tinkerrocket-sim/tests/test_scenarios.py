@@ -176,47 +176,78 @@ def test_scenario_a2_station_keep_beats_pn_no_cpa():
 # --- (a3) station-keep with an OFFSET aim point: #435 SIL pin ------------------
 
 def test_scenario_a3_station_keep_offset_target():
-    """#435 SIL: station-keep converges toward a commanded off-pad aim point
+    """#435 SIL: station-keep steers to a commanded off-pad aim point
     (the sim-side twin of BLE cmd 28 -> LLA->ENU -> setHorizontalTarget).
     This is the mutation of a2's fixed-(0,0)-target assumption: a regression
     that ignores the target and converges on the pad fails the toward-target
-    invariants below.  Invariants, not constants."""
+    invariants below.  Invariants, not constants.
+
+    Re-baselined 2026-12-24 for the corrected control-fin force (sixdof.py: the
+    yaw tab force now opposes the nose swing, as the pitch one always did).
+    That leaves this vehicle about half the yaw authority the first version of
+    this test assumed, and two things follow:
+
+    * The 85 deg launch alone now takes most of the lateral authority: the
+      overhead run ends ~8.5 m north of the pad however hard it steers.  The
+      distance to the aim point therefore measures the launch as much as the
+      aim-point path, so the load-bearing check is differential - where this
+      run ends RELATIVE to the overhead run (same seed, same config).
+    * The south half-plane is out of reach: braking the northward launch
+      already saturates that axis, and an aim point 9 m south moves the
+      endpoint ~1 m.  The aim point is mirrored to (-12, +9): the same
+      r = 15 m and 3-4-5 shape (so an E/N swap or a sign flip still lands
+      far away), on the side the vehicle can steer to.
+    """
     pytest.importorskip(
         "tinkerrocket_sim._flight_stabilization",
         reason="TR_FlightStabilization submodule not initialized — _flight_stabilization extension "
                "not built. Enable: git submodule update --init "
                "tinkerrocket-idf/components/TR_FlightStabilization",
     )
-    # r = 15 m: inside the FC's 100 m aim-radius gate, large vs a2's ~3 m
-    # overhead residual, well inside the vehicle's coast authority.
-    target_e, target_n = 12.0, -9.0
-    cfg = S.flight_stabilization_coast_config()
+    # r = 15 m: inside the FC's 100 m aim-radius gate and large against the
+    # run-to-run scatter of the differential below (~0.5 m over five seeds).
+    target_e, target_n = -12.0, 9.0
+    r = float(np.hypot(target_e, target_n))
+    cfg = dataclasses.replace(S.flight_stabilization_coast_config(),
+                              flight_stabilization_mode='station_keep')
+    df_overhead = _run_to_apogee(cfg)                      # a2's station-keep run
     df = _run_to_apogee(dataclasses.replace(
-        cfg, flight_stabilization_mode='station_keep',
-        pn_target_e_m=target_e, pn_target_n_m=target_n))
+        cfg, pn_target_e_m=target_e, pn_target_n_m=target_n))
 
     # Same flight sanity as a2.
     assert 300.0 < df['altitude'].max() < 420.0
     assert (df['flight_stabilization_active'] == True).mean() > 0.5
 
-    # Load-bearing pair: it converged toward the POINT, not the pad.
+    # Load-bearing pair: commanding the aim point moved the endpoint by about
+    # the commanded offset, in the commanded direction.
+    shift = np.array([df['x'].iloc[-1] - df_overhead['x'].iloc[-1],
+                      df['y'].iloc[-1] - df_overhead['y'].iloc[-1]])
+    toward = np.array([target_e, target_n]) / r
+    along = float(shift @ toward)
+    across = float(np.linalg.norm(shift - along * toward))
+    # Observed 1.40-1.48 r over five seeds.  It overshoots: at these gains the
+    # loop builds speed toward the point early and cannot brake it off as
+    # dynamic pressure falls (0.4/1.6 gives 0.94-0.96 r).  Ignoring the target
+    # gives 0; an E/N swap or a sign flip gives a negative value.
+    assert 0.75 * r < along < 2.0 * r
+    assert across < 0.3 * r               # observed 0.14-0.18 r
+
+    # And it ended on the aim point's side of the pad, not over it.
     dist_to_target = float(np.hypot(df['x'].iloc[-1] - target_e,
                                     df['y'].iloc[-1] - target_n))
     dist_to_pad = float(np.hypot(df['x'].iloc[-1], df['y'].iloc[-1]))
-    assert dist_to_target < 7.5           # 0.5*r (a2 overhead residual ~3 m)
     assert dist_to_target < dist_to_pad   # demonstrably steered off-vertical
 
-    # Redundant magnitude bracket on the pad-relative offset (~= r = 15 m).
-    assert 7.5 < dist_to_pad < 22.5
-
     # No CPA/singularity path (a2 pattern): late guided accel stays far from
-    # the clamp and the guided window runs to low speed near apogee (observed:
-    # coast tilt latch at 20 deg fires at ~10 m/s — an offset target demands
-    # more tilt as speed drops; that is a low-speed exit, NOT an early
-    # CPA/singularity quit, which the speed bound below would catch).
+    # the 20 m/s^2 clamp and the guided window runs to low speed near apogee
+    # (observed: coast tilt latch at 20 deg fires at ~10 m/s — an offset target
+    # demands more tilt as speed drops; that is a low-speed exit, NOT an early
+    # CPA/singularity quit, which the speed bound below would catch).  The
+    # late command is kp times the ~13 m this run still misses by plus the
+    # velocity term: 8.0-9.5 m/s^2 over five seeds, against a2's ~5.6.
     guided = df[df['flight_stabilization_active'] == True]
     late = guided[guided['time'] > guided['time'].iloc[-1] - 1.5]
-    assert np.hypot(late['pn_a_e'], late['pn_a_n']).max() < 10.0
+    assert np.hypot(late['pn_a_e'], late['pn_a_n']).max() < 12.0
     assert float(guided['speed'].iloc[-1]) < 12.0
 
 

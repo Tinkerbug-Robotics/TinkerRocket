@@ -1,0 +1,56 @@
+{
+ "name": "3 in Blue Tube Guidance Testbed",
+ "status": "ESTIMATE, 2026-12-31. Nothing weighed, no full CFD run finished. Each value has a low and a high, its basis, and the CFD case or test that replaces it.",
+ "geometry": {
+  "source": "CFD shape bt_0.stl (user's Fusion export), measured 2026-12-31",
+  "length_m": 1.4107,
+  "body_diameter_m": 0.0806,
+  "nose_length_m": 0.212,
+  "fin": {"count": 4, "root_chord_m": 0.137, "tip_chord_m": 0.091, "semi_span_m": 0.1077, "sweep_m": 0.046, "root_le_from_nose_m": 1.2384, "thickness_m": 0.012},
+  "tab": {"nose_from_nose_tip_m": 1.3165, "hinge_from_nose_m": 1.32298, "trailing_edge_from_nose_m": 1.3754, "inner_radius_m": 0.0807, "outer_radius_m": 0.1213, "side_area_mm2": 2391},
+  "tail": {"position_from_nose_m": 1.24, "length_m": 0.1707, "aft_diameter_m": 0.065}
+ },
+ "motors": {
+  "source": "OpenRocket 24.12 component masses and motor data, moved to the stations of the CFD shape. The same sum in OpenRocket's own layout gives its numbers to 0.1 %. Nose cone 168 g (user, 2026-12-31; it was 236 g).",
+  "H242": {
+   "designation": "AeroTech H242T", "propellant_kg": 0.1165, "total_kg": 0.2688,
+   "mass_launch_kg": 2.551, "mass_burnout_kg": 2.434, "cg_launch_m": 0.795, "cg_burnout_m": 0.770, "I_launch": 0.521, "I_burnout": 0.488,
+   "thrust": [[0.0,0.0],[0.03,164.06],[0.093,197.52],[0.155,204.32],[0.218,208.97],[0.28,211.48],[0.343,211.26],[0.405,209.29],[0.468,208.44],[0.531,206.71],[0.595,203.97],[0.657,198.18],[0.72,192.14],[0.782,186.84],[0.845,180.8],[0.907,174.63],[0.97,165.58],[1.033,159.73],[1.097,151.69],[1.159,144.17],[1.222,138.55],[1.284,119.11],[1.347,69.06],[1.409,21.4],[1.472,3.47],[1.535,0.59],[1.599,0.0]]
+  },
+  "J350": {
+   "designation": "AeroTech J350W", "propellant_kg": 0.361, "total_kg": 0.651,
+   "mass_launch_kg": 2.933, "mass_burnout_kg": 2.572, "cg_launch_m": 0.843, "cg_burnout_m": 0.789, "I_launch": 0.568, "I_burnout": 0.504,
+   "thrust": [[0.0,0.0],[0.041,841.44],[0.051,767.08],[0.088,698.22],[0.173,644.51],[0.256,621.1],[0.298,564.63],[0.547,543.98],[0.783,487.51],[0.989,418.66],[1.16,359.44],[1.192,340.16],[1.213,320.88],[1.287,216.21],[1.319,179.03],[1.342,126.7],[1.386,84.01],[1.427,53.71],[1.48,45.45],[1.591,20.66],[1.695,0.0]]
+  }
+ },
+ "mass_uncertainty": {"mass_rel": 0.05, "cg_m": 0.02, "inertia_rel": 0.12, "replace_with": "scale, balance and swing test"},
+ "aero": {
+  "CNa_per_rad": {"value": 17.2, "low": 15.5, "high": 19.0, "basis": "between Barrowman on the CAD fins and the coarse 5 deg run (34.2 N at 80 m/s) with body lift taken out", "replace_with": "tilt5_A0_V80"},
+  "cp_from_nose_m": {"value": 1.175, "low": 1.15, "high": 1.20, "basis": "coarse 5 deg run (1.151 m for the total) with body lift taken out", "replace_with": "tilt5_A0_V80"},
+  "body_lift_K": {"value": 0.7, "low": 0.0, "high": 1.1, "basis": "GTV Blue CFD at 5 deg", "replace_with": "tilt10_A0_V80 against tilt5_A0_V80"},
+  "damping_scale": {"value": 1.0, "low": 1.0, "high": 2.3, "basis": "1 = Barrowman; the Dec 6 fit gave 2.3", "replace_with": "H242 flight, ring-down after tab pulses"},
+  "CA_80mps": {"value": 0.40, "low": 0.27, "high": 0.47, "basis": "0.465 on the coarse mesh; the GTV Blue flew at 0.58 of its CFD drag", "replace_with": "gap_A0_V80, then the H242 coast"},
+  "tab_drag_per_deg2": {"value": 0.00029, "low": 0.0001, "high": 0.0005, "basis": "GTV Blue flight", "replace_with": "gap_A*_V80"}
+ },
+ "tab": {
+  "V_ref_mps": 80.0,
+  "max_deg": 20.0,
+  "force_N_per_deg": {"value": 0.342, "low": 0.27, "high": 0.51, "basis": "GTV Blue CFD, hinge gap open, 15 deg, scaled by tab side area and speed squared; the Dec 6 flight suggests about 1.4 times that", "replace_with": "gap_A*_V80"},
+  "station_from_nose_m": {"value": 1.314, "low": 1.30, "high": 1.33, "basis": "GTV Blue: 0 to 5 mm ahead of the tab nose", "replace_with": "gap_A*_V80"},
+  "roll_radius_m": {"value": 0.070, "low": 0.055, "high": 0.085, "basis": "GTV Blue: 0.70 of the tab's mean radius", "replace_with": "Mz of gap_A*_V80"},
+  "hinge_torque_kgcm_15deg_80mps": {"value": 0.47, "low": 0.3, "high": 0.7, "basis": "GTV Blue 0.78 kg cm at 95 m/s, scaled by tab area and speed squared; the new hinge is not in it", "replace_with": "forces_finTab of gap_A*_V80 and comp_A*_V200"}
+ },
+ "roll": {
+  "I_roll_kg_m2": {"value": 0.0045, "low": 0.0035, "high": 0.006, "basis": "tubes, fins and motor as rings and rods", "replace_with": "swing test"},
+  "damping_K": {"value": 0.0010, "low": 0.0006, "high": 0.0015, "basis": "strip theory on four fins", "replace_with": "H242 flight"}
+ },
+ "servo": {
+  "name": "Corona DS-239HV (confirmed by the user 2026-12-31), direct drive, one per tab",
+  "tau_s": {"value": 0.065, "low": 0.02, "high": 0.08, "basis": "half of the listed 0.13 s per 60 deg at 7.4 V, the rule used for the PTK 7308; small moves may be quicker", "replace_with": "bench step test"},
+  "delay_s": {"value": 0.010, "low": 0.005, "high": 0.030, "basis": "assumed: wait for the next 333 Hz pulse plus the servo's own electronics", "replace_with": "bench step test"},
+  "rate_dps": {"value": 460.0, "low": 300.0, "high": 460.0, "basis": "listed 0.13 s per 60 deg, no load", "replace_with": "bench step test with load"},
+  "play_deg": {"value": 0.5, "low": 0.0, "high": 2.0, "basis": "assumed", "replace_with": "bench play test"},
+  "stall_kgcm": {"value": 4.6, "low": 4.0, "high": 4.6, "basis": "shop listing at 7.4 V, 4.0 at 6.0 V; servo voltage in the rocket not confirmed", "replace_with": "bench load test at the flight voltage"}
+ },
+ "thrust_offset_mm": {"value": 2.0, "low": 0.0, "high": 3.5, "basis": "1.7 / 2.9 mm fitted on the GTV Blue", "replace_with": "H242 flight"}
+}
