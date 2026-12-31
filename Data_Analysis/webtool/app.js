@@ -5,6 +5,7 @@
 
 import { showLocalReport } from "./reports.js";
 import * as logui from "./logui.js";
+import { contentsText, isFlightFile, readFlightFile } from "./flightfile.js";
 
 const el = (id) => document.getElementById(id);
 
@@ -254,18 +255,17 @@ function handleProgress(msg) {
 
 // ---------- runs for the flight log ----------
 
-/* Make a report from files already in hand — a saved flight's own .bin and
-   sidecars — for the flight log's Regenerate. Resolves {html, facts} as the
+/* Make a report from files already in hand — a saved flight's own flight file,
+   or its .bin and sidecars — for the flight log's Regenerate. Resolves {html, facts} as the
    Analyze page's run would hand them to the log; rejects with the run's error.
    It waits for the engine (starting it if this page never visited Analyze) and
    for any run already going, since there is one worker and one run at a time.
    `say` gets one line of progress at a time. */
 async function analyzeFiles(files, rocketName, say = () => {}) {
-  const isBaseStationLog = (name) => /^lora_/i.test(name);
-  const bins = files.filter((f) => /\.bin$/i.test(f.name) && !isBaseStationLog(f.name));
+  const bins = files.filter((f) => isFlight(f.name));
   if (bins.length !== 1) {
     throw new Error(bins.length ? "More than one flight log is saved with this flight."
-      : "This flight was saved without its .bin, so its report cannot be made again.");
+      : "This flight was saved without its log, so its report cannot be made again.");
   }
   startEngine();
   if (!engineReady) {
@@ -356,18 +356,47 @@ let staged = [];
 // longer identifies the rocket flight.
 const isBaseStationLog = (name) => /^lora_/i.test(name);
 const isFlightLog = (name) => /\.bin$/i.test(name) && !isBaseStationLog(name);
+// #2210: a flight comes as its .bin, or as the one flight file the apps share
+// (.trflight), which holds the .bin, its details and its base station logs.
+const isFlight = (name) => isFlightLog(name) || isFlightFile(name);
 const stemOf = (name) => name.replace(/\.[^.]*$/, "");
+
+/* A dropped flight file, looked into: `held` is what it holds, `problem` why
+   it is not a flight file. Anything else comes back as it was. */
+function lookedInto(entry) {
+  if (!isFlightFile(entry.name)) return entry;
+  try {
+    return { ...entry, held: readFlightFile(entry.buffer) };
+  } catch (err) {
+    return { ...entry, problem: (err && err.message) || String(err) };
+  }
+}
 
 /* What the report makes of a file, as the worker will see it. Only names the
    report reads get a role; anything else is listed without one. */
-function fileRole(name, flightStems) {
+function fileRole(f, flightStems, flightFileStems) {
+  const name = f.name;
   const lower = name.toLowerCase();
+  if (isFlightFile(name)) return f.problem ? "not a flight file" : contentsText(f.held);
   if (isFlightLog(name)) return "flight log";
   if (isBaseStationLog(name)) return "base-station log";
   if (lower.endsWith(".ork")) return "OpenRocket design, drawn in the replay";
   if (flightStems.has(stemOf(name)) && lower.endsWith(".json")) return "the flight log's details";
   if (flightStems.has(stemOf(name)) && lower.endsWith(".csv")) return "the flight log as CSV";
+  if (flightFileStems.has(stemOf(name)) && lower.endsWith(".json")) return "not read: the flight file has its own";
   return "";
+}
+
+// The rocket's name in the box when the page put it there: the page's own
+// "My Rocket", the sample's, or the one a flight file carries. A name the
+// reader typed is theirs and is never replaced.
+let pageName = rocketNameInput.value;
+const DEFAULT_ROCKET_NAME = rocketNameInput.value;
+
+function suggestName(name) {
+  if (rocketNameInput.value !== pageName) return;
+  pageName = name || DEFAULT_ROCKET_NAME;
+  rocketNameInput.value = pageName;
 }
 
 function formatBytes(n) {
@@ -379,10 +408,12 @@ function formatBytes(n) {
 /* A problem the list can see before Generate is pressed. runFiles still
    checks the flight logs, since the sample flight never passes through here. */
 function stagedProblem(flightLogs, orks) {
+  const broken = flightLogs.find((f) => f.problem);
+  if (broken) return `${broken.name}: ${broken.problem}`;
   if (flightLogs.length > 1) {
-    return `${flightLogs.length} flight logs: a report is one flight, so remove all but one.`;
+    return `${flightLogs.length} flights: a report is one flight, so remove all but one.`;
   }
-  if (!flightLogs.length) return "Add the flight's .bin log: the report needs it.";
+  if (!flightLogs.length) return "Add the flight's file (.trflight) or its .bin log: the report needs one.";
   const stem = stemOf(flightLogs[0].name);
   if (orks.length > 1 && !orks.some((f) => stemOf(f.name) === stem)) {
     return "More than one .ork: the replay can't tell which is this rocket, so it will draw a generic one. Remove the others.";
@@ -394,11 +425,16 @@ function renderStaged() {
   stagedBox.hidden = !staged.length;
   stagedList.textContent = "";
   if (!staged.length) return;
-  const flightLogs = staged.filter((f) => isFlightLog(f.name));
+  const flightLogs = staged.filter((f) => isFlight(f.name));
   const orks = staged.filter((f) => /\.ork$/i.test(f.name));
-  const flightStems = new Set(flightLogs.map((f) => stemOf(f.name)));
+  const flightStems = new Set(flightLogs.filter((f) => isFlightLog(f.name)).map((f) => stemOf(f.name)));
+  const flightFileStems = new Set(flightLogs.filter((f) => isFlightFile(f.name)).map((f) => stemOf(f.name)));
+  // The rocket's name from the flight file, where it is the one flight here.
+  const named = flightLogs.length === 1 && flightLogs[0].held && flightLogs[0].held.stored
+    ? flightLogs[0].held.flight.rocket : null;
+  suggestName(named);
   // The flight log first, then the rest as they were added.
-  const order = [...flightLogs, ...staged.filter((f) => !isFlightLog(f.name))];
+  const order = [...flightLogs, ...staged.filter((f) => !isFlight(f.name))];
   for (const f of order) {
     const li = document.createElement("li");
     const name = document.createElement("span");
@@ -406,7 +442,7 @@ function renderStaged() {
     name.textContent = f.name;
     const role = document.createElement("span");
     role.className = "role";
-    role.textContent = fileRole(f.name, flightStems);
+    role.textContent = fileRole(f, flightStems, flightFileStems);
     const size = document.createElement("span");
     size.className = "size";
     size.textContent = formatBytes(f.buffer.byteLength);
@@ -452,20 +488,24 @@ function runFiles(fileEntries, rocketName) {
   // #850: counting base-station logs as flights made dropping a flight together
   // with its base-station log fail as "two flights" — the exact combination
   // the fuller report wants.
-  const bins = fileEntries.filter((f) => isFlightLog(f.name));
+  const bins = fileEntries.filter((f) => isFlight(f.name));
   if (bins.length === 0) {
     showError(
-      "Select at least the .bin flight log (add the matching .json/.csv and any lora_* log for a fuller report)."
+      "Select at least the flight's file (.trflight) or its .bin log (add the matching .json/.csv and any lora_* log for a fuller report)."
     );
     return;
   }
   if (bins.length > 1) {
     showError(
-      `Found ${bins.length} .bin flight logs (${bins.map((f) => f.name).join(", ")}) — drop one flight at a time.`
+      `Found ${bins.length} flights (${bins.map((f) => f.name).join(", ")}) — drop one flight at a time.`
     );
     return;
   }
   const binEntry = bins[0];
+  if (binEntry.problem) {
+    showError(`${binEntry.name}: ${binEntry.problem}`);
+    return;
+  }
   currentBinName = binEntry.name;
   keptRocketName = rocketName;
   // The buffers are transferred to the worker and gone from here after the
@@ -475,7 +515,7 @@ function runFiles(fileEntries, rocketName) {
   // One report level, so nothing to choose. Same filename the CLI writes, so a
   // downloaded report sits alongside one generated locally without colliding.
   const level = "flight";
-  currentBinStem = binEntry.name.replace(/\.bin$/i, "") + "_report";
+  currentBinStem = stemOf(binEntry.name) + "_report";
   beginRun(binEntry.name);
   const payload = fileEntries.map((f) => ({ name: f.name, buffer: f.buffer }));
   worker.postMessage(
@@ -512,7 +552,7 @@ function intakeFileList(fileList) {
       );
       return;
     }
-    addStaged(entries);
+    addStaged(entries.map(lookedInto));
     clearError();
   });
 }
@@ -577,7 +617,9 @@ sampleBtn.addEventListener("click", () => {
           return { name, buffer: await resp.arrayBuffer() };
         })
       );
-      rocketNameInput.value = manifest.rocket_name;
+      // The page's own doing, so the next flight dropped does not keep it.
+      pageName = manifest.rocket_name;
+      rocketNameInput.value = pageName;
       runFiles(entries, manifest.rocket_name);
     } catch (err) {
       showError(`Loading sample flight failed: ${err.message || err}`);

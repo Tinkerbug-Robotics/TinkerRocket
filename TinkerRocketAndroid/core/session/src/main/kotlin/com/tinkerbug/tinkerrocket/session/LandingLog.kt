@@ -45,6 +45,12 @@ public data class SavedLanding(
      */
     val maxAltitudeM: Double? = null,
     val maxSpeedMps: Double? = null,
+    /**
+     * #2210: the flight ID the rocket sent during it, which its own log and
+     * the base station's log of this flight have too; null when none was
+     * heard (a rocket that sends none, or one on a direct link).
+     */
+    val flightId: Int? = null,
 ) {
     /** The last usable fix heard ([LastValidRocketFix]'s rule). */
     public data class Position(
@@ -205,6 +211,9 @@ public class LandingLog(
             lastHeardAtMs = now,
             maxAltitudeM = highest(before.maxAltitudeM, t.maxAltM),
             maxSpeedMps = highest(before.maxSpeedMps, t.maxSpeedMps),
+            // #2210: the rocket takes a new ID only when it gets ready for its
+            // next flight, and by then this record is closed.
+            flightId = t.flightId ?: before.flightId,
         )
         if (r.networkId == 0 && key.networkId != 0) r = r.copy(networkId = key.networkId)
         if (landedNow && r.landedAtMs == null) {
@@ -375,6 +384,7 @@ public class LandingLog(
                         "landedAtMs" to num(r.landedAtMs),
                         "maxAltitudeM" to num(r.maxAltitudeM),
                         "maxSpeedMps" to num(r.maxSpeedMps),
+                        "flightId" to num(r.flightId),
                         "lastPosition" to (
                             r.lastPosition?.let { p ->
                                 JsonObject(
@@ -427,6 +437,8 @@ public class LandingLog(
                     landedAtMs = o.l("landedAtMs"),
                     maxAltitudeM = o.d("maxAltitudeM"),
                     maxSpeedMps = o.d("maxSpeedMps"),
+                    // Not in an entry an older app saved.
+                    flightId = o.i("flightId")?.takeIf { it in 1..65535 },
                     lastPosition = o.obj("lastPosition")?.let { p ->
                         SavedLanding.Position(
                             latitude = p.d("latitude")!!, longitude = p.d("longitude")!!,

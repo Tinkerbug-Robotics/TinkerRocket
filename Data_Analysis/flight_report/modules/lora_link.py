@@ -40,6 +40,7 @@ _PARENT = Path(__file__).resolve().parent.parent.parent
 if str(_PARENT) not in sys.path:
     sys.path.insert(0, str(_PARENT))
 
+from .. import radio_logs
 from ..charts import COLORS, chart, trace
 from ..flight import Flight
 from ..units import q
@@ -61,108 +62,20 @@ _LOW_COLOR = "#d62728"
 _HIGH_COLOR = "#1f77b4"
 
 
-# How far the telemetered peak may sit from the flight's own before the session
-# is judged to belong to a different flight. Generous, because telemetry is
-# lossy and may simply miss the top: the failure being prevented is a session
-# from another flight entirely, which is off by hundreds of metres, not tens.
-_ALTITUDE_MATCH_FRACTION = 0.35
-_ALTITUDE_MATCH_FLOOR_M = 30.0
-
-
-def _belongs_to(path, flight, own_peak_m) -> bool:
-    """Whether this ground-station log is a recording of THIS flight.
-
-    The receiver names its file for the session it booted, not for the flight,
-    and a field box ends the day with several flights and several sessions in
-    one directory. Matching on the directory alone meant every flight in
-    examples/flights/ reported the same 150 packets from the one session sitting
-    beside them — three of those four flights were shown another flight's radio
-    link, with no indication anything was wrong.
-
-    Filenames cannot settle it: the receiver's clock and the flight computer's
-    are independent, and on the sample day every flight shares a date. So the
-    telemetry is asked instead. A session that carries this flight's altitude
-    profile is this flight's session; one that peaked at 356 m is not a recording
-    of a flight that reached 108 m.
-    """
-    if own_peak_m is None:
-        return True
-    try:
-        # #850: read through bs_log, NOT pd.read_csv. Base-station logs are
-        # binary now, and read_csv on a .bin throws — which landed in the
-        # `except` below and returned True, i.e. "don't judge". That silently
-        # turned this guard off for every binary log and reinstated the exact
-        # defect the docstring above describes: every flight in a directory
-        # shown another flight's radio link, with nothing indicating it.
-        rows, _events, _fmt = _bs_log().read_bs_log(path)
-    except Exception:
-        return True                      # unreadable or older format: don't judge
-    heard = [float(r["pressure_alt"]) for r in rows if r.get("pressure_alt") is not None]
-    if not heard:
-        return True
-    heard_peak = max(heard)
-    tolerance = max(_ALTITUDE_MATCH_FLOOR_M, _ALTITUDE_MATCH_FRACTION * own_peak_m)
-    return abs(heard_peak - own_peak_m) <= tolerance
-
-
-def _own_peak_m(flight):
-    """The flight's own barometric peak above the pad, for the match above."""
-    import numpy as np
-    baro = flight.records.get("BMP585") or []
-    if not baro:
-        return None
-    from plot_flight_data_mini import get_array, pressure_to_altitude
-    p = get_array(baro, "pressure_pa")
-    if not p.size:
-        return None
-    ground = float(np.mean(p[: min(200, p.size)]))
-    return float(max(pressure_to_altitude(float(v), ground) for v in p))
-
-
-def _bs_log():
-    """Import the shared base-station log reader lazily.
-
-    flight_report is imported as a package from several entry points whose
-    sys.path differs; resolving this at call time rather than import time keeps
-    a missing path from breaking the whole report.
-    """
-    import importlib
-    import pathlib
-    import sys
-    root = str(pathlib.Path(__file__).resolve().parents[2])
-    if root not in sys.path:
-        sys.path.insert(0, root)
-    return importlib.import_module("bs_log")
-
-def _read(flight: Flight):
-    """The ground-station packet log as a DataFrame, or None if there isn't one."""
+def _read(flight: Flight, result):
+    """This flight's rows of its base station logs as a DataFrame, or None if
+    there are none. radio_logs decides which logs and which rows (#2210)."""
     try:
         import pandas as pd
     except ImportError:                                    # pragma: no cover
         return None
-    own_peak = _own_peak_m(flight)
-    # #850: base-station logs are binary now; older ones are CSV and must keep
-    # working, so both extensions are globbed and bs_log detects the format by
-    # content. A binary log is turned into the same rectangular frame the CSV
-    # gave us, via the forward-fill that reassembles FAST/SLOW into whole rows.
-    candidates = sorted(list(flight.bin_path.parent.glob("lora_*.bin"))
-                        + list(flight.bin_path.parent.glob("lora_*.csv")))
-    paths = [p for p in candidates
-             if p.is_file() and _belongs_to(p, flight, own_peak)]
-    if not paths:
+    rows, notes = radio_logs.rows_of_flight(flight)
+    result.warnings.extend(notes)
+    if not rows:
         return None
-    frames = []
-    for p in paths:
-        try:
-            rows, _events, fmt = _bs_log().read_bs_log(p)
-            if not rows:
-                continue
-            frames.append(pd.DataFrame(rows))
-        except Exception:
-            continue
-    if not frames:
-        return None
-    df = pd.concat(frames, ignore_index=True) if len(frames) > 1 else frames[0]
+    # A binary log's rows are forward-filled into the same rectangular frame
+    # the CSV gave, FAST and SLOW reassembled into whole rows (#850).
+    df = pd.DataFrame(rows)
     return df if len(df) else None
 
 
@@ -174,6 +87,10 @@ def _one_rocket(df, result):
     Blending two trajectories into one track and one RSSI-vs-range plot produces
     a picture of neither, so analyze the dominant rocket and say what was left
     out rather than quietly averaging them.
+
+    Only for a flight that does not say which rocket it is (a log from before
+    the rocket recorded its own frames, with no flight file or summary to say):
+    where it does, radio_logs has already kept that rocket's rows alone.
     """
     import pandas as pd
 
@@ -309,13 +226,16 @@ def _rssi_chart(d, lat0, lon0, alt0) -> tuple[Optional[dict[str, Any]], dict[str
 def analyze(flight: Flight) -> AnalysisResult:
     result = AnalysisResult(name="lora_link", title="Radio Link")
 
-    df = _read(flight)
+    df = _read(flight, result)
     if df is None:
         # Not a warning. Most flights are flown without a ground station, and a
         # missing telemetry log is not a fault in the flight.
         return result
 
     df = _one_rocket(df, result)
+    which = radio_logs.describe(flight)
+    if which:
+        result.metrics["Base station log"] = which
     result.charts.append(_altitude_chart(df))
     d = _fixes(df)
     if d is not None:

@@ -104,12 +104,12 @@
  "notes": "FlightSettingsData version-ladder truncation of the v9 image"},
  {
  "file": "csv/bs_tiny.bin",
- "size": 874,
- "notes": "base-station binary log built with the real packers; the CSV golden generated from it lives in tests_cpp/fixtures/csv_golden/ (app output, not emitter output); slow-frame status 0x29: GNSS IMU 1 (bits 0-1), mounting 2 (bits 2-3, #1755), no usable fix (bits 4-5, why the filter started without GNSS); v8 slow frames, 25 B, region 1 (United States) in byte 23 and pyro 0x35 (CH1 and CH3 fired, the flight computer's word current, a fault trip) in the last byte; the fast frames are v7's"},
+ "size": 878,
+ "notes": "base-station binary log built with the real packers; the CSV golden generated from it lives in tests_cpp/fixtures/csv_golden/ (app output, not emitter output); slow-frame status 0x29: GNSS IMU 1 (bits 0-1), mounting 2 (bits 2-3, #1755), no usable fix (bits 4-5, why the filter started without GNSS); v8 slow frames, 27 B, region 1 (United States) in byte 23, pyro 0x35 (CH1 and CH3 fired, the flight computer's word current, a fault trip) in byte 24 and the flight ID 529 (#2210) in the last two, low byte first; the fast frames are v7's"},
  {
  "file": "csv/bs_tiny_v5.bin",
  "size": 868,
- "notes": "bs_tiny.bin as a v5 rocket sent it (version 5, 22-byte slow frames with no status byte); a v8 reader must render the same CSV, bs_tiny.expected.csv; pyro -1: not reported"},
+ "notes": "bs_tiny.bin as a v5 rocket sent it (version 5, 22-byte slow frames with no status byte); a v8 reader must render the same CSV, bs_tiny.expected.csv; pyro -1: not reported; flight_id 0: none"},
  {
  "file": "framed/stream_good.bin",
  "size": 455,

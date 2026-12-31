@@ -23,6 +23,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Shadows.shadowOf
@@ -39,9 +40,12 @@ class FlightChartScreenTest : BoardTestBench() {
 
     private val context = ApplicationProvider.getApplicationContext<Application>()
 
+    @Before fun files() = installFileProvider(context)
+
     @After fun forget() {
         FlightCache.binDir(context).deleteRecursively()
         FlightCache.csvDir(context).deleteRecursively()
+        FlightCache.sharesDir(context).deleteRecursively()
     }
 
     /** 100 m up, 8 s after launch, flown on [board]. */
@@ -146,10 +150,9 @@ class FlightChartScreenTest : BoardTestBench() {
         val send = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
         @Suppress("DEPRECATION")
         val files = send.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)!!.map { it.lastPathSegment!!.substringAfterLast("/") }
-        assertEquals(
-            listOf("14", "12").flatMap { day -> listOf("bin", "csv", "json").map { "flight_202612${day}_142530.$it" } },
-            files,
-        )
+        // #2210: each rocket's flight as one flight file.
+        assertEquals(Intent.ACTION_SEND_MULTIPLE, send.action)
+        assertEquals(listOf("14", "12").map { day -> "flight_202612${day}_142530.trflight" }, files)
         assertNull(shadowOf(context).nextStartedActivity)
     }
 

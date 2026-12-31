@@ -15,17 +15,20 @@
 //  blank the battery, and the CSV would alternate between half-empty rows.
 //
 //  FOUR LORA PROTOCOL VERSIONS are read, as the v8 base station reads them
-//  (loraTelemetryLenOk): v8, whose SLOW frame is 25 bytes (v7's 24 plus a
-//  `pyro` byte at offset 24: which charges fired, #2157; its FAST frames are
-//  stamped v7); v7, whose SLOW frame is 24 bytes (v6's 23 plus a
+//  (loraTelemetryLenOk): v8, whose SLOW frame is 27 bytes (v7's 24 plus a
+//  `pyro` byte at offset 24: which charges fired, #2157, and the flight ID at
+//  offset 25, two bytes, #2210; its FAST frames are stamped v7. v8 was 25
+//  bytes on bench boards for two days before the flight ID: not read, as the
+//  base station does not); v7, whose SLOW frame is 24 bytes (v6's 23 plus a
 //  `region` byte at offset 23: the LoRa region the rocket transmits under);
 //  v6, whose SLOW frame is 23 bytes (v5's 22 plus a `status` byte at offset
 //  22: bits 0-1 the gnss-sdr-dev board's IMU aiding, bits 2-3 an AUTO
 //  mounting's pad confirmation, #1755, bits 4-5 why the navigation filter
 //  started without GNSS); and v5, whose SLOW frame is 22 bytes with no status
 //  (read as 0). The FAST frame is 55 bytes in all four. The status, region and
-//  pyro bytes reach `Row.gnssImu`, `Row.mount`, `Row.noGnssWhy`, `Row.region`
-//  and `Row.pyro` only; the CSV layout is the same for every version.
+//  pyro bytes and the flight ID reach `Row.gnssImu`, `Row.mount`,
+//  `Row.noGnssWhy`, `Row.region`, `Row.pyro` and `Row.flightId` only; the CSV
+//  layout is the same for every version.
 //
 //  `ecefToGeodetic` and `eulerFromQuat` are deliberately literal transcriptions
 //  of TR_Coordinates::ecefToGeodetic and SensorConverter::eulerFromQuat rather
@@ -63,8 +66,8 @@ nonisolated final class BSLogCSVGenerator {
     private static let bsEventMsg: UInt8 = 0xFD
 
     private static let sizeOfLoRaFast = 55
-    private static let sizeOfLoRaSlow = 25       // v8: v7's 24 + pyro
-    private static let sizeOfLoRaSlowV7 = 24     // a v7 rocket: no pyro byte
+    private static let sizeOfLoRaSlow = 27       // v8: v7's 24 + pyro + the flight ID (#2210)
+    private static let sizeOfLoRaSlowV7 = 24     // a v7 rocket: no pyro byte, no flight ID
     private static let sizeOfLoRaSlowV6 = 23     // a v6 rocket: no region byte either
     private static let sizeOfLoRaSlowV5 = 22     // a v5 rocket: no status byte either
     private static let loRaProtoVersion = 8      // the SLOW frame's; a v8 rocket's FAST frame is v7's
@@ -128,7 +131,7 @@ nonisolated final class BSLogCSVGenerator {
     }
 
     /// The firmware's `loraTelemetryLenOk`: a frame is telemetry this build
-    /// reads only as (v8 to v5, FAST, 55), (v8, SLOW, 25), (v7, SLOW, 24),
+    /// reads only as (v8 to v5, FAST, 55), (v8, SLOW, 27), (v7, SLOW, 24),
     /// (v6, SLOW, 23) or (v5, SLOW, 22). Type and length must agree, so a corrupt
     /// type nibble can never send a short frame into the fast decoder.
     static func loraTelemetryLenOk(version: Int, frameType: Int, len: Int) -> Bool {
@@ -177,6 +180,15 @@ nonisolated final class BSLogCSVGenerator {
         /// CH4 fired, 4 the flight computer's word current, 5 a fault trip); nil: not
         /// reported, from an older rocket. No CSV column.
         var pyro: Int?
+        /// v8 (#2210): the flight ID, the number the rocket lists this flight's own
+        /// log file with ("fid"), so the two logs of one flight can be put together.
+        /// 0: none (no flight log prepared since the rocket started, or an older
+        /// rocket). A hint and not proof: check it against which board sent it and
+        /// what the logs say. No CSV column.
+        var flightId = 0
+        /// #2210: this frame's mark (`RadioFrames.mark`), the same as the mark
+        /// of the frame in the rocket's own log. No CSV column.
+        var mark: UInt32 = 0
 
         var gap = -1
     }
@@ -223,6 +235,30 @@ nonisolated final class BSLogCSVGenerator {
         return verType
     }
 
+    /// What one telemetry frame says for putting a rocket's log and a base
+    /// station's together (#2210).
+    struct FrameFacts: Equatable {
+        let networkID: Int
+        let rocketID: Int
+        /// Sent in the air: the launch flag set and the landed flag not.
+        let inTheAir: Bool
+        /// A v8 SLOW frame's flight ID; 0: none, or another frame.
+        let flightID: Int
+    }
+
+    /// nil: not a telemetry frame this build reads (the firmware's
+    /// `loraTelemetryLenOk`).
+    static func facts(ofFrame f: [UInt8]) -> FrameFacts? {
+        guard f.count >= loRaHdrLen else { return nil }
+        var row = Row()
+        let verType = unpackHeader(f, &row)
+        let slow = (verType & 0x0F) == loRaFrameSlow
+        guard loraTelemetryLenOk(version: verType >> 4, frameType: verType & 0x0F, len: f.count) else { return nil }
+        return FrameFacts(networkID: row.networkId, rocketID: row.rocketId,
+                          inTheAir: row.launch == 1 && row.landed == 0,
+                          flightID: slow && f.count == sizeOfLoRaSlow ? u16(f, loRaHdrLen + 18) : 0)
+    }
+
     /// Writes ONLY what the fast frame carries — never clears the rest.
     private static func unpackFast(_ f: [UInt8], _ r: inout Row) {
         let o = loRaHdrLen
@@ -253,8 +289,8 @@ nonisolated final class BSLogCSVGenerator {
         r.speed = (ve * ve + vn * vn + vu * vu).squareRoot()
     }
 
-    /// Writes ONLY what the slow frame carries. `f` is a v8 frame (25 bytes), a
-    /// v7 one (24, no pyro byte: not reported), a v6 one (23, no region byte:
+    /// Writes ONLY what the slow frame carries. `f` is a v8 frame (27 bytes), a
+    /// v7 one (24, no pyro byte: not reported, and no flight ID: 0), a v6 one (23, no region byte:
     /// region 0) or a v5 one (22, no status byte: no board and no mounting state
     /// reported either), as the firmware's unpackLoRaSlowV7Bytes,
     /// unpackLoRaSlowV6Bytes and unpackLoRaSlowV5Bytes do.
@@ -272,6 +308,7 @@ nonisolated final class BSLogCSVGenerator {
         r.noGnssWhy = f.count >= sizeOfLoRaSlowV6 ? (u8(f, o + 15) & loRaSlowNoGnssMask) >> loRaSlowNoGnssShift : 0
         r.region = f.count >= sizeOfLoRaSlowV7 ? u8(f, o + 16) : 0
         r.pyro = f.count == sizeOfLoRaSlow ? u8(f, o + 17) : nil
+        r.flightId = f.count == sizeOfLoRaSlow ? u16(f, o + 18) : 0
     }
 
     // MARK: - geodesy / attitude
@@ -385,6 +422,7 @@ nonisolated final class BSLogCSVGenerator {
             row.snr = snrX10 == rssiUnknown ? Double.nan : Double(snrX10) / 10.0
             row.rxFreqMhz = Double(freqHz) / 1e6
             row.frame = ftype == loRaFrameSlow ? "slow" : "fast"
+            row.mark = RadioFrames.mark(frame)
 
             if let prev = lastSeq[row.rocketId] {
                 row.gap = (row.seq - prev - 1) & 0xFFFF

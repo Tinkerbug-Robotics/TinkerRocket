@@ -64,6 +64,17 @@ import org.junit.Rule
 internal const val PYRO_1_NOT_SENT = "Pyro settings not sent: channel 1's trigger is outside what the rocket accepts. " +
     "Change it in the rocket's settings."
 
+/**
+ * For a test that shares a file. The app's FileProvider is installed once for
+ * a process and keeps the app's folders from then on; here every test has
+ * folders of its own, and the provider would go by those of the first test
+ * that shared one. Installing it again makes it read them anew.
+ */
+internal fun installFileProvider(context: android.content.Context) {
+    val info = context.packageManager.resolveContentProvider("${context.packageName}.files", 0)
+    androidx.core.content.FileProvider().attachInfo(context, info!!)
+}
+
 /** How a text is laid out.  It is as wide as on a phone only in [org.robolectric.annotation.GraphicsMode.Mode.NATIVE]. */
 private fun SemanticsNode.layout(): TextLayoutResult {
     val layouts = mutableListOf<TextLayoutResult>()
@@ -259,6 +270,12 @@ abstract class BoardTestBench {
         fun sendsPiece(offset: Int, last: Boolean = false) = link.send(
             TrCharacteristic.FILE_TRANSFER,
             byteArrayOf(offset.toByte(), 0, 0, 0, 4, 0, if (last) 1 else 0, 1, 2, 3, 4),
+        )
+
+        /** The whole of a file in one piece, the last. */
+        fun sendsFile(bytes: ByteArray) = link.send(
+            TrCharacteristic.FILE_TRANSFER,
+            byteArrayOf(0, 0, 0, 0, bytes.size.toByte(), (bytes.size shr 8).toByte(), 1) + bytes,
         )
 
         /** It can't send the rest of the file. */

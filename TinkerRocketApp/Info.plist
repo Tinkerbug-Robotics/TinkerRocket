@@ -40,6 +40,27 @@
 				</array>
 			</dict>
 		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>com.tinkerbug.tinkerrocket.trflight</string>
+			<key>UTTypeDescription</key>
+			<string>TinkerRocket flight</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array>
+					<string>trflight</string>
+				</array>
+				<key>public.mime-type</key>
+				<array>
+					<string>application/vnd.tinkerrocket.trflight</string>
+				</array>
+			</dict>
+		</dict>
 	</array>
 	<key>CFBundleDocumentTypes</key>
 	<array>

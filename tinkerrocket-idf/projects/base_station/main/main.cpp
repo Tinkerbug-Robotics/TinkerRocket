@@ -3335,6 +3335,19 @@ static const char* rocketStateToString(uint8_t state)
     }
 }
 
+// #2210: the flight ID a rocket's last v8 SLOW frame carried, for the phone
+// ("fid"): the apps join the rocket's own log to ours with it. 0 from an older
+// rocket, or one that has prepared no flight log since it started: not sent.
+//
+// On some frames only (`its_turn`). The key is 12 B at most and a relayed
+// frame at MTU 512 is already cut at its tail, so on every frame it would
+// keep the same key or two off for good. It changes once a flight, and a
+// phone that misses it reads it from our log, where every SLOW frame has it.
+static void bsRelayFlightId(const LoRaDataSI& lora, bool its_turn, TR_BLE_To_APP::TelemetryData& out)
+{
+    out.flight_id = its_turn ? lora.flight_id : 0;
+}
+
 // #2157 (C4): a relayed frame without a position says where the rocket last
 // had one, and how long ago.
 static void addLastFix(const bs_last_fix::LastFix& f, TR_BLE_To_APP::TelemetryData& out)
@@ -3382,6 +3395,8 @@ static void buildBLETelemetry(const LoRaDataSI& lora, float rssi, float snr,
     // v7: the LoRa region the rocket transmits under (0 from a v6/v5 rocket:
     // "lrg" not sent).
     out.lora_region = lora.region;
+    // v8 (#2210): the flight ID is not set here: bsRelayFlightId, at the two
+    // places a frame goes to the phone, says which frames carry it.
 
     // GPS (pre-computed lat/lon)
     out.latitude = lat_deg;
@@ -7990,8 +8005,8 @@ static void loop_bs()
             // layout change at the same length would have been invisible.
             // Type and length must agree. A frame claiming SLOW at 55 bytes is
             // corrupt in a way the CRC did not catch, and decoding it would
-            // read 30 bytes past the struct. Each older rocket's SLOW frame is
-            // a byte shorter and still read.
+            // read 28 bytes past the struct. Each older rocket's SLOW frame is
+            // shorter and still read.
             const bool len_ok = loraTelemetryLenOk(frame_ver, frame_type, rx_len);
 
             // Header only for now — enough for the network filter and the slot
@@ -8108,7 +8123,7 @@ static void loop_bs()
                 else if (frame_type == LORA_FRAME_SLOW)
                 {
                     if (rx_len == SIZE_OF_LORA_SLOW_V7)
-                        sensor_converter.unpackLoRaSlowV7Bytes(rx_buf, decoded);   // a v7 rocket: no pyro
+                        sensor_converter.unpackLoRaSlowV7Bytes(rx_buf, decoded);   // a v7 rocket: no pyro, no flight ID
                     else
                         sensor_converter.unpackLoRaSlowBytes(rx_buf, decoded);
                     bsRegionHeard(slot, decoded.region);   // v7: the rocket leads, we follow
@@ -8153,6 +8168,10 @@ static void loop_bs()
                         ESP_LOGI(TAG, "[RX] rid=%u: frame counter restarted, its board is not known until it beacons",
                                  (unsigned)decoded.rocket_id);
                     }
+                    // #2210: nor is the flight ID kept from before the restart
+                    // this rocket's: a board that started again has prepared
+                    // no flight log yet. Its next SLOW frame says.
+                    if (gap.restart && frame_type != LORA_FRAME_SLOW) decoded.flight_id = 0;
                     if (hop_active_) hop_session_observed_loss += gap.lost;
                     if (hop_active_) hop_session_total_pkts++;
 
@@ -8481,6 +8500,9 @@ static void loop_bs()
                     ble_telem.pyro_reported  = tracked_rockets[slot].pyro.reported();
                     ble_telem.pyro_report    = tracked_rockets[slot].pyro.appValue();
                     addLastFix(tracked_rockets[slot].last_fix, ble_telem);
+                    // #2210: with the frame relayed for a SLOW frame, the one
+                    // that brought it: one in six, every 3 s.
+                    bsRelayFlightId(decoded, frame_type == LORA_FRAME_SLOW, ble_telem);
                 }
                 ble_app.sendTelemetry(ble_telem);
                 rx_sent_telem_this_iter = true;   // #289
@@ -8644,6 +8666,10 @@ static void loop_bs()
                 ble_telem.pyro_reported  = tr.pyro.reported();
                 ble_telem.pyro_report    = tr.pyro.appValue();
                 addLastFix(tr.last_fix, ble_telem);
+                // #2210: and with every third of these pushes (6 s), for a
+                // phone that connects once the rocket has gone quiet.
+                static uint8_t fid_push = 0;
+                bsRelayFlightId(tr.last_data, ++fid_push % 3 == 0, ble_telem);
                 const uint32_t age_ms = millis() - tr.last_seen_ms;
                 if (age_ms > config::BLE_TELEMETRY_STALE_MS)
                 {

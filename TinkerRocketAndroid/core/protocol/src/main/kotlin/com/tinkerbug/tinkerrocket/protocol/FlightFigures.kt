@@ -41,6 +41,23 @@ public data class FlightFigures(
     val pyroSettings: List<PyroAsFlown>? = null,
     /** The rocket, in a base station's log. */
     val rocketId: Int? = null,
+    // #2210, for putting a rocket's log and a base station's together
+    // (FlightPairing).
+    /**
+     * What the flight's radio frames say: a rocket summary's `radio` block,
+     * and the same keys on a flight in a base station's log. null: a summary
+     * from before the app kept them.
+     */
+    val radio: FlightRadio? = null,
+    /**
+     * A flight in a base station's log: seconds from the start of the log to
+     * when it was first and last heard in the air, and whether its landing was.
+     */
+    val fromS: Double? = null,
+    val toS: Double? = null,
+    val landingHeard: Boolean = false,
+    /** A rocket's flight: the base station logs put on it by hand, and taken off. */
+    val baseLogs: FlightBaseLogs = FlightBaseLogs(),
 ) {
     public companion object {
         /** The figures of a flight's summary file; null when it is not JSON. */
@@ -64,6 +81,11 @@ public data class FlightFigures(
             descentRateMainMps = json.number("descent_rate_main_mps"),
             flightTimeS = json.number("flight_time_s"),
             rocketId = json.number("rocket_id")?.toInt(),
+            radio = FlightRadio.fromJsonObject(json["radio"] as? JsonObject ?: json),
+            fromS = json.number("from_s"),
+            toS = json.number("to_s"),
+            landingHeard = json["landed"].bool() ?: false,
+            baseLogs = (json["base_logs"] as? JsonObject)?.let(FlightBaseLogs::fromJsonObject) ?: FlightBaseLogs(),
             landing = (json["landing"] as? JsonObject)?.let { l ->
                 val lat = l.number("lat")
                 val lon = l.number("lon")

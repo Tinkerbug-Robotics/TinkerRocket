@@ -215,9 +215,9 @@ that changes size fails the build rather than corrupting a log silently.
 | `PadContextAnt` | 33 |
 | `FcStatusData` | 32 |
 | `HeadingFitData` | 32 |
+| `LoRaSlowData` | 27 |
+| `LoRaSlowData` | 27 |
 | `BaseStationStorageStatsData` | 26 |
-| `LoRaSlowData` | 25 |
-| `LoRaSlowData` | 25 |
 | `GnssCheckData` | 24 |
 | `PyroConfigData` | 24 |
 | `FinStatusData` | 22 |

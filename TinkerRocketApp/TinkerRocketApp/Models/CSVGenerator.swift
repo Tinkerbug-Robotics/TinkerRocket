@@ -465,6 +465,10 @@ nonisolated class CSVGenerator {
             source: logSource
         )
         summary.summary_version = FlightSummary.currentVersion
+        // #2210: every frame the rocket sent is in its log as sent (0xF1).
+        summary.radio = RadioFrames.sent(frames.compactMap {
+            $0.type == MessageType.lora.rawValue ? [UInt8]($0.payload) : nil
+        })
         // T08-S8 (#2157): a bench recording has none of these.
         if let launch = launchTimestamp {
             func first(_ flag: (NonSensorDataSI) -> Bool) -> UInt32? {
@@ -806,10 +810,11 @@ nonisolated struct FlightSummary: Codable, Sendable {
     // T08-S8 (#2157), by FlightNumbers. What the log can't support is left out.
 
     /// Which numbers this file holds: from 2 on those below, from 3 on a max
-    /// altitude without the pressure pulse of a motor's own ejection charge.
-    /// The app works an older one out again from the kept log
-    /// (FileCache.refreshSummary).
-    static let currentVersion = 3
+    /// altitude without the pressure pulse of a motor's own ejection charge,
+    /// from 4 on what the radio frames say (`radio`; a base station log's
+    /// summary has the same on each flight it heard). The app works an older
+    /// one out again from the kept log (FileCache.refreshSummary).
+    static let currentVersion = 4
     var summary_version: Int? = nil
     /// The highest acceleration along the rocket held under thrust (m/s²).
     var max_thrust_accel_mps2: Double? = nil
@@ -823,6 +828,40 @@ nonisolated struct FlightSummary: Codable, Sendable {
     var landing: FlightLanding? = nil
     /// The pyro channels that fired after launch; empty when none did.
     var pyro_events: [FlightPyroEvent]? = nil
+    /// #2210: what the frames the rocket recorded as sent say of the flight;
+    /// its frame list is empty for a log without any. FlightPairing puts the
+    /// flight together with the base station log that heard those frames.
+    var radio: FlightRadio? = nil
+    /// #2210: the base station logs put on this flight by hand, and taken off
+    /// it. The ones the app puts on by itself are not written down: they are
+    /// worked out from the two summaries each time.
+    var base_logs: FlightBaseLogs? = nil
+}
+
+/// #2210: what a person decided about a flight's base station logs, by the
+/// logs' names on this phone ("lora_20261230_101000.bin").
+nonisolated struct FlightBaseLogs: Codable, Sendable, Equatable {
+    var added: [String] = []
+    var removed: [String] = []
+
+    init(added: [String] = [], removed: [String] = []) {
+        self.added = added
+        self.removed = removed
+    }
+
+    /// From a summary file's object. A list of an unexpected kind is empty.
+    init(json: [String: Any]) {
+        added = (json["added"] as? [Any] ?? []).compactMap { $0 as? String }
+        removed = (json["removed"] as? [Any] ?? []).compactMap { $0 as? String }
+    }
+
+    var isEmpty: Bool { added.isEmpty && removed.isEmpty }
+
+    /// With `log` put on the flight, or taken off it.
+    func with(_ log: String, on: Bool) -> FlightBaseLogs {
+        FlightBaseLogs(added: added.filter { $0 != log } + (on ? [log] : []),
+                       removed: removed.filter { $0 != log } + (on ? [] : [log]))
+    }
 }
 
 /// #1658: where a flight came from. Filled from the live identity of the
@@ -838,6 +877,10 @@ nonisolated struct FlightSource: Codable, Sendable, Equatable {
     /// The name of the rocket that board was in at download, else of its last.
     var rocket_profile: String?
     var rocket_id: Int?
+    /// #2210: the radio network the rocket was on, and the flight ID its
+    /// rocket listed this flight with ("fid"; nil: none, or an older rocket).
+    var network_id: Int?
+    var flight_id: Int?
     /// Provisioned board revisions (#773), e.g. "V9" or "M1 (asserted)".
     var fc_board: String?
     var oc_board: String?
@@ -862,7 +905,7 @@ extension FlightSource {
     init(log id: OcIdentityData) {
         func text(_ s: String) -> String? { s.isEmpty ? nil : s }
         self.init(unit_id: text(id.unit_id), unit_name: text(id.unit_name),
-                  rocket_id: Int(id.rocket_id),
+                  rocket_id: Int(id.rocket_id), network_id: id.network_id == 0 ? nil : Int(id.network_id),
                   oc_board: id.board_rev_code == 0 ? nil : id.boardRevName,
                   oc_fw: text(id.fw_version))
     }
@@ -880,6 +923,8 @@ extension FlightSource {
             unit_name: log.unit_name ?? live.unit_name,
             rocket_profile: live.rocket_profile ?? log.rocket_profile,
             rocket_id: log.rocket_id ?? live.rocket_id,
+            network_id: log.network_id ?? live.network_id,
+            flight_id: live.flight_id ?? log.flight_id,
             fc_board: live.fc_board ?? log.fc_board,
             oc_board: log.oc_board ?? live.oc_board,
             fc_fw: live.fc_fw ?? log.fc_fw,

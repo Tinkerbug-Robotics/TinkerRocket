@@ -27,6 +27,7 @@ from plot_flight_data_mini import (  # noqa: E402
     get_array,
 )
 
+from .. import radio_logs
 from ..flight import Flight
 from ..registry import AnalysisResult
 from .power import chatter_in_flight
@@ -143,11 +144,10 @@ def _logging(recs, stats) -> Optional[dict[str, Any]]:
 
 
 def _radio(flight) -> Optional[dict[str, Any]]:
-    # #850: ground-station logs are binary now; older ones are CSV. Globbing
-    # only .csv reported "no ground-station log" for every post-#850 flight —
-    # a missing check that looks exactly like a check that passed.
-    logs = sorted(list(flight.bin_path.parent.glob("lora_*.bin"))
-                  + list(flight.bin_path.parent.glob("lora_*.csv")))
+    # #2210: the logs that are of THIS flight, as the Radio Link section
+    # picks them. Counting every log in the folder said "telemetry captured"
+    # of a flight whose only neighbour was another flight's log.
+    logs = radio_logs.base_logs(flight)
     if not logs:
         return None
     return _verdict(OK, f"telemetry captured in {len(logs)} ground-station log"

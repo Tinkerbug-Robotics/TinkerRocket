@@ -120,12 +120,18 @@ The rules are in `LoraUplinkMark.h`, the sending half in `bs_uplink_queue.h`. An
 most 44 bytes, of which 33 are payload.
 
 **The downlink is two frames, and only one of them grew at version 8 (#2157).** Five FAST frames
-(55 bytes: position, attitude, health) go to one SLOW frame (25 bytes: battery, maxima, rail
-currents, region, charges). Byte 5 holds the version in its high half and the frame type in its low
-half. A rocket on version 8 stamps its SLOW frames 8 and its FAST frames 7. A base station drops
-every frame of a version it does not know, so one from before version 8 loses the battery, the
-maxima and the region of such a rocket, and keeps its position, altitude and state. A base station
-on version 8 reads 5, 6, 7 and 8, so it is updated first.
+(55 bytes: position, attitude, health) go to one SLOW frame (27 bytes: battery, maxima, rail
+currents, region, charges, flight ID). Byte 5 holds the version in its high half and the frame type
+in its low half. A rocket on version 8 stamps its SLOW frames 8 and its FAST frames 7. A base
+station drops every frame of a version it does not know, so one from before version 8 loses the
+battery, the maxima and the region of such a rocket, and keeps its position, altitude and state. A
+base station on version 8 reads 5, 6, 7 and 8, so it is updated first.
+
+Version 8 had a 25-byte SLOW frame for two days (#2175: the charges, no flight ID), on bench boards
+and in no release. #2210 added the flight ID to version 8 itself and made no version 9. So nothing
+reads a 25-byte SLOW frame: a board that still sends or expects one is flashed again, rockets and
+base stations together. The SLOW frame's lengths are 22, 23, 24 and 27 bytes for versions 5 to 8
+(`loraIsTelemetryLen`), and 25 and 26 are no telemetry.
 
 **Which charges fired rides in the last byte of the SLOW frame (#2157).** The rules are in
 `LoraPyroReport.h`.
@@ -150,6 +156,97 @@ on version 8 reads 5, 6, 7 and 8, so it is updated first.
 - Both apps show it on the pyro tiles and card, in the rocket's row and, for a fault trip, among the
   reasons not to fly (`RadioPyroReport`, cases in `pyro_card.json` and `pinned_rows.json`). The base
   station prints every change on its console (`pyro report 0x...`).
+
+**The flight ID rides in the last two bytes of the SLOW frame (#2210).** One flight leaves two logs:
+the rocket's own, and the base station's log of what it heard. The flight ID is the same number in
+both, so that an app or the analysis page can put the two together without the flier doing it. It is
+a number from 1 to 65535, low byte first. 0 means none.
+
+- **Where the number comes from.** The rocket's flight index counts every time it is saved to the
+  chip: a flight stored, deleted or renamed, a flight put back after a power loss, an old flight
+  removed for room. A flight's ID is one more than that count at the moment its log is prepared
+  (`tr_flightlog::radioFlightIdFor`). The chip keeps the count, so nothing new is written for it.
+  The numbers go up, but not by one, and a number comes round again only after 65535 saves.
+- **When the rocket sends it.** From the moment it prepares a log (at `PRELAUNCH`, at a launch
+  without one, or when logging is started by hand) until it prepares the next. So it also goes out
+  after the landing, and 0 goes out after a restart until a log is prepared.
+- **Where it is kept.** In the frames themselves, which both logs hold: the rocket logs each frame
+  it sends (`0xF1`), the base station each frame it hears. And in the flight's entry of the rocket's
+  file list, as `"fid"` after `"size"` (command 2). An entry without an ID has no key, and is the
+  same bytes as before. An entry with one can be 12 bytes longer (68 in all, against 56), so fewer
+  fit on a page (at an MTU of 185, 2 instead of 3). Both apps ask a rocket for the number of
+  68-byte entries that fit their link, and a base station, whose list has no IDs, for the number of
+  56-byte ones (`FileListPaging`, `FilePageNavigator`). A page counts as full, with another one
+  after it, at the smaller of what was asked and 5, or at the longest page the board has served if
+  that is longer. Before #2210 both apps counted on 5 whatever they had asked for, so on a link
+  that carries fewer than five entries (an MTU under 289) only the first page could be reached.
+  Shared cases: `tests_cpp/fixtures/app_behavior/file_list_paging.json`.
+- **To the phone** the base station sends it as `"fid"`, at the head of Tier 2, on the frame it
+  relays for a SLOW frame (one in six) and on every third of its 2 s repeats. A relayed frame is
+  already cut short at an MTU of 512, so a key at the end would never arrive. At an MTU of 185
+  Tier 1 itself is cut and no `"fid"` is sent: such a phone reads it from the base station's log.
+  The rocket never sends the key on a direct link, where the file list has it.
+- **It is a hint, not proof.** Two boards can have the same number, and a number can repeat. A
+  reader checks it against which board sent it (`"rui"`, the unit ID) and against what the two logs
+  say: the times, the launch, the highest altitude.
+- **A flight put back after a power loss** is listed with no ID, because the ID is not written to
+  the chip before the flight is stored. Its log still holds the ID in its own `0xF1` frames. When
+  the rocket restores a flight in the air it logs to a second file, whose ID is the same or the next
+  one, depending on whether the index was saved in between. The base station's log holds every ID
+  the rocket sent, so both files are found from it.
+- A base station forgets a rocket's ID when the rocket's frame counter starts over, until the next
+  SLOW frame brings one.
+- **What the apps do with it.** They keep it with a downloaded flight (from the file list, in the
+  summary's `source.flight_id`), with each flight heard in a base station's log (`flight_ids`, from
+  the rows), and with a saved landing (from `"fid"`). It is one of the things that decide whether a
+  base station's log is of a flight, and never the only one: see "One flight, both logs" in
+  [ios-app.md](ios-app.md).
+- **What the analysis does with it.** `bs_log.py` has it as `flight_id` on every row, and the
+  report reads the rocket's own from the frames in its log. A base station log lying beside a
+  flight is that flight's where it has frames of this rocket with this flight's ID, and not where
+  its frames of this rocket all carry others; only the rows with this flight's ID are charted, so
+  one log of a day's flights serves each of them. With no ID on either side it goes by the highest
+  altitude heard, as before (`flight_report/radio_logs.py`).
+
+**One flight file (`.trflight`, #2210).** The apps share a rocket's flight as one file, and the
+analysis page and `flight_report` take it wherever they take a `.bin`. It is a zip with no
+compression, as `.trfw` is, holding `manifest.json`, the rocket's log, its summary where there is
+one, and the logs of the base stations that heard the flight, in that order. The tables (CSV) are
+left out, since they are made from the logs. Named `.zip`, it opens on any computer.
+
+```json
+{
+  "format": "tinkerrocket.flight",
+  "version": 1,
+  "made_by": "TinkerRocket iOS 1.0 (d7017c0)",
+  "flight": {
+    "log": "flight_20261230_101500__a1cae150.bin",
+    "summary": "flight_20261230_101500__a1cae150.json",
+    "rocket": "Rolly Polly",
+    "network_id": 7,
+    "rocket_id": 2,
+    "flight_id": 41
+  },
+  "base_logs": [
+    {"log": "lora_20261230_101000.bin", "basis": "frames"}
+  ]
+}
+```
+
+- What the app does not know is `null`. `basis` is how the app came to put the log on the flight:
+  `frames`, `id`, `times` or `hand` (`FlightPairing.Basis`). The report takes the manifest's logs
+  at its word and says the reason beside the log's name.
+- **The same flight makes the same bytes** on either phone and in the reference
+  (`flight_report/flight_file.py`): the manifest is written one way, and every entry is dated
+  1980-01-01. So the file a flier gets back from the page is the one they gave it. Shared cases,
+  with the files themselves: `tests_cpp/fixtures/app_behavior/flight_file.json`, written by
+  `flight_file/make_fixtures.py`.
+- A reader takes any `version` whose keys it knows, since later versions only add. A change that
+  an older reader must not read gets another `format`.
+- A file name in it is a plain one: ASCII, no folder, not hidden, not `manifest.json`. The
+  report's reader also takes a flight file that somebody zipped again with compression; the
+  page's own small reader (`webtool/flightfile.js`), which says what was dropped before the
+  analysis runs, leaves such a file to it.
 
 **Where the rocket last had a fix** (#2157) comes from the base station's memory: `"fla"` and
 `"flo"` in degrees and `"fag"`, its age in seconds. They are sent only on a relayed frame whose own

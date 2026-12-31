@@ -108,6 +108,33 @@ final class LandingLogTests: XCTestCase {
                        "Apogee 3694 ft · Max Speed 1480 ft/s (Mach 1.3), heard live")
     }
 
+    /// #2210: the flight ID a base station relays stays with the landing. It
+    /// comes on one frame in a few, and a frame without it changes nothing.
+    func testTheFlightIDHeardIsKept() throws {
+        let log = makeLog()
+        // A second apart: a record is written once a frame has changed it.
+        func heard(_ st: String, _ fs: Int, _ rest: String) {
+            now += 1
+            log.noteFrame(frame(#"{"st":"\#(st)","fs":\#(fs)\#(rest)}"#), key: key)
+        }
+        heard("READY", 0, ",\"fid\":528")
+        heard("INFLIGHT", 1, "")
+        heard("INFLIGHT", 1, "")
+        log.flush()
+        XCTAssertEqual(log.landings.count, 1)
+        XCTAssertNil(try XCTUnwrap(log.landings.first).flightID, "the one heard on the pad was another record's")
+        heard("INFLIGHT", 1, ",\"fid\":529")
+        heard("INFLIGHT", 1, ",\"fid\":0")
+        heard("INFLIGHT", 1, ",\"fid\":70000")
+        heard("INFLIGHT", 1, ",\"fid\":1e30")
+        heard("INFLIGHT", 1, "")
+        log.flush()
+        XCTAssertEqual(log.landings.first?.flightID, 529, "0, and a number that is no flight ID, are none")
+        heard("LANDED", 1545, "")
+        log.flush()
+        XCTAssertEqual(try XCTUnwrap(makeLog().landings.first).flightID, 529)
+    }
+
     /// An entry an older app saved has neither, and still loads.
     func testAnEntryFromAnOlderAppStillLoads() throws {
         let log = makeLog()
@@ -119,6 +146,7 @@ final class LandingLogTests: XCTestCase {
         try text.write(to: fileURL, atomically: true, encoding: .utf8)
         let saved = try XCTUnwrap(makeLog().landings.first)
         XCTAssertNil(saved.maxAltitudeM)
+        XCTAssertNil(saved.flightID)
         XCTAssertNil(SavedLandingMapContent.peakLine(saved, system: .imperial))
     }
 

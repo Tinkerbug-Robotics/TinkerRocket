@@ -737,6 +737,9 @@ void SensorConverter::packLoRaSlow(const LoRaDataSI& in, LoRaSlowData& out)
 
     // v8: which charges fired, and the pyro fault trip (LoraPyroReport.h).
     out.pyro = in.pyro;
+
+    // v8 (#2210): the flight ID, as it is.
+    out.flight_id = in.flight_id;
 }
 
 void SensorConverter::unpackLoRaSlow(const LoRaSlowData& in, LoRaDataSI& out)
@@ -769,6 +772,9 @@ void SensorConverter::unpackLoRaSlow(const LoRaSlowData& in, LoRaDataSI& out)
     // v8. An older frame reaches here with the byte 0, which is not a report:
     // the base station goes by the frame's version (lora_pyro::Kept).
     out.pyro     = in.pyro;
+
+    // v8 (#2210). An older frame reaches here with 0: no flight ID.
+    out.flight_id = in.flight_id;
 }
 
 // --- byte-level wrappers -----------------------------------------------------
@@ -803,7 +809,7 @@ void SensorConverter::unpackLoRaSlowBytes(const uint8_t in_bytes[SIZE_OF_LORA_SL
 
 void SensorConverter::unpackLoRaSlowV7Bytes(const uint8_t in_bytes[SIZE_OF_LORA_SLOW_V7], LoRaDataSI& out)
 {
-    LoRaSlowData p{};   // pyro stays 0: a v7 frame has none
+    LoRaSlowData p{};   // pyro and the flight ID stay 0: a v7 frame has neither
     memcpy(&p, in_bytes, SIZE_OF_LORA_SLOW_V7);
     unpackLoRaSlow(p, out);
 }

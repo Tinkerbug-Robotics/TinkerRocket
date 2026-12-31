@@ -306,7 +306,7 @@ MSG_EXPECTED_LEN = {
     MSG_PYRO_FAULT_TRIP:   13,   # sizeof(PyroFaultTripData)
     MSG_OC_IDENTITY:       68,   # sizeof(OcIdentityData)
     MSG_SUPPLY_STATUS:     42,   # sizeof(SupplyStatusData)
-    MSG_LORA:              (22, 23, 24, 25, 55),  # #850: SLOW (LoRa v5 to v8) / FAST frames; sweep on struct-size changes (#227)
+    MSG_LORA:              (22, 23, 24, 25, 27, 55),  # #850: SLOW (LoRa v5 to v8; 25 was v8 on bench boards before #2210) / FAST frames; sweep on struct-size changes (#227)
     MSG_FLIGHT_STABILIZATION_TELEM:    (15, 19),  # legacy (mislabeled) / current (+fin cmds)
     MSG_FIN_STATUS:        22,        # FinStatusData version 1
     MSG_FLIGHT_STABILIZATION_ID: 44,  # FlightStabilizationIdData version 1
@@ -2008,6 +2008,12 @@ def parse_binary_file(filepath):
         # full FlightStabilizationConfigData that FlightSettingsData does not.  Decoded by
         # flight_report/config_report.py.  Empty on logs before this record.
         "config_report_frames": [],
+        # #2210: every radio frame the rocket recorded as sent (LORA_MSG),
+        # verbatim and in log order.  Their headers say which rocket on which
+        # network this is, and a v8 SLOW frame its flight ID, which is how the
+        # report tells which base station log is of this flight
+        # (flight_report/radio_logs.py).  Empty on logs before the record.
+        "lora_frames": [],
         # #1553: decoded PYRO_FAULT_TRIP_MSG records, in log order (OC clock).
         "pyro_fault_trips": [],
         # Staging / air start: what the ascent channels flew with (the first
@@ -2095,6 +2101,8 @@ def parse_binary_file(filepath):
             config["flight_settings_frames"].append(bytes(payload))
         if msg_type == MSG_CONFIG_REPORT:
             config["config_report_frames"].append(bytes(payload))
+        if msg_type == MSG_LORA:
+            config["lora_frames"].append(bytes(payload))
         if msg_type == MSG_FLIGHT_SETTINGS and msg_len >= 220:
             fs_version = payload[4]
             if fs_version >= 7:

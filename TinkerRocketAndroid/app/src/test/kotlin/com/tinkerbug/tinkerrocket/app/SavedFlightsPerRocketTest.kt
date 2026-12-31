@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.protocol.BsLogCsvGenerator
+import com.tinkerbug.tinkerrocket.protocol.FlightSummary
 import com.tinkerbug.tinkerrocket.session.UnitSystem
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -35,7 +36,10 @@ class SavedFlightsPerRocketTest {
     private fun rendered(vararg rockets: Int) = BsLogCsvGenerator.Rendered(
         combined = "combined ${rockets.joinToString()}\n",
         byRocket = rockets.map { BsLogCsvGenerator.RocketCsv(it, "rocket $it\n") },
-        summaryJson = rockets.joinToString(prefix = "{\"flights\":[", postfix = "]}") {
+        // As this app writes it: a summary from before #2210 is read again from the log.
+        summaryJson = rockets.joinToString(
+            prefix = "{\"summary_version\":${FlightSummary.CURRENT_VERSION},\"flights\":[", postfix = "]}",
+        ) {
             "{\"rocket_id\":$it,\"max_altitude_m\":${it * 100}}"
         },
     )

@@ -245,6 +245,21 @@ class TelemetryDataTest {
         assertEquals(TelemetryData.DataStatus.SYNCING, decodeOk("""{"ds":2}""").dataStatus)
     }
 
+    /** #2210: what a base station relays of the rocket's flight ID; 0 is the rocket's word for none. */
+    @Test
+    fun `the flight ID is a number from 1 to 65535 and else none`() {
+        assertEquals(529, decodeOk("""{"st":"INFLIGHT","fid":529}""").flightId)
+        assertEquals(1, decodeOk("""{"fid":1}""").flightId)
+        assertEquals(65535, decodeOk("""{"fid":65535}""").flightId)
+        // As every whole number of a frame may come (#571).
+        assertEquals(529, decodeOk("""{"fid":"529"}""").flightId)
+        assertEquals(529, decodeOk("""{"fid":529.0}""").flightId)
+        for (none in listOf("0", "-1", "65536", "70000", "5000000000", "null", "\"\"", "\"x\"", "true", "[529]")) {
+            assertNull(decodeOk("""{"st":"INFLIGHT","fid":$none}""").flightId, none)
+        }
+        assertNull(decodeOk("""{"st":"INFLIGHT"}""").flightId, "most frames have none")
+    }
+
     @Test
     fun `u32 and u16 conversions clamp like Swift clamping inits`() {
         // UInt32(clamping:) and UInt16(clamping:) — negative → 0, over → max.

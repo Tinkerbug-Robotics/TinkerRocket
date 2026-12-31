@@ -297,6 +297,9 @@ Point it at a directory and it processes every flight it finds. A report lands n
 `.bin` unless `--out` says otherwise, and a matching `.csv` or `.json` sidecar is picked up
 automatically when present.
 
+It takes a flight file (`.trflight`) wherever it takes a `.bin`: the one file the apps share a
+flight as, with the rocket's log, its summary and the base station's log of the flight in it.
+
 Both subcommands take a path. Omit it and they scan a default local flight archive
 (`~/Documents/Hobbies/ModelRockets/TestFlights`), which finds nothing on a fresh clone — so
 pass the path explicitly.
@@ -540,7 +543,7 @@ The main sensor frames, with the rate each is produced at:
 | 0xA6 | Power | 14 B | 100 Hz |
 | 0xD1 | IIS2MDC (Mag) | 10 B | 100 Hz |
 | 0xF1 | LoRa Telemetry (fast) | 55 B | 1.67 Hz |
-| 0xF1 | LoRa Telemetry (slow) | 25 B | 0.33 Hz, and twice at once after a pyro channel fires |
+| 0xF1 | LoRa Telemetry (slow) | 27 B | 0.33 Hz, and twice at once after a pyro channel fires |
 | 0xF9 | LoRa Uplink RX | 13 B | per uplink decode |
 | 0x94 | Pyro fault-current trip | 13 B | two per trip (trip + release) |
 | 0x70 | Supply status (PG_RAIL, VBUCK_OK, hold-up cap, the run before a reset) | 42 B | 1 Hz, and on a supply line change |

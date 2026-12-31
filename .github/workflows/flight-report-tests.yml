@@ -18,6 +18,9 @@ on:
       - 'tools/raw_replay/score_static.py'
       - 'tools/raw_replay/scorelib.py'
       - 'tests/js/**'
+      # flightfile.test.mjs reads the flight file cases the apps share (#2210).
+      - 'tests_cpp/fixtures/app_behavior/flight_file.json'
+      - 'tests_cpp/fixtures/app_behavior/flight_file/**'
       - 'tests/test_data/flight_*.bin'
       - '.github/workflows/flight-report-tests.yml'
   pull_request:
@@ -37,6 +40,9 @@ on:
       - 'tools/raw_replay/score_static.py'
       - 'tools/raw_replay/scorelib.py'
       - 'tests/js/**'
+      # flightfile.test.mjs reads the flight file cases the apps share (#2210).
+      - 'tests_cpp/fixtures/app_behavior/flight_file.json'
+      - 'tests_cpp/fixtures/app_behavior/flight_file/**'
       - 'tests/test_data/flight_*.bin'
       - '.github/workflows/flight-report-tests.yml'
 
@@ -89,4 +95,4 @@ jobs:
           node-version: '22'
 
       - name: Run Explore panel tests
-        run: node --test tests/js/explore.test.mjs tests/js/flightlog.test.mjs
+        run: node --test tests/js/explore.test.mjs tests/js/flightlog.test.mjs tests/js/flightfile.test.mjs

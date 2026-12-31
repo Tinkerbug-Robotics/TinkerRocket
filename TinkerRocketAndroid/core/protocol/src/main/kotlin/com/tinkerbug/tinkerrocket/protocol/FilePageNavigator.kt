@@ -45,13 +45,21 @@ public object FilePageNavigator {
      */
     public const val ENTRY_MAX_BYTES: Int = 56
 
+    /**
+     * A rocket's entry can end `,"fid":65535` (#2210), 12 bytes more. The
+     * firmware's `kFileListEntryWithIdMaxBytes`, which the rocket sizes its
+     * own page with: asking with this width is what makes the page it sends
+     * as long as the page asked for. A base station's entry has no ID.
+     */
+    public const val ENTRY_WITH_FLIGHT_ID_MAX_BYTES: Int = 68
+
     /** Never ask for more than this, whatever the MTU suggests. */
     public const val MAX_PER_PAGE: Int = 16
 
     /** Entries that fit a notification budget: `n*E + (n-1) + 2 <= budget`. */
-    public fun entriesThatFit(budgetBytes: Int): Int {
-        if (budgetBytes < ENTRY_MAX_BYTES + 2) return 1
-        return (budgetBytes - 1) / (ENTRY_MAX_BYTES + 1)
+    public fun entriesThatFit(budgetBytes: Int, entryBytes: Int = ENTRY_MAX_BYTES): Int {
+        if (budgetBytes < entryBytes + 2) return 1
+        return (budgetBytes - 1) / (entryBytes + 1)
     }
 
     /**
@@ -63,7 +71,7 @@ public object FilePageNavigator {
      * `hasMore` would then disagree with the page it received, so ask for
      * exactly what the link can carry.
      */
-    public fun perPageForMtu(negotiatedMtu: Int): Int {
+    public fun perPageForMtu(negotiatedMtu: Int, baseStation: Boolean): Int {
         // 23 is the BLE default ATT MTU and the value the session holds before
         // any MtuChanged arrives, so it means "not negotiated yet", not "this
         // link carries 20 bytes". Asking for 1 entry on that basis would make
@@ -72,7 +80,9 @@ public object FilePageNavigator {
         // so the firmware refuses the page either way and nothing is gained by
         // guessing low. Unknown therefore means the historical default.
         if (negotiatedMtu <= BLE_DEFAULT_MTU) return FILES_PER_PAGE
-        return entriesThatFit(negotiatedMtu - 3).coerceIn(1, MAX_PER_PAGE)
+        // #2210: a rocket's entry can carry a flight ID and is the wider one.
+        val entry = if (baseStation) ENTRY_MAX_BYTES else ENTRY_WITH_FLIGHT_ID_MAX_BYTES
+        return entriesThatFit(negotiatedMtu - 3, entry).coerceIn(1, MAX_PER_PAGE)
     }
 
     /** The pre-negotiation ATT MTU. Treated as "unknown" by [perPageForMtu]. */
@@ -113,4 +123,20 @@ public object FilePageNavigator {
      */
     public fun observePageSize(previous: Int, servedCount: Int): Int =
         maxOf(previous, servedCount)
+
+    /**
+     * How many entries a full page from this board has: what was asked for,
+     * or the 5 an older board sends whatever is asked, or the largest page it
+     * has sent ([observePageSize] from 0). A short last page does not make it
+     * smaller.
+     *
+     * The yardstick used to start at 5 and only grow, so on a link that
+     * carries fewer than five entries no page ever counted as full: the list
+     * stopped at its first page and the page count was taken in fives (#2210).
+     *
+     * iOS twin: `FileListPaging.fullPage`. Cases both apps are held to:
+     * tests_cpp/fixtures/app_behavior/file_list_paging.json.
+     */
+    public fun fullPageSize(asked: Int, largestServed: Int): Int =
+        maxOf(minOf(asked, FILES_PER_PAGE), largestServed)
 }

@@ -13,6 +13,8 @@ https://flights.tinkerbugrobotics.com/ (GitHub Pages, custom domain).
   viewer (iframe), download button, and the hash router for the views below.
 - `flightlog.js`, `store.js`, `cloud.js`, `logui.js`, `reports.js` — the
   flight log (see [Flight log](#flight-log)). ES modules, no build step.
+- `flightfile.js` — the page's own reader of a flight file (see
+  [One flight file](#one-flight-file-trflight)).
 - `worker.js` — a Web Worker that loads Pyodide v0.29.1 from the jsDelivr CDN,
   loads numpy/pandas/matplotlib/jinja2, unpacks `payload/flight_report_src.zip`
   into the virtual filesystem, and runs the same code path as
@@ -24,6 +26,32 @@ https://flights.tinkerbugrobotics.com/ (GitHub Pages, custom domain).
 
 `payload/` is generated — re-run `build.py` after changing anything under
 `Data_Analysis/`.
+
+## One flight file (`.trflight`)
+
+The apps share a flight as one file: a zip with no compression holding
+`manifest.json`, the rocket's `.bin`, its `.json` and the base station logs the
+app put with the flight (#2210). `flight_report/flight_file.py` is the format's
+reference and the reader the report uses. The page takes a flight file wherever
+it takes a `.bin`:
+
+- **Dropped**, it is listed as "flight file: the flight log, its details and 1
+  base station log". `flightfile.js` reads the zip's list and the manifest and
+  checks each file against its checksum, so a file cut short on the way is
+  refused in the list, before the analysis. The rocket's name comes from the
+  manifest unless the reader types one. A flight file that somebody zipped again
+  with compression is listed as "flight file" and left to the report's reader.
+- **Analyzed**, the worker hands the file to `Flight.from_path`, which unpacks
+  it into a folder of its own. The base station logs it names are the flight's
+  (`flight_report/radio_logs.py`). A `lora_*` log dropped with it is judged as
+  one beside a `.bin` is: by the flight ID where both logs have one, else by the
+  altitude it heard.
+- **Saved**, the flight keeps the flight file as it was dropped, so **Download
+  flight files** hands the same file back and **Regenerate report** runs from
+  it.
+
+`tests/js/flightfile.test.mjs` runs `flightfile.js` against the case table the
+apps' writers are tested with (`tests_cpp/fixtures/app_behavior/flight_file.json`).
 
 ## Run locally
 
@@ -110,8 +138,9 @@ video link last.
   has a name is not geocoded again.
 
 **My flights** keeps saved flights in IndexedDB in this browser, each with its
-report and, by default, the flight's own files (the `.bin`, its `.json` and any
-base-station log; the flight's `.csv` is derived from the `.bin` and left out).
+report and, by default, the flight's own files (its flight file as dropped, or
+the `.bin`, its `.json` and any base-station log; the flight's `.csv` is derived
+from the `.bin` and left out).
 Clearing the site's data deletes them, which is why accounts and CSV export
 exist.
 
@@ -126,7 +155,7 @@ the new analysis finds them) take the new analysis, so the entry agrees with the
 report it shows; the flyer's columns stay as typed; the id never moves, since it
 is the store key and the account's folder. A flight in the account gets the new
 report there too. **Regenerate all reports** does every flight that kept its
-`.bin`, one at a time, and lists any that failed. A flight saved without its
+flight file or `.bin`, one at a time, and lists any that failed. A flight saved without its
 files cannot be made again; analyzing its files on the Analyze page and saving
 over it does the same thing.
 
@@ -424,8 +453,9 @@ Implementation notes worth knowing:
   Cosmetic; would need a small change in the shared report template.
 - Scipy is deliberately not loaded; `roll_pid` uses its built-in numpy fallback.
 - Each run gets a fresh virtual directory, because the analysis discovers
-  sidecars and `lora_*.csv` by scanning the flight file's parent — reusing one
-  directory would let an earlier flight's files leak into a later report.
+  sidecars and `lora_*` logs by scanning the folder the flight's file is in —
+  reusing one directory would let an earlier flight's files leak into a later
+  report.
 - Payload fetches use `cache: "no-cache"` so a rebuilt `payload/` is never served
   stale from the browser cache. `index.html` / `app.js` / `worker.js` themselves
   are still subject to normal caching — after deploying an update, a hard refresh

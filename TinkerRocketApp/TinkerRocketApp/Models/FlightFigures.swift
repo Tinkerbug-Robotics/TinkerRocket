@@ -31,6 +31,19 @@ nonisolated struct FlightFigures: Equatable, Sendable {
     var pyroSettings: [PyroAsFlown]?
     /// The rocket, in a base station's log.
     var rocketID: Int?
+    // #2210, for putting a rocket's log and a base station's together
+    // (FlightPairing).
+    /// What the flight's radio frames say: a rocket summary's `radio` block,
+    /// and the same keys on a flight in a base station's log. nil: a summary
+    /// from before the app kept them.
+    var radio: FlightRadio?
+    /// A flight in a base station's log: seconds from the start of the log to
+    /// when it was first and last heard in the air, and whether its landing was.
+    var fromS: Double?
+    var toS: Double?
+    var landingHeard = false
+    /// A rocket's flight: the base station logs put on it by hand, and taken off.
+    var baseLogs = FlightBaseLogs()
 
     init() {}
 
@@ -48,6 +61,11 @@ nonisolated struct FlightFigures: Equatable, Sendable {
         descentRateMainMps = number("descent_rate_main_mps", in: json)
         flightTimeS = number("flight_time_s", in: json)
         rocketID = number("rocket_id", in: json).map { Int($0) }
+        radio = FlightRadio(json: json["radio"] as? [String: Any] ?? json)
+        fromS = number("from_s", in: json)
+        toS = number("to_s", in: json)
+        landingHeard = json["landed"] as? Bool ?? false
+        if let logs = json["base_logs"] as? [String: Any] { baseLogs = FlightBaseLogs(json: logs) }
         if let l = json["landing"] as? [String: Any], let lat = number("lat", in: l), let lon = number("lon", in: l) {
             landing = FlightLanding(lat: lat, lon: lon, landed: l["landed"] as? Bool ?? false)
         }
@@ -77,10 +95,16 @@ nonisolated struct FlightFigures: Equatable, Sendable {
 
     /// The flights of a base station log's summary file, in the order flown.
     static func readRadio(_ url: URL) -> [FlightFigures]? {
-        (object(at: url)?["flights"] as? [Any])?.compactMap { $0 as? [String: Any] }.map { FlightFigures(json: $0) }
+        object(at: url).flatMap(radio(in:))
     }
 
-    private static func object(at url: URL) -> [String: Any]? {
+    /// The flights in a base station log's summary, from its object.
+    static func radio(in object: [String: Any]) -> [FlightFigures]? {
+        (object["flights"] as? [Any])?.compactMap { $0 as? [String: Any] }.map { FlightFigures(json: $0) }
+    }
+
+    /// A summary file as an object; nil when it is not one.
+    static func object(at url: URL) -> [String: Any]? {
         (try? Data(contentsOf: url)).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
     }
 }

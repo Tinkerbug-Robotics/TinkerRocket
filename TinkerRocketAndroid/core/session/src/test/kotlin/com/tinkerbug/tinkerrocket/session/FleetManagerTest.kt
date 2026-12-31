@@ -540,6 +540,41 @@ class FleetManagerTest {
         assertEquals("bs:02", h.fleet.foregroundBSID.value)
     }
 
+    // ------------------------- the base station that heard a rocket (#2210)
+
+    /** Its log of a flight comes with the flight: the one on screen, of those that can have heard the rocket. */
+    @Test
+    fun baseStationHearing_isTheOneOnScreen_ofThoseOnTheRocketsNetwork() {
+        runTest {
+            val h = fleetHarness()
+            discoverAndConnect(h, "aa:01", "TR-R-Atlas")
+            val rocket = h.fleet.devices.value["aa:01"]!!
+            assertNull(h.fleet.baseStationHearing(rocket), "no base station is connected")
+
+            discoverAndConnect(h, "bs:01", "TR-B-One")
+            discoverAndConnect(h, "bs:02", "TR-B-Two")
+            assertEquals("bs:01", h.fleet.baseStationHearing(rocket)?.deviceId, "the first, with no network set anywhere")
+            h.fleet.setForegroundBS("bs:02")
+            assertEquals("bs:02", h.fleet.baseStationHearing(rocket)?.deviceId, "the one on screen")
+
+            // On another network it cannot have heard the rocket.
+            h.fleet.onIdentityReadback("aa:01", identity(uid = "u-1", nid = 5, dt = "R"), null)
+            h.fleet.onIdentityReadback("bs:02", identity(uid = "u-3", nid = 7, dt = "B"), null)
+            assertEquals("bs:01", h.fleet.baseStationHearing(rocket)?.deviceId, "the rocket's network as the fleet has it now")
+            h.fleet.onIdentityReadback("bs:01", identity(uid = "u-2", nid = 6, dt = "B"), null)
+            assertNull(h.fleet.baseStationHearing(rocket))
+            h.fleet.onIdentityReadback("bs:01", identity(uid = "u-2", nid = 5, dt = "B"), null)
+            assertEquals("bs:01", h.fleet.baseStationHearing(rocket)?.deviceId)
+
+            // A base station's own files are its own.
+            assertNull(h.fleet.baseStationHearing(h.fleet.devices.value["bs:01"]!!))
+
+            h.fleet.disconnect("bs:01")
+            runCurrent()
+            assertNull(h.fleet.baseStationHearing(rocket), "the one that is left is on another network")
+        }
+    }
+
     // --------------------------------------- voice: base station only
 
     /** The regression: with the rocket paired directly on the pad as well as

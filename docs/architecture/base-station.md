@@ -147,9 +147,9 @@ out, never the name. The pad that keeps a beacon off the telemetry lengths goes 
 A telemetry frame from network id 190 would have `0xBE` as its first byte and parse as a
 beacon, shadowing all telemetry from that network. So a frame is telemetry, not a beacon, when its
 header's version, its type and its length agree (`loraTelemetryLenOk`, #384): 55 bytes for a FAST
-frame, 22 to 25 for a SLOW one of version 5 to 8. A rocket pads its beacon past all of those
-lengths. One from before version 8 can still send a 25-byte beacon, which its version byte tells
-apart.
+frame, 22, 23, 24 or 27 for a SLOW one of version 5 to 8. A rocket pads its beacon off all of
+those lengths, by at most three bytes. One from before the 27-byte frame can still send a 27-byte
+beacon (an 18-character name with its ID), which its version byte tells apart.
 
 Packets are then filtered by network id — that is the layer that keeps two users at the
 same field from seeing each other's rockets — and an SNR floor rejects noise-floor
@@ -219,6 +219,12 @@ of one frame to each rocket in step (`bs_hop_follow::kLostTurnMs`). A rocket in 
 keeps its frames: while any rocket is in flight, no turn searches for a rocket that went
 missing on the ground. The turns' 60 s leave out the flight's own time, so that search
 resumes after the flight.
+
+Each slot also keeps the rocket's **flight ID** (#2210), the number a SLOW frame of version 8
+carries so that this log and the rocket's own can be put together. The slot's copy is cleared when
+the rocket's frame counter starts over, until the next SLOW frame. The phone gets it as `"fid"` on
+some frames only (`bsRelayFlightId`): the one relayed for a SLOW frame, and every third 2 s repeat.
+What the number means is in [Protocols](protocols.md).
 
 Logging is decoupled from focus. You can watch one rocket while recording another, which
 matters when several people are flying on one ground station.

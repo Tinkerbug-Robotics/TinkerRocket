@@ -113,7 +113,9 @@ struct DashboardBar: View {
         Group {
             let book = icon("book.fill", "Files", slot)
             if let board {
-                NavigationLink(destination: FileManagerView(device: board)) { book }
+                NavigationLink(destination: FileManagerView(device: board, baseStation: { [weak fleet] in
+                    fleet?.baseStation(hearing: board)
+                })) { book }
             } else {
                 Button(action: askForFiles) { book }
             }

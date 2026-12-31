@@ -54,7 +54,7 @@ export function flightId(facts, rocket) {
     const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})/.exec(iso);
     if (m) stamp = `${m[1]}${m[2]}${m[3]}-${m[4]}${m[5]}${m[6]}`;
   }
-  if (!stamp) stamp = slug(String((facts && facts.file) || "flight").replace(/\.bin$/i, ""));
+  if (!stamp) stamp = slug(String((facts && facts.file) || "flight").replace(/\.(bin|trflight)$/i, ""));
   return `${stamp}-${slug(rocket || (facts && facts.rocket))}`;
 }
 
@@ -208,10 +208,11 @@ export function applyFacts(entry, facts, now = new Date()) {
   return e;
 }
 
-/* Whether a saved flight still holds the log its report is made from. */
+/* Whether a saved flight still holds the log its report is made from: its
+   .bin, or the flight file (.trflight, #2210) with the .bin in it. */
 export function canRegenerate(entry) {
   return ((entry && entry.files && entry.files.data) || [])
-    .some((name) => /\.bin$/i.test(name) && !/^lora_/i.test(name));
+    .some((name) => /\.trflight$/i.test(name) || (/\.bin$/i.test(name) && !/^lora_/i.test(name)));
 }
 
 // ---------- where ----------
