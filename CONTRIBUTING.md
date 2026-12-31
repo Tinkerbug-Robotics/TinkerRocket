@@ -160,7 +160,7 @@ image, which flies GpsInsEKF on every receiver and never looks for the PX1105R).
 computer is an ESP32-S3 rather than a P4 — its overlay changes the chip target, so it needs
 a build dir of its own (`-B build_m2`) and a lock file of its own,
 `dependencies.lock.esp32s3`, so that its build does not rewrite the P4's `dependencies.lock`
-(a build that changes a tracked file gets the next image stamped `-dirty`). Keep the two
+(see [The `-dirty` stamp, and lock files](#the--dirty-stamp-and-lock-files)). Keep the two
 lock files equal but for their `target:` line. The Tinker-Beetle V1 (rev1) is
 retired and no V2 board exists, so neither has a build. `TR_BOARD_V8=1` and
 `TR_BOARD_V7=1` are legacy boards (the V8 bench boards, whose PCB was never committed, and
@@ -218,6 +218,33 @@ so the fix is a USB flash of the `-DTR_BS_BOARD=3` build.
 `sdkconfig` is generated and untracked, and it wins. Editing the defaults file does
 nothing while a stale `sdkconfig` sits beside it, and a symbol that no longer exists fails
 silently. When a config change appears to have no effect, delete `sdkconfig` and rebuild.
+
+### The `-dirty` stamp, and lock files
+
+Every image's version names the commit it was built from, with `-dirty` when a tracked file
+under `tinkerrocket-idf/` differs from that commit. The flight computer writes the same
+answer into every flight's settings as `fw_dirty`. Files elsewhere in the checkout, such as
+board files, app sources or docs, do not count: none is compiled into an image. The stamp
+is made when CMake configures, so reconfigure after committing.
+
+A build must leave tracked files alone, or the next image built in that checkout is stamped
+`-dirty`. ESP-IDF's component manager writes `dependencies.lock` at every configure, so:
+
+- The released projects' lock files are tracked, and each names the target its builds use.
+  The flight computer has two, `dependencies.lock` for the P4 boards and
+  `dependencies.lock.esp32s3` for the Tinker-Beetle.
+- The bench tools' lock files are not tracked (`tinkerrocket-idf/.gitignore`).
+- `firmware-build.yml` fails a job whose build changed a tracked file, or whose image is
+  stamped `-dirty`.
+
+To change a dependency of the flight computer, run `idf.py update-dependencies` from a P4
+build folder (for example `-B build_v9`). Never run it from `build_m2`: there it deletes
+`dependencies.lock`, writes none back, and leaves the Tinker-Beetle's lock as it was. Then
+write the Tinker-Beetle's lock from the P4's, build both, and commit both:
+
+```bash
+sed 's/^target: esp32p4$/target: esp32s3/' dependencies.lock > dependencies.lock.esp32s3
+```
 
 ## Safety-critical areas
 

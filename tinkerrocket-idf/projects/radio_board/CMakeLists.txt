@@ -18,9 +18,11 @@ if(NOT TR_GIT_SHA)
 endif()
 # `git diff`, not `git diff-index`, as in flight_computer: diff-index goes by a
 # file's timestamp, and calls a tracked file that was written back with the
-# same content changed until something refreshes the index.
+# same content changed until something refreshes the index. Asked about
+# tinkerrocket-idf alone (../.. from this folder), also as in flight_computer:
+# nothing outside it is compiled into an image.
 execute_process(
-    COMMAND git diff --quiet HEAD --
+    COMMAND git diff --quiet HEAD -- ../..
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     RESULT_VARIABLE TR_GIT_DIRTY_CODE
     OUTPUT_QUIET ERROR_QUIET

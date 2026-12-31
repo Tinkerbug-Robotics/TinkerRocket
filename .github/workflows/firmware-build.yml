@@ -245,12 +245,49 @@ jobs:
           git -c submodule."tinkerrocket-idf/components/TR_FlightStabilization".update=checkout \
             submodule update --init --recursive tinkerrocket-idf/components/TR_FlightStabilization
 
+      # Git has to be able to read the checkout in every job: each image's
+      # version stamp asks it for the commit, and the step after the build asks
+      # it what the build changed. The espressif container runs git as a
+      # different uid than the workspace's owner ("detected dubious ownership"
+      # otherwise), and the step above lifts that only where the token is
+      # present.
+      - name: Let git read the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Build ${{ matrix.line }} ${{ matrix.project }} ${{ matrix.board }}
         working-directory: tinkerrocket-idf/projects/${{ matrix.path || matrix.project }}
         shell: bash
         run: |
           . $IDF_PATH/export.sh
           idf.py ${{ matrix.flags }} build
+
+      # A build must leave the checkout as it found it, and an image built here,
+      # from a fresh checkout, must name its commit with no "-dirty". Until
+      # 2026-12-30 the component manager rewrote the flight computer's
+      # dependencies.lock in every M2 job (the lock named the ESP32-P4, the M2
+      # is an ESP32-S3). The next image configured in such a checkout is stamped
+      # -dirty, and the M2's own flights logged fw_dirty. Nothing here read
+      # either back, so the job stayed green. Stray files count too: the Android
+      # app's stamp calls a checkout with an untracked file dirty.
+      # tests/unit/test_fw_dirty_stamp_wiring.py reads this step.
+      - name: The build left the checkout as it found it, and the image is not stamped -dirty
+        working-directory: tinkerrocket-idf/projects/${{ matrix.path || matrix.project }}
+        shell: bash
+        run: |
+          CHANGED=$(git status --porcelain)
+          if [ -n "$CHANGED" ]; then
+            echo "$CHANGED"
+            echo "::error::The build changed a tracked file or left one that git sees. A build must leave the checkout as it found it."
+            exit 1
+          fi
+          BUILD=$(echo "${{ matrix.flags }}" | sed -n 's/.*-B \([^ ]*\).*/\1/p')
+          VERSION=$(sed -n 's/^ *"project_version": *"\([^"]*\)".*$/\1/p' "${BUILD:-build}/project_description.json")
+          echo "version: $VERSION"
+          case "$VERSION" in
+            ""|*dirty*|unknown*)
+              echo "::error::The image's version does not name a clean commit: '$VERSION'"
+              exit 1 ;;
+          esac
 
       - name: Check the internal RAM ${{ matrix.board }} leaves
         if: ${{ matrix.min_internal_free }}

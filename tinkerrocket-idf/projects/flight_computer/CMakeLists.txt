@@ -49,8 +49,14 @@ set(TR_FW_GIT_SHA "${TR_GIT_SHA}")
 # calls a tracked file that was written back with the same content changed
 # until something refreshes the index. Any answer but "no difference" is
 # dirty, a git that cannot run included.
+#
+# Git is asked about tinkerrocket-idf alone (../.. from this folder). Nothing
+# outside it is compiled into an image, so uncommitted board files, app sources
+# or docs in the same checkout do not make an image dirty. Every firmware
+# project and every shared component is inside it, the private flight
+# stabilization submodule included, and a change to any of them does.
 execute_process(
-    COMMAND git diff --quiet HEAD --
+    COMMAND git diff --quiet HEAD -- ../..
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     RESULT_VARIABLE TR_GIT_DIRTY_CODE
     OUTPUT_QUIET ERROR_QUIET
@@ -850,9 +856,12 @@ include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 # `target: esp32s3`, which left the checkout modified, so the next configure in
 # it (this project's or another's) was stamped -dirty, and this one's flights
 # said fw_dirty (see the version stamp, above). dependencies.lock.esp32s3 is
-# dependencies.lock with the other target and must stay so: after a dependency
-# changes, build both and commit both (tests/unit/test_fw_dirty_stamp_wiring.py
-# compares them).
+# dependencies.lock with the other target and must stay so
+# (tests/unit/test_fw_dirty_stamp_wiring.py compares them). To change a
+# dependency, run `idf.py update-dependencies` from a P4 build folder, never
+# from build_m2: there it deletes dependencies.lock, writes none back and
+# leaves this board's lock as it was. Then write this board's lock from the
+# P4's (CONTRIBUTING.md has the line).
 if(TR_BOARD_M2)
     idf_build_set_property(DEPENDENCIES_LOCK "dependencies.lock.esp32s3")
 endif()
