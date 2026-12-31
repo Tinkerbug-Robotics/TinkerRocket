@@ -30,11 +30,20 @@ nonisolated enum BoardFirmware: String, Equatable {
     ///     "unknown" while one has not said, and then nobody can tell.
     static func of(held: Bool, runningOC: String, runningFC: String) -> BoardFirmware? {
         if held { return .unfinished }
+        return computersDiffer(runningOC: runningOC, runningFC: runningFC) ? .differs : nil
+    }
+
+    /// Whether the two computers say they run different commits, whatever an
+    /// update from this phone says of the board: false while one has not said.
+    /// An unfinished update that has reached one of them and one that has
+    /// reached neither are both `unfinished`; only this tells them apart
+    /// (`PadNotes.Known.computersDiffer`).
+    static func computersDiffer(runningOC: String, runningFC: String) -> Bool {
         // By the commit alone, as the dashboard's "Firmware versions differ" line: a
         // board suffix or a build time does not say which source it is.
         guard let oc = RocketUpdatePlan.commit(of: runningOC),
-              let fc = RocketUpdatePlan.commit(of: runningFC), oc != fc else { return nil }
-        return .differs
+              let fc = RocketUpdatePlan.commit(of: runningFC) else { return false }
+        return oc != fc
     }
 
     /// The verdict's short form.

@@ -1,6 +1,6 @@
 // Host-side psa/crypto.h shim. Mirrors the subset of the PSA Crypto hashing
-// API used by TR_OTA_Receiver (ESP-IDF 6.0+ uses the real TF-PSA-Crypto;
-// mbedtls/sha256.h became private). Backed by the portable SHA-256 in
+// API used by the owner gate's OwnerHash.h (ESP-IDF 6.0+ uses the real
+// TF-PSA-Crypto; mbedtls/sha256.h became private). Backed by the portable SHA-256 in
 // sha256_impl.c via the mbedtls shim, so host unit tests exercise the real
 // PSA code path against a correct digest. Host tests only.
 #ifndef HOST_SHIM_PSA_CRYPTO_H
@@ -31,7 +31,6 @@ psa_status_t psa_crypto_init(void);
 psa_status_t psa_hash_setup(psa_hash_operation_t* operation, psa_algorithm_t alg);
 // Test hook (host shim only): fail psa_hash_update after N calls; -1 = never.
 extern int psa_shim_fail_update_after;
-extern int psa_shim_skew_updates;
 
 psa_status_t psa_hash_update(psa_hash_operation_t* operation,
                              const uint8_t* input, size_t input_length);

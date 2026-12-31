@@ -1,6 +1,8 @@
-// Host-side mbedtls/sha256.h shim. Mirrors the subset of the real mbedtls
-// API used by TR_OTA_Receiver so the production source compiles unchanged
-// on the host. Implementation is a small portable SHA-256 (sha256_impl.c).
+// Host-side mbedtls/sha256.h shim: a subset of the real mbedtls API over a
+// small portable SHA-256 (sha256_impl.c). The host tests use it as the
+// reference hash, and the PSA shim (psa_crypto_impl.c) is built on it. The
+// firmware update's receiver hashes with its own TR_Sha256, which the tests
+// check against this one.
 #ifndef HOST_SHIM_MBEDTLS_SHA256_H
 #define HOST_SHIM_MBEDTLS_SHA256_H
 

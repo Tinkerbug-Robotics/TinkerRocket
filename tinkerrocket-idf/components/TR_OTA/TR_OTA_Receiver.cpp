@@ -1,11 +1,7 @@
 #include "TR_OTA_Receiver.h"
 
-#include <cstdlib>
+#include <cstdio>
 #include <cstring>
-
-// ESP-IDF 6.0 (TF-PSA-Crypto) made mbedtls' low-level <mbedtls/sha256.h>
-// private. Use the public PSA Crypto hashing API for the OTA image digest.
-#include <psa/crypto.h>
 
 TR_OTA_Receiver::TR_OTA_Receiver(TR_OTA_Backend& backend)
     : backend_(backend)
@@ -18,7 +14,6 @@ TR_OTA_Receiver::~TR_OTA_Receiver()
     {
         backend_.abort();
     }
-    freeShaCtx();
 }
 
 void TR_OTA_Receiver::setStatusCallback(StatusCb cb, void* user_ctx)
@@ -37,7 +32,8 @@ void TR_OTA_Receiver::resetSession()
     identity_done_ = false;          // #1125: per-session
     stream_hash_disagreed_ = false;
     hdr_len_ = 0;
-    freeShaCtx();
+    sha_.reset();
+    report_ = VerifyReport{};
 }
 
 void TR_OTA_Receiver::notify()
@@ -48,127 +44,80 @@ void TR_OTA_Receiver::notify()
     }
 }
 
-void TR_OTA_Receiver::initShaCtx()
+TR_OTA_Receiver::Check TR_OTA_Receiver::finishReceivedHash()
 {
-    freeShaCtx();
-    // #1142 item 1: every exit below used to be a silent `return` that left
-    // sha_ctx_ null. shaUpdate() then did nothing for the whole image,
-    // shaFinalAndCompare() returned false, and finish() reported ShaMismatch —
-    // i.e. "your image is corrupt" — after the entire image had been flashed.
-    // The operator re-downloads a file that was never checked, and the real
-    // fault (no crypto, or no heap) is invisible. Record it instead.
-    sha_unavailable_ = true;
-    // psa_crypto_init() is idempotent; safe to call on each session start.
-    if (psa_crypto_init() != PSA_SUCCESS)
-    {
-        return;
-    }
-    auto* ctx = static_cast<psa_hash_operation_t*>(std::malloc(sizeof(psa_hash_operation_t)));
-    if (!ctx)
-    {
-        return;
-    }
-    static const psa_hash_operation_t kInit = PSA_HASH_OPERATION_INIT;
-    *ctx = kInit;
-    if (psa_hash_setup(ctx, PSA_ALG_SHA_256) != PSA_SUCCESS)
-    {
-        std::free(ctx);
-        return;
-    }
-    sha_ctx_ = ctx;
-    sha_unavailable_ = false;
+    sha_.finish(report_.received_sha);
+    return (std::memcmp(report_.received_sha, expected_sha_, 32) == 0) ? Check::Matches
+                                                                       : Check::Differs;
 }
 
-void TR_OTA_Receiver::freeShaCtx()
+TR_OTA_Receiver::Check TR_OTA_Receiver::rehashStaged()
 {
-    if (sha_ctx_)
+    TR_Sha256 staged;
+    for (size_t off = 0; off < total_size_; off += sizeof(readback_))
     {
-        auto* ctx = static_cast<psa_hash_operation_t*>(sha_ctx_);
-        psa_hash_abort(ctx);  // safe on an already-finished/inactive op
-        std::free(ctx);
-        sha_ctx_ = nullptr;
+        const size_t left = total_size_ - off;
+        const size_t n = (left < sizeof(readback_)) ? left : sizeof(readback_);
+        if (backend_.readBack(off, readback_, n) != 0) return Check::Unreadable;
+        staged.update(readback_, n);
     }
+    staged.finish(report_.flash_sha);
+    return (std::memcmp(report_.flash_sha, expected_sha_, 32) == 0) ? Check::Matches
+                                                                    : Check::Differs;
 }
 
-void TR_OTA_Receiver::shaUpdate(const uint8_t* data, size_t len)
+size_t TR_OTA_Receiver::describeVerify(char* out, size_t cap) const
 {
-    if (!sha_ctx_ || sha_unavailable_) return;
-    auto* ctx = static_cast<psa_hash_operation_t*>(sha_ctx_);
-    if (psa_hash_update(ctx, data, len) != PSA_SUCCESS)
-    {
-        // #1142 item 1 caught the SETUP failures — psa_crypto_init, the malloc,
-        // psa_hash_setup — which left sha_ctx_ null and were reported as
-        // ShaMismatch.  This is the same fault one level down, and it was still
-        // being discarded: a per-chunk psa_hash_update() can fail on its own
-        // (it allocates internally, and an OTA is exactly when the heap is
-        // under pressure), after which the digest silently covers only PART of
-        // the image.  Every later chunk still hashes, bytes_written_ still
-        // reaches total_size_, and finish() reports ShaMismatch — telling the
-        // operator their image is corrupt when the image is fine and the
-        // DEVICE is the thing that failed.  Stop hashing and record it: the
-        // image is unverified, which is a different fact from wrong.
-        sha_unavailable_ = true;
-    }
-}
-
-// #1142 item 1: three outcomes, not two. "The hash did not match" and "there
-// is no hash" are different facts and want different words in front of an
-// operator holding a rocket.
-TR_OTA_Receiver::ShaResult
-TR_OTA_Receiver::shaFinalAndCompare(const uint8_t expected[32])
-{
-    // sha_unavailable_ was write-only until now: #1142 item 1 set it on every
-    // setup failure but nothing ever read it, so the flag it added did not
-    // actually gate anything — the Unavailable verdict came from the null-ctx
-    // test alone, which cannot see a mid-stream update failure.
-    if (!sha_ctx_ || sha_unavailable_) return ShaResult::Unavailable;
-    auto* ctx = static_cast<psa_hash_operation_t*>(sha_ctx_);
-    uint8_t computed[32];
-    size_t computed_len = 0;
-    if (psa_hash_finish(ctx, computed, sizeof(computed), &computed_len) != PSA_SUCCESS)
-    {
-        return ShaResult::Unavailable;
-    }
-    if (computed_len != 32) return ShaResult::Unavailable;
-    return (std::memcmp(computed, expected, 32) == 0) ? ShaResult::Match
-                                                      : ShaResult::Mismatch;
-}
-
-TR_OTA_Receiver::ShaResult
-TR_OTA_Receiver::rehashStaged(const uint8_t expected[32])
-{
-    // On the heap: finish() runs on the BLE host task, whose stack is small.
-    constexpr size_t kBuf = 1024;
-    auto* buf = static_cast<uint8_t*>(std::malloc(kBuf));
-    auto* op = static_cast<psa_hash_operation_t*>(std::malloc(sizeof(psa_hash_operation_t)));
-    ShaResult result = ShaResult::Unavailable;
-    if (buf && op)
-    {
-        static const psa_hash_operation_t kInit = PSA_HASH_OPERATION_INIT;
-        *op = kInit;
-        if (psa_hash_setup(op, PSA_ALG_SHA_256) == PSA_SUCCESS)
+    if (!out || cap == 0) return 0;
+    // The first 8 bytes of a digest, as 16 hex digits.
+    auto head = [](const uint8_t sha[32], char hex[17]) {
+        static const char kHex[] = "0123456789abcdef";
+        for (int i = 0; i < 8; ++i)
         {
-            bool ok = true;
-            for (size_t off = 0; ok && off < total_size_; off += kBuf)
-            {
-                const size_t n = (total_size_ - off < kBuf) ? (total_size_ - off) : kBuf;
-                ok = backend_.readBack(off, buf, n) == 0
-                     && psa_hash_update(op, buf, n) == PSA_SUCCESS;
-            }
-            uint8_t computed[32];
-            size_t computed_len = 0;
-            if (ok && psa_hash_finish(op, computed, sizeof(computed), &computed_len) == PSA_SUCCESS
-                && computed_len == 32)
-            {
-                result = (std::memcmp(computed, expected, 32) == 0) ? ShaResult::Match
-                                                                    : ShaResult::Mismatch;
-            }
-            psa_hash_abort(op);   // safe on a finished operation
+            hex[2 * i]     = kHex[sha[i] >> 4];
+            hex[2 * i + 1] = kHex[sha[i] & 0x0F];
+        }
+        hex[16] = '\0';
+    };
+    char expected[17], received[17], flash[17];
+    head(report_.expected_sha, expected);
+    head(report_.received_sha, received);
+    head(report_.flash_sha, flash);
+
+    int n = 0;
+    if (report_.received == Check::NotRun)
+    {
+        n = std::snprintf(out, cap, "app sent %s, nothing was checked", expected);
+    }
+    else
+    {
+        const char* verdict = (report_.received == Check::Matches) ? "matches" : "differs";
+        switch (report_.flash)
+        {
+            case Check::Matches:
+            case Check::Differs:
+                n = std::snprintf(out, cap,
+                                  "app sent %s, received bytes hash to %s (%s), "
+                                  "flash reads back as %s (%s)",
+                                  expected, received, verdict, flash,
+                                  (report_.flash == Check::Matches) ? "matches" : "differs");
+                break;
+            case Check::Unreadable:
+                n = std::snprintf(out, cap,
+                                  "app sent %s, received bytes hash to %s (%s), "
+                                  "flash could not be read back",
+                                  expected, received, verdict);
+                break;
+            case Check::NotRun:
+                n = std::snprintf(out, cap,
+                                  "app sent %s, received bytes hash to %s (%s), "
+                                  "flash not read back",
+                                  expected, received, verdict);
+                break;
         }
     }
-    std::free(op);
-    std::free(buf);
-    return result;
+    if (n < 0) { out[0] = '\0'; return 0; }
+    return ((size_t)n < cap) ? (size_t)n : cap - 1;
 }
 
 TR_OTA_Receiver::Error TR_OTA_Receiver::begin(uint32_t total_size, const uint8_t sha256[32])
@@ -206,7 +155,10 @@ TR_OTA_Receiver::Error TR_OTA_Receiver::begin(uint32_t total_size, const uint8_t
     total_size_ = total_size;
     bytes_written_ = 0;
     std::memcpy(expected_sha_, sha256, sizeof(expected_sha_));
-    initShaCtx();
+    sha_.reset();
+    stream_hash_disagreed_ = false;
+    report_ = VerifyReport{};
+    std::memcpy(report_.expected_sha, sha256, sizeof(report_.expected_sha));
 
     identity_done_ = false;          // #1125: a fresh session re-checks
     hdr_len_ = 0;
@@ -348,7 +300,7 @@ TR_OTA_Receiver::Error TR_OTA_Receiver::writeChunk(uint32_t offset, const uint8_
         return Error::WriteFailed;
     }
 
-    shaUpdate(data, len);
+    sha_.update(data, len);
     bytes_written_ += len;
     // Don't notify on every chunk — the BLE layer rate-limits its own
     // status pushes. Caller can poll bytesWritten().
@@ -365,7 +317,7 @@ TR_OTA_Receiver::Error TR_OTA_Receiver::finish()
     }
 
     // Everything from here is terminal work the caller cannot interrupt and
-    // the device cannot report on: shaFinalAndCompare() is cheap (the digest
+    // the device cannot report on: finishing the hash is cheap (the digest
     // was accumulated chunk by chunk), but backend_.end() is esp_ota_end(),
     // which re-reads and validates the whole staged image, and it blocks.
     // Announce that we have the image and are working on it BEFORE going
@@ -382,43 +334,33 @@ TR_OTA_Receiver::Error TR_OTA_Receiver::finish()
         return Error::SizeMismatch;
     }
 
-    ShaResult sha = shaFinalAndCompare(expected_sha_);
-    if (sha != ShaResult::Match)
+    // The hash is kept in software (TR_Sha256.h says why), so it is always
+    // there and is a statement about the bytes this device was handed.
+    report_.received = finishReceivedHash();
+    bool accepted = (report_.received == Check::Matches);
+    if (!accepted)
     {
-        // Before refusing, hash what is actually in flash. Bench 2026-12-20:
-        // an OC self-OTA in PRELAUNCH (the FC streaming ~945 IMU samples/s)
-        // reported sha_mismatch twice at a full byte count, and the staged
-        // slot then read back byte-for-byte identical to the image: the
-        // digest kept while the chunks arrived was wrong, not the image. What
+        // Before refusing, hash what is actually in flash. Bench 2026-12-20
+        // and 2026-12-31: an out computer on the pad refused an image whose
+        // staged slot then read back, over USB, byte-for-byte correct. What
         // boots is what is in flash, so the read-back is the stronger check;
         // it only ever turns a refusal into an acceptance when the flash
         // holds exactly the image the app hashed. A backend that cannot read
-        // back leaves the streamed verdict standing.
-        const ShaResult staged = rehashStaged(expected_sha_);
-        if (staged == ShaResult::Match)
+        // back leaves the first verdict standing.
+        report_.flash = rehashStaged();
+        if (report_.flash == Check::Matches)
         {
             stream_hash_disagreed_ = true;
-            sha = ShaResult::Match;
-        }
-        else if (staged == ShaResult::Mismatch && sha == ShaResult::Unavailable)
-        {
-            // The streamed digest was never computed; the read-back says the
-            // flash is wrong. That is a statement about the image.
-            sha = ShaResult::Mismatch;
+            accepted = true;
         }
     }
-    if (sha != ShaResult::Match)
+    if (!accepted)
     {
-        // #1142 item 1: report which of the two actually happened. Both refuse
-        // the image — an unverified image must never boot — but only one of
-        // them is a statement about the image.
-        const Error e = (sha == ShaResult::Mismatch) ? Error::ShaMismatch
-                                                     : Error::HashUnavailable;
-        last_error_ = e;
+        last_error_ = Error::ShaMismatch;
         state_ = State::VerifyFailed;
         backend_.abort();
         notify();
-        return e;
+        return Error::ShaMismatch;
     }
 
     int rc = backend_.end();
@@ -441,7 +383,6 @@ TR_OTA_Receiver::Error TR_OTA_Receiver::finish()
 
     state_ = State::ReadyToBoot;
     last_error_ = Error::Ok;
-    freeShaCtx();
     notify();
     return Error::Ok;
 }

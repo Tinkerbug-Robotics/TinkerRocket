@@ -53,6 +53,14 @@ public object PadNotes {
         val family: BoardFamily? = null,
         /** Its two computers do not run one firmware.  Only its own link says. */
         val firmware: BoardFirmware? = null,
+        /**
+         * Its two computers say they run different commits
+         * ([BoardFirmware.computersDiffer]).  [firmware] says so by itself
+         * where it is [BoardFirmware.DIFFERS]; while an update is
+         * [BoardFirmware.UNFINISHED] only this does, and the boards' line
+         * below goes by it.
+         */
+        val computersDiffer: Boolean = false,
         /** LoRa Telemetry is switched off in its settings. */
         val loraOff: Boolean = false,
         /** It reports that it has no LoRa region (0), and its radio is off. */
@@ -167,9 +175,16 @@ public object PadNotes {
             known.notCalibrated?.let { notes += Note(Kind.NOT_CALIBRATED, StatusLevel.CAUTION, it) }
         }
         if (known.trimmed) notes += Note(Kind.TRIMMED, StatusLevel.CAUTION, TrimAdvisory.TEXT)
-        // Not while this board's own two computers are said to differ, here or
-        // in the verdict: they are two of the units that the line compares.
-        if (relayed || known.firmware == null) {
+        // Not while this board's own two computers differ: they are two of the
+        // units that the line compares, so it would say what the list or the
+        // verdict says already ("… differ inside Dart: run its firmware update
+        // again").  An update left unfinished with both computers still on one
+        // commit is another fact than a board on an older release than the
+        // base station, so there the line stays: it was gone after an update
+        // that failed before it changed anything (owner, 2026-12-31).
+        val ownDiffer = known.firmware == BoardFirmware.DIFFERS ||
+            (known.firmware == BoardFirmware.UNFINISHED && known.computersDiffer)
+        if (relayed || !ownDiffer) {
             known.firmwareDiffers?.let { notes += Note(Kind.FIRMWARE_DIFFERS, StatusLevel.CAUTION, it) }
         }
         known.pacing?.let { notes += Note(Kind.PACING, StatusLevel.NEUTRAL, it) }

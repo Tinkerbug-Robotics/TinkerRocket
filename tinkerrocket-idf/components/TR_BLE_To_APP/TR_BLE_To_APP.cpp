@@ -3017,6 +3017,17 @@ void TR_BLE_To_APP::handleOtaFinish()
     }
     ESP_LOGI(BLE_TAG, "OTA_FINISH (bytes_written=%u)", (unsigned)ota_receiver_.bytesWritten());
     TR_OTA_Receiver::Error e = ota_receiver_.finish();
+    // What was compared, on every finish. A refusal used to say sha_mismatch
+    // and nothing else, so wrong bytes in flash, a wrong hash over right bytes
+    // and a read-back that never ran all looked the same (bench 2026-12-31).
+    {
+        char line[160];
+        ota_receiver_.describeVerify(line, sizeof(line));
+        if (e == TR_OTA_Receiver::Error::ShaMismatch || ota_receiver_.streamHashDisagreed())
+            ESP_LOGW(BLE_TAG, "OTA check: %s", line);
+        else
+            ESP_LOGI(BLE_TAG, "OTA check: %s", line);
+    }
     if (ota_receiver_.streamHashDisagreed())
         ESP_LOGW(BLE_TAG, "OTA: the hash kept while receiving disagreed; the image read back from "
                           "flash matches, so it is accepted");

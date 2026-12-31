@@ -1049,17 +1049,34 @@ gtest_discover_tests(test_nand_bitmap_store
     PROPERTIES ENVIRONMENT "TR_TEST_NAND_GEOMETRY=gd1g"
     TEST_SUFFIX ".gd1g")
 
+# ---------- test_tr_sha256 (2026-12-31) ----------
+# TR_Sha256, the SHA-256 the update's image check runs in software: the
+# published vectors, and agreement with a second implementation (the
+# mbedtls/sha256.h shim over host_shim/sha256_impl.c) across lengths and chunk
+# splits.
+add_executable(test_tr_sha256
+    test_tr_sha256.cpp
+    ${LIB_DIR}/TR_OTA/TR_Sha256.cpp
+    ${SHIM_DIR}/sha256_impl.c
+)
+target_include_directories(test_tr_sha256 PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_OTA/include
+)
+target_link_libraries(test_tr_sha256 GTest::gtest_main)
+gtest_discover_tests(test_tr_sha256)
+
 # ---------- test_tr_ota (#8 phase 2) ----------
 # Host coverage for TR_OTA_Receiver: state machine, offset/size validation,
 # SHA-256 verification, callback fan-out. Real esp_ota_* is replaced with
-# FakeOTABackend (tests_cpp/fakes/) and PSA Crypto (psa/crypto.h, used since the
-# 6.0 migration) is replaced with the portable SHA-256 shim in host_shim/
-# (psa_crypto_impl.c over sha256_impl.c).
+# FakeOTABackend (tests_cpp/fakes/). The receiver hashes with its own
+# TR_Sha256; the tests' expected hashes come from the portable SHA-256 shim in
+# host_shim/ (sha256_impl.c), a second implementation.
 add_executable(test_tr_ota
     test_tr_ota.cpp
     ${LIB_DIR}/TR_OTA/TR_OTA_Receiver.cpp
+    ${LIB_DIR}/TR_OTA/TR_Sha256.cpp
     ${SHIM_DIR}/sha256_impl.c
-    ${SHIM_DIR}/psa_crypto_impl.c
 )
 target_include_directories(test_tr_ota PRIVATE
     ${SHIM_DIR}
@@ -1081,8 +1098,8 @@ add_executable(test_tr_ota_backend_esp
     test_tr_ota_backend_esp.cpp
     ${LIB_DIR}/TR_OTA/TR_OTA_Backend_esp.cpp
     ${LIB_DIR}/TR_OTA/TR_OTA_Receiver.cpp
+    ${LIB_DIR}/TR_OTA/TR_Sha256.cpp
     ${SHIM_DIR}/sha256_impl.c
-    ${SHIM_DIR}/psa_crypto_impl.c
 )
 target_include_directories(test_tr_ota_backend_esp PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/fakes/esp_ota_host

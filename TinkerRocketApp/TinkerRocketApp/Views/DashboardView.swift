@@ -901,6 +901,8 @@ struct ConnectedDashboardView: View {
         let known = PadNotes.Known(
             family: family,
             firmware: relayed ? nil : syncer.firmware(of: device),
+            computersDiffer: !relayed && BoardFirmware.computersDiffer(runningOC: device.firmwareVersion,
+                                                                       runningFC: device.fcFirmwareVersion),
             loraOff: device.rocketConfig?.loraTxDisabled == true,
             noRegion: device.rocketConfig?.loraRegion == LoraRegion.none,
             lostOnChannel: relayed ? device.lostOnChannelLine(rocketID: subject?.key?.rocketID, now: Date()) : nil,
