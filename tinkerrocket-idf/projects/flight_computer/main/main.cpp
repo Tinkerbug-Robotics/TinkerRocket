@@ -11821,6 +11821,16 @@ static void fcOtaHandleFinish()
         sendOtaRelayStatus(OTA_RELAY_VERIFYING, 0,
                            (uint32_t)fc_ota_receiver.bytesWritten());
         TR_OTA_Receiver::Error e = fc_ota_receiver.finish();
+        // What was compared, on every finish: a refusal used to say
+        // sha_mismatch and nothing else (bench 2026-12-31, out computer).
+        {
+            char line[160];
+            fc_ota_receiver.describeVerify(line, sizeof(line));
+            if (e == TR_OTA_Receiver::Error::ShaMismatch || fc_ota_receiver.streamHashDisagreed())
+                ESP_LOGW(TAG, "[OTA] check: %s", line);
+            else
+                ESP_LOGI(TAG, "[OTA] check: %s", line);
+        }
         if (fc_ota_receiver.streamHashDisagreed())
             ESP_LOGW(TAG, "OTA: the hash kept while receiving disagreed; the image read back "
                           "from flash matches, so it is accepted");

@@ -372,16 +372,12 @@ TEST(OtaBackendErase, ReceiverSaysReadyBeforeAnythingIsErasedAndTheImageCommits)
     EXPECT_EQ(g.bad_writes, 0u);
 }
 
-}  // namespace
-
-extern "C" int psa_shim_skew_updates;
-
-namespace {
-
-// Bench 2026-12-20: the OC's running hash came out wrong twice for an image
-// that read back byte-for-byte correct. With the real backend over the flash
+// Bench 2026-12-20 and 2026-12-31: the out computer refused an image whose
+// slot read back byte-for-byte correct. With the real backend over the flash
 // model, the receiver re-hashes the staged slot through esp_partition_read and
-// commits the image; a slot holding different bytes is still refused.
+// commits the image; a slot holding different bytes is still refused. The
+// receiver is handed an image with one byte flipped, so the hash it keeps
+// while receiving disagrees with the app's.
 TEST(OtaBackendRehash, AWrongRunningHashIsRescuedByTheSlotReadBack)
 {
     flashmodel::reset(kOcSlot);
@@ -389,16 +385,18 @@ TEST(OtaBackendRehash, AWrongRunningHashIsRescuedByTheSlotReadBack)
     TR_OTA_Receiver rx(be);
     const auto img = makeImage(kImage1211);
     const auto sha = sha256Of(img);
+    auto handed = img;
+    handed[70000] ^= 0xFF;
     ASSERT_EQ(rx.begin((uint32_t)img.size(), sha.data()), TR_OTA_Receiver::Error::Ok);
-    psa_shim_skew_updates = 1;
-    for (size_t off = 0; off < img.size(); off += 505)
+    for (size_t off = 0; off < handed.size(); off += 505)
     {
-        const size_t n = std::min<size_t>(505, img.size() - off);
-        ASSERT_EQ(rx.writeChunk((uint32_t)off, img.data() + off, n), TR_OTA_Receiver::Error::Ok);
+        const size_t n = std::min<size_t>(505, handed.size() - off);
+        ASSERT_EQ(rx.writeChunk((uint32_t)off, handed.data() + off, n), TR_OTA_Receiver::Error::Ok);
     }
-    psa_shim_skew_updates = 0;
+    g.data[70000] ^= 0xFF;   // the slot holds the right image all the same
     ASSERT_EQ(rx.finish(), TR_OTA_Receiver::Error::Ok);
     EXPECT_TRUE(rx.streamHashDisagreed());
+    EXPECT_EQ(rx.verifyReport().flash, TR_OTA_Receiver::Check::Matches);
     EXPECT_EQ(g.boot_sets, 1);
 }
 
@@ -409,13 +407,15 @@ TEST(OtaBackendRehash, ASlotHoldingOtherBytesIsStillRefused)
     TR_OTA_Receiver rx(be);
     const auto img = makeImage(4096 * 3);
     const auto sha = sha256Of(img);
+    auto handed = img;
+    handed[7] ^= 0xFF;
     ASSERT_EQ(rx.begin((uint32_t)img.size(), sha.data()), TR_OTA_Receiver::Error::Ok);
-    psa_shim_skew_updates = 1;
-    ASSERT_EQ(rx.writeChunk(0, img.data(), img.size()), TR_OTA_Receiver::Error::Ok);
-    psa_shim_skew_updates = 0;
+    ASSERT_EQ(rx.writeChunk(0, handed.data(), handed.size()), TR_OTA_Receiver::Error::Ok);
+    g.data[7] ^= 0xFF;      // that byte is right in the slot
     g.data[5000] ^= 0xFF;   // a bad flash write
     EXPECT_EQ(rx.finish(), TR_OTA_Receiver::Error::ShaMismatch);
     EXPECT_FALSE(rx.streamHashDisagreed());
+    EXPECT_EQ(rx.verifyReport().flash, TR_OTA_Receiver::Check::Differs);
     EXPECT_EQ(g.boot_sets, 0);
 }
 

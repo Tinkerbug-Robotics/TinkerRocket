@@ -5,6 +5,7 @@
 #include <cstddef>
 
 #include "TR_OTA_Backend.h"
+#include "TR_Sha256.h"
 
 // State-machine + SHA-256 accumulator on top of a TR_OTA_Backend.
 //
@@ -56,14 +57,13 @@ public:
         WriteFailed,            // backend->write() returned non-zero
         SizeMismatch,           // finish() called before total bytes received
         ShaMismatch,            // computed SHA != expected
-        HashUnavailable,        // #1142 item 1: the SHA-256 was never computed —
-                                // psa_crypto_init(), the context malloc,
-                                // psa_hash_setup() or psa_hash_finish() failed.
-                                // Distinct from ShaMismatch on purpose: that one
-                                // means "this image is corrupt", which is a
-                                // statement about the image, and reporting it for
-                                // a local crypto failure sends the operator to
-                                // re-download a file that was never checked.
+        HashUnavailable,        // #1142 item 1: the SHA-256 was never computed.
+                                // Never returned by this class since 2026-12-31:
+                                // the hash is computed in software (TR_Sha256)
+                                // and cannot fail. The value and its
+                                // "hash_unavailable" token stay, because a unit
+                                // on older firmware still sends it and both
+                                // apps have a sentence for it.
         EndFailed,              // backend->end() returned non-zero
         SetBootFailed,          // backend->setBootPartition() returned non-zero
         ImageIdentityMismatch,  // #1125: the incoming image's app descriptor names a
@@ -149,11 +149,42 @@ public:
     size_t bytesWritten()  const { return bytes_written_; }
     size_t expectedSize()  const { return total_size_; }
     /// The digest kept while the chunks arrived disagreed with the expected
-    /// one (or could not be computed), and re-hashing the staged image from
-    /// flash then matched: the image was accepted on the read-back. Set by
-    /// finish(), cleared by begin(). For a warning in the caller's log: a
-    /// device whose own running hash is wrong is worth knowing about.
+    /// one, and re-hashing the staged image from flash then matched: the
+    /// image was accepted on the read-back. Set by finish(), cleared by
+    /// begin(). For a warning in the caller's log: the bytes that were hashed
+    /// were not the bytes that reached flash, which is worth knowing about.
     bool   streamHashDisagreed() const { return stream_hash_disagreed_; }
+
+    /// What one of finish()'s two hash checks found.
+    enum class Check : uint8_t {
+        NotRun,      // finish() did not get to it, or did not need it
+        Matches,     // it is the hash the app sent
+        Differs,     // it is another hash
+        Unreadable,  // the flash check only: the staged image could not be read back
+    };
+
+    /// What finish() compared, for the caller's log. Until 2026-12-31 a
+    /// refused image said `sha_mismatch` and nothing else, so three different
+    /// faults looked the same on the console and on the phone: wrong bytes in
+    /// flash, a hash that was wrong over right bytes, and a read-back that
+    /// never ran. Filled by finish() once the whole image has arrived, cleared
+    /// by begin(). The digests are whole, so one can be checked against a
+    /// build machine's sha256sum.
+    struct VerifyReport {
+        Check   received = Check::NotRun;   // the hash kept while the chunks arrived
+        Check   flash    = Check::NotRun;   // the hash of the staged image read back from flash
+        uint8_t expected_sha[32] = {};      // what the app sent in OTA_BEGIN
+        uint8_t received_sha[32] = {};      // valid unless `received` is NotRun
+        uint8_t flash_sha[32]    = {};      // valid when `flash` is Matches or Differs
+    };
+    const VerifyReport& verifyReport() const { return report_; }
+
+    /// The report as one console line, for example
+    ///   "app sent 913729258b87b3fa, received bytes hash to 5a01bc3f9d2e6610
+    ///    (differs), flash reads back as 913729258b87b3fa (matches)"
+    /// Each digest is shown by its first 8 bytes. Always NUL-terminated;
+    /// returns the length written. 160 bytes hold the longest line.
+    size_t describeVerify(char* out, size_t cap) const;
 
 private:
     TR_OTA_Backend& backend_;
@@ -164,11 +195,17 @@ private:
     size_t bytes_written_ = 0;
     uint8_t expected_sha_[32] = {};
 
-    // mbedtls SHA-256 context is opaque so we keep it via a void* + heap
-    // allocation to avoid pulling mbedtls into this header.
-    bool  sha_unavailable_ = true;   // #1142 item 1
+    // The image's SHA-256, kept in software as the chunks arrive. TR_Sha256.h
+    // says why it is not the chip's hasher.
+    TR_Sha256 sha_;
     bool  stream_hash_disagreed_ = false;
-    void* sha_ctx_ = nullptr;
+    VerifyReport report_;
+    // rehashStaged() reads the staged image back through this. A member and
+    // not the stack or the heap: finish() runs on the out computer's NimBLE
+    // host task, whose stack is 4 KB, and a check that needs an allocation
+    // can fail for a reason that says nothing about the image. Small, because
+    // the read-back only runs after a disagreement.
+    uint8_t readback_[256];
 
     // #1125 identity check
     char     exp_project_[32] = {0};
@@ -184,17 +221,13 @@ private:
 
     void resetSession();
     void notify();
-    void initShaCtx();
-    void freeShaCtx();
-    void shaUpdate(const uint8_t* data, size_t len);
-    // #1142 item 1: Match / Mismatch / Unavailable — "no hash was computed"
-    // is not "the hash did not match".
-    enum class ShaResult : uint8_t { Match, Mismatch, Unavailable };
-    ShaResult shaFinalAndCompare(const uint8_t expected[32]);
+    // Finishes the hash kept while the chunks arrived and compares it with
+    // the app's: Matches or Differs.
+    Check finishReceivedHash();
     // SHA-256 of the staged image read back from flash (backend readBack),
-    // against `expected`. Unavailable when the backend cannot read back, a
-    // read fails, or the hash does.
-    ShaResult rehashStaged(const uint8_t expected[32]);
+    // against the app's. Unreadable when the backend cannot read back or a
+    // read fails.
+    Check rehashStaged();
 };
 
 #endif // TR_OTA_RECEIVER_H

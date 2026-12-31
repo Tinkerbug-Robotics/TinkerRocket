@@ -469,6 +469,9 @@ private fun DeviceCards(
         held = syncer?.settingsHold?.invoke(session) == true,
         runningOc = identity.firmwareVersion, runningFc = identity.fcFirmwareVersion,
     )
+    // Whether they differ, which an unfinished update does not say: the list's line of the boards goes by it.
+    val computersDiffer = !relayed &&
+        BoardFirmware.computersDiffer(identity.firmwareVersion, identity.fcFirmwareVersion)
     val known = PadVerdict.Known(
         pyroSettings,
         sharesId = section?.subject?.let { FleetDashboard.sharesId(it, nowMs) } == true,
@@ -505,7 +508,7 @@ private fun DeviceCards(
         }
         AttentionCard(
             attentionNotes(
-                fleet, session, section, telemetry, family, phase, verdict, firmware, nowMs,
+                fleet, session, section, telemetry, family, phase, verdict, firmware, computersDiffer, nowMs,
                 // Readiness says it on the pad.
                 pacing = pacing.takeIf { DashboardCard.READINESS !in order },
                 onOpenSettings = onOpenSettings,
@@ -752,6 +755,7 @@ private fun attentionNotes(
     phase: DisplayPhase,
     verdict: PadVerdict,
     firmware: BoardFirmware?,
+    computersDiffer: Boolean,
     nowMs: Long,
     pacing: String?,
     onOpenSettings: () -> Unit,
@@ -773,6 +777,7 @@ private fun attentionNotes(
         PadNotes.Known(
             family = family,
             firmware = firmware,
+            computersDiffer = computersDiffer,
             loraOff = config?.loraTxDisabled == true,
             noRegion = config?.loraRegion == LoraRegion.NONE,
             lostOnChannel = if (relayed) session.lostOnChannelLine(section?.subject?.key?.rocketId, nowMs) else null,

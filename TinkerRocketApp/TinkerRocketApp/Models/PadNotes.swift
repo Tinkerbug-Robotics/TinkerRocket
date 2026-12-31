@@ -40,6 +40,11 @@ enum PadNotes {
         var family: BoardFamily?
         /// Its two computers do not run one firmware.  Only its own link says.
         var firmware: BoardFirmware?
+        /// Its two computers say they run different commits
+        /// (`BoardFirmware.computersDiffer`).  `firmware` says so by itself
+        /// where it is `differs`; while an update is `unfinished` only this
+        /// does, and the boards' line below goes by it.
+        var computersDiffer = false
         /// LoRa Telemetry is switched off in its settings.
         var loraOff = false
         /// It reports that it has no LoRa region (0), and its radio is off.
@@ -143,9 +148,15 @@ enum PadNotes {
         if known.trimmed {
             notes.append(Note(kind: .trimmed, level: .caution, text: BLEDevice.trimAdvisoryText))
         }
-        // Not while this board's own two computers are said to differ, here or
-        // in the verdict: they are two of the units that the line compares.
-        if relayed || known.firmware == nil, let text = known.firmwareDiffers {
+        // Not while this board's own two computers differ: they are two of the
+        // units that the line compares, so it would say what the list or the
+        // verdict says already ("… differ inside Dart: run its firmware update
+        // again").  An update left unfinished with both computers still on one
+        // commit is another fact than a board on an older release than the
+        // base station, so there the line stays: it was gone after an update
+        // that failed before it changed anything (owner, 2026-12-31).
+        let ownDiffer = known.firmware == .differs || (known.firmware == .unfinished && known.computersDiffer)
+        if relayed || !ownDiffer, let text = known.firmwareDiffers {
             notes.append(Note(kind: .firmwareDiffers, level: .caution, text: text))
         }
         if let text = known.pacing {

@@ -38,6 +38,7 @@ final class PadWarningCasesTests: XCTestCase {
             let phase = DisplayPhase.of(t, relayed: relayed)
             let notes = PadNotes.of(t, relayed: relayed, phase: phase, verdict: verdict, known: .init(
                 firmware: firmware,
+                computersDiffer: known["computersDiffer"] as? Bool ?? false,
                 loraOff: known["loraOff"] as? Bool ?? false,
                 noRegion: known["noRegion"] as? Bool ?? false,
                 lostOnChannel: known["lostOnChannel"] as? String,
@@ -107,10 +108,10 @@ final class PadWarningCasesTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(cases.count, 8, "the file lost its cases")
         for one in cases {
             let name = try XCTUnwrap(one["name"] as? String)
-            let got = BoardFirmware.of(held: one["held"] as? Bool ?? false,
-                                       runningOC: try XCTUnwrap(one["oc"] as? String),
-                                       runningFC: try XCTUnwrap(one["fc"] as? String))
+            let oc = try XCTUnwrap(one["oc"] as? String), fc = try XCTUnwrap(one["fc"] as? String)
+            let got = BoardFirmware.of(held: one["held"] as? Bool ?? false, runningOC: oc, runningFC: fc)
             XCTAssertEqual(got?.rawValue, one["is"] as? String, name)
+            XCTAssertEqual(BoardFirmware.computersDiffer(runningOC: oc, runningFC: fc), one["differ"] as? Bool ?? false, name)
         }
         let words = try XCTUnwrap(file["firmwareWords"] as? [String: [String]])
         XCTAssertEqual(words.count, 2)

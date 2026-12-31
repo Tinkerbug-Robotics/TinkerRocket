@@ -50,11 +50,22 @@ public enum class BoardFirmware(
          */
         public fun of(held: Boolean, runningOc: String, runningFc: String): BoardFirmware? {
             if (held) return UNFINISHED
+            return if (computersDiffer(runningOc, runningFc)) DIFFERS else null
+        }
+
+        /**
+         * Whether the two computers say they run different commits, whatever
+         * an update from this phone says of the board: false while one has not
+         * said.  An unfinished update that has reached one of them and one
+         * that has reached neither are both [UNFINISHED]; only this tells them
+         * apart ([PadNotes.Known.computersDiffer]).
+         */
+        public fun computersDiffer(runningOc: String, runningFc: String): Boolean {
             // By the commit alone, as the dashboard's "Firmware versions differ" line: a
             // board suffix or a build time does not say which source it is.
-            val oc = RocketUpdatePlan.commit(runningOc) ?: return null
-            val fc = RocketUpdatePlan.commit(runningFc) ?: return null
-            return if (oc != fc) DIFFERS else null
+            val oc = RocketUpdatePlan.commit(runningOc) ?: return false
+            val fc = RocketUpdatePlan.commit(runningFc) ?: return false
+            return oc != fc
         }
 
         /**

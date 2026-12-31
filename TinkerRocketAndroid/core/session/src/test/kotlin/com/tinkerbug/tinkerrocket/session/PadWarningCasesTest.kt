@@ -56,6 +56,7 @@ class PadWarningCasesTest {
                 t, relayed, phase, verdict,
                 PadNotes.Known(
                     firmware = firmware,
+                    computersDiffer = known.flag("computersDiffer"),
                     loraOff = known.flag("loraOff"),
                     noRegion = known.flag("noRegion"),
                     lostOnChannel = known.text("lostOnChannel"),
@@ -148,8 +149,11 @@ class PadWarningCasesTest {
         val cases = file.getValue("firmware").jsonArray.map { it.jsonObject }
         if (cases.size < 8) fail("the file lost its cases")
         for (one in cases) {
-            val got = BoardFirmware.of(one.flag("held"), one.text("oc")!!, one.text("fc")!!)
+            val oc = one.text("oc")!!
+            val fc = one.text("fc")!!
+            val got = BoardFirmware.of(one.flag("held"), oc, fc)
             assertEquals(one.text("is"), got?.raw, one.text("name"))
+            assertEquals(one.flag("differ"), BoardFirmware.computersDiffer(oc, fc), one.text("name"))
         }
         val words = file.getValue("firmwareWords").jsonObject
         assertEquals(BoardFirmware.entries.map { it.raw }.toSet(), words.keys)

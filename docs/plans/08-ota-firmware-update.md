@@ -287,6 +287,47 @@ Boards still on older firmware keep the up-front erase until they run this fix, 
 
 If run 1 drops the link anyway, the erase was not the cause and the console from that run is the next thing to read.
 
+### 2.8 How the image is checked, and what the console says (2026-12-31)
+
+At `OTA_FINISH` the receiver (`TR_OTA_Receiver::finish`, the same class in the out computer, the base station and the flight computer's relay receiver) makes up to two comparisons against the SHA-256 the app sent in `OTA_BEGIN`:
+
+1. **The received bytes.** A hash kept while the chunks arrived, over the bytes each chunk handed to the flash write.
+2. **The flash**, only when the first disagrees. The staged image is read back from its slot in 256-byte pieces and hashed again. If that hash matches, the image is accepted: what boots is what is in flash.
+
+Then `esp_ota_end()` runs ESP-IDF's own check of the image (its header, segments and the hash appended to the file), and the boot slot is set.
+
+**The hash is computed in software** (`TR_Sha256`, FIPS 180-4, in the `TR_OTA` component), not on the ESP32-S3's SHA hardware. Until 2026-12-31 both comparisons went through PSA Crypto, which on these builds (`CONFIG_MBEDTLS_HARDWARE_SHA=y`) is the chip's SHA peripheral.
+
+**Measured** (Beetle V3 out computer on the pad, flight computer streaming, 2026-12-31): an update of a 1,030,800 B image stopped twice with `sha_mismatch, 1030800 of 1030800 B taken`. The slot it was written to, read over USB afterwards, held exactly the image: the first 1,030,800 bytes identical, SHA-256 equal to the one the app sent. No crash dump. That firmware already had the read-back of step 2. The same had been seen on the bench on 2026-12-20 and in September (#812, #1427).
+
+**From the source** (ESP-IDF v6.0.1): on the ESP32-S3 an input longer than 256 bytes goes through the SHA peripheral's DMA mode (`SHA_DMA_MODE_THRESHOLD`), and a shorter one is hashed block by block. The old read-back's 1,024-byte pieces were above that, so the read-back used the DMA path. A chunk is the link's largest write less 7 bytes: 502 bytes at the 512-byte MTU the firmware asks for, which is the DMA path too, and under 256 bytes on a link that settled on a smaller MTU. The MTU of the 12-31 runs was not recorded, so whether the first comparison used that path is not known.
+
+**Not found:** why that path gives a wrong digest with the board in its on-pad state. The firmware reported "the hash is wrong" and "the read-back could not run" with the same word, so the two runs do not say which happened. Reading ESP-IDF's driver did not show a fault. The cause is open; the update no longer depends on it.
+
+**Not covered by this change:** `esp_ota_end()` still hashes with ESP-IDF's code. It reads the image through the flash mapping, which the driver hashes block by block, not by DMA (read from the source, not measured). If that check fails on a correct image, the update stops with `end_failed`, and the next step is to build the out computer without `CONFIG_MBEDTLS_HARDWARE_SHA`.
+
+**Cost.** Estimated, not measured: well under a second of processor time for a 1 MB image, spread over the transfer's chunks. No heap is used (the old code allocated its hash state and a 1 KB read-back buffer), and a hash can no longer fail to be computed: `hash_unavailable` is not sent by firmware from this change on. The apps keep the word for boards on older firmware.
+
+**The console line.** Every finish logs what was compared, with the first 8 bytes of each digest, on the unit that received the image (`OTA check:` on the out computer and base station, `[OTA] check:` on the flight computer). It is logged as a warning when the image was refused as a mismatch or accepted on the read-back, and as information otherwise:
+
+| Line | Meaning |
+|---|---|
+| `app sent 913729258b87b3fa, received bytes hash to 913729258b87b3fa (matches), flash not read back` | The normal case. |
+| `… received bytes hash to 5a01bc3f9d2e6610 (differs), flash reads back as 913729258b87b3fa (matches)` | Accepted. The bytes hashed on the way in were not the image, and the flash holds the image. |
+| `… (differs), flash reads back as 5a01bc3f9d2e6610 (differs)` | Refused, `sha_mismatch`. The same digest twice: the bytes that arrived are not the file the app hashed. Two different digests: the flash does not hold what arrived. |
+| `… (differs), flash could not be read back` | Refused, `sha_mismatch`. The read of the slot failed, so only the first comparison stands. |
+| `app sent 913729258b87b3fa, nothing was checked` | Refused before any comparison (`size_mismatch`). |
+
+The phone still shows `Check failed: sha_mismatch, …` for the refusals; the line above is on the unit's USB console.
+
+**Bench check** (Beetle out computer on this firmware, on the pad with the flight computer streaming, USB console attached without a reset):
+
+1. Update the out computer from the app, twice. Pass: both finish, the console shows `OTA check: … (matches), flash not read back`, and the app reports the new version.
+2. If a run stops with `sha_mismatch` again, the `OTA check:` line says which comparison failed. If a run stops with `end_failed`, the paragraph "Not covered by this change" applies.
+3. Update the whole board once (out computer and flight computer). Pass: the flight computer's console shows `[OTA] check: … (matches)`.
+
+The update to this firmware is itself checked by the firmware the board runs now, so a board that shows the 12-31 failure may need its first copy over USB.
+
 ---
 
 ## 3. Identity / version contract
