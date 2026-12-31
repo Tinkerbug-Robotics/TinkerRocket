@@ -16,8 +16,11 @@ execute_process(
 if(NOT TR_GIT_SHA)
     set(TR_GIT_SHA "unknown")
 endif()
+# `git diff`, not `git diff-index`, as in flight_computer: diff-index goes by a
+# file's timestamp, and calls a tracked file that was written back with the
+# same content changed until something refreshes the index.
 execute_process(
-    COMMAND git diff-index --quiet HEAD --
+    COMMAND git diff --quiet HEAD --
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     RESULT_VARIABLE TR_GIT_DIRTY_CODE
     OUTPUT_QUIET ERROR_QUIET

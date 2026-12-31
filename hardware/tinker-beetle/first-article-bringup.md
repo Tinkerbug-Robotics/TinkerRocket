@@ -162,18 +162,13 @@ Do not turn the power off until the tool says that it has finished.
    idf.py -B build_m2 -p PORT flash
    ```
    If the tool cannot connect: tap **Power Off**, hold `SW2`, tap **Power On**, release `SW2`, and repeat.
-4. From the same folder, undo the change the build makes to a tracked file.
-
-   ```bash
-   git checkout -- dependencies.lock
-   ```
-5. In the app, tap **Power Off**, wait 5 s, and tap **Power On**.
-6. Capture a boot log, from the top of the repository.
+4. In the app, tap **Power Off**, wait 5 s, and tap **Power On**.
+5. Capture a boot log, from the top of the repository.
 
    ```bash
    python3 tools/bench_capture_boot.py PORT 40 fc_boot.txt
    ```
-7. Check every line in this table.
+6. Check every line in this table.
 
 | Line in the log | It shows |
 |---|---|

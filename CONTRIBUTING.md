@@ -158,8 +158,10 @@ on J1 at boot, and flies the raw-GNSS filter on each but the u-blox
 (`projects/flight_computer/CMakeLists.txt`; `-DTR_GNSS_AUTO_RAW=0` builds the older auto
 image, which flies GpsInsEKF on every receiver and never looks for the PX1105R). `TR_BOARD_M2=1` is the Tinker-Beetle V3, `hardware/tinker-beetle/`, whose flight
 computer is an ESP32-S3 rather than a P4 — its overlay changes the chip target, so it needs
-a build dir of its own (`-B build_m2`) and rewrites `dependencies.lock` to
-`target: esp32s3`; revert that file after a local M2 build. The Tinker-Beetle V1 (rev1) is
+a build dir of its own (`-B build_m2`) and a lock file of its own,
+`dependencies.lock.esp32s3`, so that its build does not rewrite the P4's `dependencies.lock`
+(a build that changes a tracked file gets the next image stamped `-dirty`). Keep the two
+lock files equal but for their `target:` line. The Tinker-Beetle V1 (rev1) is
 retired and no V2 board exists, so neither has a build. `TR_BOARD_V8=1` and
 `TR_BOARD_V7=1` are legacy boards (the V8 bench boards, whose PCB was never committed, and
 the V7); their maps live in `main/board/legacy/`. So does `TR_BOARD_V5=1`, the archived
