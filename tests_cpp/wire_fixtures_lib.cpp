@@ -1262,7 +1262,11 @@ void buildCommands(Builder& b) {
         FlightStabilizationConfigFrame f{};
         f.config = g;
         f.tilt.tilt_limit_boost_deg = 25.0f; f.tilt.tilt_limit_coast_deg = 32.5f;
-        b.add("commands", "cmd65_flight_stabilization_53.bin", cmd(65, bytesOf(f)),
+        // Unaligned too, from offset 53.
+        f.rate_tilt.gain_fall_speed_mps = 80.0f; f.rate_tilt.rate_damp_deg_per_rps = 45.0f;
+        f.rate_tilt.boost_tilt_deg_per_rad = 60.0f; f.rate_tilt.fin_pulse_deg = 7.5f;
+        f.rate_tilt.present = 1;
+        b.add("commands", "cmd65_flight_stabilization_70.bin", cmd(65, bytesOf(f)),
               Json().u("cmd", 65).f("nav_gain", 3.5f).f("max_accel_mps2", 30.0f)
                   .f("accel_to_fin_deg", 0.5f).f("max_fin_deg", 10.0f)
                   .f("min_speed_mps", 8.0f).f("target_e_m", 25.5f)
@@ -1270,9 +1274,13 @@ void buildCommands(Builder& b) {
                   .u("coast_delay_ms", 500).u("enable", 1).u("target_mode", 0)
                   .f("kp_pos_per_s2", 0.05f).f("kd_vel_per_s", 0.4f)
                   .u("flight_stabilization_law", 1)
-                  .f("tilt_limit_boost_deg", 25.0f).f("tilt_limit_coast_deg", 32.5f).done(),
+                  .f("tilt_limit_boost_deg", 25.0f).f("tilt_limit_coast_deg", 32.5f)
+                  .f("gain_fall_speed_mps", 80.0f).f("rate_damp_deg_per_rps", 45.0f)
+                  .f("boost_tilt_deg_per_rad", 60.0f).f("fin_pulse_deg", 7.5f)
+                  .u("present", 1).done(),
               "FlightStabilizationConfigFrame: FlightStabilizationConfigData (first 36 bytes FROZEN, #534) + "
-              "tilt limits appended at 45; the 45-B v2 frame is a prefix — ship in lockstep");
+              "tilt limits appended at 45 + rate and tilt terms at 53; the 45-B v2 and 53-B v3 frames are "
+              "prefixes — ship in lockstep");
     }
 
     {

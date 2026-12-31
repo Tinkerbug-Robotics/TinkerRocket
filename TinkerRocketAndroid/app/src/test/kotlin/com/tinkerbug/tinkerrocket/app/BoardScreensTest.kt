@@ -1254,6 +1254,8 @@ class BoardScreensTest : BoardTestBench() {
             { it.copy(pnNavGain = 0f) }, { it.copy(pnTargetAltM = 0f) }, { it.copy(pnKpPos = 0f) }, { it.copy(pnKdVel = 0f) },
             { it.copy(pnMaxAccel = 0f) }, { it.copy(pnAccelToFin = 0f) }, { it.copy(pnMaxFinDeg = 0f) },
             { it.copy(pnMinSpeed = -1f) },
+            { it.copy(pnGainFallSpeed = 5f) }, { it.copy(pnRateDamp = -1f) }, { it.copy(pnBoostTilt = -1f) },
+            { it.copy(pnFinPulseDeg = 20f) },
             { it.copy(antennaOffsetKnown = true, antennaXMm = 3000) },
         )
         val modes = listOf<(RocketProfile) -> RocketProfile>(

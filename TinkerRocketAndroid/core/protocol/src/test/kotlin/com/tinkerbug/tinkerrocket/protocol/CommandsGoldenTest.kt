@@ -74,7 +74,7 @@ class CommandsGoldenTest {
         "cmd60_scan_12.bin",
         "cmd62_sensorcal_18.bin",
         "cmd64_imuorient_auto.bin",
-        "cmd65_flight_stabilization_53.bin",
+        "cmd65_flight_stabilization_70.bin",
         "cmd66_fin_18.bin",
         "cmd67_imurate_2.bin",
         "cmd70_otabegin_37.bin",
@@ -448,8 +448,8 @@ class CommandsGoldenTest {
     }
 
     @Test
-    fun `cmd65 flightStabilization config 53 bytes`() {
-        val s = side("cmd65_flight_stabilization_53.bin")
+    fun `cmd65 flightStabilization config 70 bytes`() {
+        val s = side("cmd65_flight_stabilization_70.bin")
         val built = Commands.flightStabilizationConfig(
             enabled = s.i("enable") != 0,
             navGain = s.f("nav_gain"),
@@ -467,14 +467,24 @@ class CommandsGoldenTest {
             flightStabilizationLaw = s.i("flight_stabilization_law"),
             tiltLimitBoostDeg = s.f("tilt_limit_boost_deg"),
             tiltLimitCoastDeg = s.f("tilt_limit_coast_deg"),
+            gainFallSpeed = s.f("gain_fall_speed_mps"),
+            rateDamp = s.f("rate_damp_deg_per_rps"),
+            boostTilt = s.f("boost_tilt_deg_per_rad"),
+            finPulseDeg = s.f("fin_pulse_deg"),
         )
-        assertEquals(54, built.size, "FlightStabilizationConfigFrame must be 1+53 bytes")
-        assertMatchesFixture("cmd65_flight_stabilization_53.bin", built)
+        assertEquals(71, built.size, "FlightStabilizationConfigFrame must be 1+70 bytes")
+        assertMatchesFixture("cmd65_flight_stabilization_70.bin", built)
         // The tilt limits sit after the 45-byte FlightStabilizationConfigData (frame
         // offsets 46/50 behind the cmd byte), little-endian.
-        val tail = java.nio.ByteBuffer.wrap(built, 46, 8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        val tail = java.nio.ByteBuffer.wrap(built, 46, 25).order(java.nio.ByteOrder.LITTLE_ENDIAN)
         assertEquals(s.f("tilt_limit_boost_deg"), tail.float)
         assertEquals(s.f("tilt_limit_coast_deg"), tail.float)
+        // Then the rate and tilt terms, and the byte that says this app knows them.
+        assertEquals(s.f("gain_fall_speed_mps"), tail.float)
+        assertEquals(s.f("rate_damp_deg_per_rps"), tail.float)
+        assertEquals(s.f("boost_tilt_deg_per_rad"), tail.float)
+        assertEquals(s.f("fin_pulse_deg"), tail.float)
+        assertEquals(1.toByte(), tail.get())
     }
 
     @Test

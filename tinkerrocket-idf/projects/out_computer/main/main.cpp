@@ -2786,6 +2786,9 @@ static bool             fc_config_report_has_pyro_ascent = false;
 // before #1708) — its zero would otherwise read as roll control and the gain
 // schedule off.
 static bool             fc_config_report_has_roll_ctrl = false;
+// False for a report without `rate_tilt` (v1-v5, or a v6 of 213 or 214 bytes):
+// such an FC has no additions to the guided fin command, so none are shown.
+static bool             fc_config_report_has_rate_tilt = false;
 // The ascent limits beyond the tilt when it fires, as the FC holds them
 // (PYRO_ASCENT_REPORT_MSG, pushed with each report).  Under the same lock as
 // the report.  False until one lands, and for an FC from before them, which
@@ -2794,7 +2797,7 @@ static bool             fc_config_report_has_roll_ctrl = false;
 static PyroAscentLimitsData fc_pyro_limits = {};
 static bool             fc_pyro_limits_valid = false;
 // #1149 item 3: the same treatment last_query_cfg got, for the same reason.
-// This 214-byte struct is overwritten WHOLESALE by the I2S parser task (core 1,
+// This 222-byte struct is overwritten WHOLESALE by the I2S parser task (core 1,
 // prio 6) and was read field-by-field by loop_oc (core 1, prio 5) through a
 // reference held across dozens of statements and three String builds. The
 // parser strictly preempts loopTask, so a config readback could mix two report
@@ -2806,7 +2809,8 @@ static inline ConfigReportData snapshotConfigReport(bool* valid_out,
                                                     bool* has_antenna_out = nullptr,
                                                     bool* has_flight_stabilization_tilt_out = nullptr,
                                                     bool* has_pyro_ascent_out = nullptr,
-                                                    bool* has_roll_ctrl_out = nullptr)
+                                                    bool* has_roll_ctrl_out = nullptr,
+                                                    bool* has_rate_tilt_out = nullptr)
 {
     portENTER_CRITICAL(&fc_config_report_mux);
     const ConfigReportData snap = fc_config_report;
@@ -2817,6 +2821,7 @@ static inline ConfigReportData snapshotConfigReport(bool* valid_out,
     const bool has_flight_stabilization_tilt = fc_config_report_has_flight_stabilization_tilt;
     const bool has_pyro_ascent = fc_config_report_has_pyro_ascent;
     const bool has_roll_ctrl = fc_config_report_has_roll_ctrl;
+    const bool has_rate_tilt = fc_config_report_has_rate_tilt;
     portEXIT_CRITICAL(&fc_config_report_mux);
     if (valid_out) *valid_out = valid;
     if (has_pyro_out) *has_pyro_out = has_pyro;
@@ -2825,13 +2830,14 @@ static inline ConfigReportData snapshotConfigReport(bool* valid_out,
     if (has_flight_stabilization_tilt_out) *has_flight_stabilization_tilt_out = has_flight_stabilization_tilt;
     if (has_pyro_ascent_out) *has_pyro_ascent_out = has_pyro_ascent;
     if (has_roll_ctrl_out) *has_roll_ctrl_out = has_roll_ctrl;
+    if (has_rate_tilt_out) *has_rate_tilt_out = has_rate_tilt;
     return snap;
 }
 
 // Log the FC's last config report once, when the flight log opens at launch.
 // It is the only record of the fin layout and the full FlightStabilizationConfigData
-// (nav_gain, max_accel, accel_to_fin, max_fin, kp_pos, kd_vel, tilt limits) in
-// the .bin: FlightSettingsData does not carry those, and the ordinary
+// (nav_gain, max_accel, accel_to_fin, max_fin, kp_pos, kd_vel, tilt limits, the
+// rate and tilt terms) in the .bin: FlightSettingsData does not carry those, and the ordinary
 // CONFIG_REPORT_MSG path is deliberately kept out of the log because it is
 // pre-flight readback that repeats every few seconds.  The report's time_us is
 // left as the FC built it (FC clock); this is a configuration record, not a
@@ -2841,7 +2847,7 @@ static inline ConfigReportData snapshotConfigReport(bool* valid_out,
 // Link-budget note: this is a NAND-log record only.  It uses the already-cached
 // report (no new I2S message) and calls logger.enqueueFrame(), not any radio
 // send, so it adds no LoRa airtime and no new BLE traffic at launch.  Cost is
-// one 214-byte payload (222 bytes with the frame header) per flight, plus that
+// one 222-byte payload (230 bytes with the frame header) per flight, plus that
 // many bytes in the post-flight log download.  Keep high-rate or per-servo
 // additions off the air path, or size them explicitly against the LoRa airtime
 // budget.
@@ -6859,8 +6865,9 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         // (201 bytes: + the GNSS antenna offset), which is a prefix of v5
         // (209 bytes: + the flight stabilization tilt limits), which is a prefix of v6
         // (213 bytes: + the ascent tilt lockouts; 214 since #1708: + roll
-        // control and the gain schedule, still version 6 and told apart by
-        // the length, see ConfigReportData::VERSION), so an older sender is
+        // control and the gain schedule, then 222: + the rate and tilt terms,
+        // both still version 6 and told apart by the length, see
+        // ConfigReportData::VERSION), so an older sender is
         // still accepted — with nothing to serve for the blocks it lacks — rather
         // than refused.  The FC image is relayed through the OC, so an OC
         // updated ahead of its FC is the normal OTA order; refusing an older
@@ -6872,6 +6879,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         constexpr size_t kV4Bytes   = offsetof(ConfigReportData, flight_stabilization_tilt);
         constexpr size_t kV5Bytes   = offsetof(ConfigReportData, pyro_ascent);
         constexpr size_t kV6Bytes   = offsetof(ConfigReportData, roll_ctrl);   // v6 before its roll_ctrl tail
+        constexpr size_t kV6RollBytes = offsetof(ConfigReportData, rate_tilt); // v6 before its rate_tilt tail
         constexpr size_t kVersionAt = offsetof(ConfigReportData, version);
         const uint8_t ver = (payload_len > kVersionAt) ? payload[kVersionAt] : 0xFF;
         ConfigReportData incoming = {};
@@ -6881,12 +6889,16 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         bool has_flight_stabilization_tilt = false;
         bool has_pyro_ascent = false;
         bool has_roll_ctrl = false;
+        bool has_rate_tilt = false;
         if (ver == ConfigReportData::VERSION && payload_len >= kV6Bytes)
         {
             // #1708: roll_ctrl when the frame is long enough for it; a 213-byte
-            // v6 sender's stays zeroed, and is never served.
-            has_roll_ctrl = payload_len >= sizeof(ConfigReportData);
-            memcpy(&incoming, payload, has_roll_ctrl ? sizeof(incoming) : kV6Bytes);
+            // v6 sender's stays zeroed, and is never served. The same for
+            // rate_tilt behind it.
+            has_roll_ctrl = payload_len >= kV6RollBytes;
+            has_rate_tilt = payload_len >= sizeof(ConfigReportData);
+            memcpy(&incoming, payload, has_rate_tilt ? sizeof(incoming)
+                                     : has_roll_ctrl ? kV6RollBytes : kV6Bytes);
             has_pyro = true;
             has_camera = true;
             has_antenna = true;
@@ -6962,6 +6974,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
         fc_config_report_has_flight_stabilization_tilt = has_flight_stabilization_tilt;
         fc_config_report_has_pyro_ascent = has_pyro_ascent;
         fc_config_report_has_roll_ctrl = has_roll_ctrl;
+        fc_config_report_has_rate_tilt = has_rate_tilt;
         portEXIT_CRITICAL(&fc_config_report_mux);
         if (changed) fc_config_report_dirty = true;
 
@@ -9307,8 +9320,10 @@ static void sendConfigExtras()
     // task can replace it between any two of the reads below.
     bool r_valid = false;
     bool has_flight_stabilization_tilt = false;
+    bool has_rate_tilt = false;
     const ConfigReportData r = snapshotConfigReport(&r_valid, nullptr, nullptr, nullptr,
-                                                    &has_flight_stabilization_tilt);
+                                                    &has_flight_stabilization_tilt, nullptr, nullptr,
+                                                    &has_rate_tilt);
     (void)r_valid;
 
     // 1) Servo trim 2-4, fin travel, fin layout.
@@ -9368,11 +9383,19 @@ static void sendConfigExtras()
     // outright.  Only from a v5 report — an older FC has no limits to show
     // but its compiled ones, and the app keeps the rocket's for it.  Keep it
     // BEFORE config_roll: an older app takes the settings over when
-    // config_roll lands, and a later config_tilt would miss it.
+    // config_roll lands, and a later config_tilt would miss it.  The rate and
+    // tilt terms (cmd 65's tail at 53) ride it too, all four or none: without
+    // them the FC does not have those terms.
     if (has_flight_stabilization_tilt) {
         String t = "{\"type\":\"config_tilt\"";
         t += ",\"gtlb\":"; t += fmtf(r.flight_stabilization_tilt.tilt_limit_boost_deg, 1);
         t += ",\"gtlc\":"; t += fmtf(r.flight_stabilization_tilt.tilt_limit_coast_deg, 1);
+        if (has_rate_tilt) {
+            t += ",\"gfs\":"; t += fmtf(r.rate_tilt.gain_fall_speed_x10 * 0.1f, 1);
+            t += ",\"grd\":"; t += fmtf(r.rate_tilt.rate_damp_x10 * 0.1f, 1);
+            t += ",\"gbt\":"; t += fmtf(r.rate_tilt.boost_tilt_x10 * 0.1f, 1);
+            t += ",\"gpl\":"; t += fmtf(r.rate_tilt.fin_pulse_x10 * 0.1f, 1);
+        }
         t += "}";
         enqueueConfigReadback(t);
         ESP_LOGI("CFG", "Queued config_tilt readback (%u bytes)", (unsigned)t.length());
@@ -17217,9 +17240,10 @@ static void loop_oc()
         else if (ble_cmd == 65)
         {
             // Full flight stabilization config (FlightStabilizationConfigFrame): relay the whole frame to the FC.
-            // A 45-byte frame from an app that predates the tilt limits is
-            // relayed with its tail zero-filled; the FC reads that as "keep
-            // the limits you have" (FlightStabilizationConfigFrame).
+            // A 45-byte frame from an app that predates the tilt limits, or a
+            // 53-byte one from an app that predates the rate and tilt terms,
+            // is relayed with its tail zero-filled; the FC reads that as "keep
+            // what you have" (FlightStabilizationConfigFrame).
             const uint8_t* payload = ble_app.getCommandPayload();
             const size_t plen = ble_app.getCommandPayloadLength();
             if (plen >= sizeof(FlightStabilizationConfigData))

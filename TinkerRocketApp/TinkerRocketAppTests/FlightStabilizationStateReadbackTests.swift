@@ -107,7 +107,9 @@ final class FlightStabilizationStateReadbackTests: XCTestCase {
                                   targetN: p.pnTargetN, targetAlt: p.pnTargetAltM,
                                   kpPos: p.pnKpPos, kdVel: p.pnKdVel, flightStabilizationLaw: 1,
                                   tiltLimitBoostDeg: p.pnTiltLimitBoostDeg,
-                                  tiltLimitCoastDeg: p.pnTiltLimitCoastDeg)
+                                  tiltLimitCoastDeg: p.pnTiltLimitCoastDeg,
+                                  gainFallSpeed: p.pnGainFallSpeed, rateDamp: p.pnRateDamp,
+                                  boostTilt: p.pnBoostTilt, finPulseDeg: p.pnFinPulseDeg)
         XCTAssertEqual(sent, 65)
         XCTAssertEqual(rocket.rocketConfig?.flightStabilizationEnabled, false,
                        "a send that never arrived must not read as applied")

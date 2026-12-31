@@ -37,5 +37,13 @@ inline bool maxFinOk(float deg)        { return deg > 0.0f && deg <= 60.0f; }
 inline bool minSpeedOk(float mps)      { return mps >= 0.0f && mps <= 200.0f; }
 inline bool kpPosOk(float k)           { return k > 0.0f && k <= 10.0f; }
 inline bool kdVelOk(float k)           { return k > 0.0f && k <= 10.0f; }
+// The additions to the guided fin command (rate_tilt_policy.h,
+// tab_pulse_policy.h); 0 turns each off. The speed the accel-to-fin gain
+// falls above (m/s), rate damping (fin deg per rad/s at 35 m/s), the boost
+// tilt hold (fin deg per rad of lean), and the fin pulse in the coast (deg).
+inline bool gainFallSpeedOk(float mps) { return mps == 0.0f || (mps >= 20.0f && mps <= 400.0f); }
+inline bool rateDampOk(float k)        { return k >= 0.0f && k <= 200.0f; }
+inline bool boostTiltOk(float k)       { return k >= 0.0f && k <= 200.0f; }
+inline bool finPulseOk(float deg)      { return deg >= 0.0f && deg <= 15.0f; }
 
 }  // namespace roll_tuning

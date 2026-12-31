@@ -85,7 +85,9 @@ public object ConfigGroups {
                 a.pnKpPos == b.pnKpPos && a.pnKdVel == b.pnKdVel &&
                 a.pnFlightStabilizationLaw == b.pnFlightStabilizationLaw &&
                 a.pnTiltLimitBoostDeg == b.pnTiltLimitBoostDeg &&
-                a.pnTiltLimitCoastDeg == b.pnTiltLimitCoastDeg
+                a.pnTiltLimitCoastDeg == b.pnTiltLimitCoastDeg &&
+                a.pnGainFallSpeed == b.pnGainFallSpeed && a.pnRateDamp == b.pnRateDamp &&
+                a.pnBoostTilt == b.pnBoostTilt && a.pnFinPulseDeg == b.pnFinPulseDeg
         ConfigGroup.FIN_LAYOUT ->
             a.finRingMode == b.finRingMode && a.finServoAtSlot == b.finServoAtSlot &&
                 a.finReverse == b.finReverse && a.finRollReverse == b.finRollReverse
@@ -136,7 +138,10 @@ public object ConfigGroups {
                 sameOnWire(a.pnKpPos, b.pnKpPos, 2) && sameOnWire(a.pnKdVel, b.pnKdVel, 2) &&
                 a.pnFlightStabilizationLaw == b.pnFlightStabilizationLaw &&
                 sameOnWire(a.pnTiltLimitBoostDeg, b.pnTiltLimitBoostDeg, 1) &&
-                sameOnWire(a.pnTiltLimitCoastDeg, b.pnTiltLimitCoastDeg, 1)
+                sameOnWire(a.pnTiltLimitCoastDeg, b.pnTiltLimitCoastDeg, 1) &&
+                sameOnWire(a.pnGainFallSpeed, b.pnGainFallSpeed, 1) &&
+                sameOnWire(a.pnRateDamp, b.pnRateDamp, 1) && sameOnWire(a.pnBoostTilt, b.pnBoostTilt, 1) &&
+                sameOnWire(a.pnFinPulseDeg, b.pnFinPulseDeg, 1)
         ConfigGroup.PYRO -> a.pyroChannels.zip(b.pyroChannels).all { (x, y) -> sameOnWire(x, y) }
         ConfigGroup.SERVO_ENABLE, ConfigGroup.GAIN_SCHEDULE, ConfigGroup.FIN_LAYOUT, ConfigGroup.CAMERA,
         ConfigGroup.IMU_ORIENT, ConfigGroup.IMU_RATE, ConfigGroup.GNSS_LOG, ConfigGroup.ANTENNA_OFFSET,
@@ -236,6 +241,8 @@ public object ConfigGroups {
             pnFlightStabilizationLaw = from.pnFlightStabilizationLaw,
             pnTiltLimitBoostDeg = from.pnTiltLimitBoostDeg,
             pnTiltLimitCoastDeg = from.pnTiltLimitCoastDeg,
+            pnGainFallSpeed = from.pnGainFallSpeed, pnRateDamp = from.pnRateDamp,
+            pnBoostTilt = from.pnBoostTilt, pnFinPulseDeg = from.pnFinPulseDeg,
         )
         ConfigGroup.FIN_LAYOUT -> to.copy(
             finRingMode = from.finRingMode, finServoAtSlot = from.finServoAtSlot,
@@ -300,6 +307,8 @@ public object ConfigGroups {
             flightStabilizationLaw = p.pnFlightStabilizationLaw,
             tiltLimitBoostDeg = p.pnTiltLimitBoostDeg,
             tiltLimitCoastDeg = p.pnTiltLimitCoastDeg,
+            gainFallSpeed = p.pnGainFallSpeed, rateDamp = p.pnRateDamp,
+            boostTilt = p.pnBoostTilt, finPulseDeg = p.pnFinPulseDeg,
         )
         ConfigGroup.FIN_LAYOUT -> Commands.finConfig(
             ringMode = p.finRingMode,

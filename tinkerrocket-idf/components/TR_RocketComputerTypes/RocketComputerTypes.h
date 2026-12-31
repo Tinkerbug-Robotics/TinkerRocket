@@ -4468,7 +4468,7 @@ static constexpr uint8_t LOG_BUFFER_STATS_MSG = 0xE2;  // OC→self: 52-byte Log
 // the I2S telemetry stream exists, which is the whole point — see
 // FcBootStatusData above.  Stops once the FC enters loop_fc().
 static constexpr uint8_t FC_BOOT_STATUS_MSG   = 0xFA;  // FC→OC: 4-byte FcBootStatusData, boot progress during setup_fc only
-static constexpr uint8_t CONFIG_REPORT_MSG   = 0xFB;  // FC→OC: 214-byte ConfigReportData, everything the app's config
+static constexpr uint8_t CONFIG_REPORT_MSG   = 0xFB;  // FC→OC: 222-byte ConfigReportData, everything the app's config
                                                       // readback cannot otherwise see (#915).  PUSHED, not requested —
                                                       // the OC also logs one launch snapshot of this payload (the
                                                       // flight's only record of fin layout + FlightStabilizationConfigData) —
@@ -4511,7 +4511,7 @@ static constexpr uint8_t FC_IDENTITY         = 0xEC;
 static constexpr uint8_t ORIENT_CONFIG_PENDING = 0xED;  // OC→FC: payload follows as ORIENT_CONFIG_MSG
 static constexpr uint8_t ORIENT_CONFIG_MSG     = 0xEE;  // 1-byte ImuOrientConfigData
 static constexpr uint8_t FLIGHT_STABILIZATION_CONFIG_PENDING = 0xEF;  // OC→FC: payload follows as FLIGHT_STABILIZATION_CONFIG_MSG
-static constexpr uint8_t FLIGHT_STABILIZATION_CONFIG_MSG     = 0xF0;  // 53-byte FlightStabilizationConfigFrame
+static constexpr uint8_t FLIGHT_STABILIZATION_CONFIG_MSG     = 0xF0;  // 70-byte FlightStabilizationConfigFrame
 static constexpr uint8_t FIN_CONFIG_PENDING      = 0xF2;  // OC→FC: payload follows as FIN_CONFIG_MSG
 static constexpr uint8_t FIN_CONFIG_MSG          = 0xF3;  // 18-byte FinConfigData
 // IMU logging rate (user setting, BLE cmd 67): the ISM6HG256 ODR the FC
@@ -5397,21 +5397,59 @@ typedef struct __attribute__((packed))
 } FlightStabilizationTiltLimitData;
 static_assert(sizeof(FlightStabilizationTiltLimitData) == 8, "FlightStabilizationTiltLimitData must be 8 bytes");
 
+// The additions to the guided pitch/yaw fin command (the FC's
+// rate_tilt_policy.h and tab_pulse_policy.h), each OFF at 0, the factory
+// value: then the vehicle flies accel command x accel_to_fin_deg and nothing
+// else.  0 is therefore a setting, not "not given", so `present` says whether
+// the sender knows these at all: the OC zero-fills the tail of an older app's
+// frame, and the FC then keeps what it holds instead of turning them off.
+// The FC takes each value within roll_tuning_bounds.h and keeps its previous
+// one for anything else.
+typedef struct __attribute__((packed))
+{
+    float   gain_fall_speed_mps;    // accel_to_fin_deg falls with 1/q above this speed (m/s); 0 = fixed gain
+    float   rate_damp_deg_per_rps;  // fin deg per rad/s of pitch/yaw rate at 35 m/s, scaled 1/q; 0 = off
+    float   boost_tilt_deg_per_rad; // fin deg per rad of lean from vertical, motor burning only; 0 = off
+    float   fin_pulse_deg;          // size of the measuring pulses in the coast (deg); 0 = none
+    uint8_t present;                // 1 = the sender sets these; 0 = an older app: keep them
+} FlightStabilizationRateTiltData;
+static_assert(sizeof(FlightStabilizationRateTiltData) == 17, "FlightStabilizationRateTiltData must be 17 bytes");
+
 // The BLE cmd 65 payload and the OC->FC FLIGHT_STABILIZATION_CONFIG_MSG (v3 of the
 // frame): FlightStabilizationConfigData, then the tilt limits APPENDED at offset 45, so
-// the 45-byte v2 frame stays a byte-exact prefix.  A v2-era FC reading this
+// the 45-byte v2 frame stays a byte-exact prefix, then (v4) the rate and tilt
+// terms at 53, so the 53-byte v3 frame does too.  A v2-era FC reading this
 // frame through a v2-era OC gets its 45 bytes (the OC relays only what it
 // knows) and flies its compiled tilt limits.  A v3 OC given a 45-byte frame
 // by an older app zero-fills the tail before relaying, and the FC keeps the
 // limits it already holds.  A v2-era FC behind a v3 OC refuses the 53-byte
 // frame (its length check) and logs it, as #534's step did — the OTA relay
-// updates both.
+// updates both.  v4 goes the same way: a v4 OC zero-fills the tail of a 45- or
+// 53-byte app frame, and a v4 FC refuses the 53 bytes of a v3 OC.
+//
+// 76 bytes is the most it can be (see PyroConfigFrame).
 typedef struct __attribute__((packed))
 {
     FlightStabilizationConfigData    config;
     FlightStabilizationTiltLimitData tilt;
+    FlightStabilizationRateTiltData  rate_tilt;
 } FlightStabilizationConfigFrame;
-static_assert(sizeof(FlightStabilizationConfigFrame) == 53, "FlightStabilizationConfigFrame must be 53 bytes");
+static_assert(sizeof(FlightStabilizationConfigFrame) == 70, "FlightStabilizationConfigFrame must be 70 bytes");
+static_assert(offsetof(FlightStabilizationConfigFrame, tilt) == 45 &&
+              offsetof(FlightStabilizationConfigFrame, rate_tilt) == 53,
+              "each shorter frame must stay a prefix");
+
+// What the FC holds of FlightStabilizationRateTiltData, in tenths, for the
+// end of ConfigReportData: that report has no room left for four floats.  The
+// OC serves one decimal to the apps, so tenths lose nothing.
+typedef struct __attribute__((packed))
+{
+    uint16_t gain_fall_speed_x10;     // m/s x10
+    uint16_t rate_damp_x10;           // deg per rad/s x10
+    uint16_t boost_tilt_x10;          // deg per rad x10
+    uint16_t fin_pulse_x10;           // deg x10
+} FlightStabilizationRateTiltReport;
+static_assert(sizeof(FlightStabilizationRateTiltReport) == 8, "FlightStabilizationRateTiltReport must be 8 bytes");
 
 // Drift-Cast flight stabilization aim point (#435, BLE cmd 28).  Byte-for-byte the app
 // payload built by BLEDevice.sendFlightStabilizationPoint: {lat f64, lon f64, alt f32} LE.
@@ -5803,8 +5841,8 @@ struct __attribute__((packed)) ConfigReportData
     // v1 (#915): 169 bytes, through `roll`.  v2 (#1231): + `pyro`, 193
     // bytes.  v3 (#1472): + `camera_type`, 194 bytes.  v4 (BLE cmd 81): +
     // `antenna`, 201 bytes.  v5: + `flight_stabilization_tilt`, 209 bytes.  v6: +
-    // `pyro_ascent`, 213 bytes; since #1708 + `roll_ctrl`, 214 bytes, STILL
-    // VERSION 6.  Each version is a byte-exact PREFIX of the next — the OC
+    // `pyro_ascent`, 213 bytes; since #1708 + `roll_ctrl`, 214 bytes, then +
+    // `rate_tilt`, 222 bytes, both STILL VERSION 6.  Each version is a byte-exact PREFIX of the next — the OC
     // accepts all six and simply has nothing FC-sourced to serve for the
     // groups an older sender lacks.
     // An OC OLDER than its FC refuses a newer version outright (it will not
@@ -5814,9 +5852,10 @@ struct __attribute__((packed)) ConfigReportData
     // told apart by the frame's length instead, so it adds no such step: a
     // v6 OC from before it takes any version-6 frame of 213 bytes or more
     // and reads the first 213, so an FC flashed on its own (USB) still
-    // reports to it.  A later field appended here can do the same while the
-    // OC's version-6 test is `>=`.  It is 10 bytes under MAX_PAYLOAD, so the
-    // ascent limits (PyroAscentLimitsData) ride PYRO_ASCENT_REPORT_MSG.
+    // reports to it.  `rate_tilt` does the same: an OC from before it reads
+    // the first 214.  The report is now 2 bytes under MAX_PAYLOAD, so nothing
+    // more fits: the next setting needs a message of its own, as the ascent
+    // limits (PyroAscentLimitsData) have in PYRO_ASCENT_REPORT_MSG.
     static constexpr uint8_t VERSION = 6;
 
     // flags bit positions
@@ -5908,9 +5947,14 @@ struct __attribute__((packed)) ConfigReportData
     // 213-byte version-6 report is a prefix; present when the frame is 214
     // bytes or more (see VERSION).
     uint8_t                 roll_ctrl;
+    // The additions to the guided fin command the FC flies (cmd 65's tail at
+    // 53), live, in tenths.  Appended after `roll_ctrl`, so a 214-byte
+    // version-6 report is a prefix; present when the frame is 222 bytes or
+    // more (see VERSION).
+    FlightStabilizationRateTiltReport rate_tilt;
 };
-static_assert(sizeof(ConfigReportData) == 214,
-              "ConfigReportData layout check (v6 213 + #1708's roll_ctrl 1)");
+static_assert(sizeof(ConfigReportData) == 222,
+              "ConfigReportData layout check (v6 213 + #1708's roll_ctrl 1 + rate_tilt 8)");
 // Nested-struct starts are wire ABI: the OC parses this by memcpy of the
 // whole thing, so a member reordered here silently reinterprets every field
 // after it.
@@ -5923,7 +5967,8 @@ static_assert(offsetof(ConfigReportData, servo) == 8 &&
               offsetof(ConfigReportData, antenna) == 194 &&
               offsetof(ConfigReportData, flight_stabilization_tilt) == 201 &&
               offsetof(ConfigReportData, pyro_ascent) == 209 &&
-              offsetof(ConfigReportData, roll_ctrl) == 213,
+              offsetof(ConfigReportData, roll_ctrl) == 213 &&
+              offsetof(ConfigReportData, rate_tilt) == 214,
               "ConfigReportData member order is wire ABI");
 // The OC copies an older report by these lengths, so each must equal the
 // whole of that version's layout — v1 is everything before `pyro`, v2
@@ -5942,6 +5987,8 @@ static_assert(offsetof(ConfigReportData, pyro_ascent) == 209,
               "v5 ConfigReportData must remain a byte-exact prefix of v6");
 static_assert(offsetof(ConfigReportData, roll_ctrl) == 213,
               "a 213-byte v6 ConfigReportData must remain a byte-exact prefix (#1708)");
+static_assert(offsetof(ConfigReportData, rate_tilt) == 214,
+              "a 214-byte v6 ConfigReportData must remain a byte-exact prefix");
 
 // --- Log Buffer Stats Data (OC self-emitted, ~1 Hz while logging) -----------
 // Snapshot of the OC's ring-buffer health written into the flight log so the
@@ -6109,7 +6156,8 @@ typedef struct __attribute__((packed))
     int16_t  r_ddps;             // body-Z yaw rate, deg/s x10
     int16_t  fin_cmd_cdeg[4];    // final physical fin command, deg x100
     uint16_t fin_pulse_us[4];    // final commanded servo pulse, us
-    uint16_t accel_to_fin_x1000; // effective accel->fin gain, deg/(m/s2) x1000
+    uint16_t accel_to_fin_x1000; // accel->fin gain flown on this pass, deg/(m/s2) x1000: the setting,
+                                 // reduced at speed when gain_fall_speed_mps is set
     int16_t  target_e_cm;        // aim point East of pad, cm
     int16_t  target_n_cm;        // aim point North of pad, cm
     uint8_t  law;                // GUIDE_LAW_*
@@ -6127,6 +6175,7 @@ static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_ACCEL_SAT     = 1u << 8;
 static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_PHYS_SAT      = 1u << 9;
 static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_SERVO_ENABLED = 1u << 10;
 static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_EKF_INVALID   = 1u << 11;
+static constexpr uint16_t FLIGHT_STABILIZATION_ID_FLAG_FIN_PULSE     = 1u << 12;  // a measuring pulse has the pitch or yaw fins
 
 // --- Flight snapshot (#104 follow-up) ---
 // Periodic snapshot of FC flight state for crash recovery.  Sent FC→OC

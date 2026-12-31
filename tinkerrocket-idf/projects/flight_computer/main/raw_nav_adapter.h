@@ -528,6 +528,27 @@ public:
         for (int i = 0; i < 3; ++i)
             r[i] = nav_.running ? nav_.gyro_bias[i] : start_wb_[i];
     }
+    // The body rate (rad/s, body FRD) the latest tick turned the attitude at,
+    // as GpsInsEKF's (the guided branch's rate damping reads it): the gyro
+    // less its bias -- the start's before the filter runs --, none through a
+    // shock's hold, and through the roll's rail the filter's roll rate and 0
+    // about a lost axis (forwardTick). The Earth's rate is left in it. None
+    // before the first tick.
+    void getRotRateEst(float (&r)[3]) const
+    {
+        r[0] = r[1] = r[2] = 0.0f;
+        if (imu_n_ == 0)
+            return;
+        const Tick& k = imu_[(imu_head_ + kTicks - 1) % kTicks];
+        if (k.hold)
+            return;
+        float wb[3];
+        getRotRateBias(wb);
+        for (int i = 0; i < 3; ++i)
+            r[i] = (k.lost & (1u << i)) ? 0.0f : k.gyro[i] - wb[i];
+        if (k.roll)
+            r[0] = (nav_.roll_through & gnss_raw::kNavRollThrough) ? nav_.roll_rate : roll_last_;
+    }
     // The gyro's zero-rate offsets changed (a pad calibration that
     // committed): every tick from from_us on reads d lower (rad/s, body FRD).
     // The raw filter takes d off its bias at that tick (main.cpp writes

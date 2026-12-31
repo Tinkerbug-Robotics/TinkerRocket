@@ -73,6 +73,10 @@ final class SettingsLimitsTests: XCTestCase {
         "pnGuidanceLaw": { $0.pnFlightStabilizationLaw = UInt8($1) },
         "pnTiltLimitBoostDeg": { $0.pnTiltLimitBoostDeg = Float($1) },
         "pnTiltLimitCoastDeg": { $0.pnTiltLimitCoastDeg = Float($1) },
+        "pnGainFallSpeed": { $0.pnGainFallSpeed = Float($1) },
+        "pnRateDamp": { $0.pnRateDamp = Float($1) },
+        "pnBoostTilt": { $0.pnBoostTilt = Float($1) },
+        "pnFinPulseDeg": { $0.pnFinPulseDeg = Float($1) },
         "antennaXMm": { $0.antennaXMm = Int16($1) },
         "antennaYMm": { $0.antennaYMm = Int16($1) },
         "antennaZMm": { $0.antennaZMm = Int16($1) },
@@ -139,6 +143,10 @@ final class SettingsLimitsTests: XCTestCase {
             (.flightStabilization, "Target Altitude must be above 0", \.pnTargetAltM),
             (.flightStabilization, "the tilt limits must be above 0, up to 60°", \.pnTiltLimitBoostDeg),
             (.flightStabilization, "the tilt limits must be above 0, up to 60°", \.pnTiltLimitCoastDeg),
+            (.flightStabilization, "Gain Falls Above must be 0 (off), or 20 to 400 m/s", \.pnGainFallSpeed),
+            (.flightStabilization, "Rate Damping must be 0 to 200", \.pnRateDamp),
+            (.flightStabilization, "Boost Tilt Hold must be 0 to 200", \.pnBoostTilt),
+            (.flightStabilization, "Fin Pulses must be 0 to 15°", \.pnFinPulseDeg),
         ]
         for value in [Float.nan, .infinity, -.infinity] {
             for (group, text, field) in fields {

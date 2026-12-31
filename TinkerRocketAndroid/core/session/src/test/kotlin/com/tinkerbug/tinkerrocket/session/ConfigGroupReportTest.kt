@@ -8,6 +8,7 @@ import com.tinkerbug.tinkerrocket.protocol.RocketConfig
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -190,6 +191,25 @@ class ConfigGroupReportTest {
             link(full.copy(flightStabilizationTilt = null)).vouches(ConfigGroup.FLIGHT_STABILIZATION),
             "firmware without the limits",
         )
+    }
+
+    /** Firmware from before the rate and tilt terms: they are kept, and only a rocket that uses one is not all there. */
+    @Test
+    fun ofFirmwareWithoutTheRateAndTiltTerms_theRocketKeepsItsOwn() {
+        val tilt = assertNotNull(full.flightStabilizationTilt)
+        val older = link(full.copy(flightStabilizationTilt = tilt.copy(rateTilt = null)))
+        assertTrue(older.vouches(ConfigGroup.FLIGHT_STABILIZATION))
+        val damped = factory.copy(pnRateDamp = 45f)
+        assertEquals(45f, older.reported(ConfigGroup.FLIGHT_STABILIZATION, over = damped)?.pnRateDamp)
+        assertEquals(0f, link().reported(ConfigGroup.FLIGHT_STABILIZATION, over = damped)?.pnRateDamp)
+
+        assertTrue(older.hasAllOf(ConfigGroup.FLIGHT_STABILIZATION, factory), "off is what it flies")
+        assertTrue(link().hasAllOf(ConfigGroup.FLIGHT_STABILIZATION, damped))
+        for (uses in listOf(
+            damped, factory.copy(pnGainFallSpeed = 80f), factory.copy(pnBoostTilt = 60f), factory.copy(pnFinPulseDeg = 8f),
+        )) {
+            assertFalse(older.hasAllOf(ConfigGroup.FLIGHT_STABILIZATION, uses))
+        }
     }
 
     // ── What the app cannot check ────────────────────────────────────────

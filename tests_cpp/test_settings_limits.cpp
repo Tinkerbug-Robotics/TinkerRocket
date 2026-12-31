@@ -145,6 +145,10 @@ bool taken(const std::string& group, Fields& f)
             f.get("pnGuidanceLaw", 0.0f) <= GUIDE_LAW_MAX,
             tilt_ok(f.get("pnTiltLimitBoostDeg", 15.0f)),
             tilt_ok(f.get("pnTiltLimitCoastDeg", 20.0f)),
+            roll_tuning::gainFallSpeedOk(f.get("pnGainFallSpeed", 0.0f)),
+            roll_tuning::rateDampOk(f.get("pnRateDamp", 0.0f)),
+            roll_tuning::boostTiltOk(f.get("pnBoostTilt", 0.0f)),
+            roll_tuning::finPulseOk(f.get("pnFinPulseDeg", 0.0f)),
             mode == GUIDE_TARGET_OVERHEAD ||
                 (mode == GUIDE_TARGET_POINT && std::hypot(east, north) <= config::FLIGHT_STABILIZATION_MAX_AIM_RADIUS_M),
         };

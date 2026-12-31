@@ -133,9 +133,8 @@ void GpsInsEKF::resetFilterState() {
     // argument as aBias_mps2_ above on re-init — they describe a body frame
     // that no longer exists — and the same argument on FIRST construction:
     // without this a freshly built filter returns whatever was on the stack
-    // through getAccelEst() / getRotRateEst(). Latent today (neither accessor
-    // has a caller yet), which is exactly why it is worth closing now rather
-    // than leaving for whoever adds the first one.
+    // through getAccelEst() / getRotRateEst(). The guided branch's rate
+    // damping reads the second.
     aEst_B_mps2_[0] = aEst_B_mps2_[1] = aEst_B_mps2_[2] = 0.0f;
     wEst_B_rps_[0]  = wEst_B_rps_[1]  = wEst_B_rps_[2]  = 0.0f;
 

@@ -1125,6 +1125,38 @@ fun SettingsScreen(
                         "Flight stabilization shuts off for the rest of the flight if the rocket tilts " +
                             "past this from vertical. Boost is before burnout, coast after. 1–60°.",
                     )
+                    // The additions to the guided fin command, both laws.
+                    FieldRow {
+                        NumField("Gain Falls Above m/s", fmt(active.pnGainFallSpeed)) { s ->
+                            s.toFloatOrNull()?.takeIf { it.isFinite() }?.let { v ->
+                                edit { it.copy(pnGainFallSpeed = v.coerceIn(0f, 400f)) }
+                            }
+                        }
+                        NumField("Rate Damping ° per rad/s", fmt(active.pnRateDamp)) { s ->
+                            s.toFloatOrNull()?.takeIf { it.isFinite() }?.let { v ->
+                                edit { it.copy(pnRateDamp = v.coerceIn(0f, 200f)) }
+                            }
+                        }
+                    }
+                    FieldRow {
+                        NumField("Boost Tilt Hold ° per rad", fmt(active.pnBoostTilt)) { s ->
+                            s.toFloatOrNull()?.takeIf { it.isFinite() }?.let { v ->
+                                edit { it.copy(pnBoostTilt = v.coerceIn(0f, 200f)) }
+                            }
+                        }
+                        NumField("Fin Pulses °", fmt(active.pnFinPulseDeg)) { s ->
+                            s.toFloatOrNull()?.takeIf { it.isFinite() }?.let { v ->
+                                edit { it.copy(pnFinPulseDeg = v.coerceIn(0f, 15f)) }
+                            }
+                        }
+                    }
+                    Caption(
+                        "Each is off at 0. Above the first speed, Accel→Fin falls with speed squared. " +
+                            "Rate Damping moves the fins against the turn rate (set for 35 m/s). " +
+                            "Boost Tilt Hold moves them against the lean while the motor burns. " +
+                            "Fin Pulses are short test movements in the coast, 2.9 to 5.9 s after launch, " +
+                            "only from 30 to 70 m/s and within 20° of vertical.",
+                    )
                 } else {
                     Caption("Set the control mode above to Flight stabilization to use this.")
                 }

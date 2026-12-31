@@ -98,3 +98,28 @@ def test_settings_uses_flight_stabilization_min_speed_not_the_roll_gate() -> Non
         ("Tilt reverse", "1, 3"),
         ("Roll reverse", "2"),
     ]
+
+
+def test_decodes_the_rate_and_tilt_terms_and_shows_zero_as_off() -> None:
+    older = config_report.decode(_config_report_payload())
+    assert older["flight_stabilization_rate_tilt"] is None
+
+    payload = _config_report_payload() + struct.pack("<4H", 800, 455, 600, 0)
+    assert len(payload) == 222
+    d = config_report.decode(payload)
+    assert d["roll_ctrl"] == {"servo_enabled": True, "gain_schedule_enabled": True}
+    assert d["flight_stabilization_rate_tilt"] == {
+        "gain_fall_speed_mps": 80.0,
+        "rate_damp_deg_per_rps": 45.5,
+        "boost_tilt_deg_per_rad": 60.0,
+        "fin_pulse_deg": 0.0,
+    }
+
+    fs = {"flight_stabilization_station_keep": True, "roll_delay_ms": 250, "roll_min_speed_mps": 25.0,
+          "guid_tgt_src": None}
+    rows = dict(settings._flight_stabilization_rows(fs, d))
+    assert rows["Gain Falls Above"] == "80 m/s"
+    assert rows["Rate Damping"] == "45.5 deg per rad/s at 35 m/s"
+    assert rows["Boost Tilt Hold"] == "60 deg per rad"
+    assert rows["Fin Pulses"] == "off"
+    assert "Rate Damping" not in dict(settings._flight_stabilization_rows(fs, older))

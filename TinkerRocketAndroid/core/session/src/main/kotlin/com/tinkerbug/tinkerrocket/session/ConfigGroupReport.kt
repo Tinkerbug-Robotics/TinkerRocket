@@ -53,7 +53,12 @@ public fun SettingsLink.vouches(group: ConfigGroup): Boolean {
  */
 internal fun SettingsLink.hasAllOf(group: ConfigGroup, settings: RocketProfile): Boolean = when (group) {
     ConfigGroup.ROLL_CONTROL -> report?.rollMinSpeedMps != null
-    ConfigGroup.FLIGHT_STABILIZATION -> report?.flightStabilizationTilt != null
+    // Firmware from before the rate and tilt terms flies without them, which is
+    // all a rocket that has them off asks for.
+    ConfigGroup.FLIGHT_STABILIZATION -> report?.flightStabilizationTilt != null &&
+        (report.flightStabilizationTilt?.rateTilt != null ||
+            listOf(settings.pnGainFallSpeed, settings.pnRateDamp, settings.pnBoostTilt, settings.pnFinPulseDeg)
+                .all { it == 0f })
     ConfigGroup.GNSS_LOG -> report?.gnssLogSetting != null
     ConfigGroup.ANTENNA_OFFSET -> report?.antennaOffset != null
     ConfigGroup.BATTERY -> report?.batteryType != null
@@ -179,6 +184,10 @@ private fun SettingsLink.partsOf(group: ConfigGroup): List<ReportedPart?> {
                     // Their own frame, sent only by firmware that has them.
                     pnTiltLimitBoostDeg = cfg.flightStabilizationTilt?.boostDeg ?: pnTiltLimitBoostDeg,
                     pnTiltLimitCoastDeg = cfg.flightStabilizationTilt?.coastDeg ?: pnTiltLimitCoastDeg,
+                    pnGainFallSpeed = cfg.flightStabilizationTilt?.rateTilt?.gainFallSpeed ?: pnGainFallSpeed,
+                    pnRateDamp = cfg.flightStabilizationTilt?.rateTilt?.rateDamp ?: pnRateDamp,
+                    pnBoostTilt = cfg.flightStabilizationTilt?.rateTilt?.boostTilt ?: pnBoostTilt,
+                    pnFinPulseDeg = cfg.flightStabilizationTilt?.rateTilt?.finPulseDeg ?: pnFinPulseDeg,
                 )
             },
         )

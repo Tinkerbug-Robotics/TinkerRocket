@@ -4,6 +4,7 @@ import com.tinkerbug.tinkerrocket.protocol.AntennaOffset
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.CameraTypeSource
 import com.tinkerbug.tinkerrocket.protocol.Commands
+import com.tinkerbug.tinkerrocket.protocol.FlightStabilizationRateTilt
 import com.tinkerbug.tinkerrocket.protocol.FlightStabilizationTilt
 import com.tinkerbug.tinkerrocket.protocol.LeBuffer
 import com.tinkerbug.tinkerrocket.protocol.PyroChannelConfig
@@ -1669,6 +1670,10 @@ class ConfigGroupsTest {
         "pnFlightStabilizationLaw" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnFlightStabilizationLaw = 1) }),
         "pnTiltLimitBoostDeg" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnTiltLimitBoostDeg = 25f) }),
         "pnTiltLimitCoastDeg" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnTiltLimitCoastDeg = 25f) }),
+        "pnGainFallSpeed" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnGainFallSpeed = 80f) }),
+        "pnRateDamp" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnRateDamp = 45f) }),
+        "pnBoostTilt" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnBoostTilt = 60f) }),
+        "pnFinPulseDeg" to (ConfigGroup.FLIGHT_STABILIZATION to { p -> p.copy(pnFinPulseDeg = 8f) }),
         "finRingMode" to (ConfigGroup.FIN_LAYOUT to { p -> p.copy(finRingMode = 1) }),
         "finServoAtSlot" to (ConfigGroup.FIN_LAYOUT to { p -> p.copy(finServoAtSlot = listOf(2, 1, 3, 4)) }),
         "finReverse" to (ConfigGroup.FIN_LAYOUT to { p -> p.copy(finReverse = listOf(true, false, false, false)) }),
@@ -1975,6 +1980,8 @@ class ConfigGroupsTest {
                 putAll(floats("pnKpPos", "pnKdVel"))
                 put("pnFlightStabilizationLaw", b.u8())
                 putAll(floats("pnTiltLimitBoostDeg", "pnTiltLimitCoastDeg"))
+                putAll(floats("pnGainFallSpeed", "pnRateDamp", "pnBoostTilt", "pnFinPulseDeg"))
+                assertEquals(1, b.u8(), "this app knows the rate and tilt terms")
             }
             // FinConfigData: where on the ring the fin of each servo is.
             ConfigGroup.FIN_LAYOUT -> 66 to buildMap {
@@ -2130,6 +2137,7 @@ internal fun fullReport(p: RocketProfile): RocketConfig {
         ),
         flightStabilizationTilt = FlightStabilizationTilt(
             boostDeg = p.pnTiltLimitBoostDeg, coastDeg = p.pnTiltLimitCoastDeg,
+            rateTilt = FlightStabilizationRateTilt(p.pnGainFallSpeed, p.pnRateDamp, p.pnBoostTilt, p.pnFinPulseDeg),
         ),
         rollWaypoints = p.rollWaypoints.map { ReportedRollWaypoint(timeS = it.timeSeconds, angleDeg = it.angleDeg) },
         pyroSource = PyroConfigSource.FLIGHT_COMPUTER, pyroStoredOnFlightComputer = true,

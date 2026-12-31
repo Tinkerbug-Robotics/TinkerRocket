@@ -263,6 +263,18 @@ nonisolated struct RocketFlightStabilizationExtras: Equatable {
 nonisolated struct RocketFlightStabilizationTilt: Equatable {
     var boostDeg: Float
     var coastDeg: Float
+    /// nil = not reported: firmware from before the additions to the guided
+    /// fin command, which flies without them.
+    var rateTilt: RocketFlightStabilizationRateTilt? = nil
+}
+
+/// The additions to the guided fin command the rocket reports, each off at 0
+/// (in the same `config_tilt` frame).
+nonisolated struct RocketFlightStabilizationRateTilt: Equatable {
+    var gainFallSpeed: Float   // m/s
+    var rateDamp: Float        // fin deg per rad/s, at 35 m/s
+    var boostTilt: Float       // fin deg per rad of lean
+    var finPulseDeg: Float
 }
 
 /// Source of a `config_pyro` readback (#1231).  Raw values are the wire

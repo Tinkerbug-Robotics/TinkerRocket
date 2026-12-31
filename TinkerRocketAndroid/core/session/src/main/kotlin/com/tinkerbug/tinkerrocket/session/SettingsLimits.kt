@@ -120,6 +120,11 @@ public object SettingsLimits {
             "its flight stabilization law or target is not one the rocket knows"
         !aboveZero(s.pnTiltLimitBoostDeg, upTo = 60f) || !aboveZero(s.pnTiltLimitCoastDeg, upTo = 60f) ->
             "the tilt limits must be above 0, up to 60°"
+        s.pnGainFallSpeed != 0f && s.pnGainFallSpeed !in 20f..400f ->
+            "Gain Falls Above must be 0 (off), or 20 to 400 m/s"
+        s.pnRateDamp !in 0f..200f -> "Rate Damping must be 0 to 200"
+        s.pnBoostTilt !in 0f..200f -> "Boost Tilt Hold must be 0 to 200"
+        s.pnFinPulseDeg !in 0f..15f -> "Fin Pulses must be 0 to 15°"
         // The aim point is read only by the point target.
         s.pnTargetMode == 1 && !(hypot(s.pnTargetE, s.pnTargetN) <= 100f) ->
             "the aim point must be within 100 m of the pad"

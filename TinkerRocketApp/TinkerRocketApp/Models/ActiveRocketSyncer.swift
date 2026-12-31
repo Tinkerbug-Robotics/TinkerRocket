@@ -847,7 +847,11 @@ final class ActiveRocketSyncer: ObservableObject {
                                       kpPos: profile.pnKpPos, kdVel: profile.pnKdVel,
                                       flightStabilizationLaw: profile.pnFlightStabilizationLaw,
                                       tiltLimitBoostDeg: profile.pnTiltLimitBoostDeg,
-                                      tiltLimitCoastDeg: profile.pnTiltLimitCoastDeg)
+                                      tiltLimitCoastDeg: profile.pnTiltLimitCoastDeg,
+                                      gainFallSpeed: profile.pnGainFallSpeed,
+                                      rateDamp: profile.pnRateDamp,
+                                      boostTilt: profile.pnBoostTilt,
+                                      finPulseDeg: profile.pnFinPulseDeg)
         case .finLayout:
             device.sendFinConfig(ringMode: profile.finRingMode,
                                  servoAtSlot: profile.finServoAtSlot,

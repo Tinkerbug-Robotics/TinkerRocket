@@ -178,6 +178,10 @@ nonisolated enum ConfigGroup: String, CaseIterable, Codable {
             dst.pnFlightStabilizationLaw = src.pnFlightStabilizationLaw
             dst.pnTiltLimitBoostDeg = src.pnTiltLimitBoostDeg
             dst.pnTiltLimitCoastDeg = src.pnTiltLimitCoastDeg
+            dst.pnGainFallSpeed = src.pnGainFallSpeed
+            dst.pnRateDamp = src.pnRateDamp
+            dst.pnBoostTilt = src.pnBoostTilt
+            dst.pnFinPulseDeg = src.pnFinPulseDeg
         case .finLayout:
             dst.finRingMode = src.finRingMode
             dst.finServoAtSlot = src.finServoAtSlot

@@ -76,6 +76,10 @@ class SettingsLimitsTest {
             "pnGuidanceLaw" -> copy(pnFlightStabilizationLaw = i())
             "pnTiltLimitBoostDeg" -> copy(pnTiltLimitBoostDeg = f())
             "pnTiltLimitCoastDeg" -> copy(pnTiltLimitCoastDeg = f())
+            "pnGainFallSpeed" -> copy(pnGainFallSpeed = f())
+            "pnRateDamp" -> copy(pnRateDamp = f())
+            "pnBoostTilt" -> copy(pnBoostTilt = f())
+            "pnFinPulseDeg" -> copy(pnFinPulseDeg = f())
             "antennaOffsetKnown" -> copy(antennaOffsetKnown = v!!.boolean)
             "antennaXMm" -> copy(antennaXMm = i())
             "antennaYMm" -> copy(antennaYMm = i())
@@ -148,6 +152,13 @@ class SettingsLimitsTest {
                 tilt, ConfigGroup.FLIGHT_STABILIZATION,
                 factory.copy(pnTiltLimitBoostDeg = v), factory.copy(pnTiltLimitCoastDeg = v),
             )
+            refused(
+                "Gain Falls Above must be 0 (off), or 20 to 400 m/s", ConfigGroup.FLIGHT_STABILIZATION,
+                factory.copy(pnGainFallSpeed = v),
+            )
+            refused("Rate Damping must be 0 to 200", ConfigGroup.FLIGHT_STABILIZATION, factory.copy(pnRateDamp = v))
+            refused("Boost Tilt Hold must be 0 to 200", ConfigGroup.FLIGHT_STABILIZATION, factory.copy(pnBoostTilt = v))
+            refused("Fin Pulses must be 0 to 15°", ConfigGroup.FLIGHT_STABILIZATION, factory.copy(pnFinPulseDeg = v))
             refused(aim, ConfigGroup.FLIGHT_STABILIZATION, point.copy(pnTargetE = v), point.copy(pnTargetN = v))
         }
     }

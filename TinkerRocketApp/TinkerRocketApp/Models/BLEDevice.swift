@@ -1787,11 +1787,14 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         sendRawCommand(26, payload: payload)
     }
 
-    /// Full flight stabilization config (FlightStabilizationConfigFrame = 53 bytes, cmd 65).  v1 floats LE
+    /// Full flight stabilization config (FlightStabilizationConfigFrame = 70 bytes, cmd 65).  v1 floats LE
     /// in struct order, then coast_delay(u16), enable(u8), target_mode(u8); #534
     /// appended kp_pos(f32), kd_vel(f32), flight_stabilization_law(u8) — the 45-byte
     /// FlightStabilizationConfigData; then the tilt limits tilt_limit_boost_deg(f32) and
-    /// tilt_limit_coast_deg(f32) at offsets 45/49.  THE FIRST 36 BYTES ARE
+    /// tilt_limit_coast_deg(f32) at offsets 45/49; then the rate and tilt terms
+    /// gain_fall_speed_mps, rate_damp_deg_per_rps, boost_tilt_deg_per_rad,
+    /// fin_pulse_deg (f32 at 53/57/61/65) and present(u8 = 1) at 69: 0 there is
+    /// an app that does not know them.  THE FIRST 36 BYTES ARE
     /// FROZEN — the FC parses by offset, so append only, never insert.
     ///
     /// Both laws' parameters are sent unconditionally, every time, regardless of
@@ -1801,13 +1804,15 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
     /// for anything else.
     ///
     /// Firmware that predates the tilt limits flies the first 45 bytes and its
-    /// compiled limits (its OC relays only those); a newer OC in front of an
-    /// older FC gets the frame refused and logged, so update both boards.
+    /// compiled limits (its OC relays only those), and firmware that predates
+    /// the rate and tilt terms the first 53, without them; a newer OC in front
+    /// of an older FC gets the frame refused and logged, so update both boards.
     func sendFlightStabilizationConfig(enabled: Bool, navGain: Float, maxAccel: Float, accelToFin: Float,
                             maxFinDeg: Float, minSpeed: Float, coastDelayMs: UInt16,
                             targetMode: UInt8, targetE: Float, targetN: Float, targetAlt: Float,
                             kpPos: Float, kdVel: Float, flightStabilizationLaw: UInt8,
-                            tiltLimitBoostDeg: Float, tiltLimitCoastDeg: Float) {
+                            tiltLimitBoostDeg: Float, tiltLimitCoastDeg: Float,
+                            gainFallSpeed: Float, rateDamp: Float, boostTilt: Float, finPulseDeg: Float) {
         var payload = Data()
         var ng = navGain, ma = maxAccel, a2f = accelToFin, mf = maxFinDeg, ms = minSpeed
         var te = targetE, tn = targetN, ta = targetAlt
@@ -1831,10 +1836,15 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         var tlb = tiltLimitBoostDeg, tlc = tiltLimitCoastDeg
         payload.append(Data(bytes: &tlb, count: 4))
         payload.append(Data(bytes: &tlc, count: 4))
+        // --- appended rate and tilt terms (offsets 53/57/61/65, present 69) ---
+        for var value in [gainFallSpeed, rateDamp, boostTilt, finPulseDeg] {
+            payload.append(Data(bytes: &value, count: 4))
+        }
+        payload.append(0x01)
         #if DEBUG
-        assert(payload.count == 53, "FlightStabilizationConfigFrame must be 53 bytes, built \(payload.count)")
+        assert(payload.count == 70, "FlightStabilizationConfigFrame must be 70 bytes, built \(payload.count)")
         #endif
-        sendRawCommand(65, payload: payload)   // FlightStabilizationConfigFrame = 53 bytes
+        sendRawCommand(65, payload: payload)   // FlightStabilizationConfigFrame = 70 bytes
         // Nothing is written into rocketConfig here: the flight computer's
         // report says what it applied ("gen" in config_guid), and a send that
         // never arrived must not read as applied.  An optimistic write here
@@ -3726,11 +3736,21 @@ class BLEDevice: NSObject, ObservableObject, CBPeripheralDelegate {
         // The flight stabilization tilt limits, in a frame of their own (config_guid is
         // already near the notify limit).  Sent only by firmware that has
         // them; both keys are required, and a malformed frame leaves the
-        // group nil (= "not reported"), as above.
+        // group nil (= "not reported"), as above.  Firmware with the rate and
+        // tilt terms sends all four with them; without all four, none.
         if let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            dict["type"] as? String == "config_tilt" {
             if let b = parseFloat(dict["gtlb"]), let c = parseFloat(dict["gtlc"]) {
-                noteReadback { $0.flightStabilizationTilt = RocketFlightStabilizationTilt(boostDeg: b, coastDeg: c) }
+                var rateTilt: RocketFlightStabilizationRateTilt?
+                if let fs = parseFloat(dict["gfs"]), let rd = parseFloat(dict["grd"]),
+                   let bt = parseFloat(dict["gbt"]), let pl = parseFloat(dict["gpl"]) {
+                    rateTilt = RocketFlightStabilizationRateTilt(gainFallSpeed: fs, rateDamp: rd,
+                                                                 boostTilt: bt, finPulseDeg: pl)
+                }
+                noteReadback {
+                    $0.flightStabilizationTilt = RocketFlightStabilizationTilt(boostDeg: b, coastDeg: c,
+                                                                               rateTilt: rateTilt)
+                }
             }
             return
         }

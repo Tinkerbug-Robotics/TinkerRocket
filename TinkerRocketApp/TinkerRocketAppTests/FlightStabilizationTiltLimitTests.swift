@@ -35,7 +35,7 @@ final class FlightStabilizationTiltLimitTests: XCTestCase {
 
     /// Byte-for-byte against the C++ emitter's FlightStabilizationConfigFrame.
     func testCmd65MatchesTheGoldenFixture() {
-        let rel = "commands/cmd65_flight_stabilization_53.bin"
+        let rel = "commands/cmd65_flight_stabilization_70.bin"
         let side = WireFixtures.sidecar(rel)
         let rocket = makeRocket()
         var writes: [Data] = []
@@ -52,7 +52,9 @@ final class FlightStabilizationTiltLimitTests: XCTestCase {
             kpPos: side.f32("kp_pos_per_s2"), kdVel: side.f32("kd_vel_per_s"),
             flightStabilizationLaw: UInt8(side.int("flight_stabilization_law")),
             tiltLimitBoostDeg: side.f32("tilt_limit_boost_deg"),
-            tiltLimitCoastDeg: side.f32("tilt_limit_coast_deg"))
+            tiltLimitCoastDeg: side.f32("tilt_limit_coast_deg"),
+            gainFallSpeed: side.f32("gain_fall_speed_mps"), rateDamp: side.f32("rate_damp_deg_per_rps"),
+            boostTilt: side.f32("boost_tilt_deg_per_rad"), finPulseDeg: side.f32("fin_pulse_deg"))
         XCTAssertEqual(writes, [WireFixtures.data(rel)])
     }
 
@@ -67,15 +69,18 @@ final class FlightStabilizationTiltLimitTests: XCTestCase {
                                   targetMode: p.pnTargetMode, targetE: p.pnTargetE,
                                   targetN: p.pnTargetN, targetAlt: p.pnTargetAltM,
                                   kpPos: p.pnKpPos, kdVel: p.pnKdVel, flightStabilizationLaw: 1,
-                                  tiltLimitBoostDeg: 12.5, tiltLimitCoastDeg: 40)
+                                  tiltLimitBoostDeg: 12.5, tiltLimitCoastDeg: 40,
+                                  gainFallSpeed: 80, rateDamp: 45, boostTilt: 60, finPulseDeg: 7.5)
         guard let bytes = sent.map({ [UInt8]($0) }) else { return XCTFail("nothing sent") }
-        XCTAssertEqual(bytes.count, 53)
+        XCTAssertEqual(bytes.count, 70)
         XCTAssertEqual(bytes[44], 1, "flight_stabilization_law stays the last byte of the 45-byte block")
         func f32(_ at: Int) -> Float {
             bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: at, as: Float.self) }
         }
         XCTAssertEqual(f32(45), 12.5)
         XCTAssertEqual(f32(49), 40)
+        XCTAssertEqual([f32(53), f32(57), f32(61), f32(65)], [80, 45, 60, 7.5], "then the rate and tilt terms")
+        XCTAssertEqual(bytes[69], 1, "this app knows them: 0 is off, not \"keep yours\"")
     }
 
     // MARK: - config_tilt readback
@@ -96,6 +101,19 @@ final class FlightStabilizationTiltLimitTests: XCTestCase {
         XCTAssertNil(rocket.rocketConfig?.flightStabilizationTilt)
         feed(rocket, #"{"type":"config_tilt","gtlc":20.0}"#)
         XCTAssertNil(rocket.rocketConfig?.flightStabilizationTilt)
+    }
+
+    /// The additions to the guided fin command come in the same frame, all
+    /// four or none.
+    func testTheRateAndTiltTermsAreParsed() {
+        let rocket = makeRocket()
+        feed(rocket, #"{"type":"config_tilt","gtlb":15.0,"gtlc":20.0,"gfs":80.0,"grd":45.0,"gbt":60.0,"gpl":7.5}"#)
+        XCTAssertEqual(rocket.rocketConfig?.flightStabilizationTilt?.rateTilt,
+                       RocketFlightStabilizationRateTilt(gainFallSpeed: 80, rateDamp: 45, boostTilt: 60,
+                                                         finPulseDeg: 7.5))
+        feed(rocket, #"{"type":"config_tilt","gtlb":15.0,"gtlc":20.0,"gfs":80.0,"grd":45.0,"gbt":60.0}"#)
+        XCTAssertEqual(rocket.rocketConfig?.flightStabilizationTilt,
+                       RocketFlightStabilizationTilt(boostDeg: 15, coastDeg: 20), "the limits, not half the terms")
     }
 
     /// Older firmware never sends config_tilt: config_guid still parses and
@@ -123,6 +141,8 @@ final class FlightStabilizationTiltLimitTests: XCTestCase {
         let p = RocketProfile.makeDefault(name: "x")
         XCTAssertEqual(p.pnTiltLimitBoostDeg, 15)   // config::FLIGHT_STABILIZATION_TILT_LIMIT_BOOST_DEG
         XCTAssertEqual(p.pnTiltLimitCoastDeg, 20)   // config::FLIGHT_STABILIZATION_TILT_LIMIT_COAST_DEG
+        // config::PN_GAIN_FALL_SPEED_MPS, PN_RATE_DAMP_..., PN_BOOST_TILT_..., PN_FIN_PULSE_DEG
+        XCTAssertEqual([p.pnGainFallSpeed, p.pnRateDamp, p.pnBoostTilt, p.pnFinPulseDeg], [0, 0, 0, 0])
     }
 
     func testAProfileFromBeforeTheSettingLoadsWithTheDefaults() throws {
@@ -130,6 +150,7 @@ final class FlightStabilizationTiltLimitTests: XCTestCase {
         let p = try JSONDecoder().decode(RocketProfile.self, from: old)
         XCTAssertEqual(p.pnTiltLimitBoostDeg, 15)
         XCTAssertEqual(p.pnTiltLimitCoastDeg, 20)
+        XCTAssertEqual([p.pnGainFallSpeed, p.pnRateDamp, p.pnBoostTilt, p.pnFinPulseDeg], [0, 0, 0, 0])
         XCTAssertEqual(p.pnFlightStabilizationLaw, 1)
     }
 
@@ -137,9 +158,12 @@ final class FlightStabilizationTiltLimitTests: XCTestCase {
         var p = RocketProfile.makeDefault(name: "x")
         p.pnTiltLimitBoostDeg = 12.5
         p.pnTiltLimitCoastDeg = 45
+        p.pnGainFallSpeed = 80; p.pnRateDamp = 45; p.pnBoostTilt = 60; p.pnFinPulseDeg = 7.5
         let back = try JSONDecoder().decode(RocketProfile.self, from: JSONEncoder().encode(p))
         XCTAssertEqual(back.pnTiltLimitBoostDeg, 12.5)
         XCTAssertEqual(back.pnTiltLimitCoastDeg, 45)
+        XCTAssertEqual([back.pnGainFallSpeed, back.pnRateDamp, back.pnBoostTilt, back.pnFinPulseDeg],
+                       [80, 45, 60, 7.5])
     }
 
     // MARK: - Connect burst, end to end
@@ -147,11 +171,12 @@ final class FlightStabilizationTiltLimitTests: XCTestCase {
     /// A board that is owed nothing, in a rocket with limits of its own,
     /// connects. The out computer sends config_tilt between config_guid and
     /// config_roll.
-    private func connect(sendTilt: String?) -> RocketProfile? {
+    private func connect(sendTilt: String?, rateDamp: Float = 0) -> RocketProfile? {
         let rig = BoardRig(unitID: "boardA")
         rig.rocket("GTV", own: Set(ConfigGroup.allCases), delivered: true) {
             $0.pnNavGain = 9
             $0.pnTiltLimitBoostDeg = 10; $0.pnTiltLimitCoastDeg = 30
+            $0.pnRateDamp = rateDamp
         }
         rig.connect()
         rig.power(.on)
@@ -171,6 +196,20 @@ final class FlightStabilizationTiltLimitTests: XCTestCase {
         let p = connect(sendTilt: #"{"type":"config_tilt","gtlb":25.0,"gtlc":32.5}"#)
         XCTAssertEqual(p?.pnTiltLimitBoostDeg, 25)
         XCTAssertEqual(p?.pnTiltLimitCoastDeg, 32.5)
+    }
+
+    func testTheRateAndTiltTermsAreAdoptedOnConnect() {
+        let p = connect(sendTilt: #"{"type":"config_tilt","gtlb":25.0,"gtlc":32.5,"gfs":80.0,"grd":45.0,"gbt":60.0,"gpl":7.5}"#,
+                        rateDamp: 30)
+        XCTAssertEqual([p?.pnGainFallSpeed, p?.pnRateDamp, p?.pnBoostTilt, p?.pnFinPulseDeg], [80, 45, 60, 7.5])
+    }
+
+    /// Firmware with the tilt limits but not these terms cannot say what they
+    /// are: the rocket keeps its own, rather than reading "off".
+    func testFirmwareWithoutTheTermsLeavesThemAlone() {
+        let p = connect(sendTilt: #"{"type":"config_tilt","gtlb":25.0,"gtlc":32.5}"#, rateDamp: 30)
+        XCTAssertEqual(p?.pnTiltLimitBoostDeg, 25)
+        XCTAssertEqual(p?.pnRateDamp, 30)
     }
 
     func testOlderFirmwareLeavesTheRocketsLimitsAlone() {

@@ -118,6 +118,7 @@ public:
     TR_NAV_BOTH(getQuaternion)
     TR_NAV_BOTH(setQuaternion)
     TR_NAV_BOTH(getRotRateBias)
+    TR_NAV_BOTH(getRotRateEst)
     TR_NAV_BOTH(getCovDiag)
     TR_NAV_BOTH(getCovOrient)
     TR_NAV_BOTH(getCovVel)

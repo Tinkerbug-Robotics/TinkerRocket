@@ -45,3 +45,15 @@ TEST(RollTuningBounds, TheFlightStabilizationBounds)
     expectBounds(roll_tuning::kpPosOk, 0.0f, false, 10.0f, "station-keep kp");
     expectBounds(roll_tuning::kdVelOk, 0.0f, false, 10.0f, "station-keep kd");   // 0 refused: undamped
 }
+
+// The additions to the guided fin command: 0 is "off", so it is taken.
+TEST(RollTuningBounds, TheRateTiltBounds)
+{
+    expectBounds(roll_tuning::gainFallSpeedOk, 20.0f, true, 400.0f, "gain fall speed");
+    EXPECT_TRUE(roll_tuning::gainFallSpeedOk(0.0f));    // off
+    EXPECT_FALSE(roll_tuning::gainFallSpeedOk(5.0f));   // would leave no gain at all in flight
+    EXPECT_FALSE(roll_tuning::gainFallSpeedOk(-80.0f));
+    expectBounds(roll_tuning::rateDampOk, 0.0f, true, 200.0f, "rate damping");
+    expectBounds(roll_tuning::boostTiltOk, 0.0f, true, 200.0f, "boost tilt hold");
+    expectBounds(roll_tuning::finPulseOk, 0.0f, true, 15.0f, "fin pulse");
+}

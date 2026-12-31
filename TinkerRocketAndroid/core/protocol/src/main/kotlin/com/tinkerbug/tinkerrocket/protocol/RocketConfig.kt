@@ -69,7 +69,25 @@ public data class RocketFlightStabilizationExtras(
  * vertical before burnout, [coastDeg] after.  Its own `config_tilt` frame —
  * config_guid has no room left under the notify limit.
  */
-public data class FlightStabilizationTilt(val boostDeg: Float, val coastDeg: Float)
+public data class FlightStabilizationTilt(
+    val boostDeg: Float,
+    val coastDeg: Float,
+    /** null = not reported: firmware from before these terms, which flies without them. */
+    val rateTilt: FlightStabilizationRateTilt? = null,
+)
+
+/**
+ * The additions to the guided fin command the rocket reports, each off at 0:
+ * the speed (m/s) above which accel-to-fin falls with speed squared, rate
+ * damping (fin deg per rad/s, at 35 m/s), the boost tilt hold (fin deg per rad
+ * of lean) and the measuring pulses in the coast (deg).
+ */
+public data class FlightStabilizationRateTilt(
+    val gainFallSpeed: Float,
+    val rateDamp: Float,
+    val boostTilt: Float,
+    val finPulseDeg: Float,
+)
 
 /** One reported roll-profile waypoint (#915). */
 public data class ReportedRollWaypoint(val timeS: Float, val angleDeg: Float)
@@ -1061,13 +1079,23 @@ public object ConfigGuidMessage {
 
 /**
  * Parsed `"type":"config_tilt"` readback — the flight stabilization tilt limits
- * (`"gtlb"` boost, `"gtlc"` coast).  Both keys are required.
+ * (`"gtlb"` boost, `"gtlc"` coast).  Both keys are required.  Firmware with the
+ * additions to the guided fin command sends all four with them (`"gfs"`,
+ * `"grd"`, `"gbt"`, `"gpl"`); without all four, none.
  */
 public object ConfigTiltMessage {
     public fun parse(json: JsonObject): FlightStabilizationTilt? {
         val boost = JsonBridging.parseFloatIos(json, "gtlb") ?: return null
         val coast = JsonBridging.parseFloatIos(json, "gtlc") ?: return null
-        return FlightStabilizationTilt(boostDeg = boost, coastDeg = coast)
+        return FlightStabilizationTilt(boostDeg = boost, coastDeg = coast, rateTilt = rateTilt(json))
+    }
+
+    private fun rateTilt(json: JsonObject): FlightStabilizationRateTilt? {
+        val fallSpeed = JsonBridging.parseFloatIos(json, "gfs") ?: return null
+        val damp = JsonBridging.parseFloatIos(json, "grd") ?: return null
+        val tilt = JsonBridging.parseFloatIos(json, "gbt") ?: return null
+        val pulse = JsonBridging.parseFloatIos(json, "gpl") ?: return null
+        return FlightStabilizationRateTilt(fallSpeed, damp, tilt, pulse)
     }
 }
 
