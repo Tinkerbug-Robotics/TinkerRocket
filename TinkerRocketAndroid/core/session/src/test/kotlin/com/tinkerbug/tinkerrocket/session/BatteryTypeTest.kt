@@ -80,6 +80,17 @@ class BatteryTypeTest {
         }
     }
 
+    /**
+     * With the flight computer off the app judges by the voltage, as the board
+     * does in the C++ test of the same cases.
+     */
+    @Test
+    fun judged_isWhatTheBoardWouldSay() {
+        for (c in cases("states", atLeast = 20)) {
+            assertEquals(TelemetryData.SensorHealth.valueOf(c.str("state")!!), BatteryText.judged(c.code(), c.num("volts")), "$c")
+        }
+    }
+
     @Test
     fun charge_matchesTheSharedFixture() {
         for (c in cases("charge", atLeast = 20)) {

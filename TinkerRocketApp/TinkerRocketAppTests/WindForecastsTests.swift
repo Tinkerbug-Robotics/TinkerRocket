@@ -10,6 +10,7 @@
 
 import CoreLocation
 import SwiftUI
+import MapKit
 import XCTest
 @testable import TinkerRocketApp
 
@@ -204,8 +205,9 @@ final class WindForecastsTests: XCTestCase {
         let directory = file.deletingLastPathComponent().appendingPathComponent("rockets")
         let store = RocketProfileStore(directory: directory, defaults: try XCTUnwrap(UserDefaults(suiteName: "WindForecastsTests")))
         store.setActive(store.addRocket(name: "Atlas").id)
+        var phone = LocationManager()
         func open(phoneAt lat: Double) async throws -> UIViewController {
-            let phone = LocationManager()
+            phone = LocationManager()
             phone.userLocation = CLLocationCoordinate2D(latitude: lat, longitude: -105.25)
             let controller = UIHostingController(
                 rootView: DriftPredictionView(winds: forecasts(speed: 10), locationManager: phone).environmentObject(store))
@@ -231,6 +233,27 @@ final class WindForecastsTests: XCTestCase {
         try await home.tap("Predict")
         await wait(home, for: "Winds for")
         XCTAssertTrue(has(home, "12 mph"), "the unit setting: \(home.labels)")
+
+        // Every turn of the phone draws the screen again: the pins and the track
+        // stay on the map as they are, or they blink (owner, 2026-12-30).
+        func find(_ v: UIView) -> MKMapView? { (v as? MKMapView) ?? v.subviews.lazy.compactMap(find).first }
+        let map = try XCTUnwrap(find(home.view))
+        func drawn() -> Set<ObjectIdentifier> {
+            Set(map.annotations.map { ObjectIdentifier($0) } + map.overlays.map { ObjectIdentifier($0) })
+        }
+        let shown = drawn()
+        XCTAssertEqual(Set(map.annotations.map { $0.title ?? nil }), ["Launch Pad", "Predicted Landing"])
+        XCTAssertEqual(map.overlays.count, 1, "the track")
+        for heading in [90.0, 180, 270] {
+            phone.heading = heading
+            await settle(0.1)
+            XCTAssertEqual(drawn(), shown, "at \(heading)°")
+        }
+        // Another map source goes under the track, which stays.
+        let basemap = BasemapOverlayController()
+        basemap.apply(.usgsImagery, to: map)
+        XCTAssertEqual(map.overlays(in: .aboveLabels).map { $0 is MKTileOverlay }, [true, false])
+        map.removeOverlay(try XCTUnwrap(basemap.overlay))
 
         online = false
         let field = try await open(phoneAt: 40.2)

@@ -80,61 +80,53 @@ struct FlightReading: Equatable {
     }
 }
 
-/// One board's row of the Battery card. The volts lead, in the colour of the
-/// battery's health dot and with a word for it: they are what the flight
-/// computer judges by. The charge is only worked out from them, so it is whole
-/// and marked "~".
+/// One board's row of the Battery card. The volts lead, because they are what
+/// the flight computer judges by, and only their colour says how good they are
+/// (owner, 2026-12-30). The charge is only worked out from them, so it is whole.
 struct BatteryReading: Equatable {
     let volts: PinnedRow.Slot
-    /// Under the volts; nil where nothing judges them, and for a LiFePO4 pack,
-    /// whose Charge reading is that word.
+    /// The colour for VoiceOver, never shown; nil where there is none, and for a
+    /// LiFePO4 pack, whose Charge reading is that word.
     var word: String?
     let charge: String
-    /// Under the row: what the pack needs. nil once it can no longer be changed,
-    /// and where the board flies on no pack of its type.
-    var note: String?
 
-    static func rocket(_ t: TelemetryData, phase: DisplayPhase) -> BatteryReading {
-        let code = t.batteryCode, health = t.battHealth
+    static func rocket(_ t: TelemetryData) -> BatteryReading {
+        let code = t.batteryCode
+        // With the flight computer off no frame has a health: by the same limits.
+        let health = t.hasSensorHealth ? t.battHealth : BatteryText.judged(code: code, volts: t.voltage)
+        let tooHigh = (t.hasSensorHealth ? t.batteryHighAdvisoryText
+            : TelemetryData.batteryHighAdvisoryText(battery: health, volts: t.voltage, state: t.state)) != nil
         let level: StatusLevel
         let word: String?
         switch health {
         case .ok:       (level, word) = (.ok, "OK")
         case .degraded: (level, word) = (.caution, "Low")
-        case .bad:      (level, word) = (.stop, t.batteryHighAdvisoryText == nil ? "Too Low" : "Too High")
+        case .bad:      (level, word) = (.stop, tooHigh ? "Too High" : "Too Low")
         case .na:       (level, word) = (.neutral, nil)
         }
         // Where the pinned row shows volts and no percentage, a percentage would
         // mislead: no pack at all reads 0%, one too high for the board 100%.
-        let unsure = (t.hasSensorHealth && health == .na) || t.batteryHighAdvisoryText != nil
+        let unsure = (t.hasSensorHealth && health == .na) || tooHigh
         let charge = code == .percent
-            ? t.soc.flatMap { $0.isFinite && !unsure ? "~" + PadVerdict.percentText($0) : nil }
-            : BatteryText.charge(code: code, volts: t.voltage, health: health)
-        let flying = phase.inFlight || phase == .landed
-        // A LiFePO4 pack that the board does not start on: no voltage makes it ready.
-        let unfit = code == .lifepo4Unfit
+            ? t.soc.flatMap { $0.isFinite && !unsure ? PadVerdict.percentText($0) : nil }
+            : BatteryText.charge(code: code, volts: t.voltage, health: t.battHealth)
         return BatteryReading(volts: .init(voltsText(t.voltage), t.voltage == nil ? .neutral : level),
                               word: t.voltage == nil || code != .percent ? nil : word,
-                              charge: charge ?? "—",
-                              note: flying || unfit || t.voltage == nil ? nil : note(code.type))
+                              charge: charge ?? "—")
     }
 
-    /// The base station's cell, by the app's own two lines (`BaseBatteryWatch`).
+    /// The base station's cell, by the app's own two lines (`BaseBatteryWatch.color`).
     static func base(_ t: TelemetryData, level: StatusLevel) -> BatteryReading {
+        let level = t.bs_voltage == nil ? .neutral : level
         let word: String?
         switch level {
+        case .ok:      word = "OK"
         case .caution: word = "Low"
         case .stop:    word = "Very Low"
-        default:       word = nil
+        case .neutral: word = nil
         }
         return BatteryReading(volts: .init(voltsText(t.bs_voltage), level), word: word,
-                              charge: t.bs_soc.flatMap { $0.isFinite ? "~" + PadVerdict.percentText($0) : nil } ?? "—")
-    }
-
-    /// The verdict's own two limits (`PadVerdict`).
-    private static func note(_ type: BatteryType) -> String {
-        "Minimum to fly: \(PadVerdict.voltsText(type.minVolts)). Ready from \(PadVerdict.voltsText(type.readyVolts))."
-            + (type == .lipo ? " The charge is an estimate from the voltage." : "")
+                              charge: t.bs_soc.flatMap { $0.isFinite ? PadVerdict.percentText($0) : nil } ?? "—")
     }
 
     /// Rounded down: 6.998 V must not read "7.00 V" in red.

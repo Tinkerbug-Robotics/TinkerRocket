@@ -48,44 +48,7 @@ struct DriftCastMapView: UIViewRepresentable {
         }
         context.coordinator.basemap.apply(tileSource, to: mapView)
 
-        // Update annotations
-        mapView.removeAnnotations(mapView.annotations)
-
-        if let coord = launchCoord {
-            let ann = MKPointAnnotation()
-            ann.coordinate = coord
-            ann.title = "Launch Pad"
-            ann.subtitle = "launch"
-            mapView.addAnnotation(ann)
-        }
-        if let coord = landingCoord {
-            let ann = MKPointAnnotation()
-            ann.coordinate = coord
-            ann.title = landingTitle
-            ann.subtitle = "landing"
-            mapView.addAnnotation(ann)
-        }
-        if let coord = flightStabilizationCoord {
-            let ann = MKPointAnnotation()
-            ann.coordinate = coord
-            ann.title = "Flight Stabilization Point"
-            ann.subtitle = "flight stabilization"
-            mapView.addAnnotation(ann)
-        }
-
-        // Update DATA overlays only; leave the basemap tile overlay in place.
-        mapView.removeOverlays(mapView.overlays.filter { !($0 is MKTileOverlay) })
-
-        if descentTrack.count > 1 {
-            let polyline = MKPolyline(coordinates: descentTrack, count: descentTrack.count)
-            polyline.title = "descent"
-            mapView.addOverlay(polyline)
-        }
-        if boostLine.count == 2 {
-            let polyline = MKPolyline(coordinates: boostLine, count: 2)
-            polyline.title = "boost"
-            mapView.addOverlay(polyline)
-        }
+        context.coordinator.sync(self, on: mapView)
 
         // Update region if significantly different
         let centerDelta = abs(mapView.region.center.latitude - region.center.latitude) +
@@ -108,8 +71,48 @@ struct DriftCastMapView: UIViewRepresentable {
         /// Shared basemap overlay controller (aligns Drift Cast with Rocket Map).
         let basemap = BasemapOverlayController()
 
+        /// The pins on the map, by kind.
+        private var pins: [String: MKPointAnnotation] = [:]
+        /// The lines on the map: [latitude, longitude] of each point.
+        private var lines: [[[Double]]] = [[], []]
+
         init(_ parent: DriftCastMapView) {
             self.parent = parent
+        }
+
+        /// The screen is drawn again with every turn of the phone (its compass),
+        /// so only what changed is touched: a pin that is taken off the map and
+        /// put back blinks (owner, 2026-12-30).
+        func sync(_ new: DriftCastMapView, on mapView: RocketMapSurface) {
+            for (kind, title, coord) in [("launch", "Launch Pad", new.launchCoord),
+                                         ("landing", new.landingTitle, new.landingCoord),
+                                         ("flight stabilization", "Flight Stabilization Point", new.flightStabilizationCoord)] {
+                if let coord, let pin = pins[kind] {
+                    if !RocketMapView.sameCoordinate(pin.coordinate, coord) { pin.coordinate = coord }
+                    if pin.title != title { pin.title = title }
+                } else if let coord {
+                    let pin = MKPointAnnotation()
+                    pin.coordinate = coord
+                    pin.title = title
+                    pin.subtitle = kind
+                    pins[kind] = pin
+                    mapView.addAnnotation(pin)
+                } else if let pin = pins.removeValue(forKey: kind) {
+                    mapView.removeAnnotation(pin)
+                }
+            }
+
+            let wanted = [("descent", new.descentTrack), ("boost", new.boostLine)]
+            let newLines = wanted.map { $0.1.map { [$0.latitude, $0.longitude] } }
+            guard newLines != lines else { return }
+            lines = newLines
+            // The basemap's tiles stay.
+            mapView.removeOverlays(mapView.drawnOverlays.filter { !($0 is MKTileOverlay) })
+            for (kind, points) in wanted where points.count > 1 {
+                let line = MKPolyline(coordinates: points, count: points.count)
+                line.title = kind
+                mapView.addOverlay(line, level: .aboveLabels)
+            }
         }
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {

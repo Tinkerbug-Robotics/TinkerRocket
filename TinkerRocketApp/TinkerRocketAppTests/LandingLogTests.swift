@@ -457,7 +457,7 @@ private final class SavedLandingSurfaceSpy: RocketMapSurface {
     var drawnOverlays: [MKOverlay] { overlays }
     func addAnnotation(_ annotation: MKAnnotation) { added.append(annotation) }
     func removeAnnotation(_ annotation: MKAnnotation) { removed.append(annotation) }
-    func addOverlay(_ overlay: MKOverlay) { overlays.append(overlay) }
+    func addOverlay(_ overlay: MKOverlay, level: MKOverlayLevel) { overlays.append(overlay) }
     func removeOverlays(_ overlays: [MKOverlay]) {
         self.overlays.removeAll { o in overlays.contains { $0 === o } }
     }
