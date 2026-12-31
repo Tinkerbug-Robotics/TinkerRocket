@@ -2,33 +2,46 @@
 
 **Date:** 2026-12-31<br>
 **Rocket:** 3 in Blue Tube Guidance Testbed, first on the H242 (about 80 m/s, 2.6 kg), then on the J350 (about 205 m/s, 2.9 kg)<br>
-**Status:** a plan and a simulator model. The CFD at 80 m/s is in for the straight tabs, one tab at 10° and the whole rocket at 5° angle of
-attack. **15 and 20° of tab, tab and tilt together, and everything at 200 m/s are still estimates.** Nothing is weighed or flown.
+**Status:** a plan and a simulator model. The CFD at 80 m/s is in for one tab at 0, 5, 10 and 15°, and for the whole rocket at 5° angle of attack.
+**20° of tab is a range, and tab and tilt together and everything at 200 m/s are still estimates.** Nothing is weighed or flown.
 
 ## The short answer
 
-1. **The tabs are 1.8 times stronger than first estimated:** 0.62 N per degree at 80 m/s, measured in the CFD at 10°. A tab makes only 29 % of
-   that force itself. Most of the rest is on the fin ahead of it.
+1. **The tabs are 1.7 to 1.9 times stronger than first estimated:** 0.66 N per degree at 80 m/s for small movements, 0.62 at 10° and 0.59 at 15° in the
+   CFD. A tab makes only about 30 % of that force itself. Most of the rest is on the fin ahead of it.
 2. **Do not fly today's law at its gain of 4, on either motor.** If the tabs are another 1.5 times stronger and the servos are quick, the H242
-   shakes at 93°/s and leans 40°, and the J350 shakes at 480°/s and reaches 380 m instead of 1,380. The gains below replace the ones chosen
+   shakes at 90°/s and reaches 300 m instead of 350, and the J350 shakes at 450°/s and reaches 410 m instead of 1,380. The gains below replace the ones chosen
    before the CFD, which were also too strong for the J350.
-3. **Wind is still the main limit, but there is more room.** At 10° the tabs hold the rocket 2.6° off the airflow, a side wind of about 3.7 m/s
-   at 80 m/s. In a straight line 20° would hold 5.2° and 7.3 m/s, but that is not computed yet. In a 4 m/s wind the simulated rocket stays
+3. **Wind is still the main limit, but there is more room.** At 15° the tabs hold the rocket 3.8° off the airflow, a side wind of about 5.3 m/s
+   at 80 m/s. At 20° it is 4.7 to 6.4° (6.6 to 9 m/s), depending on how tight the hinge gap closes. In a 4 m/s wind the simulated rocket stays
    within about 5 m of the pad axis, and in the 8 m/s wind of Dec 6 within 9 m.
 4. **Servo lag up to 75 ms is acceptable** with the new gains, on both motors. 100 ms is thin on the J350.
-5. **The measurements to get next** are the tab force at 15 and 20° (CFD), the servo's lag and play (bench), and the mass and balance point
+5. **On the J350 the servo may not hold 20° at top speed.** 15° at 200 m/s takes about two thirds of its listed stall torque. The proposed law
+   does not ask for that much there (see "Hinge torque on the J350").
+6. **The measurements to get next** are the tab force at 20° with the gap open (CFD), the servo's lag and play (bench), and the mass and balance point
    (bench). The H242 flight then checks them, and the J350 waits for that check.
 
 ## What the CFD gave at 80 m/s
 
-Fine mesh, hinge gap of the moved tab open, moments about the nose tip, straight case taken off:
+Fine mesh, moments about the nose tip, straight case taken off. One tab moved:
 
-| Case | Result | What the model had | What it has now |
+| Tab | Hinge gap in the mesh | Side force | Per degree | Acts at, from the nose | Extra drag | Twist | Hinge torque |
+|---|---|---|---|---|---|---|---|
+| 5° | open | 3.30 N | 0.66 N | 1.315 m | 0.19 N | 0.20 N m | 0.08 kg cm |
+| 10° | open | 6.16 N | 0.62 N | 1.311 m | 0.54 N | 0.37 N m | 0.23 kg cm |
+| 15° | open | 8.84 N | 0.59 N | 1.310 m | 1.15 N | 0.52 N m | 0.50 kg cm |
+| 20° | **closed along the hinge** | 14.68 N | 0.73 N | 1.309 m | 2.09 N | 0.87 N m | 0.70 kg cm |
+
+- **Not a straight line:** each 5° adds a little less, 3.3, 2.9 and 2.7 N. The model follows this curve.
+- **20° is a range, 11.1 to 14.7 N.** The drawn gap is only 0.12-0.14 mm there and the mesh pinched it shut. 11.1 N continues the open-gap trend. The
+  model flies 11.1 N, which is the careful side for holding against wind. A 20° mesh with the gap open is being tried.
+- **If the printed gap closes between 15 and 20°,** the tab gets 1.8 times stronger over those last degrees. The proposed gains still keep a reserve of
+  x4 or more there at 75 ms of servo lag.
+
+The whole rocket:
+
+| Case | Result | First estimate | The model now |
 |---|---|---|---|
-| One tab at 10° | 6.16 N, acting 1.311 m from the nose | 3.42 N at 1.314 m | 0.616 N per degree at 1.311 m |
-| The same, twist | 0.37 N m, the force acting 60 mm from the centre line | 70 mm | 60 mm |
-| The same, drag | 0.54 N | 0.58 N | 0.54 N |
-| The same, hinge | 22.6 N mm (0.23 kg cm) | 0.31 kg cm | 0.23 kg cm |
 | 5° angle of attack | 34.2 N at 1.143 m | 32.2 N at 1.144 m | 34.2 N at 1.143 m |
 | Straight, drag | 9.04 N, coefficient 0.452 | 0.40 | 0.40, because the GTV Blue flew with 0.58 of its CFD drag |
 
@@ -41,23 +54,24 @@ Fine mesh, hinge gap of the moved tab open, moments about the nose tip, straight
 Each row changes one number to its low and its high value, flies the whole flight, and reads the largest distance from the pad axis
 while steering. Wind is 3.5 to 4.3 m/s above 10 m, except in the wind rows. One flight per value.
 
-| What was changed | From / to | H242: offset, m (4.3 with today's numbers) | J350: offset, m (5.4 with today's numbers) |
+| What was changed | From / to | H242: offset, m (4.4 with today's numbers) | J350: offset, m (5.1 with today's numbers) |
 |---|---|---|---|
-| Wind | half / twice | 3.7 / 8.0 | 4.0 / 8.5 |
-| Tab force | x0.8 / x1.5 | 5.8 / 3.1 | 8.0 / 2.8 |
-| Thrust line off the balance point | 0 / 3.5 mm | 3.6 / 5.0 | 3.7 / 6.8 |
-| Centre of pressure | 15 mm forward / 17 mm aft | 3.9 / 4.9 | 4.6 / 6.4 |
-| Mass | -5 % / +5 % | 4.0 / 4.8 | 5.3 / 5.5 |
-| Body lift | 0.3 / 0.9 | 4.5 / 4.1 | 5.6 / 5.1 |
-| Fin force | -6 % / +5 % | 4.2 / 4.5 | 5.1 / 5.6 |
-| Servo lag | 25 / 110 ms | 4.2 / 4.4 | 5.5 / 5.2 |
-| Balance point | 20 mm forward / aft | 4.5 / 4.2 | 5.7 / 5.1 |
-| Inertia | -12 % / +12 % | 4.3 / 4.3 | 5.4 / 5.3 |
-| Drag | -32 % / +17 % | 4.3 / 4.3 | 5.5 / 5.3 |
-| Pitch damping | x1 / x2.3 | 4.3 / 4.4 | 5.4 / 5.5 |
-| Hinge play | 0 / 2° | 4.3 / 4.4 | 5.7 / 5.0 |
-| Fins tilted one way 0.5° | no / yes | 4.3 / 4.3 | 5.4 / 5.4 |
-| Tab limit | 15° instead of 20° | 5.0 | 6.1 |
+| Wind | half / twice | 3.8 / 9.1 | 3.9 / 8.2 |
+| Tab force | x0.8 / x1.5 | 6.1 / 3.1 | 7.6 / 2.7 |
+| Thrust line off the balance point | 0 / 3.5 mm | 3.6 / 5.2 | 3.5 / 6.5 |
+| Centre of pressure | 15 mm forward / 17 mm aft | 4.0 / 5.0 | 4.4 / 6.1 |
+| Mass | -5 % / +5 % | 4.0 / 4.9 | 5.0 / 5.2 |
+| Body lift | 0.3 / 0.9 | 4.6 / 4.2 | 5.3 / 4.8 |
+| Fin force | -6 % / +5 % | 4.2 / 4.6 | 4.8 / 5.3 |
+| Servo lag | 25 / 110 ms | 4.3 / 4.5 | 5.2 / 5.0 |
+| Balance point | 20 mm forward / aft | 4.6 / 4.2 | 5.4 / 4.8 |
+| Inertia | -12 % / +12 % | 4.4 / 4.4 | 5.1 / 5.1 |
+| Drag | -32 % / +17 % | 4.4 / 4.4 | 5.2 / 5.0 |
+| Pitch damping | x1 / x2.3 | 4.4 / 4.5 | 5.1 / 5.2 |
+| Hinge play | 0 / 2° | 4.4 / 4.5 | 5.4 / 4.7 |
+| Tab force at 20° | 11.1 / 14.7 N | 4.4 / 4.4 | 5.1 / 5.1 |
+| Fins tilted one way 0.5° | no / yes | 4.4 / 4.4 | 5.1 / 5.1 |
+| Tab limit | 15° instead of 20° | 5.1 | 5.8 |
 | Tabs held straight, no steering | | 63.7 | 203.0 |
 
 Balance point and inertia look harmless here, but they still have to be measured. They decide how the flight data is read: on Dec 6,
@@ -69,8 +83,9 @@ Balance point and inertia look harmless here, but they still have to be measured
 
 | Quantity | Today | Range | Best source | Then checked by | Importance |
 |---|---|---|---|---|---|
-| Tab force, each tab, at 80 m/s | 0.62 N per degree (CFD at 10°) | 0.49-0.92 | CFD `gap_A15/A20_V80` | H242 flight | **High** |
-| Does force keep growing to 20°, and at angle of attack? | assumed yes | open | CFD `gap_A20_V80`, `tilt5_A10_V80`, extra case `tilt5_A20_V80` | H242 flight | **High** |
+| Tab force, each tab, at 80 m/s | 0.66 N per degree for small movements (CFD), 0.59 at 15° | 0.53-0.99 | H242 flight | - | **High** |
+| Tab force at 20°, 80 m/s | 11.1 N | 11.1-14.7 | a 20° mesh with the gap open | H242 flight | Medium |
+| Is tab force the same at angle of attack? | assumed yes | open | CFD `tilt5_A10_V80`, extra case `tilt5_A20_V80` | H242 flight | **High** |
 | Tab force at 200 m/s | grows with speed squared | open | CFD compressible cases at 200 m/s | J350 flight | **High for the J350** |
 | Where the tab force acts | 1.311 m from the nose tip (CFD) | 1.300-1.330 | same CFD cases | - | Low |
 | Force from angle of attack | 18.6 per radian, body lift apart (CFD) | 17.5-19.6 | CFD `tilt10_A0_V80` | H242 flight | Medium |
@@ -88,11 +103,11 @@ Balance point and inertia look harmless here, but they still have to be measured
 | Servo lag, command to tab | 75 ms (65 lag + 10 delay) | 25-110 ms | bench | H242 flight | Low on the H242, **high on the J350** |
 | Servo speed | 460°/s unloaded | 300-460 | bench, under load | - | Low |
 | Servo stall torque | 4.6 kg cm at 7.4 V | 4.0-4.6 | shop listing of the Corona DS-239HV | bench, at the flight voltage | **High on the J350** |
-| Hinge torque, 15° at 80 m/s | 0.35 kg cm (CFD at 10°, straight line) | 0.25-0.55 | CFD, tab force at the servo arm | - | Low on the H242, medium on the J350 |
+| Hinge torque, 15° at 80 m/s | 0.50 kg cm (CFD) | 0.40-0.60 | CFD, tab force at the servo arm | - | Low on the H242, medium on the J350 |
 | Hinge play | 0.5° | 0-2° | bench | - | Low up to 2° |
-| Hinge gap | open, as drawn | closed gives about 1.4 x the force on the GTV Blue | CFD, extra case `closed_A15_V80` | measure the built gap with feeler gauges | **High**: the gap you build must match the CFD |
+| Hinge gap | open, as drawn | closed gives about 1.4 x the force on the GTV Blue, and perhaps 1.3 x here at 20° | CFD, extra case `closed_A15_V80` | measure the built gap with feeler gauges | **High**: the gap you build must match the CFD |
 | Thrust line off the balance point | 2 mm | 0-3.5 | bench check of the motor tube, then H242 flight | GTV Blue: 1.7 and 2.9 mm | Medium |
-| Roll per degree of tab | tab force at 60 mm radius (CFD) | 50-75 mm | CFD: twisting moment in `gap_A15/A20_V80` | H242 flight | Low |
+| Roll per degree of tab | tab force at 60 mm radius (CFD) | 50-75 mm | H242 flight | - | Low |
 | Gyro and accelerometer bias | not checked for this board | - | 5 minutes at rest before the flight | pad data | Low |
 | Sensor and computer delay | a few ms | - | flight-computer log | - | Low next to the servo |
 
@@ -142,7 +157,7 @@ The delay between command and tab cannot be read from the app, because Bluetooth
 3. Film the LED and the pointer together at 240 frames per second. One frame is 4 ms.
 4. Steps, ten of each: 0 to 5°, 0 to 15°, -15 to +15°.
 5. Then slow waves of ±5° at 1, 2.5 and 6.5 Hz. The last two are the rocket's own swing on the H242 and the J350.
-6. Repeat with a load on a thread 30 mm behind the hinge line: 120 g is about 15° at 80 m/s, and 750 g is about 15° at 200 m/s.
+6. Repeat with a load on a thread 30 mm behind the hinge line: 170 g is about 15° at 80 m/s, and 1 kg is about 15° at 200 m/s.
 
 Read from the film: time until the tab starts to move (delay), time until it has done 63 % of a step (delay plus lag), the
 fastest speed, and how far the tab trails the command in the waves.
@@ -153,9 +168,11 @@ fastest speed, and how far the tab trails the command in the waves.
 
 1. Servo on, command 0°. Push the trailing edge each way with a finger, lightly. Measure the free movement: 0.9 mm at the
    trailing edge is 1°.
-2. Hang 120 g, then 750 g, on the thread. Record how many degrees the tab gives way.
+2. Hang 170 g, then 1 kg, on the thread. Record how many degrees the tab gives way.
 3. In the app's servo test, command -20, -10, 0, +10 and +20° on each tab and measure the real angle with a printed template.
 4. Measure the hinge gap at -20, 0 and +20° with feeler gauges.
+5. **Before anything is glued,** move each tab by hand through the full 20° both ways and feel for rubbing. The drawn gap at 20° is only 0.12-0.14 mm, about
+   as fine as a print can hold. A tab that rubs loads the servo and feels like play.
 
 **Good enough:** angles ±0.5°. **Pass:** play under 2°, less than 2° of give under the load, zero within 0.5°.
 
@@ -169,7 +186,7 @@ wobbles. The tilt of the thrust line is half the total wobble over the length. *
 With the fin ground test on, tilt the nose toward each side and twist the rocket. Write down which way each tab moves and compare with
 the expected table. A reversed tab is the one mistake no gain survives.
 
-**Not worth doing at home:** measuring tab force on a car. At 27 m/s a tab at 15° makes about 110 g of force, in disturbed
+**Not worth doing at home:** measuring tab force on a car. At 27 m/s a tab at 15° makes about 100 g of force, in disturbed
 air. The CFD and the flight are both better.
 
 ## The H242 flight
@@ -197,9 +214,9 @@ fitted each one the way the Dec 6 flight was fitted:
 | Before the flight | 21 % | 17 mm | 48 % | 15 ms | |
 | None | 13 % | 13 mm | 55 % | 14 ms | 0 |
 | One pair of 8° | 6 % | 9 mm | 14 % | 8 ms | 0.1 m |
-| **Three pairs of 4°** | **6 %** | **9 mm** | **18 %** | **9 ms** | **0.1 m** |
-| Three pairs of 8° | 5 % | 8 mm | 10 % | 7 ms | 0.1 m |
-| Three pairs of 12° | 3 % | 7 mm | 6 % | 5 ms | 0.2 m |
+| **Three pairs of 4°** | **6 %** | **10 mm** | **17 %** | **9 ms** | **0.1 m** |
+| Three pairs of 8° | 4 % | 8 mm | 9 % | 6 ms | 0.1 m |
+| Three pairs of 12° | 3 % | 7 mm | 6 % | 5 ms | 0.1 m |
 
 - **What to fly:** +4° for 0.25 s, then -4° for 0.25 s, starting 2.9, 3.9 and 4.9 s after launch, at about 62, 51 and 40 m/s. With the stronger tabs
   this teaches as much as the 8° planned before the CFD. The flight computer does each pair on pitch first and then on yaw.
@@ -231,10 +248,10 @@ The proposed law is the simulator's new law from the GTV Blue work, with one cha
 | Command gain | tab per wanted sideways acceleration | 2.5° per m/s² | 2.5° per m/s² up to 80 m/s, then falling with speed squared (0.4 at 200 m/s) |
 | Rate damping | tab against the turn rate, falling with speed squared | 35° per rad/s at 35 m/s | the same |
 | Tilt hold, motor burning only | tab against the lean | 35° per rad (0.6° per degree) | 8° per rad (0.14° per degree) |
-| Tab limit | | 20° | 20° at low speed; lower at high speed if the CFD hinge torque says so |
+| Tab limit | | 20° | 20°, or 16° (see "Hinge torque on the J350") |
 
-These replace 4, 45 and 60 / 15, which were chosen before the CFD. What counts is gain times tab force, so stronger tabs need smaller gains. **If 15 and
-20° or the flight change the tab force by more than a quarter, choose them again.** They are in one place, `PROPOSED` in `testbed_3in.py`.
+These replace 4, 45 and 60 / 15, which were chosen before the CFD. What counts is gain times tab force, so stronger tabs need smaller gains. **If
+the flight changes the tab force by more than a quarter, choose them again.** They are in one place, `PROPOSED` in `testbed_3in.py`.
 
 ### How close is it to swinging, and how much servo lag is allowed?
 
@@ -247,56 +264,68 @@ rocket (tabs x0.8 to x1.5, balance point and centre of pressure moved):
 
 | Servo lag, total | H242, proposed | H242, today's law, gain 4 | J350, proposed | J350, gains from before the CFD | J350, today's law, gain 4 |
 |---|---|---|---|---|---|
-| 20 ms | 0.29, x8 or more | grows | 0.16, x8 or more | 0.16, x8 or more | grows |
-| 50 ms | 0.22, x8 or more | grows | 0.12, x7.3 | 0.11, x5.2 | grows |
-| **75 ms** (today's estimate) | **0.16, x7.7** | grows | **0.10, x3.6** | 0.05, x1.5 | grows |
-| 100 ms | 0.11, x3.0 | grows | 0.10, x1.9 | grows | grows |
-| 150 ms | 0.07, x2.1 | grows | 0.08, x1.4 | grows | grows |
+| 20 ms | 0.30, x8 or more | grows | 0.16, x8 or more | 0.14, x8 or more | grows |
+| 50 ms | 0.22, x8 or more | grows | 0.12, x6.8 | 0.09, x4.8 | grows |
+| **75 ms** (today's estimate) | **0.16, x7.2** | grows | **0.10, x3.4** | 0.04, x1.4 | grows |
+| 100 ms | 0.11, x2.8 | grows | 0.09, x1.8 | grows | grows |
+| 150 ms | 0.07, x1.9 | grows | 0.08, x1.3 | grows | grows |
 
 - **Acceptable lag:** 75 ms on both motors, measured under load. 100 ms is still fine on the H242 but thin on the J350. Aim for 50 ms.
 - **"Grows" is the worst version, not always the one expected.** With the CFD's own tab force and a 75 ms servo, today's law still flies in the
-  simulator, with tabs busy and turn rates two to three times higher (15°/s on average). On the J350 the calculation already says that the swing
+  simulator, with tabs busy and turn rates two to three times higher (14°/s on average). On the J350 the calculation already says that the swing
   grows there, so that flight is luck, not margin.
 - **What growing looks like,** with tabs x1.5 and a quick 25 ms servo:
 
 | Flight | Average turn rate | Largest lean | Altitude |
 |---|---|---|---|
-| H242, today's law, gain 4 | 93°/s | 40° | 271 m |
+| H242, today's law, gain 4 | 90°/s | 17° | 300 m |
 | H242, proposed | 5°/s | 12° | 352 m |
-| J350, today's law, gain 4 | 483°/s | 45° | 381 m |
+| J350, today's law, gain 4 | 451°/s | 45° | 413 m |
 | J350, proposed | 8°/s | 9° | 1,379 m |
 
 - **The fixed command gain is the problem, not servo lag by itself.** With the fixed gain a quicker servo can even make it worse.
-- **Falling from 35 m/s instead of 80 is too weak.** The H242 then drifts 14 m instead of 4, and the J350 51 m instead of 5.
+- **Falling from 35 m/s instead of 80 is too weak.** The H242 then drifts 14 m instead of 4, and the J350 47 m instead of 5.
 - **Vibration:** the rate damping passes gyro shake on to the servos. On the Dec 6 record (200 samples a second) it would be about
   0.4° of tab. The raw log and this rocket's own vibration are not checked.
 
 ### Hinge torque on the J350
 
-Torque grows with speed squared. Scaled from the CFD at 10° and 80 m/s, 15° at 200 m/s needs about 2.2 kg cm and 20° about 2.9, and the
-servo is listed at 4.6 when stalled. In the simulated flights the tabs are never that far over at top speed:
+Torque grows faster than the tab angle, and with speed squared. The CFD at 80 m/s, scaled to 200 m/s, against the servo's listed stall of 4.6 kg cm:
+
+| Tab at 200 m/s | Hinge torque | Share of stall |
+|---|---|---|
+| 5° | 0.5 kg cm | 11 % |
+| 10° | 1.4 kg cm | 31 % |
+| 15° | 3.1 kg cm | 68 % |
+| 20° | 4.4 to 5.5 kg cm (estimate) | 95 to 120 % |
+
+So the servo may not reach or hold 20° there. With the proposed law the tabs are never that far over at top speed, at most 11° above 150 m/s in the hardest case flown:
 
 | J350 flight | Largest hinge torque |
 |---|---|
-| Proposed law, 4 m/s wind | 0.6 kg cm |
+| Proposed law, 4 m/s wind | 0.8 kg cm |
 | Proposed law, Dec 6 wind | 0.8 kg cm |
-| Today's law, gain 4, 4 m/s wind | 1.0 kg cm |
-| Today's law, gain 4, tabs x1.5 and shaking | 1.8 kg cm |
+| Proposed law, Dec 6 wind, tabs x0.8 and thrust line 3.5 mm off | 1.2 kg cm |
+| Today's law, gain 4, 4 m/s wind | 2.1 kg cm |
+| Today's law, gain 4, tabs x1.5 and shaking | 3.5 kg cm, or more if a stronger tab also loads its hinge more |
 
 The compressible runs at 200 m/s give the real number. Keep the largest torque under half the stall value (2.3 kg cm); if it is higher, let the tab
 limit fall with speed.
+
+**A fixed limit of 16° on the J350 is cheap insurance.** If something does drive the tabs to the limit at 200 m/s, 16° takes about 3.6 kg cm, 78 % of stall.
+It adds half a metre of drift in 4 m/s of wind, and 3 m (15 to 18 m) in the hardest case of the table. Decide after the 200 m/s runs.
 
 ## What has to be true before each flight
 
 ### Before the H242
 
-- [x] CFD at 80 m/s for 0 and 10° of tab and for 5° angle of attack, in `vehicle_estimate.json`.
-- [ ] The same for 15 and 20° of tab.
-- [ ] Tab force between 0.49 and 0.92 N per degree. Outside that, choose the gains again.
+- [x] CFD at 80 m/s for 0, 5, 10 and 15° of tab and for 5° angle of attack, in `vehicle_estimate.json`.
+- [ ] The same for 20° of tab with the hinge gap open. Useful, but not needed for the gains.
+- [ ] Tab force between 0.53 and 0.99 N per degree for small movements. Outside that, choose the gains again.
 - [ ] The new law set in the flight computer with the gains above. **Not today's law at gain 4.**
 - [ ] Mass, balance point and inertia measured in both states.
 - [ ] Servo lag 75 ms or less under load (100 ms at the most), play under 2°, all four zeros within 0.5°.
-- [ ] Built hinge gap the same as the one in the CFD.
+- [ ] Built hinge gap the same as the one in the CFD, and no tab rubbing up to 20°.
 - [ ] `margins_3in_testbed.py` with the measured numbers: damping ratio at least 0.10 and reserve at least x2.
 - [ ] Tab directions checked with the fin ground test, on the day.
 - [ ] Wind 4 m/s or less.
@@ -311,7 +340,7 @@ limit fall with speed.
 - [ ] Command gain that falls with speed in the flight computer, and already flown on the H242. **Do not fly the J350 on the fixed gain of 4.**
 - [ ] Margins with the fitted model: damping ratio at least 0.10 and reserve at least x2 at every speed.
 - [ ] Mass, balance point and inertia measured with the J350 dummy motor.
-- [ ] Wind 4 m/s or less for the first one. In the 8 m/s wind of Dec 6 the simulated rocket stays within 9 m but leans 22°.
+- [ ] Wind 4 m/s or less for the first one. In the 8 m/s wind of Dec 6 the simulated rocket stays within 8 m but leans 21°.
 
 ## What the flight computer needs
 
@@ -333,7 +362,7 @@ The simulator's `control/rate_tilt.py` is the reference for the signs. A test on
 outputs.
 
 **Settings that already exist and have to be right:** station-keeping law selected (the factory default is the other one), tab limit 20° (default 15), command gain (Accel→Fin) 2.5 (default 4), and
-tilt limits above the default 15 and 20°. The simulated rocket leans 10 to 12° in 4 m/s of wind, and up to 22° in 8 m/s. Steering switches off for
+tilt limits above the default 15 and 20°. The simulated rocket leans 10 to 12° in 4 m/s of wind, and up to 21° in 8 m/s. Steering switches off for
 the rest of the flight once the limit is passed. The simulations used 45°.
 
 ### With the new settings left at zero
@@ -342,13 +371,13 @@ Only the fixed command gain would change, in the app. Simulated in 4 m/s of wind
 
 | Flight | Drift | Reserve, 75 ms | Reserve, 20 ms |
 |---|---|---|---|
-| H242, proposed law | 4 m (8) | x7.7 | x8 or more |
+| H242, proposed law | 4 m (9) | x7.2 | x8 or more |
 | H242, today's law, gain 4 | 3 m | **grows** | **grows** |
-| H242, today's law, gain 1.5 | 10 m (15) | x2.3 | x1.6 |
-| H242, today's law, gain 1 | 16 m (26) | x3.4 | x2.4 |
-| J350, proposed law | 5 m (9) | x3.6 | x8 or more |
-| J350, today's law, gain 1 | 6 m (7) | x2.1 | x1.3 |
-| J350, today's law, gain 0.5 | 12 m (25) | x4.2 | x2.5 |
+| H242, today's law, gain 1.5 | 10 m (17) | x2.1 | x1.5 |
+| H242, today's law, gain 1 | 16 m (28) | x3.2 | x2.3 |
+| J350, proposed law | 5 m (8) | x3.4 | x8 or more |
+| J350, today's law, gain 1 | 6 m (8) | x2.0 | x1.2 |
+| J350, today's law, gain 0.5 | 11 m (22) | x3.9 | x2.3 |
 
 So settings alone can still fly the H242 at a gain of 1, for about four times the drift. Gain 3, which this plan allowed before the CFD, is too much.
 
@@ -357,7 +386,8 @@ So settings alone can still fly the H242 at a gain of 1, for about four times th
 | Case | Number it replaces | If it comes out different |
 |---|---|---|
 | `gap_A0_V80` (done) | zero-tab forces, drag | subtract from all the others |
-| `gap_A10_V80` (done), `A15`, `A20_V80` | tab force and where it acts, hinge torque, roll per tab | 0.616 N per degree at 10° was above the first range, so the gains came down. Above 0.92: lower them again. If the force flattens towards 20°, there is less room for wind |
+| `gap_A5`, `A10`, `A15_V80` (done) | tab force and where it acts, hinge torque, roll per tab | the force was above the first range, so the gains came down |
+| `gap_A20_V80` (done, but its mesh closed the hinge line) | the upper end of the force at 20° | a mesh with the gap open replaces the range 11.1-14.7 N |
 | `tilt5_A0_V80` (done) | force at angle of attack, centre of pressure | sets how many degrees the tabs can hold |
 | `tilt5_A10_V80` | tab force while the rocket is tilted | the simulator assumes it does not change |
 | Compressible cases at 200 m/s | tab force and hinge torque on the J350 | set the tab limit and the gains above 80 m/s |
@@ -374,7 +404,7 @@ ordered, run it first, so it has the best chance of finishing before Jan 1 at 3:
 
 ## Two ways to get more wind resistance
 
-These are your design choices, not part of this plan. Rough sums from before the CFD. It shows that more than half of a tab's force sits on the fin
+These are your design choices, not part of this plan. Rough sums from before the CFD. It shows that about half of a tab's force sits on the fin
 ahead of it, so smaller fins also cost tab force, and the first gain below is smaller than it says:
 
 - **Smaller fins, same tabs.** 25 % less fin area would let the tabs hold about 1.4 times the angle, and the rocket would still be about 4.4 calibers
@@ -385,9 +415,9 @@ Weight in the tail helps little: 200 g at the fins gives only about a tenth more
 
 ## What I could not settle
 
-- **Tab force.** 0.62 N per degree is one CFD run at 10°. Open-gap CFD and the Dec 6 flight differ by about 1.3-1.4 times on the GTV Blue, and I do not know why. The 3 in CFD alone will not
+- **Tab force.** The CFD curve is one method on one mesh. Open-gap CFD and the Dec 6 flight differ by about 1.3-1.4 times on the GTV Blue, and I do not know why. The 3 in CFD alone will not
   settle it; the H242 flight should.
-- **Whether tab force keeps growing to 20°**, and at angle of attack. The model assumes a straight line.
+- **Tab force at 20°**, 11.1 to 14.7 N, and whether a tilted rocket changes tab force at all. The model assumes it does not.
 - **Anything about Mach 0.6.** Simple theory says fin lift rises only about 5 %. The model ignores it.
 - **The voltage the servos will get.** The servo is the Corona DS-239HV. It is listed at 4.6 kg cm on 7.4 V but 4.0 on 6.0 V, so at 6.0 V the half-of-stall
   limit for the J350 drops from 2.3 to 2.0 kg cm.

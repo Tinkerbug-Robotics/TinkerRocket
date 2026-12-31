@@ -42,9 +42,38 @@ def test_tab_moment_turns_the_rocket_as_the_file_says():
     base = sim.derivatives(s, t, fin_deflections=np.zeros(4))
     turned = sim.derivatives(s, t, fin_deflections=np.array([0.0, 10.0, 0.0, -10.0]))
     got = np.abs(turned[10:13] - base[10:13]).max()
-    force = 2 * 10 * v["tab"]["force_N_per_deg"]["value"]
+    force = 2 * v["tab"]["curve_80mps"]["force_N"][v["tab"]["curve_80mps"]["tab_deg"].index(10)]
     want = force * (v["tab"]["station_from_nose_m"]["value"] - rd.cg_at(t)) / rd.I_transverse_at(t)
     assert got == pytest.approx(want, rel=0.06)     # the balance point the file's moment is taken about moves a little
+
+
+@pytest.mark.parametrize("deg,force", [(5.0, 3.304), (-10.0, -6.161), (15.0, 8.842)])
+def test_one_tab_pushes_as_hard_as_in_the_cfd(deg, force):
+    """Cases gap_A5, A10 and A15_V80, straight case taken off: the 6-DOF at 80 m/s in air of the CFD's density."""
+    rd = tb.build_rocket("H242", body_lift_K=0.0)
+    sim, t = SixDOF(rd), 5.0
+    s = sim.initial_state(90.0, 0.0).to_array()
+    s[2], s[3:6] = 0.0, (0.0, 0.0, 80.0)
+    a = [sim.derivatives(s, t, fin_deflections=np.array([0.0, d, 0.0, 0.0]))[3:6] for d in (0.0, deg)]
+    side = (a[1] - a[0])[:2]
+    assert np.hypot(*side) * rd.mass_at(t) == pytest.approx(abs(force), rel=0.01)
+    other = sim.derivatives(s, t, fin_deflections=np.array([0.0, -deg, 0.0, 0.0]))[3:5] - a[0][:2]
+    assert np.allclose(other, -side)
+
+
+def test_small_movements_and_20_deg_follow_the_file():
+    v = tb.load_vehicle()["tab"]
+    deg, equal = tb.build_rocket("H242").tab_force_curve
+    assert np.interp(2.0, deg, equal) == pytest.approx(2.0, rel=0.002)       # Kf is the slope of small movements
+    assert v["force_N_at_20deg"]["value"] == v["curve_80mps"]["force_N"][-1]
+    closed = tb.build_rocket("H242", tab_20deg_N=14.7).tab_force_curve
+    assert closed[1][-1] * v["force_N_per_deg"]["value"] == pytest.approx(14.7) and np.allclose(closed[1][:-1], equal[:-1])
+
+
+def test_hinge_torque_is_the_cfd_curve_and_grows_with_speed_squared():
+    v = tb.load_vehicle()["tab"]
+    assert tb.hinge_torque_kgcm(15.0, 80.0, rho=1.225) == pytest.approx(v["hinge_torque_kgcm_15deg_80mps"]["value"])
+    assert tb.hinge_torque_kgcm(-10.0, 200.0, rho=1.225) == pytest.approx(0.231 * 6.25)
 
 
 def test_the_model_gives_back_the_cfd_at_5_deg_angle_of_attack():

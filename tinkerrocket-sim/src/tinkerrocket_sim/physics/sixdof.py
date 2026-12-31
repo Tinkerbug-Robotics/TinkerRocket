@@ -507,6 +507,15 @@ class SixDOF:
                 cf = self.rocket.cruciform_fins
                 V_ratio_sq = (v_air_mag / cf.V_ref) ** 2
                 d0, d1, d2, d3 = fin_deflections  # top, right, bottom, left
+                tab_deg_sq = d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3
+
+                # Optional: tab force that is not proportional to the angle.
+                # (tab angle, angle at which the straight line of Kf / Kt gives
+                # the same force), both from 0 up; the same for negative angles.
+                curve = getattr(self.rocket, 'tab_force_curve', None)
+                if curve is not None:
+                    d = np.asarray(fin_deflections, dtype=float)
+                    d0, d1, d2, d3 = np.sign(d) * np.interp(np.abs(d), *curve)
 
                 # Roll: common-mode deflection (all fins same direction)
                 roll_common = (d0 + d1 + d2 + d3) * 0.25
@@ -555,7 +564,7 @@ class SixDOF:
                 # is normal to the surface, so it leans aft by the deflection.
                 k_tab = getattr(self.rocket, 'tab_drag_per_deg2', 0.0)
                 if k_tab > 0.0:
-                    forces_body[0] -= (k_tab * (d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3)
+                    forces_body[0] -= (k_tab * tab_deg_sq
                                        * q_dyn * self.rocket.reference_area)
             elif abs(fin_tab_deflection_deg) > 0.001:
                 # --- Single fin tab mode (roll-only) ---

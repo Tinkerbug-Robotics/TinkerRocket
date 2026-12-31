@@ -37,7 +37,6 @@ BASE_CONFIG = dict(wind_mult=0.5)
 MOTOR_CONFIG = {"H242": dict(duration=9.5, **tb.PROPOSED["H242"]), "J350": dict(duration=14.0, **tb.PROPOSED["J350"])}
 
 
-
 def _range(block, key):
     """Low and high of a number in vehicle_estimate.json, as factors on its value."""
     x = tb.load_vehicle()[block][key]
@@ -49,6 +48,7 @@ def _pct(f):
 
 
 _tab, _cna, _drag = _range("tab", "force_N_per_deg"), _range("aero", "CNa_per_rad"), _range("aero", "CA_80mps")
+_tab20 = tb.load_vehicle()["tab"]["force_N_at_20deg"]["high"]
 _cp, _lift, _damp = (tb.load_vehicle()["aero"][k] for k in ("cp_from_nose_m", "body_lift_K", "damping_scale"))
 _cp_fwd, _cp_aft = _cp["low"] - _cp["value"], _cp["high"] - _cp["value"]
 
@@ -56,6 +56,7 @@ CASES = {   # name: (rocket changes, configuration changes)
     "Estimate": ({}, {}),
     f"Tab force x{_tab[0]:.1f}": (dict(tab=_tab[0]), {}),
     f"Tab force x{_tab[1]:.1f}": (dict(tab=_tab[1]), {}),
+    f"Tab force at 20 deg {_tab20:g} N": (dict(tab_20deg_N=_tab20), {}),
     f"Fin force {_pct(_cna[0])}": (dict(cna=_cna[0]), {}),
     f"Fin force {_pct(_cna[1])}": (dict(cna=_cna[1]), {}),
     f"Centre of pressure {-1e3 * _cp_fwd:.0f} mm forward": (dict(cp_shift_m=_cp_fwd), {}),
@@ -109,26 +110,25 @@ def metrics(res, limit) -> dict:
     off = np.hypot(fr.e_m, fr.n_m).to_numpy(float)
     fins = d.loc[on, [f"fin{i}_actual" for i in range(1, 5)]].to_numpy(float)
     cmds = d.loc[on, [f"fin{i}_cmd" for i in range(1, 5)]].to_numpy(float)
-    q = 0.5 * 1.21 * d.loc[on, "speed"].to_numpy(float) ** 2
+    torque = tb.hinge_torque_kgcm(np.abs(fins).max(axis=1), d.loc[on, "speed"].to_numpy(float)) if on.any() else np.zeros(1)
     pitch = np.hypot(fr.q_dps, fr.r_dps).to_numpy(float)
     return dict(offset_m=float(off[win].max()), offset_apogee_m=float(off[int(np.argmax(fr.u_m.to_numpy(float)))]),
                 tilt_deg=float(fr.tilt_deg.to_numpy(float)[win].max()), apogee_m=float(res.apogee_m), speed_mps=float(res.max_speed_mps),
                 fin_rms_deg=float(np.sqrt(np.mean(fins ** 2))) if on.any() else 0.0, fin_max_deg=float(np.abs(fins).max()) if on.any() else 0.0,
                 saturated_pct=float(100 * np.mean(np.any(np.abs(cmds) >= limit - 0.01, axis=1))) if on.any() else 0.0,
                 rate_rms_dps=float(np.sqrt(np.mean(pitch[win] ** 2))), steer_end_s=float(end),
-                load=float(np.max(np.abs(fins).max(axis=1) / 15.0 * q / (0.5 * 1.21 * 80 ** 2))) if on.any() else 0.0)
+                hinge_kgcm=float(np.max(torque)))
 
 
 def table(rows) -> None:
     print("| Case | Largest offset, m | Offset at apogee, m | Largest tilt, deg | Turn rate RMS, deg/s | Tab RMS / max, deg | At the limit, % | Hinge torque, kg cm | Apogee, m |")
     print("|---|---|---|---|---|---|---|---|---|")
-    torque = tb.load_vehicle()["tab"]["hinge_torque_kgcm_15deg_80mps"]["value"]
     for case in CASES:
         ms = [r[3] for r in rows if r[1] == case]
         if ms:
             q = {k: float(np.median([m[k] for m in ms])) for k in ms[0]}
             print(f"| {case} | {q['offset_m']:.1f} | {q['offset_apogee_m']:.1f} | {q['tilt_deg']:.1f} | {q['rate_rms_dps']:.0f} "
-                  f"| {q['fin_rms_deg']:.1f} / {q['fin_max_deg']:.1f} | {q['saturated_pct']:.0f} | {torque * q['load']:.1f} | {q['apogee_m']:.0f} |")
+                  f"| {q['fin_rms_deg']:.1f} / {q['fin_max_deg']:.1f} | {q['saturated_pct']:.0f} | {q['hinge_kgcm']:.1f} | {q['apogee_m']:.0f} |")
 
 
 def main() -> int:

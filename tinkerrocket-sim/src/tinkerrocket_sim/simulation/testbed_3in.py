@@ -27,7 +27,7 @@ from . import gtv_blue_f67_20261206 as gtv
 SCENARIO_DIR = Path(__file__).resolve().parents[3] / "scenarios" / "testbed_3in"
 VEHICLE_PATH = SCENARIO_DIR / "vehicle_estimate.json"
 MOTORS = ("H242", "J350")
-# The plan's gains, chosen on 2026-12-31 for the CFD tab force at 10 deg (docs/analysis/3in-testbed-characterization).
+# The plan's gains, chosen on 2026-12-31 for the CFD tab force at 80 m/s (docs/analysis/3in-testbed-characterization).
 # Command gain in deg per m/s2, falling with speed squared above map_v_ref (m/s); rate damping in deg per rad/s at
 # 35 m/s; tilt hold in deg per rad.  They scale with one over the tab force: choose again if it changes.
 PROPOSED = {motor: dict(accel_map=2.5, schedule_map=True, map_v_ref=80.0, rate_gain=35.0, tilt_gain=tilt)
@@ -54,12 +54,14 @@ class TestbedRocket(RocketDefinition):
 def build_rocket(motor: str = "H242", *, vehicle: dict | None = None, tab: float = 1.0, cna: float = 1.0,
                  cp_shift_m: float = 0.0, cg_shift_m: float = 0.0, damping: float | None = None,
                  inertia: float = 1.0, mass: float = 1.0, body_lift_K: float | None = None, drag: float = 1.0,
-                 thrust_offset_mm: tuple = (0.0, 0.0), roll_misalign_deg: float = 0.0) -> TestbedRocket:
+                 thrust_offset_mm: tuple = (0.0, 0.0), roll_misalign_deg: float = 0.0,
+                 tab_20deg_N: float | None = None) -> TestbedRocket:
     """The rocket on ``motor``.
 
     ``tab``, ``cna``, ``inertia``, ``mass`` and ``drag`` are factors, the shifts
     are in metres (+ = aft), ``damping`` and ``body_lift_K`` replace the file's
     values, ``thrust_offset_mm`` is in the simulator's left / up body axes.
+    ``tab_20deg_N`` replaces the force of one tab at 20 deg and 80 m/s.
     """
     v = load_vehicle() if vehicle is None else vehicle
 
@@ -71,7 +73,8 @@ def build_rocket(motor: str = "H242", *, vehicle: dict | None = None, tab: float
     cg0, cg1 = mo["cg_launch_m"] + cg_shift_m, mo["cg_burnout_m"] + cg_shift_m
     cg = 0.5 * (cg0 + cg1)
     v_ref = float(v["tab"]["V_ref_mps"])
-    # For the differential command d1 - d3 the moment is Kt * 2 delta: Kf is one tab's force per degree.
+    # For the differential command d1 - d3 the moment is Kt * 2 delta: Kf is one tab's force per degree,
+    # for small angles.  tab_force_curve bends it.
     kf = val("tab", "force_N_per_deg") * tab
     kt = kf * (val("tab", "station_from_nose_m") - cg)
     kr = kf * val("tab", "roll_radius_m")
@@ -110,8 +113,20 @@ def build_rocket(motor: str = "H242", *, vehicle: dict | None = None, tab: float
     rd.Cd_scale = val("aero", "CA_80mps") * drag / compute_Cd(rd, 80.0, 0.0)
     rd.induced_drag_scale = 0.0
     rd.tab_drag_per_deg2 = val("aero", "tab_drag_per_deg2")
+    force = np.array(v["tab"]["curve_80mps"]["force_N"], dtype=float)
+    if tab_20deg_N is not None:
+        force[-1] = tab_20deg_N
+    rd.tab_force_curve = (np.array(v["tab"]["curve_80mps"]["tab_deg"], dtype=float), force / val("tab", "force_N_per_deg"))
     rd.thrust_offset_m = (thrust_offset_mm[0] * 1e-3, thrust_offset_mm[1] * 1e-3)
     return rd
+
+
+def hinge_torque_kgcm(tab_deg, speed, rho: float = 1.21, vehicle: dict | None = None):
+    """Torque the air puts on one tab's hinge: the CFD's curve at 80 m/s, grown with speed squared."""
+    v = load_vehicle() if vehicle is None else vehicle
+    c = v["tab"]["curve_80mps"]
+    q = rho / 1.225 * (np.asarray(speed, dtype=float) / v["tab"]["V_ref_mps"]) ** 2
+    return np.interp(np.abs(tab_deg), c["tab_deg"], c["hinge_torque_kgcm"]) * q
 
 
 def make_config(*, vehicle: dict | None = None, wind_mult: float = 1.0, servo_tau_s: float | None = None,

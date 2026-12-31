@@ -25,7 +25,9 @@ python3 scripts/pulse_study_3in_testbed.py --flights 60     # what one flight ca
 
 Limits of the model:
 
-- Tab force grows in a straight line with angle and with speed squared.  The CFD has it at 10 deg and 80 m/s only; 15 and 20 deg and 200 m/s will show whether it does.
+- Tab force follows the CFD's curve at 80 m/s (`curve_80mps`: 5, 10 and 15 deg computed, 20 deg continued from them) and grows with speed squared.  200 m/s is not computed yet.
+- `force_N_per_deg` is the slope for small movements.  The margins and the pulse study use that slope alone, the flights use the curve.
+- `tab_20deg_N` in `--rocket` sets the force at 20 deg, for example 14.7 for a hinge gap that closes there.
 - No effect of Mach number.  The J350 reaches about Mach 0.6.
 - The gains are the plan's, `PROPOSED` in `testbed_3in.py`. The tilt hold is one constant while the motor burns: 35 deg per rad on the H242, 8 on the J350.
 - Pad attitude, rail, sensors and the shape of the wind are those of the 2026-12-06 GTV Blue flight.
