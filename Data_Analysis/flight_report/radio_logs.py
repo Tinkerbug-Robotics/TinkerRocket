@@ -18,6 +18,17 @@ that flight's until something says so. In order:
 
 Whichever way a log got here, only this rocket's rows of it are charted, and
 only this flight's where the rows say which flight they are of.
+
+This flight's rows are a stretch of the log, from the pad the rocket left to
+the last row of it in flight or landed, and the ID finds the stretch. The ID
+alone does not say which rows: the rocket takes a flight's ID when it gets
+ready to fly and sends it with its next SLOW frame, so until then its rows
+carry the ID of the flight before, or none, and after the flight they keep
+this one until the next. Where liftoff follows at once, as a simulated
+flight's does, the pad rows and the first rows of the flight carry the earlier
+ID. Taken by ID, flight 50 of 2026-12-31 lost its first five packets, and
+flight 51, left with one pad row, was ranged from the middle of its own
+flight: 213 m where it flew 406 m.
 """
 
 from __future__ import annotations
@@ -42,6 +53,19 @@ ALTITUDE_MATCH_FLOOR_M = 30.0
 
 # How a flight file says a log came to be on the flight (flight_file.BASES),
 # and how this module says it for loose files.
+# What a rocket reports once it has left the pad. Anything else is the pad.
+_FLOWN = ("INFLIGHT", "LANDED")
+
+# Pad rows that do not carry the flight's ID are its own this long before its
+# liftoff. They are where the rocket stood, which the radio section measures
+# range from, and a base station left on holds hours of them.
+PAD_LEAD_S = 60.0
+
+# The ID goes out with every SLOW frame, so the base station has it seconds
+# after the rocket takes it. Rows in flight longer than this before the first
+# one with the ID are an earlier flight's.
+ID_LAG_S = 60.0
+
 BASIS_TEXT = {
     "frames": "the app found the same radio frames in both logs",
     "id": "by the flight ID the rocket sent",
@@ -199,6 +223,66 @@ def _of_rocket(rows: list[dict[str, Any]], who: Identity) -> Optional[list[dict[
     return out
 
 
+def _time_s(row: dict[str, Any]) -> Optional[float]:
+    """When the base station heard the row, on its own clock."""
+    v = row.get("time_ms")
+    try:
+        return None if v is None or v == "" else float(v) / 1000.0
+    except (TypeError, ValueError):
+        return None
+
+
+def _within(earlier: Optional[float], later: Optional[float], limit_s: float) -> bool:
+    """No more than `limit_s` apart. A row with no time is not."""
+    return earlier is not None and later is not None and later - earlier <= limit_s
+
+
+def _of_flight(mine: list[dict[str, Any]], ids: frozenset) -> Optional[list[dict[str, Any]]]:
+    """This flight's rows of this rocket's: each stretch of the log in which it
+    was heard in flight or landed under one of `ids`, from the pad it left to
+    the last such row. None: no row carries one of `ids`.
+
+    A stretch is the rows on the pad and then the rows in flight or landed,
+    up to the next row on the pad. Of the stretch a flight was heard in:
+
+    - the pad rows that carry its ID, and those of the last PAD_LEAD_S before
+      liftoff whatever they carry;
+    - the rows in flight from the liftoff on, where the liftoff was heard (a
+      pad row comes straight before) and the ID came within ID_LAG_S of it.
+      Otherwise from the first row with the ID: two flights with nothing
+      heard between them are told apart by the ID alone;
+    - up to the last row in flight or landed with its ID. The pad rows after
+      that are the next flight's, though they still carry this ID.
+
+    A flight heard under its ID on the pad only keeps the rows with its ID.
+    """
+    named = {i for i, r in enumerate(mine) if _num(r, "flight_id") in ids}
+    if not named:
+        return None
+    flown = [r.get("state") in _FLOWN for r in mine]
+    keep: list[int] = []
+    i, n = 0, len(mine)
+    while i < n:
+        pad_from = i
+        while i < n and not flown[i]:
+            i += 1
+        air_from = i
+        while i < n and flown[i]:
+            i += 1
+        of_it = [k for k in range(air_from, i) if k in named]
+        if not of_it:
+            continue
+        start = of_it[0]
+        liftoff = _time_s(mine[air_from])
+        if start > air_from and air_from > pad_from and _within(liftoff, _time_s(mine[start]), ID_LAG_S):
+            start = air_from
+        from_liftoff = start == air_from
+        keep += [k for k in range(pad_from, air_from)
+                 if k in named or (from_liftoff and _within(_time_s(mine[k]), liftoff, PAD_LEAD_S))]
+        keep += range(start, of_it[-1] + 1)
+    return [mine[k] for k in (keep or sorted(named))]
+
+
 def _altitude_agrees(rows: list[dict[str, Any]], own_peak_m: Optional[float]) -> bool:
     if own_peak_m is None:
         return True
@@ -308,8 +392,8 @@ def rows_of_flight(flight) -> tuple[list[dict[str, Any]], list[str]]:
                 f"{', '.join(str(i) for i in others)}. These charts are of rocket "
                 f"{who.rocket_id}, which this flight log is from.")
         if who.flight_ids:
-            same = [r for r in mine if _num(r, "flight_id") in who.flight_ids]
-            if same:
+            same = _of_flight(mine, who.flight_ids)
+            if same is not None:
                 mine = same
         rows += mine
     return rows, notes

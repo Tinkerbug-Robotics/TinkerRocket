@@ -152,22 +152,29 @@ def _baro(t_us: int, alt_m: float) -> bytes:
     return _record(mini.MSG_BMP585, struct.pack(mini.FMT_BMP585, t_us, 0, int(pa * 64)))
 
 
-def _hdr(seq, kind, rocket, network, version):
-    return struct.pack(bs_log.FMT_LORA_HDR, network, rocket, 0xFF, seq, (version << 4) | kind, 0x30)
+READY, PRELAUNCH, INFLIGHT, LANDED = (bs_log.STATE_NAMES.index(s)
+                                      for s in ("READY", "PRELAUNCH", "INFLIGHT", "LANDED"))
 
 
-def _fast(seq, alt_m, rocket=2, network=7):
+def _hdr(seq, kind, rocket, network, version, state=INFLIGHT):
+    return struct.pack(bs_log.FMT_LORA_HDR, network, rocket, 0xFF, seq, (version << 4) | kind,
+                       state << bs_log.LORA_STATE_SHIFT)
+
+
+def _fast(seq, alt_m, rocket=2, network=7, state=INFLIGHT, ecef=None):
     b = bytearray(bs_log.SIZE_OF_LORA_FAST)
-    b[0:7] = _hdr(seq, bs_log.LORA_FRAME_FAST, rocket, network, bs_log.LORA_PROTO_VERSION_V7)
+    b[0:7] = _hdr(seq, bs_log.LORA_FRAME_FAST, rocket, network, bs_log.LORA_PROTO_VERSION_V7, state)
     b[7] = 11
+    for k, v in enumerate(ecef or ()):
+        b[10 + 3 * k:13 + 3 * k] = int(v).to_bytes(3, "little", signed=True)
     b[7 + 32:7 + 35] = int(alt_m).to_bytes(3, "little")
     return bytes(b)
 
 
-def _slow(seq, flight_id, rocket=2, network=7, v7=False):
+def _slow(seq, flight_id, rocket=2, network=7, v7=False, state=INFLIGHT):
     b = bytearray(bs_log.SIZE_OF_LORA_SLOW_V7 if v7 else bs_log.SIZE_OF_LORA_SLOW)
     b[0:7] = _hdr(seq, bs_log.LORA_FRAME_SLOW, rocket, network,
-                  bs_log.LORA_PROTO_VERSION_V7 if v7 else bs_log.LORA_PROTO_VERSION)
+                  bs_log.LORA_PROTO_VERSION_V7 if v7 else bs_log.LORA_PROTO_VERSION, state)
     if not v7:
         struct.pack_into("<H", b, 7 + 18, flight_id)
     return bytes(b)
@@ -196,10 +203,10 @@ def _rocket_log(path: Path, peak_m: float, frames=()) -> Path:
     return path
 
 
-def _base_log(path: Path, frames, t0_ms=1000) -> Path:
+def _base_log(path: Path, frames, t0_ms=1000, every_ms=200) -> Path:
     blob = bs_log.BS_LOG_MAGIC + bytes([bs_log.BS_LOG_FORMAT_VERSION])
     for i, f in enumerate(frames):
-        rx = struct.pack(bs_log.FMT_BS_RX_HDR, t0_ms + 200 * i, -410, 120, 915_000_000)
+        rx = struct.pack(bs_log.FMT_BS_RX_HDR, t0_ms + every_ms * i, -410, 120, 915_000_000)
         blob += bs_log.PREAMBLE + bytes([bs_log.BS_LORA_RX_MSG, len(rx) + len(f)]) + rx + f + b"\x00\x00"
     path.write_bytes(blob)
     return path
@@ -342,6 +349,99 @@ def test_rows_with_no_flight_id_are_this_rockets(tmp_path):
     flight = Flight.from_bin(_rocket_log(tmp_path / "flight_7.bin", 300, _frames(300, 0, v7=True)))
     rows, _notes = radio_logs.rows_of_flight(flight)
     assert rows and {r["rocket_id"] for r in rows} == {2}
+
+
+def _heard(*steps, at=None, rocket=2, network=7):
+    """Frames as a base station hears one rocket. A step is (state, flight ID):
+    the SLOW frame that carries the ID; or (state, altitudes): a FAST frame for
+    each. `at` gives a FAST frame's position (ECEF metres) from its altitude."""
+    out = []
+    for state, what in steps:
+        if isinstance(what, int):
+            out.append(_slow(len(out), what, rocket, network, state=state))
+        else:
+            out += [_fast(len(out) + k, alt, rocket, network, state=state, ecef=at(alt) if at else None)
+                    for k, alt in enumerate(what)]
+    return out
+
+
+def _rows_of(tmp_path, flight_id, heard, every_ms=200):
+    _base_log(tmp_path / "lora_1.bin", heard, every_ms=every_ms)
+    log = _rocket_log(tmp_path / f"flight_{flight_id}.bin", 300, _frames(300, flight_id))
+    return radio_logs.rows_of_flight(Flight.from_bin(log))[0]
+
+
+def test_the_first_rows_of_a_flight_come_before_its_id(tmp_path):
+    # The rocket took flight 41's ID as it got ready, a moment before liftoff,
+    # and the SLOW frame that carries it went out three FAST frames into the
+    # flight. Until then its rows carry flight 40's: the first five packets of
+    # flight 50 on 2026-12-31 were left out of its report.
+    heard = _heard((READY, 40), (READY, [0] * 6), (INFLIGHT, [60, 140, 220]),
+                   (INFLIGHT, 41), (INFLIGHT, [300, 200, 100, 20]), (LANDED, [0, 0]))
+    flying = [r for r in _rows_of(tmp_path, 41, heard) if r["state"] == "INFLIGHT"]
+    assert [r["flight_id"] for r in flying] == [40, 40, 40, 41, 41, 41, 41, 41]
+    assert [r["pressure_alt"] for r in flying if r["frame"] == "fast"] == [60, 140, 220, 300, 200, 100, 20]
+
+
+def test_the_pad_a_flight_left_is_with_its_rows_and_the_next_pad_is_not(tmp_path):
+    # A row a second. Flight 40; two minutes on the pad, still under its ID;
+    # flight 41, whose ID came a second before liftoff; the pad again.
+    heard = _heard((INFLIGHT, 40), (INFLIGHT, [100, 300, 100]), (LANDED, [0]),
+                   (READY, [0] * 120), (PRELAUNCH, 41),
+                   (INFLIGHT, [100, 300, 100]), (LANDED, [0]), (READY, [0] * 30))
+    rows = _rows_of(tmp_path, 41, heard, every_ms=1000)
+    pad = [r for r in rows if r["state"] in ("READY", "PRELAUNCH")]
+    liftoff = min(r["time_ms"] for r in rows if r["state"] == "INFLIGHT")
+    assert len(pad) == 60, "the last minute before liftoff, whatever ID it carries"
+    assert all(liftoff - 60_000 <= r["time_ms"] < liftoff for r in pad)
+    assert {r["flight_id"] for r in rows if r["state"] in ("INFLIGHT", "LANDED")} == {41}
+    assert rows[-1]["state"] == "LANDED", "the pad after a flight is the next flight's"
+
+    # Flight 40 has no pad of its own in this log. The two minutes after it
+    # carry its ID, and are where flight 41 stood.
+    rows = _rows_of(tmp_path, 40, heard, every_ms=1000)
+    assert {r["state"] for r in rows} == {"INFLIGHT", "LANDED"}
+    assert {r["flight_id"] for r in rows} == {40}
+
+
+def test_rows_in_flight_long_before_the_id_are_an_earlier_flights(tmp_path):
+    # Flight 40 was heard from the pad and for a minute and a half in the air,
+    # then lost. Flight 41 was first heard in the air. Nothing from the pad
+    # between them, so the ID alone tells them apart.
+    heard = _heard((READY, 40), (READY, [0] * 5), (INFLIGHT, [100] * 90),
+                   (INFLIGHT, 41), (INFLIGHT, [300, 150]), (LANDED, [0]))
+    rows = _rows_of(tmp_path, 41, heard, every_ms=1000)
+    assert {r["flight_id"] for r in rows} == {41}
+    assert [r["state"] for r in rows] == ["INFLIGHT"] * 3 + ["LANDED"]
+
+
+def test_a_flight_heard_under_its_id_on_the_pad_only_keeps_those_rows(tmp_path):
+    heard = _heard((INFLIGHT, 40), (INFLIGHT, [300]), (LANDED, [0]), (READY, [0] * 3),
+                   (PRELAUNCH, 41), (PRELAUNCH, [300, 300]))
+    rows = _rows_of(tmp_path, 41, heard)
+    assert [(r["state"], r["flight_id"]) for r in rows] == [("PRELAUNCH", 41)] * 3
+
+
+def _above_the_pad(alt_m):
+    """ECEF metres of a point straight above a pad at 45 N, 90 E."""
+    up = alt_m * 0.7071
+    return (0, 4517591 + up, 4487348 + up)
+
+
+def test_the_radio_section_ranges_a_flight_from_the_pad_it_left(tmp_path):
+    from flight_report.modules import lora_link
+    # Flight 41's ID reached the radio two FAST frames into the flight, so the
+    # pad rows carry flight 40's. With too few pad rows the pad was taken from
+    # the middle of the flight: flight 51 on 2026-12-31 read 213 m for 406 m.
+    heard = _heard((READY, 40), (READY, [0] * 8), (INFLIGHT, [100, 200]), (INFLIGHT, 41),
+                   (INFLIGHT, [300, 250, 150, 50]), (LANDED, [0]), at=_above_the_pad)
+    _base_log(tmp_path / "lora_1.bin", heard)
+    flight = Flight.from_bin(_rocket_log(tmp_path / "flight_7.bin", 300, _frames(300, 41)))
+    result = lora_link.analyze(flight)
+    assert result.error is None
+    assert result.metrics["Packets in flight"] == "7"
+    assert round(result.metrics["Longest range"].value) == 300
+    assert "Below 10° elevation" not in result.metrics
 
 
 # --------------------------------------------------------------------------
