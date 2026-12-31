@@ -110,7 +110,7 @@ this list is CI-enforced for uniqueness.
 | `0xEE` | `ORIENT_CONFIG_MSG` | FC → OC | 1-byte ImuOrientConfigData |
 | `0xF1` | `LORA_MSG` | FC → OC |  |
 | `0xEF` | `FLIGHT_STABILIZATION_CONFIG_PENDING` | OC → FC | OC→FC: payload follows as FLIGHT_STABILIZATION_CONFIG_MSG |
-| `0xF0` | `FLIGHT_STABILIZATION_CONFIG_MSG` | FC → OC | 53-byte FlightStabilizationConfigFrame |
+| `0xF0` | `FLIGHT_STABILIZATION_CONFIG_MSG` | FC → OC | 70-byte FlightStabilizationConfigFrame |
 | `0xF2` | `FIN_CONFIG_PENDING` | OC → FC | OC→FC: payload follows as FIN_CONFIG_MSG |
 | `0xF3` | `FIN_CONFIG_MSG` | FC → OC | 18-byte FinConfigData |
 | `0xF5` | `IMU_RATE_CONFIG_PENDING` | OC → FC | OC→FC: payload follows as IMU_RATE_CONFIG_MSG |
@@ -120,7 +120,7 @@ this list is CI-enforced for uniqueness.
 | `0xF4` | `I2C_TX_RESYNC` | — |  |
 | `0xF9` | `LORA_UPLINK_MSG` | OC → log | OC→self: 13-byte LoRaUplinkData, one per uplink decode, straight to the log |
 | `0xFA` | `FC_BOOT_STATUS_MSG` | FC → OC | FC→OC: 4-byte FcBootStatusData, boot progress during setup_fc only |
-| `0xFB` | `CONFIG_REPORT_MSG` | FC → OC | FC→OC: 214-byte ConfigReportData, everything the app's config |
+| `0xFB` | `CONFIG_REPORT_MSG` | FC → OC | FC→OC: 222-byte ConfigReportData, everything the app's config |
 | `0x90` | `GNSS_SAT_MSG` | FC → OC | FC→OC over I2S: GNSSSatData, per-satellite C/N0 at every GNSS |
 | `0x91` | `RECOVERY_END_PENDING` | OC → FC |  |
 | `0x93` | `ISM6_BATCH_MSG` | FC → OC | FC→OC over I2S: a count byte, then that many ISM6HG256Data records |
@@ -175,7 +175,7 @@ that changes size fails the build rather than corrupting a log silently.
 |--------|-------|
 | `FlightSnapshotData` | 224 |
 | `FlightSettingsData` | 223 |
-| `ConfigReportData` | 214 |
+| `ConfigReportData` | 222 |
 | `GNSSSatData` | 202 |
 | `PadContextNav` | 135 |
 | `AccelCalStatusFrame` | 114 |
@@ -186,11 +186,11 @@ that changes size fails the build rather than corrupting a log silently.
 | `RollProfileData` | 76 |
 | `RollProfileData` | 76 |
 | `AccelCalHighGStatus` | 74 |
+| `FlightStabilizationConfigFrame` | 70 |
 | `GnssClockData` | 68 |
 | `OcIdentityData` | 68 |
 | `LoRaFastData` | 55 |
 | `LoRaFastData` | 55 |
-| `FlightStabilizationConfigFrame` | 53 |
 | `LogBufferStatsData` | 52 |
 | `NonSensorData` | 52 |
 | `NonSensorData` | 52 |
@@ -232,6 +232,7 @@ that changes size fails the build rather than corrupting a log silently.
 | `SensorCalStatusData` | 19 |
 | `FinConfigData` | 18 |
 | `SensorCalApplyData` | 18 |
+| `FlightStabilizationRateTiltData` | 17 |
 | `MMC5983MAData` | 16 |
 | `SimConfigData` | 16 |
 | `RocketStorageStatsData` | 15 |
@@ -248,6 +249,7 @@ that changes size fails the build rather than corrupting a log silently.
 | `PadCalConfigData` | 10 |
 | `BsEventHeader` | 9 |
 | `RollWaypoint` | 9 |
+| `FlightStabilizationRateTiltReport` | 8 |
 | `FlightStabilizationTiltLimitData` | 8 |
 | `ServoTestAnglesData` | 8 |
 | `AntennaOffsetConfigData` | 7 |

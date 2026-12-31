@@ -15,4 +15,9 @@
  "kd_vel_per_s": 0.400000006,
  "flight_stabilization_law": 1,
  "tilt_limit_boost_deg": 25,
- "tilt_limit_coast_deg": 32.5}
+ "tilt_limit_coast_deg": 32.5,
+ "gain_fall_speed_mps": 80,
+ "rate_damp_deg_per_rps": 45,
+ "boost_tilt_deg_per_rad": 60,
+ "fin_pulse_deg": 7.5,
+ "present": 1}

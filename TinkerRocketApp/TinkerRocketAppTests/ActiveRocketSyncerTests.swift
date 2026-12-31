@@ -282,6 +282,29 @@ final class ActiveRocketSyncerTests: XCTestCase {
         XCTAssertEqual(cfg.unreportedGroups(on: nil), [], "not a group of its own")
     }
 
+    /// Firmware with the tilt limits but not the rate and tilt terms: they are
+    /// kept, and only a rocket that uses one is not all there.
+    func testFirmwareWithoutTheRateAndTiltTermsLeavesThemAlone() {
+        var cfg = fullyReportingConfig()
+        cfg.flightStabilizationTilt = RocketFlightStabilizationTilt(boostDeg: 15, coastDeg: 20)
+        var p = RocketProfile.makeDefault(name: "x")
+        XCTAssertTrue(cfg.hasAll(of: .flightStabilization, in: p), "off is what it flies")
+        for term in [\RocketProfile.pnGainFallSpeed, \.pnRateDamp, \.pnBoostTilt, \.pnFinPulseDeg] {
+            var uses = p
+            uses[keyPath: term] = 45
+            XCTAssertFalse(cfg.hasAll(of: .flightStabilization, in: uses))
+        }
+        p.pnRateDamp = 45
+        XCTAssertEqual(BoardRig.read(&p, from: cfg), [])
+        XCTAssertEqual(p.pnRateDamp, 45)
+
+        cfg.flightStabilizationTilt?.rateTilt = RocketFlightStabilizationRateTilt(gainFallSpeed: 0, rateDamp: 0,
+                                                                                 boostTilt: 0, finPulseDeg: 0)
+        XCTAssertTrue(cfg.hasAll(of: .flightStabilization, in: p))
+        XCTAssertEqual(BoardRig.read(&p, from: cfg), [.flightStabilization])
+        XCTAssertEqual(p.pnRateDamp, 0)
+    }
+
     func testTiltLimitsCompareToOneDecimal() {
         var p = RocketProfile.makeDefault(name: "x")
         p.pnTiltLimitBoostDeg = 15.01

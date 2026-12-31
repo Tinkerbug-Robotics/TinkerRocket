@@ -838,6 +838,27 @@ target_include_directories(test_guided_clock_policy PRIVATE
 target_link_libraries(test_guided_clock_policy GTest::gtest_main)
 gtest_discover_tests(test_guided_clock_policy)
 
+# ---------- test_rate_tilt_policy ----------
+# The guided fin command's gain that falls with dynamic pressure, rate damping
+# and boost tilt hold (flight_computer/main/rate_tilt_policy.h, pure), against
+# the simulator's law.
+add_executable(test_rate_tilt_policy test_rate_tilt_policy.cpp)
+target_include_directories(test_rate_tilt_policy PRIVATE
+    ${LIB_DIR}/../projects/flight_computer/main   # rate_tilt_policy.h
+)
+target_link_libraries(test_rate_tilt_policy GTest::gtest_main)
+gtest_discover_tests(test_rate_tilt_policy)
+
+# ---------- test_tab_pulse_policy ----------
+# The deliberate fin pulses in the coast (flight_computer/main/
+# tab_pulse_policy.h, pure).
+add_executable(test_tab_pulse_policy test_tab_pulse_policy.cpp)
+target_include_directories(test_tab_pulse_policy PRIVATE
+    ${LIB_DIR}/../projects/flight_computer/main   # tab_pulse_policy.h
+)
+target_link_libraries(test_tab_pulse_policy GTest::gtest_main)
+gtest_discover_tests(test_tab_pulse_policy)
+
 # ---------- test_ublox_link_watch ----------
 # #1787: a u-blox that goes silent is set up again
 # (TR_GNSSReceiverUBlox_Serial/ublox_link_watch.h); a model of the GNSS poll

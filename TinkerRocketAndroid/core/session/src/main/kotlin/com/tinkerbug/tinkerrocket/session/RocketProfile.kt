@@ -91,6 +91,11 @@ public data class RocketProfile(
     // vertical: boost before burnout, coast after (cmd 65's tail).
     val pnTiltLimitBoostDeg: Float = 15f,  // config::FLIGHT_STABILIZATION_TILT_LIMIT_BOOST_DEG
     val pnTiltLimitCoastDeg: Float = 20f,  // config::FLIGHT_STABILIZATION_TILT_LIMIT_COAST_DEG
+    // The additions to the guided fin command, each off at 0 (cmd 65's tail).
+    val pnGainFallSpeed: Float = 0f,       // config::PN_GAIN_FALL_SPEED_MPS, m/s
+    val pnRateDamp: Float = 0f,            // config::PN_RATE_DAMP_DEG_PER_RPS
+    val pnBoostTilt: Float = 0f,           // config::PN_BOOST_TILT_DEG_PER_RAD
+    val pnFinPulseDeg: Float = 0f,         // config::PN_FIN_PULSE_DEG
     val cameraType: Int = 2,               // config::CAMERA_TYPE (RunCam)
     // #1095 item 2: pad auto-detect (IMU_ORIENT_AUTO), in lockstep with the
     // iOS RocketProfile default and config::BOARD_TO_ROCKET_ORIENT on both
@@ -412,6 +417,10 @@ public object RocketProfileCodec {
         put("pnGuidanceLaw", JsonPrimitive(p.pnFlightStabilizationLaw))
         put("pnTiltLimitBoostDeg", JsonPrimitive(p.pnTiltLimitBoostDeg))
         put("pnTiltLimitCoastDeg", JsonPrimitive(p.pnTiltLimitCoastDeg))
+        put("pnGainFallSpeed", JsonPrimitive(p.pnGainFallSpeed))
+        put("pnRateDamp", JsonPrimitive(p.pnRateDamp))
+        put("pnBoostTilt", JsonPrimitive(p.pnBoostTilt))
+        put("pnFinPulseDeg", JsonPrimitive(p.pnFinPulseDeg))
         put("cameraType", JsonPrimitive(p.cameraType))
         put("imuOrientSetting", JsonPrimitive(p.imuOrientSetting))
         put("imuRateHz", JsonPrimitive(p.imuRateHz))
@@ -562,6 +571,10 @@ public object RocketProfileCodec {
             pnFlightStabilizationLaw = o.int("pnGuidanceLaw") ?: d.pnFlightStabilizationLaw,
             pnTiltLimitBoostDeg = o.float("pnTiltLimitBoostDeg") ?: d.pnTiltLimitBoostDeg,
             pnTiltLimitCoastDeg = o.float("pnTiltLimitCoastDeg") ?: d.pnTiltLimitCoastDeg,
+            pnGainFallSpeed = o.float("pnGainFallSpeed") ?: d.pnGainFallSpeed,
+            pnRateDamp = o.float("pnRateDamp") ?: d.pnRateDamp,
+            pnBoostTilt = o.float("pnBoostTilt") ?: d.pnBoostTilt,
+            pnFinPulseDeg = o.float("pnFinPulseDeg") ?: d.pnFinPulseDeg,
             // Normalize enum-ish ints on load.  Older builds edited these as
             // free-typed numbers, so a stored value can sit outside the range
             // the firmware defines; the pickers that replaced those fields

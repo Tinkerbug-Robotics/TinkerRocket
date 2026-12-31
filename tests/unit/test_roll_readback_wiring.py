@@ -74,12 +74,18 @@ def test_the_oc_takes_the_byte_by_the_reports_length():
     v6 = src.index("if (ver == ConfigReportData::VERSION && payload_len >= kV6Bytes)")
     v5 = src.index("else if (ver == 5U && payload_len >= kV5Bytes)")
     seg = src[v6:v5]
-    assert "has_roll_ctrl = payload_len >= sizeof(ConfigReportData);" in seg
-    assert "memcpy(&incoming, payload, has_roll_ctrl ? sizeof(incoming) : kV6Bytes);" in seg
+    # three lengths: without the byte (213), with it (214), and with the rate and tilt terms behind it (222)
+    assert "has_roll_ctrl = payload_len >= kV6RollBytes;" in seg
+    assert "has_rate_tilt = payload_len >= sizeof(ConfigReportData);" in seg
+    assert ("memcpy(&incoming, payload, has_rate_tilt ? sizeof(incoming) "
+            ": has_roll_ctrl ? kV6RollBytes : kV6Bytes);") in seg
     assert seg.index("has_roll_ctrl = payload_len") < seg.index("memcpy(")
-    assert "has_roll_ctrl = true" not in src, "only the length sets it"
+    assert seg.index("has_rate_tilt = payload_len") < seg.index("memcpy(")
+    assert "has_roll_ctrl = true" not in src and "has_rate_tilt = true" not in src, "only the length sets them"
     assert "constexpr size_t kV6Bytes = offsetof(ConfigReportData, roll_ctrl);" in src
+    assert "constexpr size_t kV6RollBytes = offsetof(ConfigReportData, rate_tilt);" in src
     assert "fc_config_report_has_roll_ctrl = has_roll_ctrl;" in src
+    assert "fc_config_report_has_rate_tilt = has_rate_tilt;" in src
     # the version stays 6, so an OC from before #1708 still reads the report
     types = flat(code(read(os.path.join(IDF, "components", "TR_RocketComputerTypes", "RocketComputerTypes.h"))))
     assert "static constexpr uint8_t VERSION = 6;" in types
@@ -152,7 +158,8 @@ def test_the_readback_serves_roll_readback():
     assert "snapshotConfigReport(&valid, nullptr, nullptr, nullptr, nullptr, nullptr, &has_roll);" in rb
     sig = flat(src[src.index("static inline ConfigReportData snapshotConfigReport("):])
     sig = sig[:sig.index(")")]
-    assert sig.endswith("bool* has_pyro_ascent_out = nullptr, bool* has_roll_ctrl_out = nullptr"), sig
+    assert sig.endswith("bool* has_pyro_ascent_out = nullptr, bool* has_roll_ctrl_out = nullptr, "
+                        "bool* has_rate_tilt_out = nullptr"), sig
     assert "rb.from_fc = RollReadbackPolicy::serveFc(in);" in rb
     assert "in.rail_on = pwr_pin_on;" in rb
 

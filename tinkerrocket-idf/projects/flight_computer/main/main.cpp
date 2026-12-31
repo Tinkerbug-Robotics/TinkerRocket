@@ -78,6 +78,8 @@
 #include "frame_restart_policy.h"   // #1784: after a frame change on the pad the filter starts again at once (host-tested)
 #include "auto_pad_cal_policy.h"    // the pad calibration opened by the FC itself, still and near vertical in PRELAUNCH (host-tested)
 #include "guided_clock_policy.h"    // #1786: the guided branch's step starts over when flight stabilization comes back (host-tested)
+#include "rate_tilt_policy.h"       // rate damping, boost tilt hold and the accel-to-fin gain that falls with speed (host-tested)
+#include "tab_pulse_policy.h"       // measuring fin pulses in the coast, off by default (host-tested)
 #include "mag_reference_policy.h"   // #1788: the magnetometer's reference at the pad datum, or none (host-tested)
 #include "test_mode_gate_policy.h"   // #1137 item 5: the #363 failsafe and the test-command gates
 #include "flight_timeout_policy.h"  // #1753: the INFLIGHT timeout holds for an owed or just-fired channel
@@ -1002,6 +1004,14 @@ static inline bool flightStabilizationTiltLimitValid(float deg)
 {
     return deg > 0.0f && deg <= config::FLIGHT_STABILIZATION_TILT_LIMIT_MAX_DEG;  // false for NaN
 }
+// The additions to the guided pitch/yaw fin command (rate_tilt_policy.h,
+// tab_pulse_policy.h), seeded from config::, all off, and overridden by NVS
+// "gfs"/"grd"/"gbt"/"gpl" and cmd 65's tail (FlightStabilizationRateTiltData).
+static RateTilt::Gains pn_rate_tilt = {config::PN_GAIN_FALL_SPEED_MPS,
+                                       config::PN_RATE_DAMP_DEG_PER_RPS,
+                                       config::PN_BOOST_TILT_DEG_PER_RAD};
+static float    pn_fin_pulse_deg    = config::PN_FIN_PULSE_DEG;
+static TabPulse::Sequence fin_pulses;
 // Drift-Cast geodetic aim point (#435, BLE cmd 28).  RAM ONLY — deliberately
 // never persisted to NVS: a stale wind-compensated target self-applying on a
 // later boot is the hazard; Drift-Cast targets are per-flight ephemeral (the
@@ -1025,6 +1035,10 @@ static float  pn_profile_target_n = config::PN_TARGET_N_M;
 // while flight_stabilization_active (the only condition under which they are logged).
 static float    pn_last_pitch_fin_deg = 0.0f;
 static float    pn_last_yaw_fin_deg   = 0.0f;
+// The accel->fin gain that pass flew (pn_accel_to_fin, reduced at speed), and
+// whether a measuring pulse had one of its axes: for FlightStabilizationIdData.
+static float    pn_last_accel_to_fin  = config::PN_ACCEL_TO_FIN_DEG;
+static bool     pn_last_fin_pulse     = false;
 // Per-fin mixer max_fin clamp mask from the last guided control pass, for the
 // active-frame saturation bits and the 5 Hz final-actuator record.
 static uint8_t  flight_stabilization_mix_sat_mask = 0;
@@ -4031,6 +4045,11 @@ static void buildConfigReport(ConfigReportData &r)
     r.flight_stabilization.flight_stabilization_law     = pn_flight_stabilization_law;
     r.flight_stabilization_tilt.tilt_limit_boost_deg = pn_tilt_limit_boost;
     r.flight_stabilization_tilt.tilt_limit_coast_deg = pn_tilt_limit_coast;
+    // In tenths; every value is within roll_tuning_bounds.h, so it fits.
+    r.rate_tilt.gain_fall_speed_x10 = (uint16_t)lroundf(pn_rate_tilt.gain_fall_speed_mps * 10.0f);
+    r.rate_tilt.rate_damp_x10       = (uint16_t)lroundf(pn_rate_tilt.rate_deg_per_rps * 10.0f);
+    r.rate_tilt.boost_tilt_x10      = (uint16_t)lroundf(pn_rate_tilt.boost_tilt_deg_per_rad * 10.0f);
+    r.rate_tilt.fin_pulse_x10       = (uint16_t)lroundf(pn_fin_pulse_deg * 10.0f);
 
     r.roll = roll_profile;
 
@@ -9611,6 +9630,10 @@ static void setup_fc()
                       (double)pn_tilt_limit_coast, (double)config::FLIGHT_STABILIZATION_TILT_LIMIT_COAST_DEG);
         pn_tilt_limit_coast = config::FLIGHT_STABILIZATION_TILT_LIMIT_COAST_DEG;
     }
+    pn_rate_tilt.gain_fall_speed_mps    = nvsTuning(prefs, "gfs", config::PN_GAIN_FALL_SPEED_MPS, roll_tuning::gainFallSpeedOk);
+    pn_rate_tilt.rate_deg_per_rps       = nvsTuning(prefs, "grd", config::PN_RATE_DAMP_DEG_PER_RPS, roll_tuning::rateDampOk);
+    pn_rate_tilt.boost_tilt_deg_per_rad = nvsTuning(prefs, "gbt", config::PN_BOOST_TILT_DEG_PER_RAD, roll_tuning::boostTiltOk);
+    pn_fin_pulse_deg                    = nvsTuning(prefs, "gpl", config::PN_FIN_PULSE_DEG, roll_tuning::finPulseOk);
     // Fin→servo layout (servo azimuth + reverse), shared by every mix site.
     float fin_az[4] = {
         prefs.getFloat("fa0", config::FIN_AZIMUTH_0_DEG),
@@ -9648,6 +9671,10 @@ static void setup_fc()
     }
     ESP_LOGI(TAG, "  tilt latch: boost %.1f deg, coast %.1f deg",
                   (double)pn_tilt_limit_boost, (double)pn_tilt_limit_coast);
+    ESP_LOGI(TAG, "  gain falls above %.0f m/s, rate damping %.1f deg/(rad/s), boost tilt hold %.1f deg/rad, "
+                  "fin pulses %.1f deg (0 = off)",
+                  (double)pn_rate_tilt.gain_fall_speed_mps, (double)pn_rate_tilt.rate_deg_per_rps,
+                  (double)pn_rate_tilt.boost_tilt_deg_per_rad, (double)pn_fin_pulse_deg);
 #else
     ESP_LOGW(TAG, "Flight stabilization: NOT COMPILED IN (TR_FlightStabilization submodule not initialized — stub active)");
 #endif
@@ -11585,6 +11612,7 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     applyImuRateForFlightPhase();
     flight_stabilization_active = false;
     flight_stabilization_tilt_inhibited = false;   // clear tilt-limit latch
+    fin_pulses.reset();
     flight_stabilization_inhibit_flags = 0;
     roll_speed_gate_open = false;      // re-arm the control-authority speed gate
     roll_speed_gate_warned = false;
@@ -15646,6 +15674,7 @@ static void loop_fc()
                 }
                 flight_stabilization_active = false;
                 flight_stabilization_tilt_inhibited = false;   // clear tilt-limit latch
+                fin_pulses.reset();
                 flight_stabilization.reset();
                 control_mixer.reset();
                 roll_rate_pid_standalone.reset();
@@ -16432,6 +16461,8 @@ static void loop_fc()
                     memcpy(&g, cfg_payload + offsetof(FlightStabilizationConfigFrame, config), sizeof(g));
                     FlightStabilizationTiltLimitData tilt;
                     memcpy(&tilt, cfg_payload + offsetof(FlightStabilizationConfigFrame, tilt), sizeof(tilt));
+                    FlightStabilizationRateTiltData rt;
+                    memcpy(&rt, cfg_payload + offsetof(FlightStabilizationConfigFrame, rate_tilt), sizeof(rt));
                     flight_stabilization_enabled = (g.enable != 0);
                     // Positive/sane values override; out-of-range leaves the default.
                     // #1727: the bounds live in roll_tuning_bounds.h, which the
@@ -16487,6 +16518,25 @@ static void loop_fc()
                                            (double)config::FLIGHT_STABILIZATION_TILT_LIMIT_MAX_DEG,
                                            (double)pn_tilt_limit_coast);
                     }
+                    // The additions to the guided fin command.  0 turns one
+                    // off, so an older app's zero-filled tail is told apart by
+                    // `present`, and changes nothing.
+                    if (rt.present == 0U) {
+                        ESP_LOGI(TAG, "[GUID CFG] no rate and tilt terms in frame (older app) — keeping them");
+                    } else {
+                        const auto take = [](const char* name, float v, bool (*ok)(float), float& held) {
+                            if (ok(v)) held = v;
+                            else ESP_LOGW(TAG, "[GUID CFG] %s %.2f out of range — keeping %.2f",
+                                               name, (double)v, (double)held);
+                        };
+                        take("gain fall speed", rt.gain_fall_speed_mps, roll_tuning::gainFallSpeedOk,
+                             pn_rate_tilt.gain_fall_speed_mps);
+                        take("rate damping", rt.rate_damp_deg_per_rps, roll_tuning::rateDampOk,
+                             pn_rate_tilt.rate_deg_per_rps);
+                        take("boost tilt hold", rt.boost_tilt_deg_per_rad, roll_tuning::boostTiltOk,
+                             pn_rate_tilt.boost_tilt_deg_per_rad);
+                        take("fin pulse", rt.fin_pulse_deg, roll_tuning::finPulseOk, pn_fin_pulse_deg);
+                    }
                     // Aim point.  The FC — not the library — owns magnitude
                     // policy (TR_FlightStabilization.h).  REJECT and keep the previous
                     // point; do NOT clamp, so the flown aim point always equals
@@ -16540,7 +16590,7 @@ static void loop_fc()
                         flightStabilizationFlownTargetSrc(false, pn_target_mode));
                     ESP_LOGI(TAG, "[GUID CFG] en=%s law=%s N=%.1f maxA=%.0f a2f=%.1f maxFin=%.0f "
                                   "minV=%.0f mode=%u alt=%.0f kp=%.2f kd=%.2f aim=(%.1f,%.1f) "
-                                  "tilt=%.1f/%.1f",
+                                  "tilt=%.1f/%.1f fall=%.0f damp=%.1f hold=%.1f pulse=%.1f",
                                   flight_stabilization_enabled ? "ON" : "OFF",
                                   pn_flight_stabilization_law == GUIDE_LAW_STATION_KEEP ? "STATION_KEEP" : "PN",
                                   (double)pn_nav_gain, (double)pn_max_accel, (double)pn_accel_to_fin,
@@ -16548,7 +16598,11 @@ static void loop_fc()
                                   (unsigned)pn_target_mode, (double)pn_target_alt,
                                   (double)pn_kp_pos, (double)pn_kd_vel,
                                   (double)pn_target_e, (double)pn_target_n,
-                                  (double)pn_tilt_limit_boost, (double)pn_tilt_limit_coast);
+                                  (double)pn_tilt_limit_boost, (double)pn_tilt_limit_coast,
+                                  (double)pn_rate_tilt.gain_fall_speed_mps,
+                                  (double)pn_rate_tilt.rate_deg_per_rps,
+                                  (double)pn_rate_tilt.boost_tilt_deg_per_rad,
+                                  (double)pn_fin_pulse_deg);
                     prefs.begin("servo", false);
                     prefs.putBool("guid_en", flight_stabilization_enabled);
                     prefs.putFloat("gng", pn_nav_gain);
@@ -16566,6 +16620,10 @@ static void loop_fc()
                     prefs.putUChar("glw", pn_flight_stabilization_law);
                     prefs.putFloat("gtlb", pn_tilt_limit_boost);
                     prefs.putFloat("gtlc", pn_tilt_limit_coast);
+                    prefs.putFloat("gfs", pn_rate_tilt.gain_fall_speed_mps);
+                    prefs.putFloat("grd", pn_rate_tilt.rate_deg_per_rps);
+                    prefs.putFloat("gbt", pn_rate_tilt.boost_tilt_deg_per_rad);
+                    prefs.putFloat("gpl", pn_fin_pulse_deg);
                     config_report_dirty = true; log_next_report_send = true;   // #915
                     prefs.end();
                     ESP_LOGI(TAG, "[GUID CFG] Saved to NVS");
@@ -16574,10 +16632,11 @@ static void loop_fc()
                 {
                     // #534: this is now ALSO the "OC is older than the
                     // firmware" path — an OC that predates FlightStabilizationConfigFrame
-                    // relays only the 45-byte FlightStabilizationConfigData, which fails
+                    // relays only the 45-byte FlightStabilizationConfigData, and one
+                    // from before the rate and tilt terms 53 bytes; both fail
                     // the cfg_len >= sizeof(FlightStabilizationConfigFrame) gate.  (An
                     // older APP no longer lands here: the OC zero-fills its
-                    // 45-byte frame's tilt tail.)  Echo the lengths so a
+                    // shorter frame's tail.)  Echo the lengths so a
                     // version skew is diagnosable from the log instead of
                     // looking like an I2C fault.  A skewed frame never
                     // matches, so its retries end with the OC's repeat
@@ -17760,6 +17819,23 @@ static void loop_fc()
                     float accel_to_fin = config::GROUND_TEST_ACCEL_TO_FIN;
                     pitch_fin = accel_to_fin * a_body_down;
                     yaw_fin   = accel_to_fin * a_body_right;
+
+                    // The flight's own rate damping and boost tilt hold, by
+                    // the same function, so a wrong sign shows here in the
+                    // hand: at the speed the rate gain is given at, as if the
+                    // motor burned, with the roll loop's deadband on the rates
+                    // for the same reason (below).  Nothing at zero gains.
+                    float w[3];
+                    ekf.getRotRateEst(w);
+                    for (float& w_rps : w) {
+                        if (fabsf(w_rps) < config::GROUND_TEST_ROLL_RATE_DEADBAND_DPS * ((float)M_PI / 180.0f))
+                            w_rps = 0.0f;
+                    }
+                    const RateTilt::Fins fins = RateTilt::addTerms(
+                        {pitch_fin, yaw_fin}, pn_rate_tilt, quat, w,
+                        RateTilt::RATE_REF_SPEED_MPS, RateTilt::RHO_REF_KG_M3, true);
+                    pitch_fin = fins.pitch_deg;
+                    yaw_fin   = fins.yaw_deg;
                 }
                 // else: Roll Only — pitch_fin and yaw_fin stay 0
 
@@ -18375,6 +18451,7 @@ static void loop_fc()
                         // when heading is degraded (it's the gravity-aligned part
                         // of the attitude), so the FC can trust its own estimate.
                         // Latched: once tripped, flight stabilization stays off for the flight.
+                        float lean_deg = 0.0f;   // off vertical, for the fin pulses below
                         {
                             float gq[4];
                             ekf.getQuaternion(gq);
@@ -18383,6 +18460,7 @@ static void loop_fc()
                             if (nose_up >  1.0f) nose_up =  1.0f;
                             if (nose_up < -1.0f) nose_up = -1.0f;
                             float tilt_deg = acosf(nose_up) * (180.0f / (float)M_PI);
+                            lean_deg = tilt_deg;
                             float tilt_limit = burnout_detected
                                 ? pn_tilt_limit_coast
                                 : pn_tilt_limit_boost;
@@ -18491,9 +18569,34 @@ static void loop_fc()
                             float pitch_accel = a_body_down;   // sign verified in sim
                             float yaw_accel   = a_body_right;
 
-                            float accel_to_fin_deg = pn_accel_to_fin;  // app/NVS-tunable (was inline 4.0)
+                            // Air density at this height, as the 500 Hz record's qbar.
+                            const float rho = 2.0f * GpsInsEKF::dynamicPressurePa(
+                                1.0f, (float)(ref_alt_m + pressure_altitude_m));
+                            // app/NVS-tunable, and reduced above a set speed (off by default)
+                            float accel_to_fin_deg = RateTilt::accelToFin(pn_accel_to_fin, pn_rate_tilt, speed, rho);
+                            pn_last_accel_to_fin = accel_to_fin_deg;
                             float pitch_fin = accel_to_fin_deg * pitch_accel;
                             float yaw_fin   = accel_to_fin_deg * yaw_accel;
+
+                            // Rate damping, and the tilt hold while the motor
+                            // burns (rate_tilt_policy.h); nothing at zero gains.
+                            float body_rates_rps[3];   // body FRD, gyro bias removed
+                            ekf.getRotRateEst(body_rates_rps);
+                            const RateTilt::Fins fins = RateTilt::addTerms(
+                                {pitch_fin, yaw_fin}, pn_rate_tilt, quat, body_rates_rps,
+                                speed, rho, !burnout_detected);
+                            pitch_fin = fins.pitch_deg;
+                            yaw_fin   = fins.yaw_deg;
+
+                            // A measuring pulse replaces one axis's steering
+                            // for half a second (tab_pulse_policy.h); none at
+                            // size zero.
+                            const TabPulse::Command pulse = fin_pulses.step(
+                                {pn_fin_pulse_deg, burnout_detected,
+                                 (uint32_t)(now_ms - launch_time_millis), speed, lean_deg});
+                            if (pulse.axis == TabPulse::Axis::Pitch)    pitch_fin = pulse.deg;
+                            else if (pulse.axis == TabPulse::Axis::Yaw) yaw_fin   = pulse.deg;
+                            pn_last_fin_pulse = pulse.axis != TabPulse::Axis::None;
 
                             // Stash for the FlightStabilizationTelemData log frame.
                             pn_last_pitch_fin_deg = pitch_fin;
@@ -19648,8 +19751,10 @@ static void loop_fc()
                             servo_control.getFinCmdDeg(fi) * 100.0f);
                         gid.fin_pulse_us[fi] = (uint16_t)servo_control.getServoPulseUs(fi);
                     }
+                    // What this pass flew; the setting while not steering.
                     gid.accel_to_fin_x1000 = (uint16_t)lroundf(
-                        fmaxf(0.0f, fminf(pn_accel_to_fin * 1000.0f, 65535.0f)));
+                        fmaxf(0.0f, fminf((flight_stabilization_active ? pn_last_accel_to_fin : pn_accel_to_fin)
+                                          * 1000.0f, 65535.0f)));
                     gid.target_e_cm = (int16_t)lroundf(
                         fmaxf(-32767.0f, fminf(pn_target_e * 100.0f, 32767.0f)));
                     gid.target_n_cm = (int16_t)lroundf(
@@ -19664,6 +19769,7 @@ static void loop_fc()
                     if (servo_control.outputsLocked())
                         id_flags |= FLIGHT_STABILIZATION_ID_FLAG_OUTPUTS_LOCKED;
                     if (flight_stabilization_active) {
+                        if (pn_last_fin_pulse) id_flags |= FLIGHT_STABILIZATION_ID_FLAG_FIN_PULSE;
                         id_flags |= (uint16_t)((flight_stabilization_mix_sat_mask & 0x0Fu)
                                                << FLIGHT_STABILIZATION_ID_FLAG_MIXER_SAT_SHIFT);
                         const float a_n = flight_stabilization.getAccelNorthCmd();

@@ -67,7 +67,7 @@ extension BLEDevice {
                          "frv": 0, "frrv": 0],
         "config_guid": ["gng": 5.0, "gma": 20.0, "gaf": 4.0, "gmf": 15.0, "gms": 15.0, "gcd": 0, "gtm": 0, "gte": 0.0,
                         "gtn": 0.0, "gta": 600.0, "gkp": 0.8, "gkd": 1.5, "glw": 0, "gen": false],
-        "config_tilt": ["gtlb": 15.0, "gtlc": 20.0],
+        "config_tilt": ["gtlb": 15.0, "gtlc": 20.0, "gfs": 0.0, "grd": 0.0, "gbt": 0.0, "gpl": 0.0],
         "config_roll": ["n": 0, "wp": [Any]()],
     ]
 

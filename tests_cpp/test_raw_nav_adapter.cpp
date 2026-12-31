@@ -660,6 +660,60 @@ TEST(RawNavAdapter, TheRollsRailIsTurnedAtTheFiltersRollRateNotHeld)
     EXPECT_NEAR(q[0], 1.0f, 1e-6f);
 }
 
+TEST(RawNavAdapter, TheBodyRateIsTheLatestTicksLessTheGyroBias)
+{
+    // What the guided branch's rate damping reads (GpsInsEKF::getRotRateEst):
+    // the gyro less the bias, zero through a shock's hold, and through the
+    // roll's rail the filter's roll rate, with 0 about a lost axis.
+    const uint32_t t0 = 9000000;
+    const float f[3] = {20.0f, 0.0f, 0.0f};
+    const float w[3] = {1.0f, 0.5f, -0.25f};
+    ShadowLink link;
+    RawNavAdapter ekf;
+    ekf.attach(&link);
+    ekf.setShockGateSettle(50000);
+    ekf.setRollThrough(true);
+    float r[3] = {9.0f, 9.0f, 9.0f};
+    ekf.getRotRateEst(r);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(r[i], 0.0f) << i;                   // no tick yet
+    ekf.noteImu(tick(t0 - 2500, f, w));
+    ekf.getRotRateEst(r);                             // before the filter runs: the start's bias, none here
+    for (int i = 0; i < 3; ++i)
+        EXPECT_FLOAT_EQ(r[i], w[i]) << i;
+
+    ShadowNav n = levelNav(t0);
+    n.gyro_bias[0] = 0.02f;
+    n.gyro_bias[1] = -0.01f;
+    n.gyro_bias[2] = 0.03f;
+    n.roll_through = gnss_raw::kNavRollThrough;
+    n.roll_rate = 100.0f;
+    link.nav.write(n);
+    ekf.refresh(t0 + 500);
+    ekf.noteImu(tick(t0 + 2500, f, w));
+    ekf.getRotRateEst(r);
+    EXPECT_FLOAT_EQ(r[0], 0.98f);
+    EXPECT_FLOAT_EQ(r[1], 0.51f);
+    EXPECT_FLOAT_EQ(r[2], -0.28f);
+
+    gnss_raw::ShadowImu rail = tick(t0 + 5000, f, w);
+    rail.flags = gnss_raw::kShadowInFlight | gnss_raw::kShadowGyroRailed;
+    rail.gyro_lost = 0x03;                            // body x and y, z good
+    ekf.noteImu(rail);
+    ekf.getRotRateEst(r);
+    EXPECT_FLOAT_EQ(r[0], 100.0f);
+    EXPECT_EQ(r[1], 0.0f);
+    EXPECT_FLOAT_EQ(r[2], -0.28f);
+
+    gnss_raw::ShadowImu shock = tick(t0 + 7500, f, w);
+    shock.flags = gnss_raw::kShadowInFlight | gnss_raw::kShadowAccelRailed;
+    ekf.noteImu(shock);
+    EXPECT_TRUE(ekf.shockGateHeld());
+    ekf.getRotRateEst(r);
+    for (int i = 0; i < 3; ++i)
+        EXPECT_EQ(r[i], 0.0f) << i;
+}
+
 TEST(RawNavAdapter, ANewStateFromTheFilterStartsTheForwardOver)
 {
     // Each state the filter publishes already holds the ticks up to its own:

@@ -606,10 +606,18 @@ TEST(RocketComputerTypes, FlightStabilizationConfigFrame_Layout) {
     EXPECT_EQ(sizeof(FlightStabilizationTiltLimitData), 8u);
     EXPECT_EQ(offsetof(FlightStabilizationTiltLimitData, tilt_limit_boost_deg), 0u);
     EXPECT_EQ(offsetof(FlightStabilizationTiltLimitData, tilt_limit_coast_deg), 4u);
-    EXPECT_EQ(sizeof(FlightStabilizationConfigFrame), 53u);
-    EXPECT_EQ(offsetof(FlightStabilizationConfigFrame, config), 0u);
-    EXPECT_EQ(offsetof(FlightStabilizationConfigFrame, tilt),   45u);
-    // Still fits the OC->FC combined-read window: 10 + 4 + 1 + 1 + 53 + 2 = 71.
+    // v4: the rate and tilt terms appended at 53, for the same reason.
+    EXPECT_EQ(sizeof(FlightStabilizationRateTiltData), 17u);
+    EXPECT_EQ(offsetof(FlightStabilizationRateTiltData, gain_fall_speed_mps),    0u);
+    EXPECT_EQ(offsetof(FlightStabilizationRateTiltData, rate_damp_deg_per_rps),  4u);
+    EXPECT_EQ(offsetof(FlightStabilizationRateTiltData, boost_tilt_deg_per_rad), 8u);
+    EXPECT_EQ(offsetof(FlightStabilizationRateTiltData, fin_pulse_deg),         12u);
+    EXPECT_EQ(offsetof(FlightStabilizationRateTiltData, present),               16u);
+    EXPECT_EQ(sizeof(FlightStabilizationConfigFrame), 70u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigFrame, config),     0u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigFrame, tilt),      45u);
+    EXPECT_EQ(offsetof(FlightStabilizationConfigFrame, rate_tilt), 53u);
+    // Still fits the OC->FC combined-read window: 10 + 4 + 1 + 1 + 70 + 2 = 88.
     EXPECT_LE(10u + 4u + 1u + 1u + sizeof(FlightStabilizationConfigFrame) + 2u, 96u);
 
     // A 45-byte frame from an older app, as the OC relays it: copied into a
@@ -625,6 +633,18 @@ TEST(RocketComputerTypes, FlightStabilizationConfigFrame_Layout) {
     EXPECT_EQ((unsigned)f.config.flight_stabilization_law, (unsigned)GUIDE_LAW_STATION_KEEP);
     EXPECT_EQ(f.tilt.tilt_limit_boost_deg, 0.0f);
     EXPECT_EQ(f.tilt.tilt_limit_coast_deg, 0.0f);
+    EXPECT_EQ((unsigned)f.rate_tilt.present, 0u);
+
+    // A 53-byte frame from an app that knows the tilt limits but not the rate
+    // and tilt terms: `present` 0 says so, or their zeros would read as "off"
+    // and an older app would switch off what a newer one set.
+    FlightStabilizationTiltLimitData t{};
+    t.tilt_limit_boost_deg = 25.0f; t.tilt_limit_coast_deg = 32.5f;
+    memcpy(frame + sizeof(g), &t, sizeof(t));
+    memcpy(&f, frame, sizeof(f));
+    EXPECT_FLOAT_EQ(f.tilt.tilt_limit_boost_deg, 25.0f);
+    EXPECT_FLOAT_EQ(f.tilt.tilt_limit_coast_deg, 32.5f);
+    EXPECT_EQ((unsigned)f.rate_tilt.present, 0u);
 }
 
 TEST(RocketComputerTypes, PyroConfigFrame_Layout) {
@@ -1447,9 +1467,10 @@ TEST(LoraMinValidSnrDb, AcceptsGenuineBorderlinePackets) {
 TEST(RocketComputerTypes, ConfigReportData_Layout) {
     // v6: v5's 209 bytes (v4's 201 + the 8-byte flight stabilization tilt limits) + the
     // 4-byte ascent tilt lockouts = 213, + #1708's 1-byte roll-control flags
-    // = 214, still version 6 (told apart by length).
+    // = 214, + the 8-byte rate and tilt terms = 222, both still version 6
+    // (told apart by length).
     EXPECT_EQ(ConfigReportData::VERSION, 6u);
-    EXPECT_EQ(sizeof(ConfigReportData), 214u);
+    EXPECT_EQ(sizeof(ConfigReportData), 222u);
     // Rides the same I2S frame path as everything else FC→OC.
     EXPECT_LE(sizeof(ConfigReportData), MAX_PAYLOAD);
 
@@ -1504,7 +1525,16 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
     // before #1708 reads a 214-byte frame's first 213 bytes as it always did.
     EXPECT_EQ(offsetof(ConfigReportData, roll_ctrl),        213u);
     EXPECT_EQ(offsetof(ConfigReportData, roll_ctrl) + sizeof(uint8_t),
+              offsetof(ConfigReportData, rate_tilt));
+    // The rate and tilt terms, in tenths, appended the same way: an OC from
+    // before them reads a 222-byte frame's first 214 bytes.
+    EXPECT_EQ(offsetof(ConfigReportData, rate_tilt),        214u);
+    EXPECT_EQ(offsetof(ConfigReportData, rate_tilt) + sizeof(FlightStabilizationRateTiltReport),
               sizeof(ConfigReportData));
+    EXPECT_EQ(offsetof(FlightStabilizationRateTiltReport, gain_fall_speed_x10), 0u);
+    EXPECT_EQ(offsetof(FlightStabilizationRateTiltReport, rate_damp_x10),       2u);
+    EXPECT_EQ(offsetof(FlightStabilizationRateTiltReport, boost_tilt_x10),      4u);
+    EXPECT_EQ(offsetof(FlightStabilizationRateTiltReport, fin_pulse_x10),       6u);
 
     // The starts are the running sum of the nested sizes — spelled out so a
     // nested struct that grows fails HERE, naming itself, instead of only
@@ -1542,7 +1572,8 @@ TEST(RocketComputerTypes, ConfigReportData_Layout) {
 // implies (its CONFIG_REPORT_MSG handler): each is the whole of the next
 // version's prefix, and a v6 report copied whole carries the antenna, the
 // tilt limits and the ascent tilt lockouts at the offsets the FC wrote them,
-// and a 214-byte one the roll byte (#1708).
+// and a 214-byte one the roll byte (#1708), and a 222-byte one the rate and
+// tilt terms.
 TEST(RocketComputerTypes, ConfigReportData_V5PrefixRoundTrip) {
     ConfigReportData r;
     memset(&r, 0, sizeof(r));
@@ -1558,15 +1589,27 @@ TEST(RocketComputerTypes, ConfigReportData_V5PrefixRoundTrip) {
     r.pyro_ascent.max_tilt_deg[2] = 25;
     r.pyro_ascent.max_tilt_deg[3] = 15;
     r.roll_ctrl = (uint8_t)(1U << ConfigReportData::RC_GAIN_SCHED);   // roll control off, gain schedule on
+    r.rate_tilt = {800, 450, 600, 80};   // 80 m/s, 45 deg per rad/s, 60 deg per rad, 8 deg
     uint8_t wire[sizeof(ConfigReportData)];
     memcpy(wire, &r, sizeof(r));
 
-    // an OC reading the whole 214-byte frame
+    // a 214-byte v6 frame, or an OC from before the rate and tilt terms: the
+    // roll byte arrives, the terms stay the zeros the OC never serves
+    ConfigReportData roll_only = {};
+    memcpy(&roll_only, wire, offsetof(ConfigReportData, rate_tilt));
+    EXPECT_EQ((unsigned)roll_only.roll_ctrl, 2u);
+    EXPECT_EQ((unsigned)roll_only.rate_tilt.rate_damp_x10, 0u);
+
+    // an OC reading the whole 222-byte frame
     ConfigReportData full = {};
     memcpy(&full, wire, sizeof(full));
     EXPECT_EQ(full.pyro_ascent.max_tilt_deg[2], 25u);
     EXPECT_EQ(full.pyro_ascent.max_tilt_deg[3], 15u);
     EXPECT_EQ((unsigned)full.roll_ctrl, 2u);
+    EXPECT_EQ((unsigned)full.rate_tilt.gain_fall_speed_x10, 800u);
+    EXPECT_EQ((unsigned)full.rate_tilt.rate_damp_x10,       450u);
+    EXPECT_EQ((unsigned)full.rate_tilt.boost_tilt_x10,      600u);
+    EXPECT_EQ((unsigned)full.rate_tilt.fin_pulse_x10,        80u);
 
     // a 213-byte v6 frame (an FC from before #1708), or an OC from before it
     // reading a 214-byte one's first 213: the ascent tilt lockouts arrive,

@@ -137,6 +137,12 @@ enum SettingsLimits {
         if ![s.pnTiltLimitBoostDeg, s.pnTiltLimitCoastDeg].allSatisfy({ isAboveZero($0, upTo: 60) }) {
             return "the tilt limits must be above 0, up to 60°"
         }
+        if s.pnGainFallSpeed != 0 && !(20...400).contains(s.pnGainFallSpeed) {
+            return "Gain Falls Above must be 0 (off), or 20 to 400 m/s"
+        }
+        if !(0...200).contains(s.pnRateDamp) { return "Rate Damping must be 0 to 200" }
+        if !(0...200).contains(s.pnBoostTilt) { return "Boost Tilt Hold must be 0 to 200" }
+        if !(0...15).contains(s.pnFinPulseDeg) { return "Fin Pulses must be 0 to 15°" }
         // The aim point is read only for the point target.
         if s.pnTargetMode == 1 && !(hypot(s.pnTargetE, s.pnTargetN) <= 100) {
             return "the aim point must be within 100 m of the pad"

@@ -224,6 +224,10 @@ struct RocketSettingsPage: View {
     @State private var sPnKdVel = ""
     @State private var sPnTiltBoost = ""
     @State private var sPnTiltCoast = ""
+    @State private var sPnGainFall = ""
+    @State private var sPnRateDamp = ""
+    @State private var sPnBoostTilt = ""
+    @State private var sPnFinPulse = ""
 
     /// Flight stabilization's Reverse Drift Cast sheet (docs/plans/rockets-and-devices.md).
     @State private var showReverseDriftCast = false
@@ -313,6 +317,7 @@ struct RocketSettingsPage: View {
         case guidTargetAlt, guidNavGain, guidMaxAccel, guidAccelToFin, guidMaxFin, guidMinSpeed
         case guidKpPos, guidKdVel
         case guidTiltBoost, guidTiltCoast
+        case guidGainFall, guidRateDamp, guidBoostTilt, guidFinPulse
         case wpTime(Int), wpAngle(Int)
         case drogueRate, mainRate, mainDeployAlt, apogee
         case antennaX, antennaY, antennaZ
@@ -353,7 +358,8 @@ struct RocketSettingsPage: View {
         case .pidKp, .pidKi, .pidKd, .pidMin, .pidMax: return .pid
         case .rollDelay, .rollMinSpeed, .rateCap, .kpAngle, .integralSep: return .rollControl
         case .guidTargetAlt, .guidNavGain, .guidMaxAccel, .guidAccelToFin, .guidMaxFin, .guidMinSpeed,
-             .guidKpPos, .guidKdVel, .guidTiltBoost, .guidTiltCoast: return .flightStabilization
+             .guidKpPos, .guidKdVel, .guidTiltBoost, .guidTiltCoast,
+             .guidGainFall, .guidRateDamp, .guidBoostTilt, .guidFinPulse: return .flightStabilization
         case .wpTime, .wpAngle: return .rollWaypoints
         case .drogueRate, .mainRate, .mainDeployAlt, .apogee: return .recovery
         case .antennaX, .antennaY, .antennaZ: return .antennaOffset
@@ -1225,6 +1231,7 @@ struct RocketSettingsPage: View {
             if profile.flightStabilizationEnabled { flightStabilizationActivationFields }
             flightStabilizationSpeedCopy
             flightStabilizationTiltFields
+            flightStabilizationRateTiltFields
             refusedRow(.flightStabilization)
         }
     }
@@ -1399,6 +1406,49 @@ struct RocketSettingsPage: View {
                 Text("deg").foregroundColor(.secondary)
             }
             Text("Flight stabilization shuts off for the rest of the flight if the rocket tilts past this from vertical. Boost is before burnout, coast after. 1\u{2013}60\u{00B0}.")
+                .font(.caption).foregroundColor(.secondary)
+        }
+    }
+
+    /// The additions to the guided fin command, shared by both laws; each is
+    /// off at 0.
+    @ViewBuilder private var flightStabilizationRateTiltFields: some View {
+        Group {
+            HStack {
+                Text("Gain Falls Above")
+                Spacer()
+                TextField("0", text: $sPnGainFall)
+                    .keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 80)
+                    .focused($focusedField, equals: .guidGainFall)
+                Text("m/s").foregroundColor(.secondary)
+            }
+            HStack {
+                Text("Rate Damping")
+                Spacer()
+                TextField("0", text: $sPnRateDamp)
+                    .keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 80)
+                    .focused($focusedField, equals: .guidRateDamp)
+                Text("\u{00B0} per rad/s").foregroundColor(.secondary)
+            }
+            HStack {
+                Text("Boost Tilt Hold")
+                Spacer()
+                TextField("0", text: $sPnBoostTilt)
+                    .keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 80)
+                    .focused($focusedField, equals: .guidBoostTilt)
+                Text("\u{00B0} per rad").foregroundColor(.secondary)
+            }
+            Text("Each is off at 0. Above the first speed, Accel\u{2192}Fin falls with speed squared. Rate Damping moves the fins against the turn rate (set for 35 m/s). Boost Tilt Hold moves them against the lean while the motor burns.")
+                .font(.caption).foregroundColor(.secondary)
+            HStack {
+                Text("Fin Pulses")
+                Spacer()
+                TextField("0", text: $sPnFinPulse)
+                    .keyboardType(.decimalPad).multilineTextAlignment(.trailing).frame(width: 80)
+                    .focused($focusedField, equals: .guidFinPulse)
+                Text("deg").foregroundColor(.secondary)
+            }
+            Text("Short test movements in the coast, 2.9 to 5.9 s after launch, to measure the fins. Only from 30 to 70 m/s and within 20\u{00B0} of vertical. 0 turns them off.")
                 .font(.caption).foregroundColor(.secondary)
         }
     }
@@ -1601,6 +1651,10 @@ struct RocketSettingsPage: View {
             sPnKdVel = formatDecimal(Double(p.pnKdVel))
             sPnTiltBoost = formatDecimal(Double(p.pnTiltLimitBoostDeg))
             sPnTiltCoast = formatDecimal(Double(p.pnTiltLimitCoastDeg))
+            sPnGainFall = formatDecimal(Double(p.pnGainFallSpeed))
+            sPnRateDamp = formatDecimal(Double(p.pnRateDamp))
+            sPnBoostTilt = formatDecimal(Double(p.pnBoostTilt))
+            sPnFinPulse = formatDecimal(Double(p.pnFinPulseDeg))
             ConfigGroup.flightStabilization.copy(from: p, into: &filled)
         case .rollWaypoints:
             rollWaypoints = p.rollWaypoints.map { WaypointFields($0) }
@@ -1784,6 +1838,10 @@ struct RocketSettingsPage: View {
             // anything else, so clamp to what it will fly.
             $0.pnTiltLimitBoostDeg = typed(sPnTiltBoost, \.pnTiltLimitBoostDeg, in: 1...60)
             $0.pnTiltLimitCoastDeg = typed(sPnTiltCoast, \.pnTiltLimitCoastDeg, in: 1...60)
+            $0.pnGainFallSpeed = typed(sPnGainFall, \.pnGainFallSpeed, in: 0...400)
+            $0.pnRateDamp = typed(sPnRateDamp, \.pnRateDamp, in: 0...200)
+            $0.pnBoostTilt = typed(sPnBoostTilt, \.pnBoostTilt, in: 0...200)
+            $0.pnFinPulseDeg = typed(sPnFinPulse, \.pnFinPulseDeg, in: 0...15)
         }
         fill(.flightStabilization)
     }

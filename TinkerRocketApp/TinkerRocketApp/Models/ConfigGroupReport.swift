@@ -51,7 +51,9 @@ extension ConfigGroup {
             let target = a.pnTargetMode == b.pnTargetMode && same(\.pnTargetE, 1)
                 && same(\.pnTargetN, 1) && same(\.pnTargetAltM, 1)
             let tilt = same(\.pnTiltLimitBoostDeg, 1) && same(\.pnTiltLimitCoastDeg, 1)
-            return [a.flightStabilizationEnabled == b.flightStabilizationEnabled, law && target && tilt]
+            let rateTilt = same(\.pnGainFallSpeed, 1) && same(\.pnRateDamp, 1)
+                && same(\.pnBoostTilt, 1) && same(\.pnFinPulseDeg, 1)
+            return [a.flightStabilizationEnabled == b.flightStabilizationEnabled, law && target && tilt && rateTilt]
         case .pyro:
             return [zip(ActiveRocketSyncer.pyroChannels(a), ActiveRocketSyncer.pyroChannels(b))
                 .allSatisfy { Self.sameOnWire($0, $1) }]
@@ -194,6 +196,12 @@ extension RocketConfig {
                 p.pnTiltLimitBoostDeg = t.boostDeg
                 p.pnTiltLimitCoastDeg = t.coastDeg
             }
+            if let r = flightStabilizationTilt?.rateTilt {
+                p.pnGainFallSpeed = r.gainFallSpeed
+                p.pnRateDamp = r.rateDamp
+                p.pnBoostTilt = r.boostTilt
+                p.pnFinPulseDeg = r.finPulseDeg
+            }
         case .finLayout:
             // Azimuths come back as degrees; the settings hold the ring slot
             // each servo sits in, which is what the screen edits.
@@ -253,7 +261,13 @@ extension RocketConfig {
     func hasAll(of group: ConfigGroup, in settings: RocketProfile) -> Bool {
         switch group {
         case .rollControl: return rollMinSpeedMps != nil
-        case .flightStabilization: return flightStabilizationTilt != nil
+        case .flightStabilization:
+            // Firmware from before the rate and tilt terms flies without them,
+            // which is all a rocket that has them off asks for.
+            return flightStabilizationTilt != nil
+                && (flightStabilizationTilt?.rateTilt != nil
+                    || [settings.pnGainFallSpeed, settings.pnRateDamp, settings.pnBoostTilt,
+                        settings.pnFinPulseDeg].allSatisfy { $0 == 0 })
         case .gnssLog: return gnssLogSetting != nil
         case .antennaOffset: return antennaOffset != nil
         case .battery: return batteryType != nil

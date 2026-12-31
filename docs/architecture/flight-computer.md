@@ -662,6 +662,40 @@ of the flight and the vehicle reverts to roll-only. Before the activation gates 
 whenever the EKF is unhealthy, the control path falls back to a pure gyro rate-null that
 needs no state estimate at all.
 
+**Four additions to the guided fin command, each off at 0.** The law turns the wanted
+sideways acceleration into pitch and yaw fin angles with one fixed gain, `accel_to_fin`
+(degrees of fin per m/s²). The same fin angle pushes harder with the square of the speed,
+so a gain that suits 80 m/s is several times too strong at 200 m/s, and nothing in the law
+opposes a turn rate. The additions come after that gain, in both laws
+(`rate_tilt_policy.h`, host-tested against the simulator's code), set from the app with
+command 65:
+
+| Setting | NVS | What it does |
+|---|---|---|
+| Gain Falls Above (m/s) | `gfs` | above this speed at sea level air density, `accel_to_fin` falls with dynamic pressure; below it, it is unchanged |
+| Rate Damping (° per rad/s) | `grd` | fin against the pitch and yaw rate; given at 35 m/s and scaled by dynamic pressure, at most 4 times as much (below about 18 m/s) |
+| Boost Tilt Hold (° per rad) | `gbt` | fin against the lean from vertical, only until burnout |
+| Fin Pulses (°) | `gpl` | short measuring movements in the coast, below |
+
+With all four at 0 the fin command is bit for bit the one the law gave without them. A
+setting out of range, or a value that is not finite, adds nothing. The turn rate is the
+navigation filter's (the gyro less its bias, none during a shock's hold), from whichever
+filter flies: `RawNavAdapter` answers for the raw-GNSS filter as `GpsInsEKF` does.
+
+The pulses (`tab_pulse_policy.h`) are for measuring how strongly the fins turn a new
+airframe. Six pairs, pitch and yaw in turn, run from 2.9 s to 5.9 s after launch, each
++size for 0.25 s then −size for 0.25 s. A pulse replaces the steering of its own axis; the
+other axis and the roll go on. They run only after burnout, between 30 and 70 m/s and
+within 20° of vertical, and a pair that loses one of those stops and is not finished.
+
+The fin ground test runs the same rate damping and tilt hold, as at 35 m/s with the motor
+burning, so a wrong sign shows in the hand. It runs no pulses. The 500 Hz log record
+(`FlightStabilizationIdData`) carries the gain each pass flew, not the setting, and marks
+the passes with a pulse; the launch config snapshot carries the four settings. An app from
+before them leaves them as they are (`FlightStabilizationRateTiltData::present`). An out
+computer from before them relays a shorter frame, which the flight computer refuses and
+logs, so both computers are updated together.
+
 **When flight stabilization comes back, its step starts over (#1786).** Flight stabilization drops out for any
 pass that does not take the guided branch, such as an unhealthy EKF (on the raw images, a
 filter that stopped, or one restarting in flight) or a stale IMU. In a sim, or a restored

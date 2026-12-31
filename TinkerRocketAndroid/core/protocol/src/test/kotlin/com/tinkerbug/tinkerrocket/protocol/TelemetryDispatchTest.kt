@@ -537,6 +537,19 @@ class TelemetryDispatchTest {
     }
 
     @Test
+    fun `config_tilt carries the rate and tilt terms, all four or none`() {
+        val limits = """{"type":"config_tilt","gtlb":15.0,"gtlc":20.0"""
+        val msg = assertIs<TelemetryCharMessage.ConfigTilt>(
+            TelemetryDispatch.parse("""$limits,"gfs":80.0,"grd":45.0,"gbt":60.0,"gpl":7.5}"""),
+        )
+        assertEquals(FlightStabilizationRateTilt(80f, 45f, 60f, 7.5f), msg.tilt?.rateTilt)
+        val short = assertIs<TelemetryCharMessage.ConfigTilt>(
+            TelemetryDispatch.parse("""$limits,"gfs":80.0,"grd":45.0,"gbt":60.0}"""),
+        )
+        assertEquals(FlightStabilizationTilt(boostDeg = 15f, coastDeg = 20f), short.tilt)
+    }
+
+    @Test
     fun `config_tilt missing either key is malformed`() {
         for (frame in listOf(
             """{"type":"config_tilt","gtlb":15.0}""",

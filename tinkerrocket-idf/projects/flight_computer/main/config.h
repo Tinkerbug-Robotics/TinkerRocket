@@ -1584,6 +1584,14 @@ struct config : board_pins
     static constexpr uint16_t PN_COAST_DELAY_MS = 0;
     // Guided-mode accel(m/s^2) -> fin(deg) scale (coast path; was an inline literal)
     static constexpr float PN_ACCEL_TO_FIN_DEG = 4.0f;
+    // The additions to the guided fin command (rate_tilt_policy.h,
+    // tab_pulse_policy.h), all OFF from the factory: the app sets them per
+    // rocket (cmd 65's FlightStabilizationRateTiltData tail, NVS
+    // "gfs"/"grd"/"gbt"/"gpl").
+    static constexpr float PN_GAIN_FALL_SPEED_MPS    = 0.0f;  // accel-to-fin falls with 1/q above this, m/s
+    static constexpr float PN_RATE_DAMP_DEG_PER_RPS  = 0.0f;  // fin deg per rad/s at 35 m/s
+    static constexpr float PN_BOOST_TILT_DEG_PER_RAD = 0.0f;  // fin deg per rad of lean, motor burning
+    static constexpr float PN_FIN_PULSE_DEG          = 0.0f;  // measuring pulses in the coast, deg
     // Target mode + point (ENU m rel. pad). OVERHEAD (0) = directly over pad (E=N=0).
     static constexpr uint8_t PN_TARGET_MODE = 0;  // GUIDE_TARGET_OVERHEAD
     static constexpr float   PN_TARGET_E_M  = 0.0f;

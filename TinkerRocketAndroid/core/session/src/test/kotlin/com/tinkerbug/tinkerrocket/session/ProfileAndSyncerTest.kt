@@ -82,6 +82,10 @@ class FirmwareDefaultsTest {
         assertEquals(1.5f, p.pnKdVel)                // config.h:379 PN_KD_VEL_PER_S
         assertEquals(15.0f, p.pnTiltLimitBoostDeg)   // config.h FLIGHT_STABILIZATION_TILT_LIMIT_BOOST_DEG
         assertEquals(20.0f, p.pnTiltLimitCoastDeg)   // config.h FLIGHT_STABILIZATION_TILT_LIMIT_COAST_DEG
+        assertEquals(0f, p.pnGainFallSpeed)          // config.h PN_GAIN_FALL_SPEED_MPS
+        assertEquals(0f, p.pnRateDamp)               // config.h PN_RATE_DAMP_DEG_PER_RPS
+        assertEquals(0f, p.pnBoostTilt)              // config.h PN_BOOST_TILT_DEG_PER_RAD
+        assertEquals(0f, p.pnFinPulseDeg)            // config.h PN_FIN_PULSE_DEG
     }
 
     @Test
@@ -137,13 +141,21 @@ class RocketProfileCodecTest {
         assertNotNull(old)
         assertEquals(15f, old.pnTiltLimitBoostDeg)
         assertEquals(20f, old.pnTiltLimitCoastDeg)
+        assertEquals(listOf(0f, 0f, 0f, 0f), old.run { listOf(pnGainFallSpeed, pnRateDamp, pnBoostTilt, pnFinPulseDeg) })
 
         val edited = RocketProfile.makeDefault("Atlas", nowMs = 0)
-            .copy(pnTiltLimitBoostDeg = 25f, pnTiltLimitCoastDeg = 32.5f)
+            .copy(
+                pnTiltLimitBoostDeg = 25f, pnTiltLimitCoastDeg = 32.5f,
+                pnGainFallSpeed = 80f, pnRateDamp = 45f, pnBoostTilt = 60f, pnFinPulseDeg = 7.5f,
+            )
         val decoded = RocketProfileCodec.decode(RocketProfileCodec.encode(edited), nowMs = 0)
         assertNotNull(decoded)
         assertEquals(25f, decoded.pnTiltLimitBoostDeg)
         assertEquals(32.5f, decoded.pnTiltLimitCoastDeg)
+        assertEquals(
+            listOf(80f, 45f, 60f, 7.5f),
+            decoded.run { listOf(pnGainFallSpeed, pnRateDamp, pnBoostTilt, pnFinPulseDeg) },
+        )
     }
 
     /**
@@ -892,10 +904,15 @@ class BoardSettingsSyncTest {
         assertIs<ActiveRocketSyncer.SyncState.Synced>(r.syncer.syncState.value)
     }
 
-    /** cmd 65 carries the rocket's tilt limits in its 53-byte form. */
+    /** cmd 65 carries the rocket's tilt limits, and the rate and tilt terms after them. */
     @Test
     fun aFlightStabilizationEdit_sendsTheTiltLimits() = runTest {
-        val r = rig { it.copy(pnTiltLimitBoostDeg = 25f, pnTiltLimitCoastDeg = 32.5f) }
+        val r = rig {
+            it.copy(
+                pnTiltLimitBoostDeg = 25f, pnTiltLimitCoastDeg = 32.5f,
+                pnGainFallSpeed = 80f, pnRateDamp = 45f, pnBoostTilt = 60f, pnFinPulseDeg = 7.5f,
+            )
+        }
         r.syncer.attach(r.session, r.store)
         advanceTimeBy(1100)
         runCurrent()
@@ -905,10 +922,10 @@ class BoardSettingsSyncTest {
         runCurrent()
         val frame = r.fw.commandFrames.drop(before).single()
         assertEquals(BleCommandId.FLIGHT_STABILIZATION_CONFIG, frame[0].toInt())
-        assertEquals(54, frame.size)
-        val tail = java.nio.ByteBuffer.wrap(frame, 46, 8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        assertEquals(25f, tail.float)
-        assertEquals(32.5f, tail.float)
+        assertEquals(71, frame.size)
+        val tail = java.nio.ByteBuffer.wrap(frame, 46, 25).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertEquals(listOf(25f, 32.5f, 80f, 45f, 60f, 7.5f), List(6) { tail.float })
+        assertEquals(1.toByte(), tail.get(), "this app knows the rate and tilt terms")
     }
 
     /**

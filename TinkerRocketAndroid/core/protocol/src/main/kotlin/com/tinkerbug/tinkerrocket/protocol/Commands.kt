@@ -279,17 +279,21 @@ public object Commands {
         frame(BleCommandId.FLIGHT_STABILIZATION_POINT) { f64(latDeg); f64(lonDeg); f32(altitudeM) }
 
     /**
-     * cmd 65 — FlightStabilizationConfigFrame, 53 B.  v1 floats LE in struct order, then
+     * cmd 65 — FlightStabilizationConfigFrame, 70 B.  v1 floats LE in struct order, then
      * `coast_delay u16`, `enable u8`, `target_mode u8`; #534 appended
      * `kp_pos f32`, `kd_vel f32`, `flight_stabilization_law u8` at offsets 36/40/44
      * (FlightStabilizationConfigData, 45 B); v3 appends the tilt limits
      * `tilt_limit_boost_deg f32`, `tilt_limit_coast_deg f32` at 45/49
-     * (FlightStabilizationTiltLimitData).  THE FIRST 36 BYTES ARE FROZEN — the FC parses
+     * (FlightStabilizationTiltLimitData); v4 appends `gain_fall_speed_mps`,
+     * `rate_damp_deg_per_rps`, `boost_tilt_deg_per_rad`, `fin_pulse_deg`
+     * (f32 at 53/57/61/65) and `present u8` = 1 at 69, 0 there being an app
+     * that does not know them (FlightStabilizationRateTiltData).  THE FIRST 36 BYTES ARE FROZEN — the FC parses
      * by offset; append only, never insert.  Both laws' parameters are always
      * sent, regardless of which law is selected.  The FC takes each tilt limit
      * in (0, 60] deg and keeps its previous one otherwise.  Firmware that
      * predates the tilt limits flies the first 45 bytes and its compiled
-     * limits (its OC relays only those); a newer OC in front of an older FC
+     * limits (its OC relays only those), and firmware that predates the v4
+     * terms the first 53, without them; a newer OC in front of an older FC
      * gets the frame refused and logged, so update both boards.
      */
     public fun flightStabilizationConfig(
@@ -309,6 +313,10 @@ public object Commands {
         flightStabilizationLaw: Int,
         tiltLimitBoostDeg: Float,
         tiltLimitCoastDeg: Float,
+        gainFallSpeed: Float,
+        rateDamp: Float,
+        boostTilt: Float,
+        finPulseDeg: Float,
     ): ByteArray = frame(BleCommandId.FLIGHT_STABILIZATION_CONFIG) {
         f32(navGain); f32(maxAccel); f32(accelToFin); f32(maxFinDeg); f32(minSpeed)
         f32(targetE); f32(targetN); f32(targetAlt)
@@ -320,6 +328,9 @@ public object Commands {
         u8(flightStabilizationLaw)
         // --- appended v3: tilt limits (offsets 45/49) ---
         f32(tiltLimitBoostDeg); f32(tiltLimitCoastDeg)
+        // --- appended v4: rate and tilt terms (offsets 53/57/61/65, present 69) ---
+        f32(gainFallSpeed); f32(rateDamp); f32(boostTilt); f32(finPulseDeg)
+        u8(1)
     }
 
     // ------------------------------------------------------------ fin layout

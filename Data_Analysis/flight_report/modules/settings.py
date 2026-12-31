@@ -185,6 +185,14 @@ def _flight_stabilization_rows(fs: dict[str, Any], cfg: Optional[dict[str, Any]]
                 ("Tilt Limit (boost)", _num(tilt["tilt_limit_boost_deg"], "deg")),
                 ("Tilt Limit (coast)", _num(tilt["tilt_limit_coast_deg"], "deg")),
             ]
+        rate_tilt = cfg.get("flight_stabilization_rate_tilt")
+        if rate_tilt is not None:
+            rows += [(name, _num(rate_tilt[key], unit) if rate_tilt[key] else "off") for name, key, unit in (
+                ("Gain Falls Above", "gain_fall_speed_mps", "m/s"),
+                ("Rate Damping", "rate_damp_deg_per_rps", "deg per rad/s at 35 m/s"),
+                ("Boost Tilt Hold", "boost_tilt_deg_per_rad", "deg per rad"),
+                ("Fin Pulses", "fin_pulse_deg", "deg"),
+            )]
     if fs["guid_tgt_src"] is not None:
         rows.append(("Aim Point",
                      f"E {fs['guid_tgt_e_m']:.1f} m, N {fs['guid_tgt_n_m']:.1f} m from the pad "

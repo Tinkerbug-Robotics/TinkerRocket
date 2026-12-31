@@ -27,6 +27,8 @@ _FIN = struct.Struct("<4fBB")
 _FLIGHT_STABILIZATION = struct.Struct("<8fHBB2fB")
 # FlightStabilizationTiltLimitData
 _TILT = struct.Struct("<2f")
+# FlightStabilizationRateTiltReport: four values in tenths
+_RATE_TILT = struct.Struct("<4H")
 
 # ConfigReportData offsets, asserted by static_assert in the firmware header.
 _AREA_START = 8
@@ -35,9 +37,10 @@ _FIN_AT = 30
 _FLIGHT_STABILIZATION_AT = 48
 _TILT_AT = 201
 _ROLL_CTRL_AT = 213
+_RATE_TILT_AT = 214
 
 # Version 6 tail lengths seen in the wild.
-_LENGTHS = (169, 193, 194, 201, 209, 213, 214)
+_LENGTHS = (169, 193, 194, 201, 209, 213, 214, 222)
 
 # ConfigReportData::flags bits.
 _F_ORIENT_FROM_NVS = 1
@@ -129,6 +132,18 @@ def decode(payload: bytes) -> dict[str, Any]:
         }
     else:
         out["roll_ctrl"] = None
+
+    # The additions to the guided fin command, each off at 0.
+    if len(payload) >= _RATE_TILT_AT + _RATE_TILT.size:
+        rt = _RATE_TILT.unpack_from(payload, _RATE_TILT_AT)
+        out["flight_stabilization_rate_tilt"] = {
+            "gain_fall_speed_mps": rt[0] / 10,
+            "rate_damp_deg_per_rps": rt[1] / 10,
+            "boost_tilt_deg_per_rad": rt[2] / 10,
+            "fin_pulse_deg": rt[3] / 10,
+        }
+    else:
+        out["flight_stabilization_rate_tilt"] = None
 
     return out
 

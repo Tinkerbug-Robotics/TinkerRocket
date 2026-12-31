@@ -2834,6 +2834,7 @@ def parse_binary_file(filepath):
                     "phys_sat":         bool(idf & 0x200),
                     "servo_enabled":    bool(idf & 0x400),
                     "ekf_invalid":      bool(idf & 0x800),
+                    "fin_pulse":        bool(idf & 0x1000),
                     "version":          fields[21],
                 })
 

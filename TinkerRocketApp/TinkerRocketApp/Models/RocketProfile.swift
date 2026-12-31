@@ -154,6 +154,13 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     // has them.
     var pnTiltLimitBoostDeg: Float = 15.0   // config::FLIGHT_STABILIZATION_TILT_LIMIT_BOOST_DEG
     var pnTiltLimitCoastDeg: Float = 20.0   // config::FLIGHT_STABILIZATION_TILT_LIMIT_COAST_DEG
+    // The additions to the guided fin command (cmd 65 tail, offset 53), each
+    // off at 0.  Defaults MUST equal config.h; reported back in config_tilt by
+    // firmware that has them.
+    var pnGainFallSpeed: Float = 0      // config::PN_GAIN_FALL_SPEED_MPS, m/s: Accel→Fin falls with speed² above it
+    var pnRateDamp: Float = 0           // config::PN_RATE_DAMP_DEG_PER_RPS, fin deg per rad/s at 35 m/s
+    var pnBoostTilt: Float = 0          // config::PN_BOOST_TILT_DEG_PER_RAD, fin deg per rad of lean, motor burning
+    var pnFinPulseDeg: Float = 0        // config::PN_FIN_PULSE_DEG, measuring pulses in the coast
     var cameraType: UInt8 = 2          // 0=None, 1=GoPro, 2=RunCam
     /// IMU mounting orientation: 0xFF = auto (pad-gravity detect), 0..23 =
     /// manual board→rocket code. Manual fixes the roll clocking the control
@@ -447,7 +454,9 @@ struct RocketProfile: Codable, Equatable, Identifiable {
         case pnNavGain, pnMaxAccel, pnAccelToFin, pnMaxFinDeg, pnMinSpeed, pnCoastDelayMs
         case pnTargetAltM, pnTargetMode, pnTargetE, pnTargetN, pnKpPos, pnKdVel
         case pnFlightStabilizationLaw = "pnGuidanceLaw"
-        case pnTiltLimitBoostDeg, pnTiltLimitCoastDeg, cameraType, imuOrientSetting, imuRateHz
+        case pnTiltLimitBoostDeg, pnTiltLimitCoastDeg
+        case pnGainFallSpeed, pnRateDamp, pnBoostTilt, pnFinPulseDeg
+        case cameraType, imuOrientSetting, imuRateHz
         case gnssLogSetting, batteryType, antennaOffsetKnown, antennaXMm, antennaYMm, antennaZMm, servoBias1
         case servoBias2, servoBias3, servoBias4, servoHz, servoMinUs, servoMaxUs, finTravelDeg
         case finRingMode, finServoAtSlot, finReverse, finRollReverse, pidKp, pidKi, pidKd
@@ -550,6 +559,10 @@ extension RocketProfile {
         pnFlightStabilizationLaw = try c.decodeIfPresent(UInt8.self, forKey: .pnFlightStabilizationLaw) ?? defaults.pnFlightStabilizationLaw
         pnTiltLimitBoostDeg = try c.decodeIfPresent(Float.self, forKey: .pnTiltLimitBoostDeg) ?? defaults.pnTiltLimitBoostDeg
         pnTiltLimitCoastDeg = try c.decodeIfPresent(Float.self, forKey: .pnTiltLimitCoastDeg) ?? defaults.pnTiltLimitCoastDeg
+        pnGainFallSpeed = try c.decodeIfPresent(Float.self, forKey: .pnGainFallSpeed) ?? defaults.pnGainFallSpeed
+        pnRateDamp = try c.decodeIfPresent(Float.self, forKey: .pnRateDamp) ?? defaults.pnRateDamp
+        pnBoostTilt = try c.decodeIfPresent(Float.self, forKey: .pnBoostTilt) ?? defaults.pnBoostTilt
+        pnFinPulseDeg = try c.decodeIfPresent(Float.self, forKey: .pnFinPulseDeg) ?? defaults.pnFinPulseDeg
         cameraType = try c.decodeIfPresent(UInt8.self, forKey: .cameraType) ?? defaults.cameraType
         imuOrientSetting = try c.decodeIfPresent(UInt8.self, forKey: .imuOrientSetting) ?? defaults.imuOrientSetting
         imuRateHz = try c.decodeIfPresent(UInt16.self, forKey: .imuRateHz) ?? defaults.imuRateHz
