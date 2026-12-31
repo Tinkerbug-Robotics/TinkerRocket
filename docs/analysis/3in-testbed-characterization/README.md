@@ -12,8 +12,8 @@ no full CFD run of it has finished. No flight-computer code was changed.
    wind of about 4 m/s. The reason is that the rocket is very stable, about 5 calibers, for the size of its tabs.
 2. **Fly the H242 in light wind.** In a 4 m/s wind the simulated rocket stays within about 8 m of the pad axis. In the 8 m/s
    wind of Dec 6 it drifts 18 to 31 m with every set of gains I tried.
-3. **The J350 needs a changed control law.** Today's law uses the same 4° of tab per m/s² at every speed. If the tabs turn out
-   1.5 times stronger than estimated and the servos are quick, that law shakes the rocket violently at 200 m/s.
+3. **The J350 needs a changed control law, or at least a much lower gain.** Today's law uses the same 4° of tab per m/s² at every speed. If the
+   tabs turn out 1.5 times stronger than estimated and the servos are quick, that law shakes the rocket violently at 200 m/s.
 4. **Servo lag up to 75 ms is acceptable** with the changed law, on both motors. 100 ms is the most I would fly on the J350.
 5. **The three measurements to get first** are the tab force (CFD), the servo's lag and play (bench), and the mass and balance point
    (bench). The H242 flight then checks them, and the J350 waits for that check.
@@ -271,7 +271,7 @@ torque under half the stall value (2.3 kg cm); if it is higher, let the tab limi
 - [ ] If the new law is in the flight computer: its output compared with the simulator's on the same recorded input.
 
 The H242 can also fly today's law. In the simulator it drifts about the same 8 m, but the tabs sit at their limit 56 % of the time and
-the reserve is only x1.5. It is the weaker choice, not a forbidden one.
+the reserve is only x1.5, below the x2 asked for above. A command gain of 3 instead of 4 gives x2.0 at 75 ms of servo lag, for about 1 m more drift.
 
 ### Before the J350
 
@@ -279,10 +279,48 @@ the reserve is only x1.5. It is the weaker choice, not a forbidden one.
 - [ ] CFD at 200 m/s finished: tab force, hinge torque, and centre of pressure at angle of attack.
 - [ ] Largest hinge torque under half the servo's stall torque.
 - [ ] Servo lag measured with that torque on, 75 ms or less.
-- [ ] Command gain that falls with speed in the flight computer, and tested. **Do not fly the J350 on the fixed gain.**
+- [ ] Command gain that falls with speed in the flight computer, and already flown on the H242. **Do not fly the J350 on the fixed gain of 4.**
+  The fallback without new code is a fixed gain of about 1, with a lower tab limit (see "Without any new code" below).
 - [ ] Margins with the fitted model: damping ratio at least 0.10 and reserve at least x2 at every speed.
 - [ ] Mass, balance point and inertia measured with the J350 dummy motor.
 - [ ] Wind 4 m/s or less for the first one. In the 8 m/s wind of Dec 6 the simulated rocket stays within 13 m but leans 25°.
+
+## What the flight computer needs
+
+The proposed law is new code, not only new numbers. The code does not depend on the CFD, so it can be written now with its new settings at zero, which
+is exactly today's law. The CFD and bench results then only set the numbers. The steering library (`TR_FlightStabilization`) does not change.
+
+| Change in the flight computer | Needed for | Size |
+|---|---|---|
+| Command gain falls with speed squared above a set speed | J350 | one line where the gain is used |
+| Rate damping | both, for the reserve | a few lines; turn rates and speed are already there |
+| Tilt hold while the motor burns | mostly the H242 | a few lines; attitude and the burnout flag are already there |
+| Four new settings: that speed, rate damping, tilt hold, and pulse size (0 = off) | all of it | the largest part: stored settings with range checks, the settings message through both computers, the app, and the log |
+| Log the gain really used, not the setting | reading the flight | one line in the 500 Hz record |
+| Fin ground test runs the new terms too | direction check | today it checks lean only, so a wrong sign on the turn rate would not show |
+| Tab pulses in the coast, off by default | H242, optional | a small timer with the tilt and speed limits from above |
+
+The simulator's `control/rate_tilt.py` is the reference for the signs. A test on the computer should give both the same recorded input and compare the
+outputs.
+
+**Settings that already exist and have to be right:** station-keeping law selected (the factory default is the other one), tab limit 20° (default 15), and
+tilt limits above the default 15 and 20°. The simulated rocket leans 10 to 14° in 4 m/s of wind, and up to 27° in 8 m/s. Steering switches off for
+the rest of the flight once the limit is passed. The simulations used 45°.
+
+### Without any new code
+
+Only the fixed command gain would change, in the app. Simulated in 4 m/s of wind, reserve at 75 ms of servo lag:
+
+| Flight | Drift | Reserve | Largest hinge torque |
+|---|---|---|---|
+| H242, proposed law | 8 m | x5.4 | 0.5 kg cm |
+| H242, today's law, gain 4 | 8 m | x1.5 | 0.6 kg cm |
+| H242, today's law, gain 3 | 10 m | x2.0 | 0.6 kg cm |
+| J350, proposed law | 8 m (13 m in 8 m/s of wind) | x2.3 | 1.5 kg cm |
+| J350, today's law, gain 1 | 11 m (21 m in 8 m/s of wind) | x3.6 | 2.9 kg cm |
+
+So the H242 can fly on settings alone. The J350 can too as far as swinging goes, but it drifts more and its estimated hinge torque is over half
+the servo's stall, so its tab limit would have to come down. With a quick 20 ms servo the H242 at gain 3 keeps only x1.4.
 
 ## Which CFD result changes what
 
