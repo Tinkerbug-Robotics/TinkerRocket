@@ -47,6 +47,15 @@ def test_tab_moment_turns_the_rocket_as_the_file_says():
     assert got == pytest.approx(want, rel=0.06)     # the balance point the file's moment is taken about moves a little
 
 
+def test_the_model_gives_back_the_cfd_at_5_deg_angle_of_attack():
+    """Case tilt5_A0_V80, straight case taken off: 34.2 N at 1.143 m from the nose tip, 80 m/s, 1.225 kg/m3."""
+    rd, a, q = tb.build_rocket("H242"), np.radians(5.0), 0.5 * 1.225 * 80.0 ** 2
+    area, x_lift = rd.body_planform
+    normal, lift = rd.CNa_total * q * rd.reference_area * a, rd.body_lift_K * area * np.sin(a) ** 2 * q
+    assert normal + lift == pytest.approx(34.22, rel=0.01)
+    assert (normal * rd.cp_from_nose + lift * x_lift) / (normal + lift) == pytest.approx(1.143, abs=0.002)
+
+
 def test_what_if_factors_move_the_right_quantity():
     base, strong = tb.build_rocket("H242"), tb.build_rocket("H242", tab=1.5)
     assert strong.cruciform_fins.Kt_pitch == pytest.approx(1.5 * base.cruciform_fins.Kt_pitch)
@@ -74,9 +83,17 @@ def test_command_gain_schedule():
 def test_recommended_law_keeps_the_swing_damped(motor, speed, t, lag_s):
     rd = tb.build_rocket(motor)
     A, B = tb.linear_plant(rd, speed, t)
-    k = tb.feedback(speed, False, rate_gain=45.0, tilt_gain=15.0, schedule_map=True, map_v_ref=80.0)
+    k = tb.feedback(speed, False, **tb.PROPOSED[motor])
     _, zeta, growth = tb.swing(tb.closed_loop(A, B, k, 0.75 * lag_s, 0.25 * lag_s), np.sqrt(-A[3, 2]))
     assert zeta > 0.08 and growth < 0.0
+
+
+@pytest.mark.parametrize("motor", tb.MOTORS)
+def test_the_simulator_flies_the_proposed_gains(motor):
+    cfg, p = tb.make_config(**tb.PROPOSED[motor]), tb.PROPOSED[motor]
+    assert (cfg.pn_accel_to_fin_deg, cfg.pn_accel_to_fin_v_ref) == (p["accel_map"], p["map_v_ref"])
+    assert (cfg.pn_rate_damp_deg_per_rps, cfg.pn_boost_tilt_deg_per_rad) == (p["rate_gain"], p["tilt_gain"])
+    assert cfg.pn_accel_to_fin_qbar and tb.make_config().pn_accel_to_fin_deg == 4.0
 
 
 def test_closed_loop_matrix_without_delay_has_the_servo_pole():

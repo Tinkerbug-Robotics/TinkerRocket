@@ -1,4 +1,4 @@
-"""3 in Blue Tube Guidance Testbed: first simulator model, built from estimates.
+"""3 in Blue Tube Guidance Testbed: first simulator model, built from CFD at 80 m/s and estimates.
 
 Every number is in ``scenarios/testbed_3in/vehicle_estimate.json`` with its low
 and high value, where it comes from, and which CFD case or test replaces it.
@@ -27,6 +27,11 @@ from . import gtv_blue_f67_20261206 as gtv
 SCENARIO_DIR = Path(__file__).resolve().parents[3] / "scenarios" / "testbed_3in"
 VEHICLE_PATH = SCENARIO_DIR / "vehicle_estimate.json"
 MOTORS = ("H242", "J350")
+# The plan's gains, chosen on 2026-12-31 for the CFD tab force at 10 deg (docs/analysis/3in-testbed-characterization).
+# Command gain in deg per m/s2, falling with speed squared above map_v_ref (m/s); rate damping in deg per rad/s at
+# 35 m/s; tilt hold in deg per rad.  They scale with one over the tab force: choose again if it changes.
+PROPOSED = {motor: dict(accel_map=2.5, schedule_map=True, map_v_ref=80.0, rate_gain=35.0, tilt_gain=tilt)
+            for motor, tilt in (("H242", 35.0), ("J350", 8.0))}
 
 
 def load_vehicle(path: Path | None = None) -> dict:
@@ -112,13 +117,14 @@ def build_rocket(motor: str = "H242", *, vehicle: dict | None = None, tab: float
 def make_config(*, vehicle: dict | None = None, wind_mult: float = 1.0, servo_tau_s: float | None = None,
                 servo_delay_s: float | None = None, servo_rate_dps: float | None = None,
                 play_deg: float | None = None, seed: int = 1, duration: float = 10.0, law: str = "rate_tilt",
-                schedule_map: bool = False, map_v_ref: float = 35.0, rate_gain: float | None = None, tilt_gain: float | None = None,
+                accel_map: float | None = None, schedule_map: bool = False, map_v_ref: float = 35.0,
+                rate_gain: float | None = None, tilt_gain: float | None = None,
                 max_fin_deg: float | None = None, **kw):
     """The Dec 6 controller settings and pad attitude, with this rocket's servos.
 
     The wind is ``wind_mult`` times the Dec 6 wind (7 to 8.5 m/s above 10 m).
-    ``schedule_map`` lets the acceleration-to-tab gain fall with speed squared
-    above ``map_v_ref``; below that it stays the flown 4 deg per m/s2.
+    ``accel_map`` replaces the flown acceleration-to-tab gain of 4 deg per m/s2, and
+    ``schedule_map`` lets it fall with speed squared above ``map_v_ref``.
     """
     v = load_vehicle() if vehicle is None else vehicle
 
@@ -135,6 +141,8 @@ def make_config(*, vehicle: dict | None = None, wind_mult: float = 1.0, servo_ta
     cfg.pn_accel_to_fin_qbar = bool(schedule_map)
     cfg.pn_accel_to_fin_max_scale = 1.0        # only ever reduce the flown gain
     cfg.pn_accel_to_fin_v_ref = float(map_v_ref)
+    if accel_map is not None:
+        cfg.pn_accel_to_fin_deg = float(accel_map)
     if rate_gain is not None:
         cfg.pn_rate_damp_deg_per_rps = float(rate_gain)
     if tilt_gain is not None:

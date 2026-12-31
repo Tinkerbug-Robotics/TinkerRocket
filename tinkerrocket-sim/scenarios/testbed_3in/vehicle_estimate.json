@@ -1,6 +1,6 @@
 {
  "name": "3 in Blue Tube Guidance Testbed",
- "status": "ESTIMATE, 2026-12-31. Nothing weighed, no full CFD run finished. Each value has a low and a high, its basis, and the CFD case or test that replaces it.",
+ "status": "ESTIMATE, 2026-12-31. The CFD at 80 m/s is in for the straight tabs, one tab at 10 deg and the whole rocket at 5 deg angle of attack (fine mesh, hinge gap of that tab open). 15 and 20 deg of tab, tab and tilt together, and everything at 200 m/s are still estimates, and nothing is weighed. Each value has a low and a high, its basis, and the CFD case or test that replaces it.",
  "geometry": {
   "source": "CFD shape bt_0.stl (user's Fusion export), measured 2026-12-31",
   "length_m": 1.4107,
@@ -25,20 +25,20 @@
  },
  "mass_uncertainty": {"mass_rel": 0.05, "cg_m": 0.02, "inertia_rel": 0.12, "replace_with": "scale, balance and swing test"},
  "aero": {
-  "CNa_per_rad": {"value": 17.2, "low": 15.5, "high": 19.0, "basis": "between Barrowman on the CAD fins and the coarse 5 deg run (34.2 N at 80 m/s) with body lift taken out", "replace_with": "tilt5_A0_V80"},
-  "cp_from_nose_m": {"value": 1.175, "low": 1.15, "high": 1.20, "basis": "coarse 5 deg run (1.151 m for the total) with body lift taken out", "replace_with": "tilt5_A0_V80"},
-  "body_lift_K": {"value": 0.7, "low": 0.0, "high": 1.1, "basis": "GTV Blue CFD at 5 deg", "replace_with": "tilt10_A0_V80 against tilt5_A0_V80"},
-  "damping_scale": {"value": 1.0, "low": 1.0, "high": 2.3, "basis": "1 = Barrowman; the Dec 6 fit gave 2.3", "replace_with": "H242 flight, ring-down after tab pulses"},
-  "CA_80mps": {"value": 0.40, "low": 0.27, "high": 0.47, "basis": "0.465 on the coarse mesh; the GTV Blue flew at 0.58 of its CFD drag", "replace_with": "gap_A0_V80, then the H242 coast"},
-  "tab_drag_per_deg2": {"value": 0.00029, "low": 0.0001, "high": 0.0005, "basis": "GTV Blue flight", "replace_with": "gap_A*_V80"}
+  "CNa_per_rad": {"value": 18.6, "low": 17.5, "high": 19.6, "basis": "CFD tilt5_A0_V80: 34.2 N at 5 deg, 19.6 per rad with body lift in it, body lift taken out", "replace_with": "tilt10_A0_V80 for the split, then the H242 flight"},
+  "cp_from_nose_m": {"value": 1.165, "low": 1.15, "high": 1.182, "basis": "CFD tilt5_A0_V80: 1.143 m for the total, body lift (at 0.732 m) taken out", "replace_with": "tilt10_A0_V80 for the split, then the H242 flight"},
+  "body_lift_K": {"value": 0.54, "low": 0.3, "high": 0.9, "basis": "CFD tilt5_A0_V80: 1.30 N per metre along the middle of the tube, away from nose and fins", "replace_with": "tilt10_A0_V80 against tilt5_A0_V80"},
+  "damping_scale": {"value": 1.0, "low": 1.0, "high": 2.3, "basis": "1 = Barrowman; the CFD force along the length at 5 deg gives 0.9-1.0 of it; the Dec 6 fit gave 2.3", "replace_with": "H242 flight, ring-down after tab pulses"},
+  "CA_80mps": {"value": 0.40, "low": 0.27, "high": 0.47, "basis": "CFD gap_A0_V80 gives 0.452 (9.04 N); taken lower because the GTV Blue flew at 0.58 of its CFD drag", "replace_with": "H242 coast"},
+  "tab_drag_per_deg2": {"value": 0.00027, "low": 0.0001, "high": 0.0005, "basis": "CFD gap_A10_V80 against gap_A0_V80: 0.54 N for one tab at 10 deg; the GTV Blue flight gave 0.00029", "replace_with": "gap_A15_V80, gap_A20_V80"}
  },
  "tab": {
   "V_ref_mps": 80.0,
   "max_deg": 20.0,
-  "force_N_per_deg": {"value": 0.342, "low": 0.27, "high": 0.51, "basis": "GTV Blue CFD, hinge gap open, 15 deg, scaled by tab side area and speed squared; the Dec 6 flight suggests about 1.4 times that", "replace_with": "gap_A*_V80"},
-  "station_from_nose_m": {"value": 1.314, "low": 1.30, "high": 1.33, "basis": "GTV Blue: 0 to 5 mm ahead of the tab nose", "replace_with": "gap_A*_V80"},
-  "roll_radius_m": {"value": 0.070, "low": 0.055, "high": 0.085, "basis": "GTV Blue: 0.70 of the tab's mean radius", "replace_with": "Mz of gap_A*_V80"},
-  "hinge_torque_kgcm_15deg_80mps": {"value": 0.47, "low": 0.3, "high": 0.7, "basis": "GTV Blue 0.78 kg cm at 95 m/s, scaled by tab area and speed squared; the new hinge is not in it", "replace_with": "forces_finTab of gap_A*_V80 and comp_A*_V200"}
+  "force_N_per_deg": {"value": 0.616, "low": 0.49, "high": 0.92, "basis": "CFD gap_A10_V80: 6.16 N at 10 deg, straight case taken off. A straight line to 20 deg is assumed, not computed. Low: 0.8 of it, if the force flattens. High: 1.5 of it; the Dec 6 flight suggested about 1.4 times the open-gap CFD", "replace_with": "gap_A15_V80, gap_A20_V80, then the H242 flight"},
+  "station_from_nose_m": {"value": 1.311, "low": 1.30, "high": 1.33, "basis": "CFD gap_A10_V80", "replace_with": "gap_A15_V80, gap_A20_V80"},
+  "roll_radius_m": {"value": 0.060, "low": 0.050, "high": 0.075, "basis": "CFD gap_A10_V80: 0.369 N m for one tab at 10 deg", "replace_with": "Mz of gap_A15_V80 and gap_A20_V80, then the H242 flight"},
+  "hinge_torque_kgcm_15deg_80mps": {"value": 0.35, "low": 0.25, "high": 0.55, "basis": "CFD gap_A10_V80: 22.6 N mm (0.23 kg cm) at 10 deg, straight line to 15 deg assumed", "replace_with": "finTab torque of gap_A15_V80, then comp_A*_V200"}
  },
  "roll": {
   "I_roll_kg_m2": {"value": 0.0045, "low": 0.0035, "high": 0.006, "basis": "tubes, fins and motor as rings and rods", "replace_with": "swing test"},
