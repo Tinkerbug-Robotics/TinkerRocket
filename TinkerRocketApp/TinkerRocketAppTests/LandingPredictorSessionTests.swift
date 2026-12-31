@@ -76,7 +76,7 @@ final class LandingPredictorSessionTests: XCTestCase {
         WindProfile(
             layers: [WindLayer(altFt: 0, speedKts: 10, directionDeg: 250),
                      WindLayer(altFt: 2000, speedKts: 15, directionDeg: 250)],
-            groundElevFt: 0, fetchTime: "", location: (39.0, -76.1))
+            groundElevFt: 0, location: (39.0, -76.1))
     }
 
     /// A fleet whose predictor has the dashboard's hand-off (the store) and a
@@ -86,12 +86,11 @@ final class LandingPredictorSessionTests: XCTestCase {
         let store = RocketProfileStore(directory: tempDir, defaults: defaults)
         let rocketProfile = store.addRocket(name: "Follow")
         store.moveBoard("U1", to: rocketProfile.id)
-        store.setActive(store.settings(rocketId: rocketProfile.id, unitID: "U1")?.id)
-        XCTAssertNotNil(store.activeProfile)
+        XCTAssertNotNil(store.profile(boundToUnitID: "U1"))
 
         let fetches = Counter()
         let w = wind()
-        fleet.landingPredictor.profileStore = store
+        fleet.settingsOf = { store.profile(boundToUnitID: $0) }
         fleet.landingPredictor.windFetcher = { _, _, _ in fetches.n += 1; return w }
 
         let rocket = LinkedDevice(link, name: "TR-R-Follow")
@@ -103,6 +102,7 @@ final class LandingPredictorSessionTests: XCTestCase {
     /// edge is what re-routes (see AnnouncerRoutingTests).
     private func join(_ device: BLEDevice, to fleet: BLEFleet) {
         device.fleet = fleet
+        device.unitID = "U1"
         fleet.devices.append(device)
         device.isConnected = true
     }
@@ -126,10 +126,6 @@ final class LandingPredictorSessionTests: XCTestCase {
         }
     }
 
-    private func settle(_ seconds: TimeInterval = 0.5) async {
-        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-    }
-
     private func mapViews(_ v: UIView) -> [MKMapView] {
         ((v as? MKMapView).map { [$0] } ?? []) + v.subviews.flatMap(mapViews)
     }
@@ -149,6 +145,59 @@ final class LandingPredictorSessionTests: XCTestCase {
         XCTAssertEqual(rig.fetches.n, 1, "the pad frame fetched the winds with no map open")
         XCTAssertNotNil(rig.fleet.landingPredictor.windProfile)
         XCTAssertNotNil(rig.fleet.landingPredictor.prediction, "and it predicts (the pin at the pad)")
+    }
+
+    /// #2157 `T06-S3`, C6: offline it predicts with the winds saved at home and
+    /// goes on asking for new ones; with none at all the map says so.
+    func testSavedWindsAreUsedAndNoneAtAllIsSaid() async throws {
+        let rig = makeRig()
+        let predictor = rig.fleet.landingPredictor
+        predictor.windFetcher = { _, _, _ in throw URLError(.notConnectedToInternet) }
+        rig.rocket.parseTelemetryData(padFrame())
+        await waitUntil { predictor.windFetchError != nil && predictor.prediction != nil }
+        XCTAssertEqual(try XCTUnwrap(predictor.prediction).hasWinds, false)
+
+        let other = makeRig()
+        let second = other.fleet.landingPredictor
+        var evening = wind()
+        evening.fetchedAt = Date(timeIntervalSinceNow: -30 * 3600)
+        second.windFetcher = { _, _, _ in evening }
+        other.rocket.parseTelemetryData(padFrame())
+        await waitUntil { second.windProfile != nil }
+        XCTAssertNotNil(second.windRetryNotBefore, "an old forecast does not hold off a new one for an hour")
+        other.rocket.parseTelemetryData(descentFrame(lat: 39.0))
+        await waitUntil { (second.prediction?.snapshotAltAglFt ?? 0) > 100 }
+        XCTAssertEqual(try XCTUnwrap(second.prediction).hasWinds, true)
+    }
+
+    /// The base station repeats a silent rocket's last packet every second: the
+    /// prediction ages with it, and is not made again from each repeat.
+    func testARepeatedPacketIsNoNewSample() async throws {
+        let rig = makeRig()
+        let predictor = rig.fleet.landingPredictor
+        rig.rocket.parseTelemetryData(padFrame())
+        await waitUntil { predictor.windProfile != nil }
+        func falling(_ more: String = "", lat: Double = 39.0) -> Data {
+            #"{"st":"INFLIGHT","lat":\#(lat),"lon":-76.1,"nsat":8,"palt":300.0,"arate":-20.0\#(more)}"#.data(using: .utf8)!
+        }
+        rig.rocket.parseTelemetryData(falling())
+        await waitUntil { (predictor.prediction?.snapshotAltAglFt ?? 0) > 100 }
+        let made = try XCTUnwrap(predictor.prediction)
+        for age in [4000, 5000, 6000] {
+            rig.rocket.parseTelemetryData(falling(#","ds":1,"age":\#(age)"#))
+            await settle(0.1)
+        }
+        XCTAssertEqual(predictor.prediction, made)
+        rig.rocket.parseTelemetryData(falling(lat: 39.01))
+        await waitUntil { predictor.prediction != made }
+        XCTAssertGreaterThan(try XCTUnwrap(predictor.prediction).sampleAt, made.sampleAt)
+
+        // Opened while the rocket was silent already.
+        let late = makeRig()
+        late.rocket.parseTelemetryData(falling(#","ds":1,"age":30000"#))
+        await waitUntil { late.fleet.landingPredictor.prediction != nil }
+        let old = try XCTUnwrap(late.fleet.landingPredictor.prediction)
+        XCTAssertEqual(-old.sampleAt.timeIntervalSinceNow, 30, accuracy: 3, "as old as it says")
     }
 
     /// THE regression: open the map, get a prediction, go back to the
@@ -173,7 +222,7 @@ final class LandingPredictorSessionTests: XCTestCase {
         w.rootViewController = UIHostingController(rootView: root)
         w.makeKeyAndVisible()
         window = w
-        await settle()
+        await settle(0.5)
         XCTAssertFalse(mapViews(w).isEmpty, "the map is on screen")
 
         rig.rocket.parseTelemetryData(descentFrame(lat: 39.000))
@@ -185,7 +234,7 @@ final class LandingPredictorSessionTests: XCTestCase {
 
         // Back to the dashboard.
         screen.showMap = false
-        await settle()
+        await settle(0.5)
         XCTAssertTrue(mapViews(w).isEmpty, "the map is gone")
 
         XCTAssertEqual(predictor.prediction, pinned, "leaving the map keeps the prediction")
@@ -255,6 +304,99 @@ final class LandingPredictorSessionTests: XCTestCase {
         rig.fleet.routeDeviceBindings()
         await settle(0.1)
         XCTAssertEqual(predictor.prediction, first, "no replayed frame re-predicted")
+    }
+
+    // MARK: - Whose recovery settings
+
+    /// Atlas is the active rocket: its board is the one that was synced last.
+    /// The base station follows Comet, and after it Atlas.
+    func testOverTheBaseStation_thePredictionTakesTheFollowedRocketsSettings() async throws {
+        let store = RocketProfileStore(directory: tempDir, defaults: defaults)
+        let atlas = store.addRocket(name: "Atlas").id, comet = store.addRocket(name: "Comet").id
+        // From 300 m at 20 m/s: 51 s under Atlas's two chutes, 15 s under Comet's one.
+        store.updateRocket(atlas) { $0.mainRateFps = 15; $0.mainDeployAltAglFt = 700 }
+        store.updateRocket(comet) { $0.hasDrogue = false; $0.mainRateFps = 30 }
+        store.moveBoard("BOARD1", to: atlas)
+        store.moveBoard("BOARD2", to: comet)
+        store.setActive(atlas)
+
+        let fleet = BLEFleet(knownDevices: KnownDeviceStore(defaults: defaults))
+        defer { fleet.disconnectAll() }
+        for (unit, rid) in [("BOARD1", UInt8(1)), ("BOARD2", 2)] {
+            fleet.knownDevices.deviceDidReportIdentity(unitID: unit, name: "Board \(rid)", deviceType: .rocket,
+                                                       networkID: 5, rocketID: rid, pusher: nil)
+        }
+        let predictor = fleet.landingPredictor
+        fleet.settingsOf = { store.profile(boundToUnitID: $0) }
+        predictor.windFetcher = { _, _, _ in throw URLError(.notConnectedToInternet) }
+        let link = UUID()
+        let station = LinkedDevice(link, name: "TR-B-Test")
+        fleet.linkDidConnect(station, link: link, name: "TR-B-Test")
+        fleet.routeDeviceBindings()
+        station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B", "nid": 5])
+
+        /// Falling at 20 m/s from 300 m: how long until it is down.
+        func fall(_ rid: Int, lat: Double) async -> Double? {
+            fleet.setFocus(baseStation: station, rocketID: UInt8(rid))
+            station.receive(#"{"rid":\#(rid),"run":"Board \#(rid)","st":"INFLIGHT","fs":5,"lat":\#(lat),"lon":-76.1,"nsat":8,"palt":300.0,"arate":-20.0}"#)
+            await waitUntil { predictor.prediction?.snapshot.latitude == lat }
+            return predictor.prediction.flatMap { $0.snapshot.latitude == lat ? $0.descentTrack.last?.timeS : nil }
+        }
+        let followed = await fall(2, lat: 39.0)
+        XCTAssertEqual(try XCTUnwrap(followed), 15, accuracy: 1, "Comet has one chute, and it is out")
+        let active = await fall(1, lat: 39.1)
+        XCTAssertEqual(try XCTUnwrap(active), 51, accuracy: 1, "slower under Atlas's main, from 700 ft")
+        XCTAssertEqual(store.activeId, atlas)
+
+        // A board that this phone does not know: not Atlas's landing, and none
+        // made with Atlas's settings.  A rough one, at the rate it falls now.
+        fleet.setFocus(baseStation: station, rocketID: 3)
+        station.receive(#"{"rid":3,"run":"Board 3","st":"READY","fs":0,"lat":39.2,"lon":-76.1,"nsat":8,"palt":0.0}"#)
+        await waitUntil { predictor.prediction == nil }
+        XCTAssertNil(predictor.prediction, "none on the pad")
+        let unknown = await fall(3, lat: 39.2)
+        XCTAssertEqual(try XCTUnwrap(unknown), 15, accuracy: 1, "300 m at 20 m/s")
+        XCTAssertEqual(predictor.prediction?.isRough, true)
+        XCTAssertEqual(predictor.prediction?.uncertaintyMeters, 0, "it claims no radius")
+    }
+
+    /// The board on the link is in no rocket yet, or has not said which board
+    /// it is: rough, and only once it falls.  Then the rocket is known, and the
+    /// next frame says what it says for any rocket, a repeat of the last too.
+    func testWithNoRocket_thePredictionIsRoughUntilTheRocketIsKnown() async throws {
+        let rig = makeRig()
+        let predictor = rig.fleet.landingPredictor
+        rig.rocket.unitID = ""
+        func frame(_ lat: Double, _ rest: String) {
+            rig.rocket.parseTelemetryData(Data(
+                #"{"st":"INFLIGHT","lat":\#(lat),"lon":-76.1,"nsat":8,"palt":300.0,\#(rest)}"#.utf8))
+        }
+        frame(39.0, #""fs":513,"arate":60.0,"ve":5.0,"vn":0.0,"vu":60.0"#)
+        frame(39.1, #""fs":517,"arate":0.0"#)
+        frame(39.2, #""fs":517,"arate":-20.0"#)
+        await waitUntil { predictor.prediction != nil }
+        let rough = try XCTUnwrap(predictor.prediction)
+        XCTAssertEqual(rough.snapshot.latitude, 39.2, "none going up, and none before it falls")
+        XCTAssertTrue(rough.isRough)
+
+        rig.rocket.unitID = "U1"
+        frame(39.2, #""fs":517,"arate":-20.0,"ds":1,"age":0"#)
+        await waitUntil { predictor.prediction?.isRough == false }
+        XCTAssertGreaterThan(try XCTUnwrap(predictor.prediction).uncertaintyMeters, 0)
+    }
+
+    /// The board on the link is in Follow; the active rocket is another, whose
+    /// main is slow from 700 ft.
+    func testOnADirectLink_theSettingsAreThoseOfTheRocketTheBoardIsIn() async throws {
+        let rig = makeRig()
+        rig.store.updateRocket(try XCTUnwrap(rig.store.rockets.first).id) { $0.hasDrogue = false; $0.mainRateFps = 30 }
+        let active = rig.store.addRocket(name: "Atlas").id
+        rig.store.updateRocket(active) { $0.mainRateFps = 15; $0.mainDeployAltAglFt = 700 }
+        rig.store.setActive(active)
+        rig.rocket.parseTelemetryData(descentFrame(lat: 39.0))
+        await waitUntil { rig.fleet.landingPredictor.prediction != nil }
+        let track = try XCTUnwrap(rig.fleet.landingPredictor.prediction).descentTrack
+        XCTAssertEqual(try XCTUnwrap(track.last).timeS, 15, accuracy: 1)
     }
 }
 

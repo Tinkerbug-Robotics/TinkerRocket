@@ -14,8 +14,8 @@ import kotlin.test.assertTrue
 
 /**
  * Drag k is fixed (docs/plans/rockets-and-devices.md, "Drag k is fixed"):
- * no setting on the rocket or the board settings set, and the live
- * prediction's coast to apogee uses k = 0.0005.  Twin of the iOS checks.
+ * no setting on the rocket or in its settings, and the live prediction's
+ * coast to apogee uses k = 0.0005.  Twin of the iOS checks.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class CoastDragKTest {
@@ -27,7 +27,7 @@ class CoastDragKTest {
 
     @Test
     fun aSettingsFileWithBallisticDragK_stillDecodes() {
-        // Every settings set saved before 2026-11-27 carries the dropped drag k.
+        // Every settings file saved before 2026-11-27 carries the dropped drag k.
         val decoded = assertNotNull(
             RocketProfileCodec.decode(
                 """{"name":"Old","drogueRateFps":55,"mainDeployAltAglFt":600,"ballisticDragK":0.0009,"pidKp":0.5}""",
@@ -59,16 +59,16 @@ class CoastDragKTest {
         try {
             val store = RocketProfileStore(dir, MemActive()) { 1_000 }
             val rocket = store.addRocket("Coast")
-            val set = assertNotNull(store.moveBoard("unit-1", rocket.id))
-            store.setActive(set.id)
+            store.moveBoard("a1b2c3d4", rocket.id)
 
             // No wind (the fetch fails), so the expected cast is still-air.
-            val p = LandingPredictor(backgroundScope, windFetcher = { _, _ -> null }, clock = { currentTime })
+            val p = LandingPredictor(backgroundScope, KnownDeviceStore(InMemoryKnownStorage()), windFetcher = { _, _ -> null }, clock = { currentTime })
             val fw = FakeFirmware(backgroundScope)
             val s = DeviceSession(scope = backgroundScope, transport = fw, connectedDeviceName = "TR-R-Coast", clock = { currentTime })
             s.start()
             p.attach(s, store, deviceKey = "dev:coast")
             runCurrent()
+            fw.emitTelemetryJson(FakeFirmware.DEFAULT_IDENTITY_JSON)
             // Launched and burnt out (fs bits 0x01 | 0x200), climbing at 80 m/s through 300 m.
             fw.emitTelemetryJson(
                 """{"st":"INFLIGHT","lat":39.0,"lon":-76.1,"nsat":8,"fs":513,""" +
@@ -78,7 +78,7 @@ class CoastDragKTest {
 
             val prediction = assertNotNull(p.prediction.value)
             assertEquals(LandingSnapshotSource.EKF, prediction.snapshotSource, "the coast branch")
-            val profile = assertNotNull(store.activeFlightProfile())
+            val profile = assertNotNull(store.settingsOf(rocket.id))
             val (expected, _) = LandingCast.simulateAscentThenDescent(
                 startLat = 39.0, startLon = -76.1,
                 currentAltAglFt = DriftCast.mToFt(300.0f.toDouble()),

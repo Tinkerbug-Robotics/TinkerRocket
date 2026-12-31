@@ -1,0 +1,115 @@
+{
+  "_comment": "What the flight chart marks and the time it counts from (#2157, T08-S13). Run by FlightTimelineTests.swift and FlightTimelineTest.kt.",
+  "timelines": [
+    {
+      "name": "a rocket's log: time from launch, burnout from the summary, the rest from the flags",
+      "csv": [
+        "Time (ms),Launch Flag,Apogee Flag (Master),Landed Flag,Pyro 1 Fired,Pyro 2 Fired,Pyro 3 Fired",
+        "0,0,0,0,0,0,0",
+        "4000,1,0,0,0,0,0",
+        "12000,1,1,0,0,0,0",
+        "12500,1,1,0,1,0,0",
+        "30000,1,1,0,1,1,0",
+        "64000,1,1,1,1,1,0"
+      ],
+      "burnout_time_s": 1.5,
+      "launch_s": 4.0,
+      "axis": "Time from Launch (s)",
+      "events": [["Launch", 0], ["Burnout", 1.5], ["Apogee", 8], ["CH1 Fired", 8.5], ["CH2 Fired", 26], ["Landing", 60]]
+    },
+    {
+      "name": "no launch: the log's own time and nothing marked, a bench fire included",
+      "csv": ["Time (ms),Launch Flag,Landed Flag,Pyro 1 Fired", "0,0,0,0", "1000,0,0,1", "2000,0,0,1"],
+      "burnout_time_s": null,
+      "launch_s": null,
+      "axis": "Time (s)",
+      "events": []
+    },
+    {
+      "name": "a channel fired on the bench before the launch is no part of the flight",
+      "csv": ["Time (ms),Launch Flag,Pyro 1 Fired,Pyro 2 Fired", "0,0,1,0", "1000,1,1,0", "2000,1,1,1"],
+      "burnout_time_s": null,
+      "launch_s": 1.0,
+      "axis": "Time from Launch (s)",
+      "events": [["Launch", 0], ["CH2 Fired", 1]]
+    },
+    {
+      "name": "a log that begins in the air: when it launched is not known",
+      "csv": ["Time (ms),Launch Flag,Apogee Flag (Master),Landed Flag", "500,1,0,0", "3000,1,1,0", "9000,1,1,1"],
+      "burnout_time_s": 1.5,
+      "launch_s": null,
+      "axis": "Time (s)",
+      "events": [["Apogee", 3], ["Landing", 9]]
+    },
+    {
+      "name": "a base station's log of one flight, with blanks where a frame lacks the flags",
+      "csv": [
+        "time_ms,launch,vel_apo,alt_apo,landed,rocket_id",
+        "10000,0,0,0,0,2",
+        "10500,,,,,2",
+        "11000,1,0,0,0,2",
+        "19000,1,1,0,0,2",
+        "19500,1,1,1,0,2",
+        "80000,1,1,1,1,2"
+      ],
+      "burnout_time_s": null,
+      "launch_s": 11.0,
+      "axis": "Time from Launch (s)",
+      "events": [["Launch", 0], ["Apogee", 8.5], ["Landing", 69]]
+    },
+    {
+      "name": "two flights of one rocket: each is marked, on the log's own time",
+      "csv": [
+        "time_ms,launch,vel_apo,alt_apo,landed,rocket_id",
+        "0,0,0,0,0,1", "1000,1,0,0,0,1", "5000,1,1,1,0,1", "9000,1,1,1,1,1",
+        "20000,0,0,0,0,1", "21000,1,0,0,0,1", "25000,1,1,1,0,1", "29000,1,1,1,1,1"
+      ],
+      "burnout_time_s": null,
+      "launch_s": null,
+      "axis": "Time (s)",
+      "events": [["Launch", 1], ["Apogee", 5], ["Landing", 9], ["Launch", 21], ["Apogee", 25], ["Landing", 29]]
+    },
+    {
+      "name": "two rockets in one log: nothing is marked, their own CSVs are",
+      "csv": ["time_ms,launch,vel_apo,alt_apo,landed,rocket_id", "0,0,0,0,0,1", "500,0,0,0,0,2", "1000,1,0,0,0,1", "1500,0,0,0,0,2"],
+      "burnout_time_s": null,
+      "launch_s": null,
+      "axis": "Time (s)",
+      "events": []
+    }
+  ],
+  "times": [
+    {"from_launch": true, "s": 12.34, "decimals": 1, "text": "T+12.3 s"},
+    {"from_launch": true, "s": -4, "decimals": 1, "text": "T-4.0 s"},
+    {"from_launch": true, "s": -0.01, "decimals": 1, "text": "T+0.0 s"},
+    {"from_launch": true, "s": 1.234, "decimals": 2, "text": "T+1.23 s"},
+    {"from_launch": false, "s": 12.34, "decimals": 1, "text": "12.3 s"}
+  ],
+  "readings": [
+    {"column": "Pressure Altitude (ft)", "value": 3694.62, "name": "Pressure Altitude", "text": "3694.6 ft"},
+    {"column": "GNSS Altitude (ft)", "value": 12345.6, "name": "GNSS Altitude", "text": "12346 ft"},
+    {"column": "Velocity Up (m/s)", "value": -5.306, "name": "Velocity Up", "text": "-5.31 m/s"},
+    {"column": "Low-G Acceleration X (m/s2)", "value": 88.25, "name": "Low-G Acceleration X", "text": "88.25 m/s²"},
+    {"column": "Barometer Temperature (C)", "value": 21.5, "name": "Barometer Temperature", "text": "21.50 °C"},
+    {"column": "Magnetic Field X (uT)", "value": 20, "name": "Magnetic Field X", "text": "20.00 µT"},
+    {"column": "Roll (deg; body-Z azimuth)", "value": 171.06, "name": "Roll", "text": "171.1°"},
+    {"column": "Gyro X (deg/s)", "value": 1.5, "name": "Gyro X", "text": "1.50 °/s"},
+    {"column": "State of Charge (%)", "value": 87.4, "name": "State of Charge", "text": "87.40%"},
+    {"column": "Launch Flag", "value": 1, "name": "Launch Flag", "text": "1"},
+    {"column": "Quat q0", "value": 0.70711, "name": "Quat q0", "text": "0.71"}
+  ],
+  "label_rows": [
+    {"name": "apart", "spans": [[0, 30], [40, 70]], "gap": 4, "rows": [0, 0]},
+    {"name": "three on one another", "spans": [[0, 30], [10, 40], [20, 50]], "gap": 4, "rows": [0, 1, 2]},
+    {"name": "the first row again once it is free", "spans": [[0, 30], [20, 50], [34, 60]], "gap": 4, "rows": [0, 1, 0]},
+    {"name": "touching is too close", "spans": [[0, 30], [33, 60]], "gap": 4, "rows": [0, 1]},
+    {"name": "none", "spans": [], "gap": 4, "rows": []}
+  ],
+  "nearest": [
+    {"x": [0, 1, 2], "to": 1.4, "index": 1},
+    {"x": [0, 1, 2], "to": 1.6, "index": 2},
+    {"x": [0, 1, 2], "to": -5, "index": 0},
+    {"x": [0, 1, 2], "to": 9, "index": 2},
+    {"x": [0, 100], "to": 40, "index": 0}
+  ]
+}

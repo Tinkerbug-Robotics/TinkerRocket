@@ -13,25 +13,30 @@ final class LoraPadPacingTests: XCTestCase {
 
     private func duty(_ code: UInt8) -> Int { LoraRegion.profile(code)!.dutyPermille }
 
+    /// My Devices with nothing in it.
+    private let noDevices = KnownDeviceStore(defaults: UserDefaults(suiteName: "LoraPadPacingTests")!)
+
     // MARK: - The firmware's numbers
 
     /// Printed from the firmware's own loraTimeOnAirMs / loraRegionPadGapMs
-    /// (RocketComputerTypes.h, LoraRegion.h) for the 55-byte FAST and 24-byte
+    /// (RocketComputerTypes.h, LoraRegion.h) for the 55-byte FAST and 27-byte
     /// SLOW frames, CR 4/5, 12-symbol preamble.
     func testTimeOnAir_matchesFirmware() {
         XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 8, bwKHz: 250, cr: 5), 102)
-        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 24, sf: 8, bwKHz: 250, cr: 5), 61)
+        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 27, sf: 8, bwKHz: 250, cr: 5), 66)
         XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 7, bwKHz: 125, cr: 5), 112)
-        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 24, sf: 7, bwKHz: 125, cr: 5), 66)
+        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 27, sf: 7, bwKHz: 125, cr: 5), 71)
         XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 8, bwKHz: 125, cr: 5), 203)
-        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 10, bwKHz: 250, cr: 5), 345)
-        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 24, sf: 10, bwKHz: 250, cr: 5), 202)
+        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 10, bwKHz: 250, cr: 5), 386)
+        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 27, sf: 10, bwKHz: 250, cr: 5), 243)
+        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 11, bwKHz: 500, cr: 5), 304)
+        XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 9, bwKHz: 125, cr: 5), 366)
         XCTAssertEqual(LoraPadPacing.timeOnAirMs(payloadLen: 55, sf: 10, bwKHz: 125, cr: 5), 690)
     }
 
     func testPadGap_matchesFirmware() {
-        XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(eu), sf: 8, bwKHz: 250, cr: 5), 1211)
-        XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(eu), sf: 10, bwKHz: 250, cr: 5), 7419)
+        XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(eu), sf: 8, bwKHz: 250, cr: 5), 1214)
+        XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(eu), sf: 10, bwKHz: 250, cr: 5), 9731)
         XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(israel), sf: 8, bwKHz: 125, cr: 5), 81200)
         XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(israel), sf: 7, bwKHz: 125, cr: 5), 44800)
         XCTAssertEqual(LoraPadPacing.padGapMs(dutyPermille: duty(israel), sf: 10, bwKHz: 125, cr: 5), 276000)
@@ -54,7 +59,7 @@ final class LoraPadPacingTests: XCTestCase {
         XCTAssertEqual(gap("UNKNOWN"), 0)
         XCTAssertEqual(gap(""), 0)
         XCTAssertEqual(LoraPadPacing.expectedGapMs(dutyPermille: duty(eu), sf: 8, bwKHz: 250, cr: 5,
-                                                   state: "LANDED"), 1211,
+                                                   state: "LANDED"), 1214,
                        "landed keeps the pad's spacing when it is under the 10 s floor")
     }
 
@@ -133,7 +138,7 @@ final class LoraPadPacingTests: XCTestCase {
 
     func testThresholds() {
         XCTAssertEqual(LoraPadPacing.staleAfterMs(gapMs: 0), 3000)
-        XCTAssertEqual(LoraPadPacing.staleAfterMs(gapMs: 1211), 3000, "10 % at SF8: the usual 3 s")
+        XCTAssertEqual(LoraPadPacing.staleAfterMs(gapMs: 1214), 3000, "10 % at SF8: the usual 3 s")
         XCTAssertEqual(LoraPadPacing.staleAfterMs(gapMs: 40800), 43800)
         XCTAssertEqual(LoraPadPacing.lostAfterMs(gapMs: 0), 60000)
         XCTAssertEqual(LoraPadPacing.lostAfterMs(gapMs: 10000), 60000)
@@ -174,7 +179,7 @@ final class LoraPadPacingTests: XCTestCase {
         }
         XCTAssertEqual(at(2, 0), "live")
         XCTAssertEqual(at(4, 0), "stale")
-        XCTAssertEqual(at(4, 1211), "stale", "10 % at SF8 keeps the usual 3 s")
+        XCTAssertEqual(at(4, 1214), "stale", "10 % at SF8 keeps the usual 3 s")
         XCTAssertEqual(at(59, 0), "stale")
         XCTAssertEqual(at(61, 0), "lost")
     }
@@ -197,10 +202,6 @@ final class LoraPadPacingTests: XCTestCase {
         XCTAssertEqual(LoraPadPacing.bannerDetail(ageMs: 42000, gapMs: 40800, regionName: nil),
                        "Last 42 s ago, next one due now. "
                         + "The region's airtime limit spaces packets while the rocket is on the ground.")
-        XCTAssertEqual(LoraPadPacing.cardLine(ageMs: 12000, gapMs: 40800),
-                       "Packets every ~41 s on the ground: last 12 s ago, next in about 29 s")
-        XCTAssertEqual(StaleTelemetryAdvisoryRow(freshness: .paced(age: 12, every: 40.8)).messageForTest,
-                       "Packets every ~41 s on the ground: last 12 s ago, next in about 29 s")
     }
 
     // MARK: - Through a base station
@@ -217,7 +218,7 @@ final class LoraPadPacingTests: XCTestCase {
         bs.parseTelemetryData(relayed(rid: 1))
         let remote = bs.remoteRockets.first { $0.rocketID == 1 }!
         remote.lastSeen = Date().addingTimeInterval(-30)
-        let subject = RocketRoster.build(devices: [bs]).first { $0.key?.rocketID == 1 }!
+        let subject = RocketRoster.build(devices: [bs], knownDevices: noDevices).first { $0.key?.rocketID == 1 }!
         guard case .paced(let age, let every) = subject.freshness() else {
             return XCTFail("expected paced, got \(subject.freshness())")
         }
@@ -231,7 +232,7 @@ final class LoraPadPacingTests: XCTestCase {
         bs.parseTelemetryData(relayed(rid: 1, state: "INFLIGHT"))
         let remote = bs.remoteRockets.first { $0.rocketID == 1 }!
         remote.lastSeen = Date().addingTimeInterval(-5)
-        let subject = RocketRoster.build(devices: [bs]).first { $0.key?.rocketID == 1 }!
+        let subject = RocketRoster.build(devices: [bs], knownDevices: noDevices).first { $0.key?.rocketID == 1 }!
         guard case .stale = subject.freshness() else {
             return XCTFail("a flight dropout must show after 3 s, got \(subject.freshness())")
         }
@@ -251,6 +252,10 @@ final class LoraPadPacingTests: XCTestCase {
 
         bs.refreshFocusedRelayFreshness(now: Date().addingTimeInterval(90))
         XCTAssertNil(bs.focusedPadPacing, "the next frame is late: stale again")
+        // The map's colors still know the spacing (#2157, T05-S1): aging, not
+        // the red of a rocket nobody hears.
+        XCTAssertEqual(bs.focusedPadGapMs, 81200)
+        XCTAssertEqual(AgeGrade.of(ageS: 90, padGapMs: bs.focusedPadGapMs), .aging)
     }
 
     func testFocusedRocket_noLimit_noPacing() {
@@ -258,6 +263,7 @@ final class LoraPadPacingTests: XCTestCase {
         bs.parseTelemetryData(relayed(rid: 1, region: 1))
         bs.refreshFocusedRelayFreshness(now: Date().addingTimeInterval(10))
         XCTAssertNil(bs.focusedPadPacing)
+        XCTAssertEqual(bs.focusedPadGapMs, 0)
         XCTAssertEqual(bs.effectiveDataStatus, .stale)
     }
 

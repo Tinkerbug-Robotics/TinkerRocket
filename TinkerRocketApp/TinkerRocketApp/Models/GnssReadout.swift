@@ -30,17 +30,12 @@ nonisolated enum GnssReadout {
             rows.append(.init(label: "Tracked", value: tracking.sats > 0
                 ? "\(tracking.sats), strongest \(tracking.strongestDbHz) dB-Hz" : "0"))
         }
-        // The firmware zeroes the whole GNSS block without a fix, so GDOP is
-        // read only with one.
-        if t.num_sats > 0, let gdop = t.gdop {
-            rows.append(.init(label: "GDOP", value: String(format: "%.1f", gdop)))
-        }
         return rows
     }
 
-    /// Under the Receiver section, on a rocket whose 0xD0 frames say it runs
+    /// Under the Receiver section, for a board whose 0xD0 frames say it runs
     /// no raw-GNSS filter, so the page has no Navigation Filter section.
-    static let noSurveyText = "This rocket's receiver runs no raw-GNSS filter."
+    static let noSurveyText = "This board's receiver runs no raw-GNSS filter."
 
     // MARK: - Navigation Filter (the 0xD5 frame)
 
@@ -102,7 +97,7 @@ nonisolated enum GnssReadout {
 
     /// In the section before there are bars to draw.
     static func satellitesWaitingText(hasReport: Bool) -> String {
-        hasReport ? "No satellite has a signal." : "No satellite report from the rocket yet."
+        hasReport ? "No satellite has a signal." : "No satellite report from the board yet."
     }
 
     /// Under the bars once the records stop: they are greyed, and this says
@@ -115,16 +110,16 @@ nonisolated enum GnssReadout {
     /// Under the bars: the last section's, when the page shows the two bands.
     static let satellitesFooter = "Bar: C/N0 now, in dB-Hz. Line trace: the last minute of C/N0 history."
 
-    // MARK: - Ionosphere (its own section: the rocket's sets and the phone's)
+    // MARK: - Ionosphere (its own section: the board's sets and the phone's)
 
     static let ionosphereTitle = "Ionosphere"
 
-    /// The section's rows: what the rocket's raw-GNSS filter uses, the set
-    /// the rocket stores (the one a phone sent), and this phone's.
+    /// The section's rows: what the board's raw-GNSS filter uses, the set
+    /// the board stores (the one a phone sent), and this phone's.
     static func ionosphereRows(_ s: PadCalStatus, phone: Klobuchar?) -> [PadCalStatus.Row] {
         [
-            .init(label: "Rocket uses", value: s.ionosphereText),
-            .init(label: "Rocket stores", value: setText(s.ionoGpsDay > 0 ? Int(s.ionoGpsDay) : nil)),
+            .init(label: "Board uses", value: s.ionosphereText),
+            .init(label: "Board stores", value: setText(s.ionoGpsDay > 0 ? Int(s.ionoGpsDay) : nil)),
             .init(label: phoneIonosphereLabel, value: phoneIonosphereText(phone)),
         ]
     }
@@ -159,7 +154,7 @@ nonisolated enum GnssReadout {
         case nil:
             return nil
         case .got(let day)? where day >= todayGpsDay:
-            return "Downloaded the set of \(PadCalStatus.day(day)). A connected rocket gets it on its own."
+            return "Downloaded the set of \(PadCalStatus.day(day)). A connected board gets it on its own."
         case .got(let day)?:
             // "today" is the UTC day: in the evening west of Greenwich it is
             // already tomorrow's file that is missing (2026-12-20, 8 PM EST)

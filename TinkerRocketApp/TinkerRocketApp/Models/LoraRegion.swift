@@ -123,9 +123,10 @@ enum LoraRegion {
         guard let p else { return false }
         guard bwKHz > 0, freqMHz > 0, bwKHz.isFinite, freqMHz.isFinite else { return false }
         if bwKHz > Double(p.maxBwKHz) + 0.5 { return false }
+        if bwKHz < Double(p.minBwKHz) - 0.5 { return false }   // IREC: 500 kHz only
         let half = bwKHz / 2000.0
         var inside = false
-        for band in p.fixedBands.prefix(2) {
+        for band in p.fixedBands {
             let lo = band.loMHz + half
             let hi = band.hiMHz - half
             if lo > hi + edgeSlackMHz { continue }
@@ -156,12 +157,12 @@ enum LoraRegion {
 
     /// Would switching to Frequency Hopping raise the limit? Only for a region
     /// with a hopping profile, from Fixed Channel, where the hop figure is
-    /// higher. With `bwKHz`, only if some bandwidth hops there (#2021): see
-    /// `hopBandwidthNeeded` for the one to set first.
+    /// higher. With `bwKHz`, only if it hops at that bandwidth (#2021): the app
+    /// cannot set another.
     static func hoppingRaisesLimit(_ p: LoraRegionProfile, hopping: Bool, bwKHz: Double? = nil) -> Bool {
         guard !hopping && !p.hopBands.isEmpty && p.hopLimitDbm > p.fixedLimitDbm else { return false }
         guard let bwKHz else { return true }
-        return hopsAt(p, bwKHz: bwKHz) || hopBandwidthKHz(p) != nil
+        return hopsAt(p, bwKHz: bwKHz)
     }
 
     /// Hopping in a region whose one-channel limit is under this radio's
@@ -205,27 +206,17 @@ enum LoraRegion {
         [500, 250, 125].first { hopsAt(p, bwKHz: Double($0)) }
     }
 
-    /// The bandwidth to set before hopping can start (Argentina at 250 kHz:
-    /// 125), or nil when hopping works at `bwKHz` or nowhere in the region.
-    static func hopBandwidthNeeded(_ p: LoraRegionProfile, bwKHz: Double) -> Int? {
-        hopsAt(p, bwKHz: bwKHz) ? nil : hopBandwidthKHz(p)
-    }
-
-    /// Why a board reports hopping unavailable ("lhdw" 0).
+    /// Why a board reports hopping unavailable ("lhdw" 0). The app cannot set
+    /// the spreading factor or the bandwidth, and every start brings the
+    /// region's own back: so it is that, or a restart helps.
     enum HopUnavailable: Equatable {
-        case region            // the region never hops
-        case bandwidth(Int)    // set this bandwidth first
-        case modulation        // the frames are too long at this spreading factor
+        case region     // it does not hop as the boards start there (Argentina: at 125 kHz only)
+        case setting    // the bench tools left another spreading factor or bandwidth
     }
 
-    static func hopUnavailable(_ p: LoraRegionProfile?, bwKHz: Double?) -> HopUnavailable {
-        guard let p else { return .modulation }
-        if p.hopBands.isEmpty { return .region }
-        guard let bwKHz else { return .modulation }
-        if !hopsAt(p, bwKHz: bwKHz) {
-            return hopBandwidthKHz(p).map { .bandwidth($0) } ?? .region
-        }
-        return .modulation
+    static func hopUnavailable(_ p: LoraRegionProfile?) -> HopUnavailable {
+        guard let p, !hopsAt(p, bwKHz: p.rendezvousBwKHz) else { return .setting }
+        return .region
     }
 
     /// Is a power pick above the limit? While the pick is the power the
@@ -260,6 +251,13 @@ enum LoraRegion {
         return (lo, hi)
     }
 
+    /// How many fixed channels lie side by side in the region's bands at a
+    /// bandwidth; 0 at one that the region does not allow.
+    static func fixedChannelRoom(_ p: LoraRegionProfile, bwKHz: Double) -> Int {
+        guard bwKHz > 0, bwKHz <= Double(p.maxBwKHz) + 0.5, bwKHz >= Double(p.minBwKHz) - 0.5 else { return 0 }
+        return p.fixedBands.reduce(0) { $0 + Int(($1.hiMHz - $1.loMHz + edgeSlackMHz) / (bwKHz / 1000)) }
+    }
+
     // MARK: - Commands
 
     /// Payload for cmd 85 (the override: 0 = Automatic) and cmd 86 (the
@@ -275,46 +273,123 @@ enum LoraRegion {
 /// region's figures and says how to stay within them, nothing more.
 enum LoraRegionText {
 
-    static let sectionTitle = "LoRa Region"
     static let pickerLabel = "Region"
+    static let limitsTitle = "Limits"
     static let automatic = "Automatic"
 
-    static let rowInUse = "In use"
-    static let rowSetBy = "Set by"
-    static let rowRocketFix = "Rocket\u{2019}s GNSS fix"
-    static let rowRocketReports = "Rocket reports"
-    static let rowThisPhone = "This phone"
-    static let rowAirtime = "Airtime"
-
-    static let noneInUse = "None"
-    static let noFixYet = "No fix yet"
-    static let noLocation = "No location"
-    static let borderArea = "Border area"
-    static let notInList = "Not in the list"
+    static let rowAirtime = "Airtime Used"
 
     static func optionName(_ code: UInt8) -> String {
         code == LoraRegion.none ? automatic : (LoraRegion.name(code) ?? "Region \(code)")
     }
 
-    /// What a looked-up cell reads as: a region's name, a border area, or a
-    /// place outside the list.
-    static func cellText(_ code: UInt8) -> String {
-        if code == LoraRegion.border { return borderArea }
-        return LoraRegion.name(code) ?? notInList
+    /// Beside "Region" on the Settings page: the pick, and with Automatic what
+    /// that came to.
+    static func rowText(picked: UInt8?, inUse: UInt8) -> String {
+        let pick = optionName(picked ?? LoraRegion.none)
+        guard (picked ?? LoraRegion.none) == LoraRegion.none, let name = LoraRegion.name(inUse) else { return pick }
+        return "\(pick) (\(name))"
     }
 
-    static func sourceText(_ source: LoraRegion.Source, baseStation: Bool) -> String {
-        switch source {
-        case .none:     return "Nothing yet"
-        case .saved:    return "Last region this board used"
-        case .phone:    return "This phone\u{2019}s location"
-        case .fix:      return baseStation ? "The rocket\u{2019}s report" : "The rocket\u{2019}s GNSS fix"
-        case .override: return "Your choice"
+    // The limits of the region in use (user 2026-12-27: listed in place of
+    // which fix or phone set the region).
+    static let rowBand = "Band"
+    static let rowBandwidth = "Bandwidth"
+    static let rowChannels = "Channels"
+    static let rowPower = "Power"
+    static let rowAirtimeLimit = "Airtime"
+    static let rowLongestSend = "Longest Send"
+    static let rowListenFirst = "Listen Before Talk"
+    static let oneChannel = "One Channel"
+    static let hopping = "Hopping"
+    static let required = "Required"
+
+    /// One line of a region's limits: what is limited, and to what.
+    struct Limit: Equatable {
+        let label: String
+        let value: String
+    }
+
+    /// What the region limits, in the order the section lists it: the band,
+    /// the bandwidth and the power always, the rest only where the region has
+    /// such a limit. Where the figure for hopping differs from the one for a
+    /// single channel there is a line for each ("Power, One Channel", "Power,
+    /// Hopping"); a region that never hops (`LoraRegion.hopBandwidthKHz`) has
+    /// the one line. The figures are the table's, the ones the boards run by,
+    /// except the power: a region may allow more than the radio can send
+    /// (`LoraRegionTable.moduleMaxDbm`), and the row never shows more than
+    /// that (user, 2026-12-27).
+    /// `dutyPermille` is the board's own airtime figure ("lrd") where it
+    /// reports one.
+    static func limits(_ p: LoraRegionProfile, dutyPermille: Int? = nil) -> [Limit] {
+        let hopBw = LoraRegion.hopBandwidthKHz(p)
+        var rows: [Limit] = []
+        func add(_ label: String, _ one: String, hop: String?) {
+            if let hop, hop != one {
+                rows.append(Limit(label: "\(label), \(oneChannel)", value: one))
+                rows.append(Limit(label: "\(label), \(hopping)", value: hop))
+            } else {
+                rows.append(Limit(label: label, value: one))
+            }
         }
+        add(rowBand, bandsText(p.fixedBands), hop: hopBw.map { _ in bandsText(p.hopBands) })
+        // IREC allows one bandwidth only: "500 kHz", not "Up to 500 kHz".
+        add(rowBandwidth, p.minBwKHz >= p.maxBwKHz ? "\(p.maxBwKHz) kHz" : "Up to \(p.maxBwKHz) kHz",
+            hop: hopBw.map { "Up to \($0) kHz" })
+        if p.gridStepMHz > 0 {
+            let stepKHz = Int((p.gridStepMHz * 1000).rounded())
+            rows.append(Limit(label: rowChannels, value: "Every \(stepKHz) kHz from \(mhz(p.gridStartMHz)) MHz"))
+        }
+        func power(_ limitDbm: Int) -> String { "Up to \(min(limitDbm, LoraRegionTable.moduleMaxDbm)) dBm" }
+        add(rowPower, power(p.fixedLimitDbm), hop: hopBw.map { _ in power(p.hopLimitDbm) })
+        let duty = dutyPermille ?? p.dutyPermille
+        if duty > 0 {
+            rows.append(Limit(label: rowAirtimeLimit, value: "Up to \(percentText(dutyPermille: duty)) of each hour"))
+        }
+        if p.maxSendMs > 0 {
+            rows.append(Limit(label: rowLongestSend, value: durationText(ms: p.maxSendMs)))
+        }
+        if p.lbtSenseMs > 0 {
+            rows.append(Limit(label: rowListenFirst, value: required))
+        }
+        return rows
     }
 
-    static let footer =
-        "Automatic uses the rocket\u{2019}s GNSS fix, or this phone\u{2019}s location until the rocket has a fix. The region sets the channel and the power limit."
+    /// "902\u{2013}928 MHz"; two bands: "902\u{2013}907.5, 915\u{2013}928 MHz".
+    static func bandsText(_ bands: [LoraBandEdge]) -> String {
+        bands.map { "\(mhz($0.loMHz))\u{2013}\(mhz($0.hiMHz))" }.joined(separator: ", ") + " MHz"
+    }
+
+    /// "200 ms", "4 s".
+    static func durationText(ms: Int) -> String {
+        ms >= 1000 && ms % 1000 == 0 ? "\(ms / 1000) s" : "\(ms) ms"
+    }
+
+    /// IREC: the channel this board starts on, the saved one or the region's own.
+    static let rowStartsOn = "Starts On"
+    static func startsOn(_ p: LoraRegionProfile, keptMHz: Double?) -> String {
+        "\(mhz(keptMHz ?? p.rendezvousMHz)) MHz"
+    }
+    static func startsOnNote(_ p: LoraRegionProfile, keptMHz: Double?) -> String {
+        keptMHz == nil
+            ? "Connect the base station to change the frequency. Once it hears the rocket there, both start on that channel."
+            : "This board keeps its channel when it is switched off. To go back to \(mhz(p.rendezvousMHz)) MHz, pick Automatic, then \(p.name)."
+    }
+
+    static let footer = "Automatic picks the region by location."
+
+    // The rows beside the region's on the Settings page, Radio Link (user
+    // 2026-12-28).
+    static let rowLinkMode = "Link Mode"
+    static let modeFixed = "Fixed Channel"
+    static let modeHopping = "Frequency Hopping"
+    static let rowFrequency = "Frequency"
+    /// In place of a frequency while the link hops.
+    static let frequencyHopping = "Hopping"
+    /// IREC, under "Starts On" with the base station connected: both boards
+    /// keep the channel.
+    static let startsOnBoth =
+        "The base station and the rocket start on the last frequency they used together."
 
     /// lrg == 0: the device keeps its transmitter off.
     static let transmitterOff =
@@ -322,17 +397,13 @@ enum LoraRegionText {
 
     /// Power above the region's limit for the link mode in use. `hopHelps`:
     /// Frequency Hopping has a higher limit there (`hoppingRaisesLimit`).
-    /// `hopBandwidthKHz`: the bandwidth to set first (`hopBandwidthNeeded`).
-    static func aboveLimit(regionName: String, limitDbm: Int, hopHelps: Bool,
-                           hopBandwidthKHz: Int? = nil) -> String {
-        let hop = hopBandwidthKHz.map { "set the bandwidth to \($0) kHz and switch Link Mode to Frequency Hopping" }
-            ?? "switch Link Mode to Frequency Hopping"
+    static func aboveLimit(regionName: String, limitDbm: Int, hopHelps: Bool) -> String {
         if limitDbm < LoraRegionTable.moduleMinDbm {
             let lead = "The \(regionName) limit is \(limitDbm) dBm, below this radio\u{2019}s lowest setting of \(LoraRegionTable.moduleMinDbm) dBm."
-            return hopHelps ? lead + " " + hop.prefix(1).uppercased() + hop.dropFirst() + " to get under it." : lead
+            return hopHelps ? lead + " Switch Link Mode to Frequency Hopping to get under it." : lead
         }
         let lead = "This is above the \(regionName) limit of \(limitDbm) dBm. Lower the power to \(limitDbm) dBm or less"
-        return hopHelps ? lead + ", or " + hop + "." : lead + "."
+        return hopHelps ? lead + ", or switch Link Mode to Frequency Hopping." : lead + "."
     }
 
     /// The Link Mode footer when a board reports hopping unavailable.
@@ -340,10 +411,8 @@ enum LoraRegionText {
         switch why {
         case .region:
             return "Frequency hopping isn\u{2019}t available in \(regionName ?? "this region")."
-        case .bandwidth(let w):
-            return "Set the bandwidth to \(w) kHz to use frequency hopping."
-        case .modulation:
-            return "Lower the spreading factor to use frequency hopping."
+        case .setting:
+            return "Switch the base station and the rocket off and on to use frequency hopping."
         }
     }
 
@@ -351,7 +420,7 @@ enum LoraRegionText {
     static func transmitHeld(_ why: Int, regionName: String) -> String? {
         switch why {
         case 1: return "LoRa transmit is off: \(regionName) requires listen before talk, which this board can\u{2019}t do."
-        case 2: return "LoRa transmit is off: frames are too long for \(regionName). Lower the spreading factor or widen the bandwidth."
+        case 2: return "LoRa transmit is off: frames are too long for \(regionName). Switch the base station and the rocket off and on."
         default: return nil
         }
     }
@@ -365,19 +434,18 @@ enum LoraRegionText {
         "A rocket uses \(rocketRegionName). Use one region for the base station and every rocket."
     }
 
-    /// "In use" for a region code from newer firmware (#2035).
-    static let newerRegion = "Unknown (update the app)"
-
     // Transmit power (decided 2026-12-11: the boards run at the most the
     // region allows for the link mode; the user may set more, and the app
     // warns).
 
     /// Where the power starts for the link mode on screen. `startDbm` is
     /// `LoraRegion.startDbm`, `limitDbm` the region's limit for that mode.
+    /// Where the region allows more than the radio can send, its figure is
+    /// not shown (user, 2026-12-27): the radio's maximum is the limit there.
     static func powerStart(regionName: String, hopping: Bool, startDbm: Int, limitDbm: Int) -> String {
         if hopping {
             if startDbm < limitDbm {
-                return "Rockets and the base station hop at \(startDbm) dBm, this radio\u{2019}s maximum, from every power-on (the \(regionName) hopping limit is \(limitDbm) dBm)."
+                return "Rockets and the base station hop at \(startDbm) dBm, this radio\u{2019}s maximum, from every power-on."
             }
             if startDbm > limitDbm {
                 return "Rockets and the base station hop at \(startDbm) dBm, this radio\u{2019}s lowest setting, from every power-on."
@@ -385,7 +453,7 @@ enum LoraRegionText {
             return "Rockets and the base station hop at \(startDbm) dBm, the \(regionName) hopping limit, from every power-on."
         }
         if startDbm < limitDbm {
-            return "Every power-on starts at \(startDbm) dBm, this radio\u{2019}s maximum (the \(regionName) one-channel limit is \(limitDbm) dBm)."
+            return "Every power-on starts at \(startDbm) dBm, this radio\u{2019}s maximum."
         }
         if startDbm > limitDbm {
             return "Every power-on starts at \(startDbm) dBm, this radio\u{2019}s lowest setting."
@@ -460,7 +528,7 @@ enum LoraRegionText {
         "No channel in this scan fits the \(regionName) bands at the current bandwidth. Scan \(mhz(loMHz))\u{2013}\(mhz(hiMHz)) MHz."
     }
 
-    private static func mhz(_ v: Double) -> String {
+    static func mhz(_ v: Double) -> String {
         v == v.rounded() ? String(format: "%.0f", v) : String(format: "%g", v)
     }
 }

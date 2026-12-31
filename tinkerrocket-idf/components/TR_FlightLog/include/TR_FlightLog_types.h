@@ -47,9 +47,40 @@ struct __attribute__((packed)) FlightIndexEntry {
     uint16_t n_blocks;
     uint32_t final_bytes;
     uint16_t crc16;              // reserved; dual-copy metadata uses its own CRC
-    uint16_t reserved;
+    uint16_t radio_flight_id;    // #2210: the flight ID the rocket sent while it logged this
+                                 // (radioFlightIdFor below). 0 = not known: a flight stored
+                                 // before #2210 (the field was `reserved`, always 0), or one
+                                 // put back after a power loss
 };
 static_assert(sizeof(FlightIndexEntry) == 48, "FlightIndexEntry layout check");
+
+// ---- The flight ID a rocket sends over the radio (#2210) ----
+// A base station logs what it hears in a file of its own, so one flight leaves
+// two logs. To put them together again, the rocket sends a number with its SLOW
+// LoRa frame (LoRaSlowData::flight_id) and lists the same number with the
+// flight's file (wire_format::encodeFileListJson).
+//
+// The number comes from the flight index's save count (FlightIndex::sequence):
+// `index_save` is the save that will store the flight, sequence() + 1 when the
+// flight is prepared. That count lives on the flash chip beside the flights,
+// goes up with every flight stored, deleted or renamed and never comes down, so
+// the ID needs no storage of its own and deleting flights does not bring an old
+// ID back. IDs go up, not by one: a deleted flight uses one too.
+//
+// 0 means no flight. 65,535 IDs, then 1 again.
+//
+// It is a strong hint and not proof. It starts again at 1 on a chip whose index
+// is lost, two boards count alike, and a flight that starts again in the air
+// after a power loss logs to a second file, which carries the same ID or the
+// next one (it depends on whether the first file is back in the index by then).
+// Whatever joins two logs checks it against which board sent it and against
+// what the logs themselves say: when, how long, how high.
+constexpr uint16_t RADIO_FLIGHT_ID_NONE = 0;
+constexpr uint16_t radioFlightIdFor(uint32_t index_save) {
+    return (index_save == 0)
+               ? RADIO_FLIGHT_ID_NONE
+               : static_cast<uint16_t>((index_save - 1u) % 65535u + 1u);
+}
 
 constexpr uint32_t FLGT_MAGIC = 0x54474C46;  // 'FLGT' little-endian
 

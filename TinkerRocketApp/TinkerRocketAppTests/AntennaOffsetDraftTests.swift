@@ -3,8 +3,9 @@ import XCTest
 @testable import TinkerRocketApp
 
 /// The GNSS antenna offset section on the real Settings screen (cmd 81).
-/// Each commit is written to the rocket, and a Measured offset of zeros tells
-/// the navigation filter the antenna sits on the IMU, with tight doubt. So
+/// Each commit is saved to the rocket, which its syncer sends to the board, and
+/// a Measured offset of zeros tells the navigation filter the antenna sits on
+/// the IMU, with tight doubt. So
 /// the switch to Measured starts the three fields empty, and a commit (a
 /// field losing focus, or Settings closing) with any of them empty or
 /// invalid stores and sends nothing.
@@ -61,7 +62,7 @@ final class AntennaOffsetDraftTests: XCTestCase {
         let fields = try antennaFields(root)
         XCTAssertEqual(fields.count, 3)
         XCTAssertEqual(fields.map { $0.text ?? "" }, ["", "", ""],
-                       "an Unknown profile's zeros are no measurement")
+                       "an Unknown setting's zeros are no measurement")
         XCTAssertEqual(fields.map { $0.placeholder ?? "" }, ["", "", ""],
                        "a grey 0 would look like a zero entered")
         // The picker and the three fields; the error row waits for typing.
@@ -175,7 +176,7 @@ final class AntennaOffsetDraftTests: XCTestCase {
 
         XCTAssertEqual(antennaFrames.count, 1)
         let footer = try antennaFooter(root)
-        XCTAssertTrue(footer.hasSuffix(" Sent to the rocket; the flight computer has not reported it yet."),
+        XCTAssertTrue(footer.hasSuffix(" Sent to the board; the flight computer has not reported it yet."),
                       footer)
         XCTAssertFalse(footer.contains("In use"), footer)
     }
@@ -196,48 +197,66 @@ final class AntennaOffsetDraftTests: XCTestCase {
 
     // MARK: - The screen
 
-    /// Settings on a connected, running rocket whose readback carries the
+    /// Settings on a connected, running board whose readback carries the
     /// setting (so the section is unlocked): `report` from `source`, the
-    /// profile's own offset from the flight computer unless a test says
-    /// otherwise. Every command the rocket is sent is recorded.
+    /// rocket's own offset from the flight computer unless a test says
+    /// otherwise. The board has all its rocket's settings, and the syncer is
+    /// done with it. Every command the board is sent is recorded.
     private func openSettings(profile offset: AntennaOffset, report: AntennaOffset? = nil,
                               source: String = "fc") async
         -> (RocketProfileStore, UIViewController) {
         let fleet = BLEFleet()
         let store = RocketProfileStore(directory: tempDir, defaults: defaults)
-        let id = store.add(name: "Atlas").id
-        store.setActive(id)
-        store.update(id) { $0.antennaOffset = offset }
+        let id = store.addRocket(name: "Atlas").id
+        store.edit(id) { $0.antennaOffset = offset }
+        store.moveBoard("BOARD1", to: id)
+        store.delivered([.antennaOffset], to: "BOARD1")
 
         let rocket = LinkedDevice(UUID())
         fleet.devices.append(rocket)
         rocket.isConnected = true
         rocket.commandTap = { [weak self] in self?.sent.append(($0, $1)) }
-        rocket.parseTelemetryData(#"{"st":"READY","fs":16}"#.data(using: .utf8)!)
+        let syncer = ActiveRocketSyncer()
+        syncer.attach(device: rocket, store: store)
+        rocket.receive(BoardPower.on.rawValue)
         let r = report ?? offset
-        rocket.parseTelemetryData("""
+        rocket.receive("""
             {"type":"config","antk":\(r.known ? 1 : 0),"antx":\(r.xMm),"anty":\(r.yMm),"antz":\(r.zMm),"antsrc":"\(source)"}
-            """.data(using: .utf8)!)
+            """)
+        rocket.receive(report: "config_pyro")
+        rocket.receive(report: "config_identity", ["uid": "BOARD1"])
+        await settle(0.1)
+        XCTAssertEqual(syncer.syncState, .synced)
 
-        let root = await host(SettingsView(device: rocket)
+        let root = await host(NavigationStack {
+            RocketSettingsPage(group: .sensors, device: rocket, openedRocketId: nil, unitID: "BOARD1")
+        }
             .environmentObject(fleet)
             .environmentObject(store)
-            .environmentObject(ActiveRocketSyncer()))
+            .environmentObject(syncer))
         return (store, root)
     }
 
     private func host<V: View>(_ view: V) async -> UIViewController {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
         let w = scene.map { UIWindow(windowScene: $0) } ?? UIWindow()
-        // Tall enough that every row of the General tab has a cell, the
-        // sync section on top included.
+        // Tall enough that every row has a cell.
         w.frame = CGRect(x: 0, y: 0, width: 390, height: 3200)
         let controller = UIHostingController(rootView: view)
         w.rootViewController = controller
         w.makeKeyAndVisible()
         window = w
         await settle()
+        await untilDrawn(controller)
         return controller
+    }
+
+    /// Until the section's picker is on the screen, for up to 30 s. The CI
+    /// runner was several seconds late with it once, in the first test of the
+    /// run to turn accessibility automation on.
+    private func untilDrawn(_ root: UIViewController) async {
+        let deadline = Date().addingTimeInterval(30)
+        while shownPicker(root) == nil, Date() < deadline { await settle(0.05) }
     }
 
     /// Take Settings off the screen, as closing the sheet does.
@@ -245,17 +264,16 @@ final class AntennaOffsetDraftTests: XCTestCase {
         window?.rootViewController = UIViewController()
     }
 
-    private func settle(_ seconds: TimeInterval = 0.5) async {
-        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-    }
-
     /// The section's Unknown / Measured picker.
     private func antennaPicker(_ root: UIViewController) throws -> UISegmentedControl {
-        let pickers = views(UISegmentedControl.self, in: root.view)
-        return try XCTUnwrap(pickers.first {
+        try XCTUnwrap(shownPicker(root), "Settings drew no Unknown / Measured picker")
+    }
+
+    private func shownPicker(_ root: UIViewController) -> UISegmentedControl? {
+        views(UISegmentedControl.self, in: root.view).first {
             $0.numberOfSegments == 2 && $0.titleForSegment(at: 0) == "Unknown"
                 && $0.titleForSegment(at: 1) == "Measured"
-        }, "Settings drew no Unknown / Measured picker")
+        }
     }
 
     private func chooseMeasured(_ root: UIViewController) async throws {
@@ -297,10 +315,10 @@ final class AntennaOffsetDraftTests: XCTestCase {
     /// turn "-25" into "0-25" and refuse it, which hides the seed.
     private func enter(_ text: String, in field: UITextField) async {
         field.becomeFirstResponder()
-        await settle(0.3)
+        await settle(0.15)
         field.selectedTextRange = field.textRange(from: field.beginningOfDocument, to: field.endOfDocument)
         field.insertText(text)
-        await settle(0.3)
+        await settle(0.15)
     }
 
     private func views<T: UIView>(_ type: T.Type, in view: UIView) -> [T] {

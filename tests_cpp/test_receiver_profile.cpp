@@ -780,7 +780,7 @@ TEST(ReceiverProfile, TheSdrImagesFlightProfileAndItsDopplerMeans)
     }
     {
         RawMeasBuilder::Config bc;
-        EXPECT_FALSE(bc.tropo_rate);                      // the Beetle's default
+        EXPECT_FALSE(bc.tropo_rate);                      // the builder's default
         gnss_raw::applyReceiverProfile(p, bc);
         EXPECT_TRUE(bc.tropo_rate);
         RawMeasBuilder::Config mbc;
@@ -1487,9 +1487,10 @@ TEST(ReceiverProfile, OnlyThePx1105rsL5BandDopplersSettle)
 TEST(ReceiverProfile, TheBeetleV3sIsThePx1105rImagesWithItsRowsHeld)
 {
     // applyBeetlePx100FlightProfile: the PX1105R image's flight profile in
-    // every field but the two caps and the pairs' rule, and no other image has
-    // any of the three. The slip hold is the PX1105R image's own, the V9's and
-    // V10's as the Beetle's, and no other receiver's
+    // every field but the two caps, the pairs' rule and the troposphere's
+    // rate, and no other image has any of the first three. The rate is the
+    // gnss-sdr-dev image's too. The slip hold is the PX1105R image's own, the
+    // V9's and V10's as the Beetle's, and no other receiver's
     GnssReceiverProfile px = gnss_raw::px1105rProfile(), b = gnss_raw::px1105rProfile();
     gnss_raw::applyPx1105rFlightProfile(px);
     gnss_raw::applyBeetlePx100FlightProfile(b);
@@ -1513,9 +1514,20 @@ TEST(ReceiverProfile, TheBeetleV3sIsThePx1105rImagesWithItsRowsHeld)
     EXPECT_TRUE(px.l5_slip_hold);
     EXPECT_FALSE(gnss_raw::px1105rProfile().l5_slip_hold);   // the flight profile's, not the receiver's
     EXPECT_TRUE(b.rr_pair_l1_decides);
+    // the troposphere's rate, on to the builder and to the stage the GNSS task
+    // builds with, and not in the V9's and V10's image
+    EXPECT_TRUE(b.rr_tropo_rate);
+    EXPECT_FALSE(px.rr_tropo_rate);
+    EXPECT_FALSE(gnss_raw::px1105rProfile().rr_tropo_rate);
+    EXPECT_TRUE(c.meas.tropo_rate);
+    EXPECT_TRUE(RawGnssShadow::stageConfig(c).meas.tropo_rate);
+    RawGnssShadow::Config cpx;
+    gnss_raw::applyReceiverProfile(px, cpx);
+    EXPECT_FALSE(RawGnssShadow::stageConfig(cpx).meas.tropo_rate);
     b.sat_cap = px.sat_cap;
     b.row_cap = px.row_cap;
     b.rr_pair_l1_decides = false;
+    b.rr_tropo_rate = false;
     expectSameNumbers(px, b);
     GnssReceiverProfile mo = gnss_raw::mosaicG5Profile(), sd = gnss_raw::sdrDevProfile();
     gnss_raw::applyMosaicFlightProfile(mo);
@@ -1526,6 +1538,7 @@ TEST(ReceiverProfile, TheBeetleV3sIsThePx1105rImagesWithItsRowsHeld)
         EXPECT_EQ(p.row_cap, 0);
         EXPECT_EQ(p.l5_slip_hold, p.type == gnss_raw::kRxPx1105r);
         EXPECT_FALSE(p.rr_pair_l1_decides);
+        EXPECT_EQ(p.rr_tropo_rate, p.type == sd.type);
     }
 }
 

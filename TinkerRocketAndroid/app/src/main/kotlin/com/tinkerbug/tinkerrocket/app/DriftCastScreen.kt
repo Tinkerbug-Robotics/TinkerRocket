@@ -41,7 +41,7 @@ import com.tinkerbug.tinkerrocket.maps.TileSource
 import com.tinkerbug.tinkerrocket.session.FlightStabilizationResult
 import com.tinkerbug.tinkerrocket.session.computeFlightStabilizationPoint
 import com.tinkerbug.tinkerrocket.session.WindFetchResult
-import com.tinkerbug.tinkerrocket.session.fetchOpenMeteoWindsResult
+import com.tinkerbug.tinkerrocket.session.pyroMain
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,9 +73,9 @@ import java.util.Locale
  * point with feasibility + forward verification.  The send flow (cmd 28)
  * also trails — guided flight is gated behind FIRST-GUIDED-FLIGHT anyway.
  *
- * A flight stabilization tool: opened from the Flight stabilization section of a board's settings
+ * A flight stabilization tool: opened from a rocket's Flight stabilization settings
  * (docs/plans/rockets-and-devices.md, "Drift Prediction"), seeded from that
- * board's rocket ([rocketId]; the active rocket when null).  Inputs persist across sessions
+ * rocket ([rocketId]; the active rocket when null).  Inputs persist across sessions
  * (iOS @AppStorage); valid apogee and descent-field edits write back into
  * that rocket (#191), with a same-value guard against the seed echo.
  */
@@ -90,6 +90,7 @@ fun DriftCastScreen(
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("driftcast", Context.MODE_PRIVATE) }
 
+    AskForLocation(container.phoneLocation)
     // Phone GPS backs Use GPS + the first-open auto-seed.
     DisposableEffect(Unit) {
         container.phoneLocation.start()
@@ -129,10 +130,8 @@ fun DriftCastScreen(
             .apply()
     }
 
-    // Seed the apogee and descent fields from the board's ROCKET once (iOS
-    // seedFromActiveProfile; recovery lives on the rocket since
-    // docs/plans/rockets-and-devices.md); the write-back guard below swallows
-    // the echo.
+    // Seed the apogee and descent fields from the rocket once (iOS
+    // seedFromRocket); the write-back guard below swallows the echo.
     val store = container.profileStore
     fun targetRocket(): com.tinkerbug.tinkerrocket.session.Rocket? =
         rocketId?.let(store::rocket) ?: store.activeRocket
@@ -248,11 +247,16 @@ fun DriftCastScreen(
 
     // Style install: keyed on `tr` so a light/dark flip repaints the overlay
     // tokens.  Without it the layers keep the theme they were installed with.
-    LaunchedEffect(mapRef, tr) {
+    // It has no layer menu: the one picked elsewhere if it is a USGS one.
+    val layer = rememberMapLayer(
+        container, launchLat.toDoubleOrNull()?.let { la -> launchLon.toDoubleOrNull()?.let { la to it } },
+    )
+    val source = layer.basemap(googleAvailable = false).tileSource ?: TileSource.USGS_IMAGERY_TOPO
+    LaunchedEffect(mapRef, tr, source) {
         val map = mapRef ?: return@LaunchedEffect
         map.setStyle(
             Style.Builder().fromJson(
-                driftCastStyleJson(container, TileSource.USGS_IMAGERY_TOPO),
+                driftCastStyleJson(container, source),
             ),
         ) { style ->
             installDriftCastLayers(style, tr)
@@ -282,9 +286,15 @@ fun DriftCastScreen(
         refreshOverlays()
     }
 
+    // Whether the cast flies two rates: the rocket's Drogue switch, and with
+    // no rocket (the fields stand alone) always.  A rocket with no drogue
+    // shows one rate, and its two hidden fields hold nothing back.
+    val castHasDrogue = targetRocket()?.hasDrogue ?: true
+    // The pyro channel that has the say about its main deploy height.
+    val castMain = targetRocket()?.let { store.settingsOf(it.id) }?.pyroMain
     val inputsValid = listOf(launchLat, launchLon, landingLat, landingLon)
         .all { it.toDoubleOrNull() != null } &&
-        listOf(apogeeFt, drogueRate, mainRate, mainDeploy, maxSteering)
+        (listOf(apogeeFt, mainRate, maxSteering) + if (castHasDrogue) listOf(drogueRate, mainDeploy) else emptyList())
             .all { (it.toDoubleOrNull() ?: 0.0) > 0 }
 
     // ── UI ───────────────────────────────────────────────────────────────
@@ -340,10 +350,15 @@ fun DriftCastScreen(
                 DcField("Max steer °", maxSteering, Modifier.weight(1f)) { maxSteering = it; persist() }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                DcField("Drogue ft/s", drogueRate, Modifier.weight(1f)) { drogueRate = it; persist() }
-                DcField("Main ft/s", mainRate, Modifier.weight(1f)) { mainRate = it; persist() }
-                DcField("Main alt ft", mainDeploy, Modifier.weight(1f)) { mainDeploy = it; persist() }
+                if (castHasDrogue) {
+                    DcField("Drogue ft/s", drogueRate, Modifier.weight(1f)) { drogueRate = it; persist() }
+                    DcField("Main ft/s", mainRate, Modifier.weight(1f)) { mainRate = it; persist() }
+                    if (castMain == null) DcField("Main alt ft", mainDeploy, Modifier.weight(1f)) { mainDeploy = it; persist() }
+                } else {
+                    DcField("Descent ft/s", mainRate, Modifier.weight(1f)) { mainRate = it; persist() }
+                }
             }
+            if (castHasDrogue) castMain?.let { PyroMainRow(it) }
 
             if (computing) {
                 Row(
@@ -362,7 +377,7 @@ fun DriftCastScreen(
                         scope.launch {
                             val outcome = withContext(Dispatchers.IO) {
                                 when (
-                                    val w = fetchOpenMeteoWindsResult(
+                                    val w = container.windForecasts.winds(
                                         landingLat.toDouble(), landingLon.toDouble(),
                                         System.currentTimeMillis(),
                                     )
@@ -374,9 +389,15 @@ fun DriftCastScreen(
                                         landingLat = landingLat.toDouble(),
                                         landingLon = landingLon.toDouble(),
                                         apogeeAglFt = apogeeFt.toDouble(),
-                                        drogueRateFps = drogueRate.toDouble(),
+                                        // No drogue: the one rate above the main
+                                        // deploy altitude too, which splits nothing.
+                                        drogueRateFps = (if (castHasDrogue) drogueRate else mainRate).toDouble(),
                                         mainRateFps = mainRate.toDouble(),
-                                        mainDeployAglFt = mainDeploy.toDouble(),
+                                        mainDeployAglFt = if (castHasDrogue && castMain == null) {
+                                            mainDeploy.toDouble()
+                                        } else {
+                                            targetRocket()?.mainDeployAltAglFt ?: 700.0
+                                        },
                                         windProfile = w.profile,
                                         maxSteeringDeg = maxSteering.toDouble(),
                                     )

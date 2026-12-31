@@ -14,6 +14,7 @@
 //  behaviour.
 //
 
+import SwiftUI
 import XCTest
 import CoreLocation
 @testable import TinkerRocketApp
@@ -244,11 +245,13 @@ private final class StubTileProtocol: URLProtocol {
     /// 404 only the URLs containing one of these, so a test can fail a chosen
     /// tile instead of the whole run.
     nonisolated(unsafe) static var fail404Matching: [String] = []
+    /// The same with a 503, a tile that can come another time.
+    nonisolated(unsafe) static var fail503Matching: [String] = []
     nonisolated(unsafe) static var hits = 0
     nonisolated(unsafe) static let lock = NSLock()
 
     static func reset() {
-        lock.lock(); hits = 0; respond404 = false; fail404Matching = []; lock.unlock()
+        lock.lock(); hits = 0; respond404 = false; fail404Matching = []; fail503Matching = []; lock.unlock()
     }
 
     /// The ArcGIS path segment for a tile, ordered z/y/x.
@@ -261,10 +264,12 @@ private final class StubTileProtocol: URLProtocol {
         let path = request.url?.absoluteString ?? ""
         Self.lock.lock()
         Self.hits += 1
-        let fail = Self.respond404 || Self.fail404Matching.contains { path.contains($0) }
+        let gone = Self.respond404 || Self.fail404Matching.contains { path.contains($0) }
+        let busy = Self.fail503Matching.contains { path.contains($0) }
+        let fail = gone || busy
         Self.lock.unlock()
         let response = HTTPURLResponse(url: request.url!,
-                                       statusCode: fail ? 404 : 200,
+                                       statusCode: gone ? 404 : busy ? 503 : 200,
                                        httpVersion: nil, headerFields: nil)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         if !fail { client?.urlProtocol(self, didLoad: Self.body) }
@@ -300,7 +305,7 @@ final class TileDownloaderTests: XCTestCase {
         let cache = OfflineTileCache(root: tempDir())
         let d = makeDownloader(cache: cache)
         var savedTiles = -1
-        d.start(region: region, source: .usgsImagery) { tiles, _ in savedTiles = tiles }
+        d.start(region: region, source: .usgsImagery) { tiles, _, _ in savedTiles = tiles }
         awaitTerminal(d)
 
         XCTAssertEqual(d.phase, .finished)
@@ -337,7 +342,7 @@ final class TileDownloaderTests: XCTestCase {
         let cache = OfflineTileCache(root: tempDir())
         let d = makeDownloader(cache: cache)
         var recorded = false
-        d.start(region: region, source: .usgsImagery) { _, _ in recorded = true }
+        d.start(region: region, source: .usgsImagery) { _, _, _ in recorded = true }
         awaitTerminal(d)
 
         XCTAssertEqual(d.phase, .failed)
@@ -355,13 +360,66 @@ final class TileDownloaderTests: XCTestCase {
         let doomed = TileMath.tiles(for: region)[0]
         StubTileProtocol.fail404Matching = [StubTileProtocol.urlFragment(for: doomed)]
         let d = makeDownloader(cache: cache)
-        var recorded = false
-        d.start(region: region, source: .usgsImagery) { _, _ in recorded = true }
+        var missing: Int?
+        d.start(region: region, source: .usgsImagery) { _, _, failed in missing = failed }
         awaitTerminal(d)
 
         XCTAssertEqual(d.phase, .finished)
         XCTAssertEqual(d.failed, 1, "only the one 404 counts as failed")
-        XCTAssertTrue(recorded, "the region is still recorded")
+        XCTAssertEqual(missing, 0, "the region is still recorded, and asking again would not bring that tile")
+    }
+
+    /// `GAP-U13`: an area with holes was saved as if it were whole.
+    func testATileThatDidNotComeIsSaidOnTheAreaAndAskedForAgain() throws {
+        let cache = OfflineTileCache(root: tempDir()), tiles = TileMath.tiles(for: region)
+        StubTileProtocol.fail404Matching = [StubTileProtocol.urlFragment(for: tiles[0])]
+        StubTileProtocol.fail503Matching = [StubTileProtocol.urlFragment(for: tiles[7])]
+        let directory = tempDir()
+        let store = OfflineRegionStore(directory: directory, cache: cache)
+        let d = makeDownloader(cache: cache)
+        d.start(region: region, source: .usgsImagery) { [region] tiles, bytes, failed in
+            store.add(OfflineRegion(name: "Pad", spec: region, source: .usgsImagery, tileCount: tiles,
+                                    bytes: bytes, failed: failed, savedAt: Date(timeIntervalSince1970: 1)))
+        }
+        awaitTerminal(d)
+        let saved = try XCTUnwrap(OfflineRegionStore(directory: directory, cache: cache).regions.first)
+        XCTAssertEqual(OfflineAreaText.missing(failed: saved.failed ?? 0, tiles: saved.tileCount),
+                       "Incomplete: 1 of 8 tiles is missing.")
+
+        func again() {
+            d.start(region: saved.spec, source: .usgsImagery, completing: true) { tiles, bytes, failed in
+                store.completed(saved, tileCount: tiles, bytes: bytes, failed: failed)
+            }
+            awaitTerminal(d)
+        }
+        again()
+        XCTAssertEqual(d.phase, .failed, "still nothing: say so")
+        XCTAssertEqual(store.regions, [saved], "and the area keeps what it had")
+
+        StubTileProtocol.fail503Matching = []
+        again()
+        XCTAssertEqual(d.phase, .finished)
+        var whole = saved
+        whole.failed = nil
+        whole.bytes = Int64(7 * StubTileProtocol.body.count)
+        XCTAssertEqual(store.regions, [whole])
+        again()
+        XCTAssertEqual(d.phase, .finished, "only the server's gap is left")
+    }
+
+    /// Else its new tiles would lie on the phone with nothing that lists them.
+    func testAnAreaDeletedWhileItsTilesComeStaysDeletedWithItsTiles() {
+        let cache = OfflineTileCache(root: tempDir())
+        let store = OfflineRegionStore(directory: tempDir(), cache: cache)
+        let area = OfflineRegion(name: "Pad", spec: region, source: .usgsImagery, tileCount: 8, bytes: 0,
+                                 failed: 8, savedAt: Date(timeIntervalSince1970: 1))
+        let d = makeDownloader(cache: cache)
+        d.start(region: area.spec, source: .usgsImagery, completing: true) { tiles, bytes, failed in
+            store.completed(area, tileCount: tiles, bytes: bytes, failed: failed)
+        }
+        awaitTerminal(d)
+        XCTAssertEqual(store.regions, [])
+        XCTAssertEqual(cache.byteCount(source: "usgsImagery"), 0)
     }
 
     /// The bench case that got past `failed == total`. Panning the preview map
@@ -377,7 +435,7 @@ final class TileDownloaderTests: XCTestCase {
         StubTileProtocol.respond404 = true
         let d = makeDownloader(cache: cache)
         var recorded = false
-        d.start(region: region, source: .usgsImagery) { _, _ in recorded = true }
+        d.start(region: region, source: .usgsImagery) { _, _, _ in recorded = true }
         awaitTerminal(d)
 
         XCTAssertEqual(d.phase, .failed, "nothing was retrieved, so nothing was saved")
@@ -395,7 +453,7 @@ final class TileDownloaderTests: XCTestCase {
         StubTileProtocol.respond404 = true      // any network use would fail
         let d = makeDownloader(cache: cache)
         var recorded = false
-        d.start(region: region, source: .usgsImagery) { _, _ in recorded = true }
+        d.start(region: region, source: .usgsImagery) { _, _, _ in recorded = true }
         awaitTerminal(d)
 
         XCTAssertEqual(d.phase, .finished)
@@ -407,5 +465,62 @@ final class TileDownloaderTests: XCTestCase {
         let d = makeDownloader(cache: OfflineTileCache(root: tempDir()))
         d.start(region: region, source: .appleHybrid)   // no template
         XCTAssertEqual(d.phase, .idle)
+    }
+}
+
+/// The list of saved areas: one with holes in it says so, and gets the rest.
+@MainActor
+final class OfflineMapsScreenTests: XCTestCase {
+
+    private var window: UIWindow?
+    private var automationWas: Int32?
+
+    override func setUp() async throws {
+        automationWas = try XCTUnwrap(AccessibilityAutomation.get(), "no accessibility automation setting")
+        AccessibilityAutomation.set(1)
+        StubTileProtocol.reset()
+    }
+
+    override func tearDown() async throws {
+        window?.isHidden = true
+        window?.rootViewController = nil
+        window = nil
+        if let was = automationWas { AccessibilityAutomation.set(was) }
+    }
+
+    func testAnAreaWithMissingTilesSaysSoAndGetsThem() async throws {
+        let cache = OfflineTileCache(root: tempDir())
+        let store = OfflineRegionStore(directory: tempDir(), cache: cache)
+        let spec = RegionSpec(center: CLLocationCoordinate2D(latitude: 39.97154, longitude: -74.93655),
+                              radiusMeters: 800, minZoom: 10, maxZoom: 14)
+        store.add(OfflineRegion(name: "Home field", spec: spec, source: .usgsTopo, tileCount: 8, bytes: 1,
+                                failed: 3, savedAt: Date()))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubTileProtocol.self]
+        let controller = UIHostingController(rootView: OfflineMapsView(
+            suggestedCenter: spec.center, store: store,
+            downloader: TileDownloader(cache: cache, session: URLSession(configuration: config))))
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let w = UIWindow(windowScene: try XCTUnwrap(scenes.first))
+        w.rootViewController = controller
+        w.makeKeyAndVisible()
+        window = w
+        await settle(0.5)
+
+        func says(_ text: String) -> Bool { controller.labels.contains { $0.contains(text) } }
+        func wait(_ what: String, _ done: () -> Bool) async {
+            for _ in 0..<100 where !done() { await settle(0.1) }
+            XCTAssertTrue(done(), "\(what): \(controller.labels)")
+        }
+        XCTAssertTrue(says("Incomplete: 3 of 8 tiles are missing."), "\(controller.labels)")
+        StubTileProtocol.respond404 = false
+        StubTileProtocol.fail503Matching = ["/"]
+        try await controller.tap(OfflineAreaText.getMissing)
+        await wait("no word on the failure") { says(OfflineAreaText.failed) }
+        StubTileProtocol.fail503Matching = []
+        try await controller.tap(OfflineAreaText.getMissing)
+        await wait("still incomplete") { !says("Incomplete") }
+        XCTAssertFalse(controller.buttons.contains(OfflineAreaText.getMissing))
+        XCTAssertNil(store.regions.first?.failed)
     }
 }

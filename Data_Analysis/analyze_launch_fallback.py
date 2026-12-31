@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """Replay the launch latch over logged boosts: primary vs accel-only fallback (#1102).
 
-The FC latches launch either on accel + a baro-confirmed climb (primary) or on
-LAUNCH_ACCEL_FALLBACK_COUNT uninterrupted flight-loop samples above
+Until #2157 the FC latched launch either on accel + a baro-confirmed climb
+(the primary every logged flight here flew with) or on
+LAUNCH_ACCEL_FALLBACK_HOLD_MS uninterrupted above
 LAUNCH_ACCEL_FALLBACK_MS2 (the #258 fallback, ungated from baro health in
-#1102).  This script answers, per logged flight:
+#1102).  Since #2157 the primary is 10 m/s of speed counted by the
+accelerometer in one push, with no barometer in it; --baro-only's "as flown"
+column replays whatever detector this tree holds and names the path it took.
+This script answers, per logged flight:
 
   * when the FC's own primary latched (the NonSensor launch flag), relative to
     the first sustained >20 m/s2 sample;
-  * when the fallback WOULD have latched, replaying its counters over the
+  * when the fallback WOULD have latched, replaying its hold over the
     logged |a| at the flight loop's ~1 kHz cadence with the FC's own
     accelerometer channel pick -- i.e. what a blocked static port costs;
   * how long the longest uninterrupted >3 g run inside the boost is (the
-    margin the 250-sample window has against vibration dropouts);
+    margin the 250 ms window has against vibration dropouts);
   * optionally (--gyro-reject) what a pitch/yaw-rate reset on the fallback
     would do, the option-C variant that was evaluated and not adopted;
   * with --baro-only (#1108), the REAL detector compiled from the firmware tree
@@ -49,20 +53,22 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).parent))
 from plot_flight_data_mini import NSF_BURNOUT, firmware_accel_norm, parse_binary_file  # noqa: E402
 from replay_deployment_detector import estimate_ground_pressure  # noqa: E402
+from sim_kinematic_checks import PassHold  # noqa: E402
 
 _HERE = Path(__file__).resolve().parent
 _REPO = _HERE.parent
 _KIN_DIR = _REPO / "tinkerrocket-idf" / "components" / "TR_KinematicChecks"
 _SHIM_DIR = _REPO / "tests_cpp" / "host_shim"
 _SHIM_SRC = _HERE / "_launch_detect_shim.cpp"
-PATH_NAMES = {0: "none", 1: "baro-climb", 2: "accel-only", 3: "baro-only"}
+# 1 was baro-climb (2 g for 50 samples with a barometric climb), retired by #2157.
+PATH_NAMES = {0: "none", 1: "baro-climb", 2: "accel-only", 3: "baro-only", 4: "speed"}
 
 DEFAULT_ROOT = Path.home() / "Documents" / "Hobbies" / "ModelRockets" / "TestFlights"
 
 # Mirror TR_KinematicChecks.cpp.  If these move, so must this.
 LAUNCH_RESET_MS2 = 20.0
 LAUNCH_ACCEL_FALLBACK_MS2 = 30.0
-LAUNCH_ACCEL_FALLBACK_COUNT = 250
+LAUNCH_ACCEL_FALLBACK_HOLD_MS = 250
 LOOP_TICK_US = 1000
 
 def load(path):
@@ -120,15 +126,15 @@ def boost_start(acc):
             return i - 49
     return None
 
-def replay_fallback(acc, extra_ok=None):
-    """Index at which launch_count_hi exceeds the bar, replaying the firmware counters."""
-    hi = 0
+def replay_fallback(acc, t_ms, extra_ok=None):
+    """Index at which the 3 g hold exceeds its bar, replaying the firmware's (PassHold.h)."""
+    hold = PassHold()
     for i, a in enumerate(acc):
         ok = a > LAUNCH_RESET_MS2 and a > LAUNCH_ACCEL_FALLBACK_MS2
         if ok and extra_ok is not None:
             ok = bool(extra_ok[i])
-        hi = hi + 1 if ok else 0
-        if hi > LAUNCH_ACCEL_FALLBACK_COUNT:
+        hold.step(ok, t_ms[i])
+        if hold.ms > LAUNCH_ACCEL_FALLBACK_HOLD_MS:
             return i
     return None
 
@@ -146,7 +152,7 @@ def longest_run_s(mask, t_s):
 def _build_shim() -> Path:
     """Compile the shim if older than any firmware source it pulls in (no-drift guarantee)."""
     out = _HERE / "_launch_detect_shim.so"
-    deps = [_SHIM_SRC, _KIN_DIR / "GroundRefFreeze.h",
+    deps = [_SHIM_SRC, _KIN_DIR / "GroundRefFreeze.h", _KIN_DIR / "PassHold.h",
             _KIN_DIR / "TR_KinematicChecks.h", _KIN_DIR / "TR_KinematicChecks.cpp"]
     if out.exists() and all(out.stat().st_mtime >= d.stat().st_mtime for d in deps):
         return out
@@ -215,7 +221,7 @@ def analyse(path, gyro_reject=()):
     t_end = d["t_burnout"] if d["t_burnout"] else tb0 + 3.0
     burn = (t >= tb0) & (t < t_end)
     win = (t >= tb0) & (t < tb0 + 0.25)
-    fb = replay_fallback(acc)
+    fb = replay_fallback(acc, t * 1e3)
     row = dict(
         hz=d["hz"], preroll_s=tb0,
         primary_ms=(d["t_launch"] - tb0) * 1e3 if d["t_launch"] is not None else None,
@@ -230,7 +236,7 @@ def analyse(path, gyro_reject=()):
         row["lat250_dps"] = float(lat[win].max())
         row["roll250_dps"] = float(np.abs(d["gyr"][win][:, thrust_ax]).max())
         for thr in gyro_reject:
-            i = replay_fallback(acc, extra_ok=lat < thr)
+            i = replay_fallback(acc, t * 1e3, extra_ok=lat < thr)
             row[f"fb<{thr}"] = (t[i] - tb0) * 1e3 if i is not None and t[i] < t_end + 0.5 else None
     return row
 
@@ -248,7 +254,7 @@ def export_fixture(path, out, pre_ms, post_ms):
     new = d["baro_new"][sel]
     palt = 44330.0 * (1.0 - (p_pa / d["p_ref"]) ** (1.0 / 5.255))
     boost_idx = int(np.searchsorted(t[sel], tb0))
-    fb = replay_fallback(vals)
+    fb = replay_fallback(vals, t[sel] * 1e3)
     name = "kBoost" + out.stem.split("boost_")[-1].replace("_", " ").title().replace(" ", "")
     lines = [
         "// GENERATED by Data_Analysis/analyze_launch_fallback.py --export-fixture; do not hand-edit.",

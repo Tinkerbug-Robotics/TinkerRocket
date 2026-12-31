@@ -124,6 +124,63 @@ final class FirmwareManifestTests: XCTestCase {
         XCTAssertEqual(FirmwareCatalog.forUnit(full, expectedProject: EspImage.projectFC).count, 4)
     }
 
+    // MARK: - base stations: the board is a filter
+
+    /// What a release holds since the Tinker-Base slot was split (2026-12-24):
+    /// V1's image (v4) and V2's (v5), and none for the full base station (v3).
+    private var twoBases: FirmwareManifest {
+        FirmwareManifest.parse(manifest([
+            img("base_station", "v5", file: "tinker-base-base_station-V5.bin"),
+            img("base_station", "v4", file: "tinker-base-base_station-V4.bin"),
+            img("out_computer", "v9"),
+        ]))!
+    }
+
+    private func baseBoards(_ board: String?) -> [String?] {
+        FirmwareCatalog.forUnit(twoBases, expectedProject: EspImage.projectBS,
+                                provisionedBoard: board).map(\.board)
+    }
+
+    func testATinkerBaseIsOfferedItsOwnImageAndNotTheOthers() {
+        // V4 declares 16 MB of boot flash and the V2 hardware has 4 MB, so the
+        // wrong one is not even listed.
+        for (version, own) in [("48b9c730-v4+20261224-1200", "v4"),
+                               ("48b9c730-dirty-v5+20261224-1200", "v5")] {
+            let board = EspImage.boardSuffix(of: version)
+            XCTAssertEqual(baseBoards(board), [own])
+            XCTAssertEqual(FirmwareCatalog.best(twoBases, expectedProject: EspImage.projectBS,
+                                                provisionedBoard: board)?.board, own)
+        }
+    }
+
+    func testAnOlderBaseStationIsOfferedNeitherTinkerBaseImage() {
+        XCTAssertEqual(baseBoards("v3"), [])
+        XCTAssertEqual(baseBoards("v2"), [])
+        let why = FirmwareCatalog.nothingFor(twoBases, tag: "fw-v1.0.0",
+                                             expectedProject: EspImage.projectBS, board: "V3")
+        XCTAssertTrue(why.contains("fw-v1.0.0") && why.contains("board v3")
+                      && why.contains("fw-legacy"), why)
+    }
+
+    func testABaseStationThatNamesNoBoardIsOfferedNothing() {
+        // Firmware from before 2026-09-10 names no board and checks none: it
+        // would take either image, and that image would then refuse its own.
+        XCTAssertEqual(baseBoards(nil), [])
+        XCTAssertEqual(baseBoards(" "), [])
+        XCTAssertEqual(baseBoards(EspImage.boardSuffix(of: "f204e64+20260901-1230")), [])
+        let why = FirmwareCatalog.nothingFor(twoBases, tag: "fw-v1.0.0",
+                                             expectedProject: EspImage.projectBS, board: nil)
+        XCTAssertTrue(why.contains("hasn't reported its board"), why)
+    }
+
+    func testAReleaseWithNoBaseStationImageSaysThat() {
+        XCTAssertEqual(
+            FirmwareCatalog.nothingFor(FirmwareManifest.parse(manifest([img("out_computer", "v9")]))!,
+                                       tag: "fw-v1.0.0", expectedProject: EspImage.projectBS,
+                                       board: "v4"),
+            "Release fw-v1.0.0 carries no base_station image.")
+    }
+
     func testAnUnknownBoardStillGetsASuffixlessImage() {
         // A project shipping exactly one build applies everywhere by
         // construction, so there is nothing to get wrong and no reason to

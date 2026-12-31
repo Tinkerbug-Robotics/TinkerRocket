@@ -43,5 +43,7 @@ typedef struct { int _unused; } portMUX_TYPE;
 #define portEXIT_CRITICAL(mux)  do { (void)(mux); } while (0)
 #define portENTER_CRITICAL_ISR(mux) portENTER_CRITICAL(mux)
 #define portEXIT_CRITICAL_ISR(mux)  portEXIT_CRITICAL(mux)
+#define portDISABLE_INTERRUPTS()   do {} while (0)
+#define portENABLE_INTERRUPTS()    do {} while (0)
 
 #define taskYIELD() do {} while (0)

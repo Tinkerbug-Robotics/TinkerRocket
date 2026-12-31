@@ -1,0 +1,35 @@
+{
+  "_comment": [
+    "The box a Board ID is changed in (docs/design-language.md, Commit discipline). Both apps' tests read it:",
+    "BoardIDDraftTests.swift and BoardIdDraftTest.kt.",
+    "cases: the board has `current` (0: none, and then `free` is the lowest free one), `type` is typed over what the box shows (left out:",
+    "nothing is). Then `shows` is the field, `saves` what Save stores (null: Save is grey), `refused` whether the line under it is the",
+    "refusal, `taken` the warning. The others on the network: Beetle 1, Backup 4, Spare 4."
+  ],
+  "cases": [
+    {"name": "as it is", "current": 2, "shows": "2", "saves": null, "refused": false, "taken": null},
+    {"name": "another", "current": 2, "type": "5", "shows": "5", "saves": 5, "refused": false, "taken": null},
+    {"name": "none yet: the lowest free one", "current": 0, "free": 3, "shows": "3", "saves": 3, "refused": false, "taken": null},
+    {"name": "the last one", "current": 2, "type": "254", "saves": 254, "shows": "254", "refused": false, "taken": null},
+    {"name": "255", "current": 2, "type": "255", "saves": null, "refused": true, "shows": "255", "taken": null},
+    {"name": "0", "current": 2, "type": "0", "saves": null, "refused": true, "shows": "0", "taken": null},
+    {"name": "nothing", "current": 2, "type": "", "saves": null, "refused": true, "shows": "", "taken": null},
+    {"name": "a word", "current": 2, "type": "two", "saves": null, "refused": true, "shows": "two", "taken": null},
+    {"name": "a sign", "current": 2, "type": "+5", "saves": null, "refused": true, "shows": "+5", "taken": null},
+    {"name": "more than a number holds", "current": 2, "type": "99999999999999999999999", "saves": null, "refused": true, "shows": "99999999999999999999999", "taken": null},
+    {"name": "blanks around it", "current": 2, "type": " 7 ", "saves": 7, "shows": " 7 ", "refused": false, "taken": null},
+    {"name": "taken: it can still be saved", "current": 2, "type": "1", "saves": 1, "taken": "Beetle already has ID 1. A base station cannot tell boards with the same ID apart, and it refuses to test their pyro channels.", "shows": "1", "refused": false},
+    {"name": "taken by two", "current": 2, "type": "4", "saves": 4, "taken": "Backup and Spare already have ID 4. A base station cannot tell boards with the same ID apart, and it refuses to test their pyro channels.", "shows": "4", "refused": false},
+    {"name": "its own, which another has too", "current": 1, "shows": "1", "saves": null, "refused": false, "taken": null}
+  ],
+  "texts": {
+    "title": "Board ID",
+    "change": "Change…",
+    "notSet": "ID: not set",
+    "set": "ID: 3",
+    "queued": "ID: 3  (queued)",
+    "refused": "Enter a number from 1 to 254.",
+    "connected": "1–254, unique within your network.",
+    "offline": "1–254, unique within your network. Changes apply at the next connect."
+  }
+}

@@ -1,0 +1,50 @@
+{
+ "_comment": [
+  "Whether the rocket took an order that was sent through a base station (#2157 T11-S5), consumed by BOTH",
+  "app test suites:",
+  "  iOS     TinkerRocketAppTests/RelayOrderCasesTests.swift  (RelayOrder)",
+  "  Android core/session  RelayOrderCasesTest.kt             (the same)",
+  "Changing one platform's rule or words without the other's fails that platform's build.",
+  "",
+  "The radio brings no answer to a command. What the rocket reports of itself afterwards is the answer.",
+  "",
+  "waits: for how long nothing is said, in seconds, by the gap between the rocket's frames in ms",
+  "(LoraPadPacing). A frame can get lost, so it is two of them.",
+  "",
+  "cases: kind is rocketLog, camera or simulation, on what was asked for. After `at` seconds the rocket's",
+  "last frame says that it is on or not (`says`) and was heard `heard` seconds after the order, null: none",
+  "since. The base station repeats its last frame for 3 s, so one from the first 3 s says nothing of the",
+  "order. gapMs: 0 unless given. outcome: waiting, done, notDone (the rocket answers and has not done it)",
+  "or noAnswer. text: the line that goes with it, [words, level], null for none.",
+  "",
+  "banner: the simulation banner, [title, text], while a start or a stop is open (SimBanner). on: which of the",
+  "two; finished: the simulated flight has landed. A stop leaves the banner up, with the order's line in it."
+  ],
+ "waits": [[0, 8], [500, 8], [2000, 8], [2500, 8], [3000, 9], [32000, 67], [81000, 165]],
+ "cases": [
+  {"name": "just sent", "kind": "rocketLog", "on": true, "at": 0, "says": false, "heard": null, "outcome": "waiting", "text": ["Sent. Waiting for the rocket.", "neutral"]},
+  {"name": "the log starts", "kind": "rocketLog", "on": true, "at": 2, "says": true, "heard": 2, "outcome": "done", "text": null},
+  {"name": "the log stops", "kind": "rocketLog", "on": false, "at": 2, "says": false, "heard": 2, "outcome": "done", "text": null},
+  {"name": "the rocket is heard and the wait is not over", "kind": "rocketLog", "on": true, "at": 7.9, "says": false, "heard": 7, "outcome": "waiting", "text": ["Sent. Waiting for the rocket.", "neutral"]},
+  {"name": "nothing heard", "kind": "rocketLog", "on": true, "at": 8, "says": false, "heard": null, "outcome": "noAnswer", "text": ["No answer from the rocket. Tap to send again.", "caution"]},
+  {"name": "only the frame from before the order, repeated", "kind": "rocketLog", "on": true, "at": 8, "says": false, "heard": 2.9, "outcome": "noAnswer", "text": ["No answer from the rocket. Tap to send again.", "caution"]},
+  {"name": "heard, and the log did not start", "kind": "rocketLog", "on": true, "at": 8, "says": false, "heard": 7.5, "outcome": "notDone", "text": ["The rocket answers, but its log has not started. Tap to send again.", "caution"]},
+  {"name": "heard, and the log did not stop", "kind": "rocketLog", "on": false, "at": 8, "says": true, "heard": 7.5, "outcome": "notDone", "text": ["The rocket answers, but its log has not stopped. Tap to send again.", "caution"]},
+  {"name": "it starts after all", "kind": "rocketLog", "on": true, "at": 40, "says": true, "heard": 40, "outcome": "done", "text": null},
+  {"name": "a rocket that sends every 32 s is given its time", "kind": "rocketLog", "on": true, "gapMs": 32000, "at": 60, "says": false, "heard": null, "outcome": "waiting", "text": ["Sent. Waiting for the rocket, which sends every ~32 s.", "neutral"]},
+  {"name": "and no longer", "kind": "rocketLog", "on": true, "gapMs": 32000, "at": 67, "says": false, "heard": null, "outcome": "noAnswer", "text": ["No answer from the rocket. Tap to send again.", "caution"]},
+  {"name": "the camera does not start", "kind": "camera", "on": true, "at": 8, "says": false, "heard": 7.5, "outcome": "notDone", "text": ["The rocket answers, but its camera has not started. Tap to send again.", "caution"]},
+  {"name": "the camera does not stop", "kind": "camera", "on": false, "at": 9, "says": true, "heard": 7.5, "outcome": "notDone", "text": ["The rocket answers, but its camera has not stopped. Tap to send again.", "caution"]},
+  {"name": "a simulation is asked for", "kind": "simulation", "on": true, "at": 1, "says": false, "heard": null, "outcome": "waiting", "text": ["Sent. Waiting for the rocket.", "neutral"]},
+  {"name": "it runs", "kind": "simulation", "on": true, "at": 3, "says": true, "heard": 3, "outcome": "done", "text": null},
+  {"name": "it does not run, nothing heard", "kind": "simulation", "on": true, "at": 8, "says": false, "heard": null, "outcome": "noAnswer", "text": ["The simulation did not start: no answer from the rocket.", "caution"]},
+  {"name": "it does not run, the rocket is heard", "kind": "simulation", "on": true, "at": 8, "says": false, "heard": 8, "outcome": "notDone", "text": ["The simulation did not start: the rocket answers, but has not taken it.", "caution"]},
+  {"name": "a stop that did not arrive", "kind": "simulation", "on": false, "at": 8, "says": true, "heard": null, "outcome": "noAnswer", "text": ["No answer from the rocket. Press Stop again.", "caution"]},
+  {"name": "a stop that did nothing", "kind": "simulation", "on": false, "at": 8, "says": true, "heard": 8, "outcome": "notDone", "text": ["The rocket answers, but the simulation still runs. Press Stop again.", "caution"]}
+ ],
+ "banner": [
+  {"name": "a start the rocket has not taken yet", "on": true, "outcome": "waiting", "finished": false, "words": ["SIM SENT", "Sent. Waiting for the rocket."]},
+  {"name": "a stop it has not taken yet", "on": false, "outcome": "waiting", "finished": false, "words": ["SIM MODE", "Sent. Waiting for the rocket."]},
+  {"name": "a stop after the simulated landing that did not arrive", "on": false, "outcome": "noAnswer", "finished": true, "words": ["SIM FINISHED", "No answer from the rocket. Press Stop again."]}
+ ]
+}

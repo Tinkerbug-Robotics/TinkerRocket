@@ -1,0 +1,25 @@
+# Tinker-Beetle flight computer: ESP32-S3FH4R2.
+CONFIG_IDF_TARGET="esp32s3"
+
+# The whole image runs from internal RAM and is loaded over USB
+# (run_mag_rate_test.py). Nothing is written to flash: a reset or a power
+# cycle brings the flight image back.
+CONFIG_APP_BUILD_TYPE_RAM=y
+# The SPI driver needs the cache functions, which the "pure" RAM build leaves out.
+CONFIG_APP_BUILD_TYPE_PURE_RAM_APP=n
+CONFIG_COMPILER_OPTIMIZATION_SIZE=y
+CONFIG_ESP_SYSTEM_PANIC_PRINT_HALT=y
+
+# Console on USB-Serial-JTAG. NEVER UART0 on this board: its receive pad is
+# GPIO44, FC_ARM.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# As the flight image: 240 MHz and a 1 kHz tick.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+CONFIG_FREERTOS_HZ=1000
+
+# The capture task polls without a pause for seconds at a time.
+CONFIG_ESP_TASK_WDT_EN=n
+
+# The S3's most lenient brownout level, as the flight image pins it.
+CONFIG_ESP_BROWNOUT_DET_LVL_SEL_7=y

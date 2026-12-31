@@ -75,7 +75,7 @@ public object VirtualFlightScript {
             t < 38f -> -25f
             else -> 0f
         }
-        // ~73 m of easterly drift under canopy → "Landed. 75 meters away".
+        // ~73 m of easterly drift under canopy → "Landed. 75 meters east of the pad".
         val lon = PAD_LON + 0.00005 * (min(t, 38f).coerceAtLeast(22f) - 22f)
         return String.format(
             Locale.ROOT,

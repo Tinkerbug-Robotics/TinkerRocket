@@ -237,6 +237,53 @@ TEST(BsUplinkQueue, ZeroLengthPayloadIsHeaderOnly) {
     EXPECT_EQ(e->buf[5], 0);
 }
 
+// ---- The owner's mark behind the payload (#2157) ----
+
+TEST(BsUplinkQueue, TheMarkGoesBehindThePayloadAndTheLengthByteDoesNotCountIt) {
+    Queue q;
+    const uint8_t payload[3] = {0x11, 0x22, 0x33};
+    ASSERT_EQ(q.push(SYNC, NID, BCAST, NO_HOP, 10, payload, 3, RETRIES, 0, /*mark=*/0xD4C3B2A1u),
+              PushResult::Queued);
+    const Entry* e = q.head();
+    EXPECT_EQ(e->buf[5], 3) << "an older rocket reads only what this byte says";
+    ASSERT_EQ(e->len, bs_uplink_queue::kHeaderBytes + 3u + 4u);
+    const uint8_t want[4] = {0xA1, 0xB2, 0xC3, 0xD4};
+    EXPECT_EQ(memcmp(&e->buf[9], want, 4), 0);
+}
+
+TEST(BsUplinkQueue, TheLongestPayloadStillFitsWithTheMark) {
+    Queue q;
+    uint8_t payload[bs_uplink_queue::kMaxPayload];
+    memset(payload, 0x5A, sizeof(payload));
+    EXPECT_EQ(bs_uplink_queue::kMaxPayload, 33u) << "as before the mark";
+    ASSERT_EQ(q.push(SYNC, NID, BCAST, NO_HOP, 50, payload, sizeof(payload), RETRIES, 0, 0x01020304u),
+              PushResult::Queued);
+    EXPECT_LE(q.head()->len, bs_uplink_queue::kMaxPacket);
+    EXPECT_EQ(q.head()->buf[q.head()->len - 1], 0x01);
+    EXPECT_EQ(q.head()->buf[q.head()->len - 5], 0x5A);
+}
+
+// A pyro test is told apart by its channel, the first payload byte. The mark
+// must not be taken for one.
+TEST(BsUplinkQueue, TheMarkIsNotAPayload) {
+    Queue q;
+    ASSERT_EQ(q.push(SYNC, NID, BCAST, NO_HOP, 6, nullptr, 0, RETRIES, 0, 0x01020304u),
+              PushResult::Queued);
+    EXPECT_EQ(q.head()->len, bs_uplink_queue::kHeaderBytes + 4u);
+    EXPECT_EQ(q.head()->firstPayloadByte(), 0);
+}
+
+// Places are used again: a command without the mark after one with it.
+TEST(BsUplinkQueue, AMarkDoesNotStayBehindInItsPlace) {
+    Queue q;
+    for (size_t i = 0; i < 2 * bs_uplink_queue::kSlots; i++) {
+        const uint32_t mark = (i % 2) ? 0u : 0x01020304u;
+        ASSERT_EQ(q.push(SYNC, NID, BCAST, NO_HOP, 6, nullptr, 0, RETRIES, 0, mark), PushResult::Queued);
+        EXPECT_EQ(q.head()->len, bs_uplink_queue::kHeaderBytes + (mark ? 4u : 0u));
+        q.pop();
+    }
+}
+
 // Each entry owns its own buffer — a later push must not scribble on the
 // packet bytes of one already queued (the single-slot bug, in miniature).
 TEST(BsUplinkQueue, QueuedEntriesDoNotShareBuffers) {

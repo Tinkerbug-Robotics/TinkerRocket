@@ -3,8 +3,10 @@
  * the geodesy they are evaluated in: WGS 84 geodetic <-> ECEF, a satellite's azimuth and elevation,
  * the GPS broadcast (Klobuchar) ionosphere and the Saastamoinen troposphere. From the GNSS receiver
  * (gnss repo receiver/core/pvt/pvt.c at 7511d11, where they serve its least-squares fix), unchanged
- * but for az_el, made public here as gnss_az_el. Double precision throughout: they run once per
- * satellite per raw epoch (1 Hz on the LC86G), where software double on the S3 costs little.
+ * but for az_el, made public here as gnss_az_el, and the troposphere's lowest height, -100 m there
+ * (TROPO_MIN_HEIGHT_M). tropo_zenith_gradient is this copy's own. Double precision throughout: they
+ * run once per satellite per raw epoch (1 Hz on the LC86G), where software double on the S3 costs
+ * little.
  */
 #ifndef GNSS_ATMO_H
 #define GNSS_ATMO_H
@@ -32,9 +34,18 @@ void gnss_az_el(double lat, double lon, const double d[3], double *az, double *e
 double iono_klobuchar(const gps_iono_t *io, double lat, double lon, double az, double el, double t);
 
 /*
+ * The lowest ellipsoidal height (m) the troposphere is modelled at: sea level's delay is held from 0 m
+ * down to here, and below it there is none. It is far under any ground (the lowest, the Dead Sea's
+ * shore, is some 400 m down), so only the height of a position gone wrong is past it. At -100 m, as it
+ * was, a pad on low ground had no troposphere.
+ */
+#define TROPO_MIN_HEIGHT_M (-1000.0)
+
+/*
  * Tropospheric delay (m) for a receiver at geodetic latitude lat (rad) and ellipsoidal height h (m),
  * to a satellite at elevation el (rad): Saastamoinen in the standard atmosphere at 70 % humidity,
- * mapped by 1/sin(el), with the stratosphere above 11 km and nothing above 40 km.
+ * mapped by 1/sin(el), with sea level's below 0 m, the stratosphere above 11 km, and nothing above
+ * 40 km or below TROPO_MIN_HEIGHT_M.
  */
 double tropo_saastamoinen(double lat, double h, double el);
 

@@ -1,0 +1,24 @@
+{
+  "_comment": [
+    "A rocket's one main deploy height (#2157 T09-S5): the height of the pyro channel that fires on altitude, else",
+    "the flier's own. Both apps read this (iOS PyroMainTests, Android PyroMainTest). channels: the rocket's four, as",
+    "[enabled, trigger mode, value]; mode 1 fires on altitude on the way down and its value is in meters. main: the",
+    "channel and its height in feet as the apps store it, or null."
+  ],
+  "main": [
+    {"name": "no channel is on", "channels": [[false, 0, 1], [false, 1, 200], [false, 0, 1], [false, 0, 1]], "main": null},
+    {"name": "drogue at apogee, main on altitude", "channels": [[true, 0, 1], [true, 1, 213.36], [false, 0, 1], [false, 0, 1]],
+     "main": {"channel": 2, "ft": 700}},
+    {"name": "a backup lower down is not the main", "channels": [[true, 1, 152.4], [true, 1, 200], [false, 0, 1], [false, 0, 1]],
+     "main": {"channel": 2, "ft": 656.2}},
+    {"name": "two at one height: the first", "channels": [[true, 0, 1], [false, 0, 1], [true, 1, 150], [true, 1, 150]],
+     "main": {"channel": 3, "ft": 492.1}},
+    {"name": "on time alone, as with a chute release", "channels": [[true, 0, 0], [true, 0, 2], [false, 0, 1], [false, 0, 1]],
+     "main": null},
+    {"name": "lower than the rocket takes: it never fires", "channels": [[true, 0, 1], [true, 1, 29], [false, 0, 1], [false, 0, 1]],
+     "main": null},
+    {"name": "staging is never the main", "channels": [[true, 2, 300], [true, 3, 200], [false, 0, 1], [false, 0, 1]], "main": null}
+  ],
+  "from": {"channel": 2, "text": "From CH2, which fires at this height. Change it there."},
+  "footer": "For landing predictions and voice callouts. Never sent to the rocket."
+}

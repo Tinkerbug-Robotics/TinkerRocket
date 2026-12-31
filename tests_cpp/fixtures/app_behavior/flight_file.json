@@ -1,0 +1,432 @@
+{
+  "_comment": [
+    "One flight file for a flight's logs (#2210 part 3): a zip with no compression holding",
+    "manifest.json, the rocket's log, its summary and the base station logs. Consumed by:",
+    "  iOS     TinkerRocketAppTests/FlightFileTests.swift       (FlightFile)",
+    "  Android core/protocol  FlightFileTest.kt                 (FlightFile)",
+    "  Python  tests/unit/test_flight_file.py                   (flight_report.flight_file)",
+    "  Page    tests/js/flightfile.test.mjs                     (webtool/flightfile.js)",
+    "Written by flight_file/make_fixtures.py: change the cases there, not here.",
+    "",
+    "write: what a writer makes of a flight. `files` are the files in the order they go in",
+    "after manifest.json; a file's bytes are `text` as UTF-8, or `size` bytes where byte i is",
+    "(start + i * step) & 0xFF. `manifest` is the exact text of manifest.json. `sha256` is of",
+    "the whole .trflight, which is also in flight_file/ under `file`: both apps and the",
+    "reference make the same bytes. Unknown values are null. A case with `refused` makes no",
+    "file: the name is not a plain file name, or two files have one name.",
+    "",
+    "read: what a reader makes of each file in flight_file/. `ok` has the manifest's values",
+    "and the names of the files it lists; `error` is the reason it is not a flight file.",
+    "`stored` false: somebody zipped it again with compression. flight_report reads it all",
+    "the same; the page's own small reader cannot show what is in it before the analysis."
+  ],
+  "write": [
+    {
+      "name": "a flight with its summary and one base station log",
+      "made_by": "TinkerRocket test 1",
+      "flight": {
+        "log": "flight_20261230_101500__a1cae150.bin",
+        "summary": "flight_20261230_101500__a1cae150.json",
+        "rocket": "Rolly Polly",
+        "network_id": 7,
+        "rocket_id": 2,
+        "flight_id": 41
+      },
+      "base_logs": [
+        {
+          "log": "lora_20261230_101000.bin",
+          "basis": "frames"
+        }
+      ],
+      "files": [
+        {
+          "name": "flight_20261230_101500__a1cae150.bin",
+          "size": 600,
+          "start": 3,
+          "step": 7
+        },
+        {
+          "name": "flight_20261230_101500__a1cae150.json",
+          "text": "{\"summary_version\": 4}\n"
+        },
+        {
+          "name": "lora_20261230_101000.bin",
+          "size": 211,
+          "start": 9,
+          "step": 5
+        }
+      ],
+      "file": "one_base_log.trflight",
+      "manifest": "{\n  \"format\": \"tinkerrocket.flight\",\n  \"version\": 1,\n  \"made_by\": \"TinkerRocket test 1\",\n  \"flight\": {\n    \"log\": \"flight_20261230_101500__a1cae150.bin\",\n    \"summary\": \"flight_20261230_101500__a1cae150.json\",\n    \"rocket\": \"Rolly Polly\",\n    \"network_id\": 7,\n    \"rocket_id\": 2,\n    \"flight_id\": 41\n  },\n  \"base_logs\": [\n    {\"log\": \"lora_20261230_101000.bin\", \"basis\": \"frames\"}\n  ]\n}\n",
+      "sha256": "dbad05bec33ed6aed17c77ad1e94d89297c3fd02b7622373d64a25c80f8709da"
+    },
+    {
+      "name": "a flight alone, with nothing known of it",
+      "made_by": "TinkerRocket test 1",
+      "flight": {
+        "log": "flight_7.bin",
+        "summary": null,
+        "rocket": null,
+        "network_id": null,
+        "rocket_id": null,
+        "flight_id": null
+      },
+      "base_logs": [],
+      "files": [
+        {
+          "name": "flight_7.bin",
+          "size": 64,
+          "start": 0,
+          "step": 1
+        }
+      ],
+      "file": "alone.trflight",
+      "manifest": "{\n  \"format\": \"tinkerrocket.flight\",\n  \"version\": 1,\n  \"made_by\": \"TinkerRocket test 1\",\n  \"flight\": {\n    \"log\": \"flight_7.bin\",\n    \"summary\": null,\n    \"rocket\": null,\n    \"network_id\": null,\n    \"rocket_id\": null,\n    \"flight_id\": null\n  },\n  \"base_logs\": []\n}\n",
+      "sha256": "520ed2afb38d61a33c82bd76f5e0e9a06725111adc4ab11a0d2d2ecdbaee2354"
+    },
+    {
+      "name": "two base station logs, one of them added by hand and one a CSV from before #850",
+      "made_by": "TinkerRocket test 1",
+      "flight": {
+        "log": "flight_20261230_101500__a1cae150.bin",
+        "summary": "flight_20261230_101500__a1cae150.json",
+        "rocket": "Monarch",
+        "network_id": 0,
+        "rocket_id": 1,
+        "flight_id": null
+      },
+      "base_logs": [
+        {
+          "log": "lora_20261230_101000.bin",
+          "basis": "times"
+        },
+        {
+          "log": "lora_20261230_094500.csv",
+          "basis": "hand"
+        }
+      ],
+      "files": [
+        {
+          "name": "flight_20261230_101500__a1cae150.bin",
+          "size": 300,
+          "start": 1,
+          "step": 3
+        },
+        {
+          "name": "flight_20261230_101500__a1cae150.json",
+          "text": "{}"
+        },
+        {
+          "name": "lora_20261230_101000.bin",
+          "size": 90,
+          "start": 2,
+          "step": 11
+        },
+        {
+          "name": "lora_20261230_094500.csv",
+          "text": "time_ms,rssi\n1000,-71.0\n"
+        }
+      ],
+      "file": "two_base_logs.trflight",
+      "manifest": "{\n  \"format\": \"tinkerrocket.flight\",\n  \"version\": 1,\n  \"made_by\": \"TinkerRocket test 1\",\n  \"flight\": {\n    \"log\": \"flight_20261230_101500__a1cae150.bin\",\n    \"summary\": \"flight_20261230_101500__a1cae150.json\",\n    \"rocket\": \"Monarch\",\n    \"network_id\": 0,\n    \"rocket_id\": 1,\n    \"flight_id\": null\n  },\n  \"base_logs\": [\n    {\"log\": \"lora_20261230_101000.bin\", \"basis\": \"times\"},\n    {\"log\": \"lora_20261230_094500.csv\", \"basis\": \"hand\"}\n  ]\n}\n",
+      "sha256": "7fab655e765343cc9a53e3b5b1fc354a45625b3a0ae9a43f3b8ddfc9bf93a173"
+    },
+    {
+      "name": "a rocket's name with a quote, a backslash, control characters and letters outside ASCII",
+      "made_by": "TinkerRocket test 1",
+      "flight": {
+        "log": "flight_recovered_3.bin",
+        "summary": null,
+        "rocket": "Röd \"Raket\" \\ 火箭\t2 🚀\u001f",
+        "network_id": 255,
+        "rocket_id": 254,
+        "flight_id": 65535
+      },
+      "base_logs": [
+        {
+          "log": "lora_00012.bin",
+          "basis": "id"
+        }
+      ],
+      "files": [
+        {
+          "name": "flight_recovered_3.bin",
+          "size": 40,
+          "start": 200,
+          "step": 13
+        },
+        {
+          "name": "lora_00012.bin",
+          "size": 0,
+          "start": 0,
+          "step": 0
+        }
+      ],
+      "file": "name_escaped.trflight",
+      "manifest": "{\n  \"format\": \"tinkerrocket.flight\",\n  \"version\": 1,\n  \"made_by\": \"TinkerRocket test 1\",\n  \"flight\": {\n    \"log\": \"flight_recovered_3.bin\",\n    \"summary\": null,\n    \"rocket\": \"Röd \\\"Raket\\\" \\\\ 火箭\\u00092 🚀\\u001f\",\n    \"network_id\": 255,\n    \"rocket_id\": 254,\n    \"flight_id\": 65535\n  },\n  \"base_logs\": [\n    {\"log\": \"lora_00012.bin\", \"basis\": \"id\"}\n  ]\n}\n",
+      "sha256": "43b4b5693b7e94cf212a05530591c6ac7490c9e07e50d887708c564a47439a88"
+    },
+    {
+      "name": "a log's name with a folder in it",
+      "made_by": "TinkerRocket test 1",
+      "flight": {
+        "log": "old/flight_7.bin",
+        "summary": null,
+        "rocket": null,
+        "network_id": null,
+        "rocket_id": null,
+        "flight_id": null
+      },
+      "base_logs": [],
+      "files": [
+        {
+          "name": "old/flight_7.bin",
+          "size": 8,
+          "start": 0,
+          "step": 1
+        }
+      ],
+      "refused": true
+    },
+    {
+      "name": "a base station log with the flight log's own name",
+      "made_by": "TinkerRocket test 1",
+      "flight": {
+        "log": "flight_7.bin",
+        "summary": null,
+        "rocket": null,
+        "network_id": null,
+        "rocket_id": null,
+        "flight_id": null
+      },
+      "base_logs": [
+        {
+          "log": "flight_7.bin",
+          "basis": "hand"
+        }
+      ],
+      "files": [
+        {
+          "name": "flight_7.bin",
+          "size": 8,
+          "start": 0,
+          "step": 1
+        },
+        {
+          "name": "flight_7.bin",
+          "size": 8,
+          "start": 0,
+          "step": 1
+        }
+      ],
+      "refused": true
+    },
+    {
+      "name": "a file called manifest.json",
+      "made_by": "TinkerRocket test 1",
+      "flight": {
+        "log": "flight_7.bin",
+        "summary": "manifest.json",
+        "rocket": null,
+        "network_id": null,
+        "rocket_id": null,
+        "flight_id": null
+      },
+      "base_logs": [],
+      "files": [
+        {
+          "name": "flight_7.bin",
+          "size": 8,
+          "start": 0,
+          "step": 1
+        },
+        {
+          "name": "manifest.json",
+          "text": "{}"
+        }
+      ],
+      "refused": true
+    }
+  ],
+  "read": [
+    {
+      "file": "one_base_log.trflight",
+      "ok": {
+        "flight": {
+          "log": "flight_20261230_101500__a1cae150.bin",
+          "summary": "flight_20261230_101500__a1cae150.json",
+          "rocket": "Rolly Polly",
+          "network_id": 7,
+          "rocket_id": 2,
+          "flight_id": 41
+        },
+        "base_logs": [
+          {
+            "log": "lora_20261230_101000.bin",
+            "basis": "frames"
+          }
+        ],
+        "files": [
+          "flight_20261230_101500__a1cae150.bin",
+          "flight_20261230_101500__a1cae150.json",
+          "lora_20261230_101000.bin"
+        ],
+        "stored": true
+      }
+    },
+    {
+      "file": "alone.trflight",
+      "ok": {
+        "flight": {
+          "log": "flight_7.bin",
+          "summary": null,
+          "rocket": null,
+          "network_id": null,
+          "rocket_id": null,
+          "flight_id": null
+        },
+        "base_logs": [],
+        "files": [
+          "flight_7.bin"
+        ],
+        "stored": true
+      }
+    },
+    {
+      "file": "two_base_logs.trflight",
+      "ok": {
+        "flight": {
+          "log": "flight_20261230_101500__a1cae150.bin",
+          "summary": "flight_20261230_101500__a1cae150.json",
+          "rocket": "Monarch",
+          "network_id": 0,
+          "rocket_id": 1,
+          "flight_id": null
+        },
+        "base_logs": [
+          {
+            "log": "lora_20261230_101000.bin",
+            "basis": "times"
+          },
+          {
+            "log": "lora_20261230_094500.csv",
+            "basis": "hand"
+          }
+        ],
+        "files": [
+          "flight_20261230_101500__a1cae150.bin",
+          "flight_20261230_101500__a1cae150.json",
+          "lora_20261230_101000.bin",
+          "lora_20261230_094500.csv"
+        ],
+        "stored": true
+      }
+    },
+    {
+      "file": "name_escaped.trflight",
+      "ok": {
+        "flight": {
+          "log": "flight_recovered_3.bin",
+          "summary": null,
+          "rocket": "Röd \"Raket\" \\ 火箭\t2 🚀\u001f",
+          "network_id": 255,
+          "rocket_id": 254,
+          "flight_id": 65535
+        },
+        "base_logs": [
+          {
+            "log": "lora_00012.bin",
+            "basis": "id"
+          }
+        ],
+        "files": [
+          "flight_recovered_3.bin",
+          "lora_00012.bin"
+        ],
+        "stored": true
+      }
+    },
+    {
+      "file": "compressed.trflight",
+      "ok": {
+        "flight": {
+          "log": "flight_20261230_101500__a1cae150.bin",
+          "summary": "flight_20261230_101500__a1cae150.json",
+          "rocket": "Rolly Polly",
+          "network_id": 7,
+          "rocket_id": 2,
+          "flight_id": 41
+        },
+        "base_logs": [
+          {
+            "log": "lora_20261230_101000.bin",
+            "basis": "frames"
+          }
+        ],
+        "files": [
+          "flight_20261230_101500__a1cae150.bin",
+          "flight_20261230_101500__a1cae150.json",
+          "lora_20261230_101000.bin"
+        ],
+        "stored": false
+      }
+    },
+    {
+      "file": "not_a_zip.trflight",
+      "error": "not_flight_file"
+    },
+    {
+      "file": "truncated.trflight",
+      "error": "not_flight_file"
+    },
+    {
+      "file": "no_manifest.trflight",
+      "error": "no_manifest"
+    },
+    {
+      "file": "other_format.trflight",
+      "error": "no_manifest"
+    },
+    {
+      "file": "manifest_not_json.trflight",
+      "error": "no_manifest"
+    },
+    {
+      "file": "log_in_a_folder.trflight",
+      "error": "no_manifest"
+    },
+    {
+      "file": "missing_base_log.trflight",
+      "error": "missing_file"
+    },
+    {
+      "file": "damaged.trflight",
+      "error": "damaged"
+    },
+    {
+      "file": "later_version.trflight",
+      "ok": {
+        "flight": {
+          "log": "flight_20261230_101500__a1cae150.bin",
+          "summary": "flight_20261230_101500__a1cae150.json",
+          "rocket": "Rolly Polly",
+          "network_id": 7,
+          "rocket_id": 2,
+          "flight_id": 41
+        },
+        "base_logs": [
+          {
+            "log": "lora_20261230_101000.bin",
+            "basis": "frames"
+          }
+        ],
+        "files": [
+          "flight_20261230_101500__a1cae150.bin",
+          "flight_20261230_101500__a1cae150.json",
+          "lora_20261230_101000.bin"
+        ],
+        "stored": true
+      }
+    }
+  ]
+}

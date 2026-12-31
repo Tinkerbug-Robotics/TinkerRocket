@@ -46,7 +46,7 @@ For how it works, see "The rig replay" in [docs/plans/1600-realtime-raw-gnss.md]
    gets the Earth's rate and the Coriolis force at the pad's latitude, as a real IMU reads them and the raw filter
    takes them off (#1529; `--earth-rate auto`, the default). A `signalsim_sensors.py` CSV has both already and is
    written as it is; `--earth-rate add` or `none` decides it instead.
-2. **Build the replay image** (bench only). Then revert `dependencies.lock`.
+2. **Build the replay image** (bench only).
    ```
    cd tinkerrocket-idf/projects/flight_computer
    idf.py -B build_replay -DTR_BOARD_V9=1 -DTR_GNSS_MOSAIC=1 -DTR_SIM_REPLAY_BLOB=/abs/path/sim_replay.bin build

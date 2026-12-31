@@ -1,5 +1,6 @@
 package com.tinkerbug.tinkerrocket.session
 
+import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -116,12 +117,11 @@ class FleetSessionCompositionTest {
         c.fleet.setFocus("bs:01", rocketId = 3)
         runCurrent()
 
-        // Unexpected drop, then the user connects again (a drop no longer
-        // reconnects on its own) on a NEW FakeFirmware; the fresh
-        // choreography's 1.0 s config delay elapses.
+        // Unexpected drop: the app gets the base station of the page back
+        // (LinkLoss) on a NEW FakeFirmware; the fresh choreography's 1.0 s
+        // config delay elapses.
         c.transports.created.last().fireDisconnect()
         runCurrent()
-        connectBs(c)
         advanceTimeBy(1000)
         runCurrent()
 
@@ -162,11 +162,40 @@ class FleetSessionCompositionTest {
         assertEquals(33.7, assertNotNull(session.lastValidRocketFix.value).latitude, 1e-9)
     }
 
+    /** What this phone has on the board ID may be another board's by the time the record is looked at. */
+    @Test
+    fun aSavedLanding_isNamedOnlyByWhatTheBoardSends() = runTest {
+        val c = composed()
+        c.transports.pendingIdentityJson =
+            """{"type":"config_identity","uid":"b1","un":"Ground","nid":1,"dt":"B"}"""
+        connectBs(c)
+        advanceTimeBy(1000)
+        runCurrent()
+        val known = c.fleet.knownDevices
+        known.deviceDidReportIdentity("A1", "Bench 1", BleDeviceType.ROCKET, networkID = 1, rocketID = 1, pusher = null)
+        val log = LandingLog(file = null, backgroundScope, clock = { currentTime })
+        log.nameFor = { key -> c.fleet.givenNameOf(key) }
+        fun hears(name: String) {
+            val frame = """{"rid":1,$name"st":"INFLIGHT","fs":1,"lat":39.0,"lon":-76.1,"nsat":8,"palt":50.0}"""
+            c.transports.created.last().emitTelemetryJson(frame)
+            runCurrent()
+            // As it is keyed until the base station has said its network.
+            log.noteFrame(assertNotNull(TelemetryData.decode(frame)), RocketKey(0, 1))
+            log.flush()
+            advanceTimeBy(2_000)
+        }
+        hears(name = "")
+        assertEquals("Bench 1", RocketRoster.build(c.fleet.devices.value.values, known.devices.value).single().name)
+        assertEquals("Rocket 1", log.landings.value.single().rocketName)
+        hears(name = """"run":"Booster",""")
+        assertEquals("Booster", log.landings.value.single().rocketName)
+    }
+
     // ── #1676: the flown latch across a reconnect (the recovery walk) ──────
 
     /**
      * Rocket 1 (followed, first heard) sends [rocket1] while rocket 2 sits on
-     * the pad; then the link drops on the walk and the user connects again.
+     * the pad; then the link drops on the walk, and the app gets it back.
      * For a minute the base station re-pushes rocket 1's last frame, marked
      * stale (it has not heard it since), and relays the pad rocket live.
      * Returns the new session.
@@ -183,7 +212,6 @@ class FleetSessionCompositionTest {
         runCurrent()
         fw1.fireDisconnect()
         runCurrent()
-        connectBs(c)
         advanceTimeBy(1000)
         runCurrent()
         val fw2 = c.transports.created.last()
@@ -245,12 +273,10 @@ class FleetSessionCompositionTest {
         runCurrent()
         // #1040: the FLEET map moved too (before this it still said 1).
         assertEquals(2, c.fleet.focusFor("bs:01"))
-        // Link drops and the user connects again → a NEW session is seeded
-        // from the map and its choreography re-pushes cmd 45 — for rocket 2,
-        // not rocket 1.
+        // Link drops and comes back → a NEW session is seeded from the map and
+        // its choreography re-pushes cmd 45 — for rocket 2, not rocket 1.
         fw1.fireDisconnect()
         runCurrent()
-        connectBs(c)
         advanceTimeBy(1000)
         runCurrent()
         val fresh = c.transports.created.last()
@@ -371,23 +397,24 @@ class FleetSessionCompositionTest {
         val devices = c.fleet.devices.value.values
         val bs = assertNotNull(devices.singleOrNull { it.deviceId == "bs:01" })
         val subjects = FleetDashboard.displayed(
-            FleetDashboard.scoped(RocketRoster.build(devices), bs), hidden = emptySet(),
+            FleetDashboard.scoped(RocketRoster.build(devices, known = emptyList()), bs), hidden = emptySet(), shown = null,
         )
         assertEquals(listOf("Booster", "Dart"), subjects.map { it.name })
         assertTrue(subjects.all { it.isRelayOnly })
 
         val records = c.fleet.knownDevices.devices.value
-        val units = FirmwareStamp.units(bs, subjects, records)
+        val units = FirmwareStamp.units(bs, subjects, records, currentTime)
         assertEquals(
             listOf(bs.session.displayName, "Booster"), units.map { it.label },
             "Dart has no record, so nothing to compare",
         )
         assertEquals(
-            "Firmware differs — ee4fe786: ${bs.session.displayName} · ab12cd34: Booster",
+            "Firmware versions differ: Booster is on an older release than ${bs.session.displayName}. " +
+                "Update it in Settings › Firmware.",
             FirmwareStamp.mismatchLine(units),
         )
-        val booster = assertNotNull(FirmwareStamp.record(subjects[0], records))
+        val booster = assertNotNull(FirmwareStamp.record(subjects[0], records, currentTime))
         assertEquals("Board V9 · fw ab12cd34", FirmwareStamp.identityLine(booster))
-        assertNull(FirmwareStamp.record(subjects[1], records))
+        assertNull(FirmwareStamp.record(subjects[1], records, currentTime))
     }
 }

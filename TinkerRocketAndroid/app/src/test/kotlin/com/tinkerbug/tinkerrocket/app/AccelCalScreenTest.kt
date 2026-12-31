@@ -3,6 +3,10 @@ package com.tinkerbug.tinkerrocket.app
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
@@ -392,8 +396,9 @@ class AccelCalScreenTest {
         compose.onNode(hasText("off vertical — set it squarer", substring = true)).assertExists()
         repeat(6) { tap("Measure This Face") }
         val sixFaces = fc.stored!!
-        // The six faces saved and read back: the poses open, with the gauge.
-        compose.onNodeWithText(AccelCalReadout.POSES_TITLE).performScrollTo().assertExists()
+        // The six faces saved and read back: the poses open, with the gauge,
+        // and the page goes to them.
+        compose.onNodeWithText(AccelCalReadout.POSES_TITLE).assertIsDisplayed()
         compose.onNodeWithText(AccelCalReadout.howTo(Pose.XY)).assertExists()
         fc.telemetry("""{"type":"imu_orient","code":0,"mode":2,"name":"+X","set":255}""")
         fc.telemetry("""{"st":"READY","fs":16,"lx":-0.472,"ly":7.406,"lz":-6.404}""")
@@ -428,6 +433,20 @@ class AccelCalScreenTest {
         tap("Start Over")
         compose.onNode(hasText("All nine windows", substring = true)).assertDoesNotExist()
         compose.onNodeWithText(AccelCalReadout.POSES_TITLE).assertDoesNotExist()
+    }
+
+    /** The pictures of the poses: which is measured, which the board is on, and a tap on one (user, 2026-12-28). */
+    @Test
+    fun thePosesPictures() {
+        val tapped = mutableListOf<Pose>()
+        compose.setContent { PosePictures(captured = setOf(Pose.XY), live = Pose.XZ, onTap = tapped::add) }
+        fun picture(pose: Pose) = compose.onNodeWithContentDescription("${pose.label}. ${AccelCalReadout.picture(pose)}")
+        fun says(word: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, word)
+        picture(Pose.XY).assertIsDisplayed().assert(says("Measured"))
+        picture(Pose.XZ).assertIsDisplayed().assert(says(AccelCalReadout.NOW))
+        picture(Pose.YZ).assertIsDisplayed()
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription)).performClick()
+        assertEquals(listOf(Pose.YZ), tapped)
     }
 
     @Test
@@ -519,7 +538,7 @@ class AccelCalScreenTest {
         // No telemetry yet: the rocket reads as off. As on iOS, not even the
         // opening read goes out.
         compose.onNodeWithText("Measure This Face").assertIsNotEnabled()
-        compose.onNodeWithText("Connect to the rocket and power it on to calibrate it.").assertExists()
+        compose.onNodeWithText("Connect to the board and power it on to calibrate it.").assertExists()
         compose.onNodeWithText("Not read yet").assertExists()
         assertEquals(emptyList<Int>(), fc.accelCommands)
 
@@ -542,7 +561,7 @@ class AccelCalScreenTest {
         powered(fc, state = "LANDED")
         open(session)
         compose.onNodeWithText(
-            "Locked after a flight. Power the rocket off and on to calibrate.",
+            "The rocket has landed. Restart the flight computer to calibrate.",
         ).assertExists()
         compose.onNodeWithText("Measure This Face").assertIsNotEnabled()
         assertEquals(emptyList<Int>(), fc.accelCommands)
@@ -581,7 +600,7 @@ class AccelCalScreenTest {
         val session = connect(fc)
         powered(fc)
         open(session)
-        compose.onNodeWithText("Waiting for the rocket's reading…").assertExists()
+        compose.onNodeWithText("Waiting for the board's reading…").assertExists()
         compose.onNodeWithText(AccelCalReadout.FACES_HOW).assertExists()
 
         leaningOnPlusY(fc, tiltDeg = 5.0)
@@ -676,7 +695,7 @@ class AccelCalScreenTest {
         }
     }
 
-    /** A syncer attached with [session] to a profile store whose active profile holds [cal]. */
+    /** A syncer attached with [session] to a store that holds [cal] for boardA. */
     private fun syncerWith(session: DeviceSession, cal: SensorCalData): Pair<ActiveRocketSyncer, RocketProfileStore> {
         val dir = java.nio.file.Files.createTempDirectory("accelcal").toFile()
         val store = RocketProfileStore(
@@ -687,11 +706,10 @@ class AccelCalScreenTest {
                 override fun saveActiveId(id: String?) { v = id }
             },
         )
-        // boardA's settings set in its rocket (docs/plans/rockets-and-devices.md).
-        val rocket = store.addRocket("Atlas")
-        val p = checkNotNull(store.moveBoard("boardA", rocket.id))
-        store.update(p.id) { it.copy(sensorCal = cal) }
-        store.setActive(p.id)
+        // The calibration is the board's, whatever rocket it flies in
+        // (docs/plans/rockets-and-devices.md).
+        store.moveBoard("boardA", store.addRocket("Atlas").id)
+        store.saveSensorCal("boardA", cal)
         val syncer = ActiveRocketSyncer(CoroutineScope(Dispatchers.Unconfined))
         syncer.attach(session, store)
         return syncer to store
@@ -748,8 +766,8 @@ class AccelCalScreenTest {
         compose.onNode(hasText("High-g alignment in use: X +", substring = true)).assertExists()
         compose.onNodeWithText("From the six faces").assertExists()
         compose.onNodeWithText("Clear the Stored Calibration…").assertIsEnabled()
-        // This board's profile sensor cal now holds the bias the flight computer uses.
-        val saved = requireNotNull(store.activeProfile?.sensorCal) { "the profile lost its sensor cal" }
+        // This board's saved sensor cal now holds the bias the flight computer uses.
+        val saved = requireNotNull(store.calibrationsOf("boardA").sensor) { "the board lost its sensor cal" }
         assertEquals(fc.hgBias, listOf(saved.hgX, saved.hgY, saved.hgZ))
         assertEquals(3, saved.gyroX)
     }

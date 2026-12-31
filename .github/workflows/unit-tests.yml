@@ -30,6 +30,10 @@ on:
       - 'tinkerrocket-idf/tools/bundles.json'
       - 'tests_cpp/fixtures/app_behavior/rocket_package/**'
       - 'tests_cpp/fixtures/app_behavior/rocket_package.json'
+      # test_flight_file checks the flight file's reference against the cases
+      # the apps share, and the committed files against their script (#2210).
+      - 'tests_cpp/fixtures/app_behavior/flight_file/**'
+      - 'tests_cpp/fixtures/app_behavior/flight_file.json'
       - 'tinkerrocket-idf/components/TR_OTA/**'
       # test_sim_replay_blob writes the rig replay's file with this tool and
       # checks the C++ reader's fixture against it (#1600).
@@ -51,6 +55,16 @@ on:
       # there alone ran none of them (#1757).
       - 'tinkerrocket-idf/projects/flight_computer/**'
       - 'tinkerrocket-idf/projects/out_computer/**'
+      # test_fw_dirty_stamp_wiring reads the version stamp in all four stamped
+      # projects' CMakeLists.txt and their lock files, the ignore rule for the
+      # bench tools' locks, and the step in the firmware workflow that reads
+      # the stamp back. It also reads every CMake file of the firmware, for a
+      # path that leaves the folder the stamp covers.
+      - 'tinkerrocket-idf/projects/base_station/**'
+      - 'tinkerrocket-idf/projects/radio_board/**'
+      - 'tinkerrocket-idf/.gitignore'
+      - 'tinkerrocket-idf/**/CMakeLists.txt'
+      - 'tinkerrocket-idf/**/*.cmake'
       # test_check_internal_ram drives the tool and reads the M2 image's floor
       # in the firmware workflow; test_raw_gnss_iram_placement reads the EKF's
       # declarations behind the link fragment's names, and the flight profile;
@@ -59,8 +73,16 @@ on:
       # PX1105R's driver, none of it in a host build.
       - 'tools/check_internal_ram.py'
       - '.github/workflows/firmware-build.yml'
+      # test_firmware_release_matrix checks the two release matrices against
+      # the build's.
+      - '.github/workflows/firmware-release.yml'
+      - '.github/workflows/firmware-release-legacy.yml'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector/**'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector_Sim/**'
+      # test_pyro_config_gate_wiring reads both apps' sources: only the settings
+      # sync sends a pyro config, and it holds back one the rocket would refuse.
+      - 'TinkerRocketApp/TinkerRocketApp/**'
+      - 'TinkerRocketAndroid/**/src/main/**'
       # test_px1105r_pad_eph_replay builds tools/raw_replay's harness and its
       # synthetic-log generator from the firmware's own components, and runs a
       # PX1105R flight log through extract.py into a replay with no --rinex.
@@ -96,6 +118,10 @@ on:
       - 'tinkerrocket-idf/tools/bundles.json'
       - 'tests_cpp/fixtures/app_behavior/rocket_package/**'
       - 'tests_cpp/fixtures/app_behavior/rocket_package.json'
+      # test_flight_file checks the flight file's reference against the cases
+      # the apps share, and the committed files against their script (#2210).
+      - 'tests_cpp/fixtures/app_behavior/flight_file/**'
+      - 'tests_cpp/fixtures/app_behavior/flight_file.json'
       - 'tinkerrocket-idf/components/TR_OTA/**'
       # test_sim_replay_blob writes the rig replay's file with this tool and
       # checks the C++ reader's fixture against it (#1600).
@@ -107,10 +133,24 @@ on:
       - 'tinkerrocket-idf/projects/flight_computer/main/board/**'
       - 'tinkerrocket-idf/projects/flight_computer/**'
       - 'tinkerrocket-idf/projects/out_computer/**'
+      # test_fw_dirty_stamp_wiring reads the version stamp in all four stamped
+      # projects' CMakeLists.txt and their lock files, the ignore rule for the
+      # bench tools' locks, and the step in the firmware workflow that reads
+      # the stamp back. It also reads every CMake file of the firmware, for a
+      # path that leaves the folder the stamp covers.
+      - 'tinkerrocket-idf/projects/base_station/**'
+      - 'tinkerrocket-idf/projects/radio_board/**'
+      - 'tinkerrocket-idf/.gitignore'
+      - 'tinkerrocket-idf/**/CMakeLists.txt'
+      - 'tinkerrocket-idf/**/*.cmake'
       - 'tools/check_internal_ram.py'
       - '.github/workflows/firmware-build.yml'
+      - '.github/workflows/firmware-release.yml'
+      - '.github/workflows/firmware-release-legacy.yml'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector/**'
       - 'tinkerrocket-idf/components/TR_Sensor_Collector_Sim/**'
+      - 'TinkerRocketApp/TinkerRocketApp/**'
+      - 'TinkerRocketAndroid/**/src/main/**'
       # test_px1105r_pad_eph_replay builds tools/raw_replay's harness and its
       # synthetic-log generator from the firmware's own components, and runs a
       # PX1105R flight log through extract.py into a replay with no --rinex.

@@ -708,6 +708,9 @@ Status TR_FlightLog::scanForBrownoutRecovery(bool enforce_budget) {
         entry.start_block = static_cast<uint16_t>(run_start);
         entry.n_blocks    = static_cast<uint16_t>(used_blocks);  // trimmed; was run_len (full ~32 MB)
         entry.final_bytes = valid_pages * PAYLOAD_PER_PAGE;
+        // #2210: radio_flight_id stays 0, not known. The ID this flight sent
+        // was in RAM alone, and the index may have been saved since. The log
+        // has it: every SLOW frame the rocket sent is in it (LORA_MSG).
 
         Status st;
         {
@@ -1026,6 +1029,11 @@ Status TR_FlightLog::prepareFlightLocked(uint32_t& flight_id_out) {
     active_next_page_   = 0;
     extension_count_    = 0;
     flight_active_      = true;
+    // #2210: after the evictions above, which save the index. The save that
+    // stores this flight is the next one, unless something else is saved first
+    // (a flight deleted while this one is open): the ID was sent by then and
+    // stays as it is.
+    radio_flight_id_    = radioFlightIdFor(index_.sequence() + 1u);
     flight_id_out       = active_flight_id_;
     return Status::Ok;
 }
@@ -1274,6 +1282,9 @@ Status TR_FlightLog::finalizeFlight(const char* filename, uint32_t final_bytes) 
     entry.start_block = static_cast<uint16_t>(active_start_block_);
     entry.n_blocks    = static_cast<uint16_t>(used_blocks);
     entry.final_bytes = final_bytes;
+    // #2210: flight_active_ means this flight was prepared since begin(), so
+    // this is its ID, the one its SLOW frames carried.
+    entry.radio_flight_id = radio_flight_id_;
 
     // Release the tail in the in-memory bitmap before the index save so the
     // two stay consistent; roll back if the save fails.

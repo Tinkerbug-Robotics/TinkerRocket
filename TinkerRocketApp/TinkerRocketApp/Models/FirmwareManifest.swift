@@ -137,7 +137,7 @@ nonisolated struct FirmwareManifest: Equatable {
 /// only field that separates a base station from an out computer, both
 /// ESP32-S3 with byte-identical app slots.
 ///
-/// Board is a RANKING, not a filter:
+/// For a rocket's computers, board is a RANKING, not a filter:
 ///   1. an image whose board matches what this board says it is
 ///   2. an image with no board suffix at all, which applies everywhere
 ///   3. everything else for the same project
@@ -147,9 +147,17 @@ nonisolated struct FirmwareManifest: Equatable {
 /// unable to flash anything — and the flash button still refuses a wrong
 /// project, which is the case that actually matters.
 ///
-/// The one exception is the store edition, which supports the Beetle only:
-/// it never offers another board's flight or out computer image
-/// (AppFeatures.offersFirmware), so a customer cannot flash a Mantis build.
+/// For a base station, board IS a filter (2026-12-24). A release holds two
+/// base-station images, the Tinker-Base V1's (`v4`) and V2's (`v5`), and
+/// neither is for any other base station. Every base station built since
+/// 2026-09-10 names its board in its version, and refuses another board's
+/// image itself (TR_OTA_Receiver), so a list of the others offers only flashes
+/// that fail. One that names no board is older than that check: it would take
+/// a wrong image, and the wrong image would then refuse the right one.
+///
+/// The store edition supports the Beetle only: it never offers another
+/// board's flight or out computer image (AppFeatures.offersFirmware), so a
+/// customer cannot flash a Mantis build.
 nonisolated enum FirmwareCatalog {
 
     static func forUnit(_ manifest: FirmwareManifest,
@@ -167,6 +175,7 @@ nonisolated enum FirmwareCatalog {
         return manifest.images
             .filter { $0.project == expectedProject }
             .filter { AppFeatures.offersFirmware($0, edition: edition) }
+            .filter { $0.project != EspImage.projectBS || $0.board == nil || $0.board == want }
             .sorted { a, b in
                 let (ra, rb) = (rank(a), rank(b))
                 if ra != rb { return ra < rb }
@@ -194,8 +203,8 @@ nonisolated enum FirmwareCatalog {
     /// An unsuffixed image IS still recommended to an unknown board: a project
     /// that ships exactly one build applies everywhere by construction.
     ///
-    /// The full list is always still there — refusing to guess is not the same
-    /// as refusing to show.
+    /// For a rocket's computers the full list is always still there — refusing
+    /// to guess is not the same as refusing to show.
     static func best(_ manifest: FirmwareManifest,
                      expectedProject: String,
                      provisionedBoard: String? = nil,
@@ -214,6 +223,27 @@ nonisolated enum FirmwareCatalog {
 }
 
 nonisolated extension FirmwareCatalog {
+    /// Why `forUnit` found nothing in this release, for the operator.
+    ///
+    /// A base station can find nothing in a release that does carry
+    /// base-station images: they are other boards'. It is told that, and where
+    /// its own image is, rather than that the release has none.
+    static func nothingFor(_ manifest: FirmwareManifest, tag: String,
+                           expectedProject: String, board: String?) -> String {
+        guard expectedProject == EspImage.projectBS,
+              manifest.images.contains(where: { $0.project == expectedProject })
+        else { return "Release \(tag) carries no \(expectedProject) image." }
+        guard let b = board?.trimmingCharacters(in: .whitespaces).lowercased()
+            .nilIfEmptyManifest else {
+            return "This base station hasn't reported its board revision, so the app can't "
+                + "tell which image in release \(tag) fits it. If its firmware version isn't "
+                + "shown yet, wait for it and check again. Otherwise choose its .bin by hand."
+        }
+        return "Release \(tag) has no image for this base station (board \(b)). If it is a "
+            + "model that is no longer sold, its image is in a fw-legacy release on GitHub: "
+            + "download the .bin there, then choose it by hand."
+    }
+
     /// The rocket pair for an out computer on `ocBoard`, or nil.
     ///
     /// Nil when the board is not known, rather than a guess: a pair is two

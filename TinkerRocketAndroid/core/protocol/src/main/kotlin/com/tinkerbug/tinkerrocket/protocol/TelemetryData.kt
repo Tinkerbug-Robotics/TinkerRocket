@@ -162,7 +162,11 @@ public const val FC_BOOT_SILENT_LABEL: String = "Waiting for flight computer\u20
  *    bitfields 0, dataStatus LIVE, u32/u16 conversions clamp into range.
  */
 public data class TelemetryData(
-    val soc: Float? = null,                   // Battery state of charge %
+    val soc: Float? = null,                   // Battery state of charge %, null for a LiFePO4 pack
+    /** "btp", in place of "soc": the pack is LiFePO4 ([BatteryCode]). */
+    val batteryTypeCode: Int? = null,
+    /** "slp": the board had switched itself off to save its LiPo. */
+    val batterySlept: Boolean = false,
     val current: Float? = null,               // "cur"  Battery current mA
     // #850: camera / servo high-side-switch load currents, AMPS (not mA — the
     // battery `current` above is the shunt; these are load rails). null means
@@ -185,6 +189,10 @@ public data class TelemetryData(
     val pyroFaultTrips: Int? = null,          // "pft"  trips this boot
     val pyroFaultPeakA: Float? = null,        // "pfa"  last trip's peak A
     val pyroOverlap: Int? = null,             // "pfo"  max simultaneous channels
+    // "pr" (#2157): what a base station last heard this rocket say of its
+    // charges, see [radioPyro].  null: nothing, so nobody may read "not fired"
+    // out of it.  Never on the rocket's own link, which has "ps".
+    val pyroRadioReport: Int? = null,
     // #412: the LoRa daughterboard's own firmware version and the OC's verdict
     // on it. Direct link only — a protocol mismatch disables the radio, so the
     // fault cannot announce itself over LoRa.
@@ -255,11 +263,27 @@ public data class TelemetryData(
     val wrKbs: Float? = null,                 // "wrk"  Flash write rate kB/s
     val framesRx: Long = 0,                   // "frx"  u32 (UInt32 clamping)
     val framesDrop: Long = 0,                 // "fdr"  u32 (UInt32 clamping)
+    /**
+     * #2210: the flight ID a base station relays from the rocket's SLOW frame,
+     * on one frame in a few. null on any other frame, on a direct link, and
+     * from a rocket that sends none.
+     */
+    val flightId: Int? = null,                // "fid"  1...65535
     val maxAltM: Float? = null,               // "malt"
     val maxSpeedMps: Float? = null,           // "mspd"
     val pressureAlt: Float? = null,           // "palt" baro pressure altitude m
     val altitudeRate: Float? = null,          // "arate" vertical rate m/s
     val gnssAlt: Float? = null,               // "galt" GNSS altitude m (BS only)
+
+    /**
+     * Where the rocket last had a usable fix, from the base station's memory
+     * (#2157, `T05-S1`), and how many whole seconds ago that was. Sent only on
+     * a relayed frame whose own packet has no usable position. Never where the
+     * rocket is now: that is [latitude] and [longitude].
+     */
+    val lastFixLat: Double? = null,           // "fla"
+    val lastFixLon: Double? = null,           // "flo"
+    val lastFixAgeS: Int? = null,             // "fag"
 
     // EKF launch-relative ENU velocity (#191).  null = firmware predates the
     // fields or no FC data — the ascent landing prediction gates on these.
@@ -379,6 +403,16 @@ public data class TelemetryData(
     // Source rocket identity (base station relay only, null for direct BLE)
     val sourceRocketId: Int? = null,          // "rid"
     val sourceUnitName: String? = null,       // "run"
+    /**
+     * Base station: which BOARD is on this board ID ("rui"): the hardware ID
+     * its name beacon carries, as My Devices keys the board. Three cases,
+     * read by `KnownDeviceStore.rocketIn`: the ID; "" = the base station
+     * cannot say right now (no beacon yet on this contact, or the board's
+     * frame counter restarted since); null = the key was not sent (a base
+     * station or a board from before it), and the board ID and the name are
+     * all there is. iOS `source_unit_id`.
+     */
+    val sourceUnitId: String? = null,         // "rui"
     /**
      * Base station: two rockets appear to share this rocket ID ("dup", 1 =
      * suspected; omitted when clear). Any nonzero value counts — it gates
@@ -525,7 +559,16 @@ public data class TelemetryData(
             // sign.  coerceIn still earns its place for a genuinely
             // out-of-range value.
             String.format(java.util.Locale.ROOT, "%.1f%%", it.coerceIn(0f, 100f) + 0f)
-        } ?: "—"
+        } ?: lifepo4Charge ?: "—"
+
+    /** The Charge reading of a LiFePO4 pack, which has no percentage. */
+    private val lifepo4Charge: String? get() = BatteryText.charge(batteryCode, voltage, battHealth)
+
+    /** What this frame says of the pack's type. */
+    public val batteryCode: BatteryCode get() = BatteryCode.of(batteryTypeCode) ?: BatteryCode.PERCENT
+
+    /** Neither a percentage nor, for a LiFePO4 pack, a voltage to judge it by. */
+    public val chargeUnknown: Boolean get() = if (batteryCode == BatteryCode.PERCENT) soc == null else voltage == null
 
     // ── Telemetry freshness (#95) ─────────────────────────────────────────
     public enum class DataStatus(public val raw: Int) {
@@ -610,6 +653,63 @@ public data class TelemetryData(
     // version does send it, this reads through unchanged.
     public val pastApogee: Boolean get() = (flightStatusBits and PAST_APOGEE_BIT) != 0
 
+    /**
+     * Why the flight computer started its navigation filter without GNSS: its
+     * FCS_NO_GNSS_WHY_* code (RocketComputerTypes.h), in fs bits 11-12.
+     */
+    public enum class NoGnssReason(
+        public val raw: Int,
+        /**
+         * For the banner and the checklist.  A fix can still come once the
+         * filter has started without one, and in flight it is held out, so of
+         * [NO_FIX] this says only how it started.
+         */
+        public val text: String,
+    ) {
+        /**
+         * The receiver does not answer: it failed its bring-up, or it has sent
+         * nothing for 30 s.  The only one that means a faulty or unplugged module.
+         */
+        NO_ANSWER(1, "The GNSS module does not answer"),
+
+        /** The receiver answers and has given no usable fix. */
+        NO_FIX(2, "There was no GNSS fix in time"),
+
+        /**
+         * The flight computer left the receiver out of this boot (after a crash
+         * restart), or its image only logs it.  Says nothing about the module.
+         */
+        LEFT_OUT(3, "The flight computer started without its GNSS module"),
+    }
+
+    /**
+     * The reason behind [gnssAbsentMode], or null: not in that mode, or the
+     * rocket does not say (firmware from before it on any board of the link, or
+     * not known yet).  Null in that mode is not "the module is fine".  It can
+     * come later than the mode itself: up to 3 s on a base-station link (the
+     * LoRa slow frame), a fraction of a second on a direct one.  It can also
+     * change while the mode lasts, when the receiver goes silent or starts to
+     * answer.  iOS twin: `noGnssReason`.
+     */
+    public val noGnssReason: NoGnssReason?
+        get() {
+            if (!gnssAbsentMode) return null
+            val raw = (flightStatusBits shr 11) and 0x3
+            return NoGnssReason.entries.firstOrNull { it.raw == raw }
+        }
+
+    /**
+     * The board switched its flight computer on by itself, from a flight that
+     * never ended cleanly.  A direct link only, like the next (#2157 T03-S8).
+     */
+    public val selfPowered: Boolean get() = (flightStatusBits and 0x2000) != 0
+
+    /**
+     * It took a flight up again after a restart, and that flight goes on: the
+     * one command 69 can end.
+     */
+    public val restoredFlight: Boolean get() = (flightStatusBits and 0x4000) != 0
+
     // ── Pyro status bitfield ("ps") ───────────────────────────────────────
     public val pyroArmed: Boolean get() = (pyroStatusBits and 0x001) != 0
     public val pyro1Cont: Boolean get() = (pyroStatusBits and 0x002) != 0
@@ -656,7 +756,10 @@ public data class TelemetryData(
 
     // #557: GNSS-absent degraded flight (shift 22) — DISTINCT from gnssHealth
     // (fix health, shift 8).  BAD (0b11) = FC initialized the EKF on the
-    // baro+IMU path (dead/deaf module): no absolute position, flight stabilization off.
+    // baro+IMU path: no absolute position, flight stabilization off.  It does not
+    // say why: a dead/deaf module, or, since #1762, a working one that gave no
+    // usable fix within 2 minutes of the start.  Never call it a missing module
+    // (user, 2026-12-28).
     public val gnssAbsentMode: Boolean get() = shState(22) == SensorHealth.BAD
 
     /** The GNSS board's IMU ([gnssImuState]); absent or unknown values read NA. */
@@ -680,13 +783,38 @@ public data class TelemetryData(
         get() = SensorHealth.entries.firstOrNull { it.raw == mountState } ?: SensorHealth.NA
 
     /** #1166: the one quiet advisory line for a hold-up cap that never charged, or null. */
-    public val holdupAdvisoryText: String? get() = holdupAdvisoryText(holdupState, scapVoltage)
+    public val holdupAdvisoryText: String? get() = holdupAdvisoryText(holdupState)
 
     /** The pack is too high for the board: see the function of the same name. */
-    public val batteryHighAdvisoryText: String? get() = batteryHighAdvisoryText(battHealth, voltage, state)
+    public val batteryHighAdvisoryText: String?
+        get() =
+            // LiFePO4 on a board that does not start on one is BAD at any
+            // voltage: only from 8.8 V can it be the refusal as well.
+            if (batteryCode == BatteryCode.LIFEPO4_UNFIT && (voltage ?: 0f) < 8.8f) null
+            else batteryHighAdvisoryText(battHealth, voltage, state)
 
-    /** #1553: see [pyroFaultAdvisoryText]. */
-    public val pyroFaultAdvisoryText: String? get() = pyroFaultAdvisoryText(pyroFaultTrips, pyroFaultPeakA)
+    /**
+     * What the color of the battery does not say, or cannot while the flight
+     * computer is off.  [family]: the board's, where it is known.  Null:
+     * nothing to add.
+     */
+    public fun batteryAdvisoryText(family: BoardFamily?): String? {
+        val now = batteryHighAdvisoryText
+            ?: BatteryText.advisory(batteryCode, voltage, battHealth, state, flightComputerOff = !pwrPinOn, family)
+        return if (batterySlept) listOfNotNull(BatteryText.SLEPT, now).joinToString(" ") else now
+    }
+
+    /** What a base station last heard this rocket say of its charges, or null. */
+    public val radioPyro: RadioPyroReport? get() = pyroRadioReport?.let(::RadioPyroReport)
+
+    /**
+     * #1553: see the function of the same name.  Over the radio only that there
+     * was a trip is known, not how many or the current (#2157).
+     */
+    public val pyroFaultAdvisoryText: String?
+        get() = pyroFaultAdvisoryText(
+            pyroFaultTrips ?: if (radioPyro?.faultTrip == true) 1 else null, pyroFaultPeakA,
+        )
 
     /** #1553: see [pyroOverlapAdvisoryText]. */
     public val pyroOverlapAdvisoryText: String? get() = pyroOverlapAdvisoryText(pyroOverlap)
@@ -734,45 +862,49 @@ public data class TelemetryData(
     )
 
     // Core sensors always shown; GNSS IMU, Mounting and Storage only when
-    // reported; a pyro channel only when configured for the flight (state != NA).
+    // reported; a pyro channel only when configured for the flight (state != NA),
+    // and one grey "Pyro" stands for none of them (user, 2026-12-28).
+    // What is most often wrong comes first; the IMU and the barometer almost
+    // never are, so they are last (user, 2026-12-28). PadVerdict gives its
+    // reasons in the same order.
     public val sensorHealthRows: List<SensorHealthRow>
-        get() {
-            val rows = mutableListOf(
-                SensorHealthRow("Baro", baroHealth),
-                SensorHealthRow("IMU", imuHealth),
-                SensorHealthRow("EKF", ekfHealth),
-                SensorHealthRow("GNSS", gnssHealth),
-                SensorHealthRow("Battery", battHealth),
-                SensorHealthRow("Mag", magHealth),
-            )
-            if (gnssImuHealth != SensorHealth.NA) {   // "gi": absent from older firmware / a v5 rocket or BS
-                rows.add(SensorHealthRow("GNSS IMU", gnssImuHealth, gnssImuHealthDetail(gnssImuHealth, gnssImuWhy)))
-            }
-            if (mountHealth != SensorHealth.NA) {     // "mo": absent on a manual code, off the pad, or from older firmware / BS
-                rows.add(SensorHealthRow("Mounting", mountHealth, mountHealthDetail(mountHealth)))
-            }
-            if (storageHealth != SensorHealth.NA) {
-                rows.add(SensorHealthRow("Storage", storageHealth))
-            }
+        get() = buildList {
             for (ch in 1..4) {
-                if (pyroHealth(ch) != SensorHealth.NA) {
-                    rows.add(SensorHealthRow("Pyro $ch", pyroHealth(ch)))
-                }
+                if (pyroHealth(ch) != SensorHealth.NA) add(SensorHealthRow("Pyro $ch", pyroHealth(ch)))
             }
-            return rows
+            if (isEmpty()) add(SensorHealthRow("Pyro", SensorHealth.NA))
+            add(SensorHealthRow("Battery", battHealth))
+            if (storageHealth != SensorHealth.NA) add(SensorHealthRow("Storage", storageHealth))
+            add(SensorHealthRow("GNSS", gnssHealth))
+            add(SensorHealthRow("Mag", magHealth))
+            add(SensorHealthRow("Nav", ekfHealth))
+            if (mountHealth != SensorHealth.NA) {     // "mo": absent on a manual code, off the pad, or from older firmware / BS
+                add(SensorHealthRow("Mounting", mountHealth, mountHealthDetail(mountHealth)))
+            }
+            if (gnssImuHealth != SensorHealth.NA) {   // "gi": absent from older firmware / a v5 rocket or BS
+                add(SensorHealthRow("GNSS IMU", gnssImuHealth, gnssImuHealthDetail(gnssImuHealth, gnssImuWhy)))
+            }
+            add(SensorHealthRow("IMU", imuHealth))
+            add(SensorHealthRow("Baro", baroHealth))
         }
+
+    /** LiFePO4 is set, and the pack's voltage is too high for one. */
+    public val isNotItsBatteryType: Boolean
+        get() = battHealth == SensorHealth.DEGRADED && lifepo4Charge == BatteryText.CHECK_TYPE
 
     // ── Go/no-go rollup (#303) ────────────────────────────────────────────
     public enum class FlightReadiness {
-        UNKNOWN, READY, CAUTION, NOT_READY, LANDED, LANDED_SIM, IN_FLIGHT;
+        UNKNOWN, READY, CAUTION, CHECK_BATTERY_TYPE, NOT_READY, LANDED, LANDED_SIM, IN_FLIGHT;
 
         public val label: String
             get() = when (this) {
                 UNKNOWN -> "Waiting for telemetry…"
                 READY -> "Ready to fly"
                 CAUTION -> "Not ready — check sensors"
+                // LiFePO4 is set, and the pack's voltage is too high for one.
+                CHECK_BATTERY_TYPE -> "Not ready: check battery type"
                 NOT_READY -> "Do not fly"
-                LANDED -> "Do not fly — LANDED: power-cycle to re-arm"
+                LANDED -> "Do not fly — LANDED: restart the flight computer to re-arm"
                 LANDED_SIM -> "Do not fly — the sim's LANDED: press Stop on the SIM banner to re-arm"
                 IN_FLIGHT -> "In flight"
             }
@@ -816,8 +948,11 @@ public data class TelemetryData(
             for (ch in 1..4) {
                 if (pyroHealth(ch) != SensorHealth.NA) mustBeOK.add(pyroHealth(ch))
             }
-            return if (mustBeOK.all { it == SensorHealth.OK }) FlightReadiness.READY
-            else FlightReadiness.CAUTION
+            return when {
+                mustBeOK.all { it == SensorHealth.OK } -> FlightReadiness.READY
+                isNotItsBatteryType -> FlightReadiness.CHECK_BATTERY_TYPE
+                else -> FlightReadiness.CAUTION
+            }
         }
 
     // ── Logging indicator (#137) ──────────────────────────────────────────
@@ -966,7 +1101,11 @@ public data class TelemetryData(
         public const val PACK_CELL_DELTA_NOTE_V: Float = 0.10f
 
         public fun decode(json: JsonObject): TelemetryData? = try {
-            decodeOrThrow(json)
+            decodeOrThrow(json).let {
+                // As a base station from before the setting relays the type.
+                val relayed = BatteryCode.ofSoc(it.soc?.toDouble())
+                if (relayed == BatteryCode.PERCENT) it else it.copy(soc = null, batteryTypeCode = relayed.raw)
+            }
         } catch (_: FrameTypeMismatch) {
             null
         }
@@ -1040,11 +1179,22 @@ public data class TelemetryData(
             return p.content
         }
 
+        /**
+         * A string, or null when the key is absent or holds anything else:
+         * never fails the frame (iOS `try? decodeIfPresent(String.self)`).
+         */
+        private fun lenientString(json: JsonObject, key: String): String? {
+            val p = json[key] as? JsonPrimitive ?: return null
+            return if (p.isString) p.content else null
+        }
+
         private fun clampU32(v: Long): Long = v.coerceIn(0L, 0xFFFF_FFFFL)
         private fun clampU16(v: Long): Int = v.coerceIn(0L, 0xFFFFL).toInt()
 
         private fun decodeOrThrow(json: JsonObject): TelemetryData = TelemetryData(
             soc = strictFloat(json, "soc"),
+            batteryTypeCode = flexInt(json, "btp"),
+            batterySlept = flexInt(json, "slp") == 1,
             current = strictFloat(json, "cur"),
             camCurrent = strictFloat(json, "ccur"),      // #850
             servoCurrent = strictFloat(json, "scur"),    // #850
@@ -1053,6 +1203,7 @@ public data class TelemetryData(
             pyroFaultTrips = flexInt(json, "pft"),       // #1553
             pyroFaultPeakA = strictFloat(json, "pfa"),   // #1553
             pyroOverlap = flexInt(json, "pfo"),          // #1553
+            pyroRadioReport = flexInt(json, "pr"),       // #2157: absent stays null, and 0 is a report
             modemFirmware = strictString(json, "mfw"),   // #412
             modemState = flexInt(json, "mst"),           // #412
             voltage = strictFloat(json, "vol"),
@@ -1073,11 +1224,15 @@ public data class TelemetryData(
             wrKbs = strictFloat(json, "wrk"),
             framesRx = clampU32(flexLong(json, "frx") ?: 0),            // #571
             framesDrop = clampU32(flexLong(json, "fdr") ?: 0),          // #571
+            flightId = flexLong(json, "fid")?.takeIf { it in 1L..65535L }?.toInt(),   // #2210
             maxAltM = strictFloat(json, "malt"),
             maxSpeedMps = strictFloat(json, "mspd"),
             pressureAlt = strictFloat(json, "palt"),
             altitudeRate = strictFloat(json, "arate"),
             gnssAlt = strictFloat(json, "galt"),
+            lastFixLat = strictDouble(json, "fla"),
+            lastFixLon = strictDouble(json, "flo"),
+            lastFixAgeS = flexInt(json, "fag"),
             velE = strictFloat(json, "ve"),
             velN = strictFloat(json, "vn"),
             velU = strictFloat(json, "vu"),
@@ -1120,6 +1275,7 @@ public data class TelemetryData(
             loraRegion = flexInt(json, "lrg"),                          // absent stays null: none reported
             sourceRocketId = flexInt(json, "rid"),           // #571: rid is the demux key
             sourceUnitName = strictString(json, "run"),
+            sourceUnitId = lenientString(json, "rui"),       // off-type reads as not sent
             duplicateId = flexInt(json, "dup"),                         // #1650
             // #95: missing "ds" → LIVE (older firmware doesn't emit it);
             // unknown raw values also read as LIVE.
@@ -1214,13 +1370,13 @@ private val GNSS_IMU_WHY_LINES: Map<Int, String> = mapOf(
     3 /* NO_FIX */ to "The GNSS board's IMU starts aiding once the board has a fix.",
     4 /* SETTLING */ to "The GNSS board's IMU is getting ready to aid. Keep the rocket still.",
     5 /* NO_MOUNT */ to "The GNSS board doesn't know how it's mounted, so its IMU can't fully aid. Run Accelerometer Calibration in Settings.",
-    6 /* NO_ATT */ to "The GNSS board's IMU aids the vertical only until the flight computer's attitude and heading are ready. Check the EKF and Mag dots.",
+    6 /* NO_ATT */ to "The GNSS board's IMU aids the vertical only until the flight computer's attitude and heading are ready. Check the Nav and Mag dots.",
     7 /* MATCHING */ to "The GNSS board's IMU aids the vertical only while it checks the flight computer's attitude.",
     8 /* DISAGREE */ to "The GNSS board's mounting doesn't match the flight computer's attitude, so its IMU aids the vertical only. If the board moved, rerun Accelerometer Calibration.",
-    9 /* IMU_OFF */ to "The GNSS board's IMU is off or didn't start, so it won't aid. Power-cycle the rocket; if the dot stays red, check the GNSS board's settings.",
-    10 /* WATCH_ONLY */ to "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its at-rest check. Keep the rocket still and power-cycle it; if the dot stays red, check the GNSS board's settings.",
-    11 /* PAD_CHECK */ to "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still and power-cycle it; if the dot stays red, rerun Accelerometer Calibration before flying.",
-    12 /* DROPPED */ to "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red on the pad, power-cycle the rocket.",
+    9 /* IMU_OFF */ to "The GNSS board's IMU is off or didn't start, so it won't aid. Restart the flight computer; if the dot stays red, check the GNSS board's settings.",
+    10 /* WATCH_ONLY */ to "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its at-rest check. Keep the rocket still and restart the flight computer; if the dot stays red, check the GNSS board's settings.",
+    11 /* PAD_CHECK */ to "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still and restart the flight computer; if the dot stays red, rerun Accelerometer Calibration before flying.",
+    12 /* DROPPED */ to "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red on the pad, restart the flight computer.",
 )
 
 /**
@@ -1238,17 +1394,11 @@ public fun mountHealthDetail(state: TelemetryData.SensorHealth): String? = when 
     TelemetryData.SensorHealth.NA -> null
 }
 
-public fun holdupAdvisoryText(state: Int?, scapVolts: Float?): String? = when (HoldupState.fromCode(state)) {
-    HoldupState.NOT_CHARGING ->
-        if (scapVolts != null) {
-            String.format(java.util.Locale.US, "Hold-up backup not charged — %.2f V", scapVolts)
-        } else {
-            "Hold-up backup not charged"
-        }
-    HoldupState.NO_READING -> "Hold-up backup sense — no reading"
-    // #1485: the sense line jumps faster than a capacitor can move — no cap,
-    // or an open joint. It used to read "charged".
-    HoldupState.NOT_FITTED -> "Hold-up backup capacitor not detected"
+public fun holdupAdvisoryText(state: Int?): String? = when (HoldupState.fromCode(state)) {
+    // One line for all three (user, 2026-12-30): what it means for the flight
+    // and what to do is the same.  Not fitted (#1485): the sense line jumps
+    // faster than a capacitor can move, so there is none, or an open joint.
+    HoldupState.NOT_CHARGING, HoldupState.NO_READING, HoldupState.NOT_FITTED -> "Hold-up capacitor not detected"
     else -> null
 }
 

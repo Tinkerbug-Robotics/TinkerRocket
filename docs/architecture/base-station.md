@@ -39,7 +39,7 @@ entirely** so it can be tested without hardware.
 | **Listens** | LoRa 915 MHz, up to 3 rockets tracked simultaneously, one per transmit slot |
 | **Stores** | CSV per flight — on SPIFFS (9.94 MB of the 16 MB boot NOR) on the current board; the earlier boards mount an external NAND as FAT |
 | **Talks to your phone** | BLE GATT, 20 commands |
-| **Board** | **Tinker-Base** — built as `TR_BS_BOARD=4`, not yet run on hardware. The full base station it forked from (V6 hardware) is `TR_BS_BOARD=3`; earlier revisions still build (1, 2) |
+| **Board** | **Tinker-Base** — V1 is built as `TR_BS_BOARD=4` and V2 as `TR_BS_BOARD=5`; both have run on hardware. The full base station they forked from (V6 hardware) is `TR_BS_BOARD=3`; earlier revisions still build (1, 2) |
 
 ## The policy headers
 
@@ -52,7 +52,7 @@ can drive it without a radio, an SD card, or a BLE stack:
 | [`bs_cell_current.h`](../../tinkerrocket-idf/projects/base_station/main/bs_cell_current.h) | the Tinker-Base V2's INA230 into cell volts and charge-positive mA | 5 |
 | [`bs_pack_sense_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_pack_sense_policy.h) | the flight-pack dividers into pack and per-cell voltages | 8 |
 | [`bs_uplink_txwin.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_txwin.h) | when a transmit window is open | 19 |
-| [`bs_uplink_queue.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_queue.h) | uplink command FIFO | 21 |
+| [`bs_uplink_queue.h`](../../tinkerrocket-idf/projects/base_station/main/bs_uplink_queue.h) | uplink command FIFO, and the owner's mark behind each command | 25 |
 | [`bs_pyro_relay.h`](../../tinkerrocket-idf/projects/base_station/main/bs_pyro_relay.h) | a relayed pyro test's place in that queue, and when it is too old | 21 |
 | [`bs_start_relay.h`](../../tinkerrocket-idf/projects/base_station/main/bs_start_relay.h) | what a relayed servo test or simulation, or its stop, takes out of that queue, and when it is too late | 23 |
 | [`bs_log_policy.h`](../../tinkerrocket-idf/projects/base_station/main/bs_log_policy.h) | when to open, roll, and close a log | 12 |
@@ -134,10 +134,22 @@ looks.
 announces itself so the tracker can show a name rather than a number. **Telemetry** is a
 fixed-size frame whose first byte is the network id.
 
+Since 2026-12-25 the beacon also says which board is sending it:
+`[0xBE][network_id][rocket_id][unit_name][0x00][0x55][hardware ID, 4 bytes][NUL pad]`, at most
+32 bytes (`loraBeaconBuild` and `loraBeaconParse` in `RocketComputerTypes.h`). The hardware
+ID is the last four bytes of the out computer's MAC, the same value the apps key My Devices
+by (`unit_id`). It sits behind a NUL because every Base Station build since the tracker was added
+copies the bytes after the header and reads them as a C string: an older Base Station sees
+the name it always did. A beacon without an ID has at most three bytes after its first NUL
+(the length pad), so it is never read as carrying an ID. If the ID does not fit it is left
+out, never the name. The pad that keeps a beacon off the telemetry lengths goes last.
+
 A telemetry frame from network id 190 would have `0xBE` as its first byte and parse as a
-beacon, shadowing all telemetry from that network. The disambiguator is length: beacons
-are short and telemetry is exactly `SIZE_OF_LORA_DATA`, so the beacon branch requires
-`rx_len != SIZE_OF_LORA_DATA` (#384).
+beacon, shadowing all telemetry from that network. So a frame is telemetry, not a beacon, when its
+header's version, its type and its length agree (`loraTelemetryLenOk`, #384): 55 bytes for a FAST
+frame, 22, 23, 24 or 27 for a SLOW one of version 5 to 8. A rocket pads its beacon off all of
+those lengths, by at most three bytes. One from before the 27-byte frame can still send a 27-byte
+beacon (an 18-character name with its ID), which its version byte tells apart.
 
 Packets are then filtered by network id — that is the layer that keeps two users at the
 same field from seeing each other's rockets — and an SNR floor rejects noise-floor
@@ -161,6 +173,23 @@ restarted Base Station showed "Rocket 1" and "Rocket 7" until the rockets left t
 schedule. A remembered name never counts as a beacon for the duplicate-ID check, and the
 next beacon replaces it. NVS is written only when a beacon brings a name the table does
 not hold.
+
+Each slot also holds which **board** is on that rocket id (`bs_board_id.h`), and the Base
+Station relays it to the app with every frame of that rocket as `"rui"`, in Tier 1 after
+`"rid"` and `"dup"`. It is one of three things. The eight hex digits of the hardware ID:
+a beacon with an ID was heard on this contact, and nothing since says the board changed. An
+empty string: no beacon yet since the slot was taken (a remembered name brings no ID), or
+the rocket's frame counter started over since the last one (`loraClassifySeqGap`), which
+is a board that restarted or another switched on in its place. No key at all: the last
+beacon carried no ID (board firmware from before 2026-12-25). The apps find the board in
+My Devices by it and fall back to the rocket id and the name only when the key is absent
+(docs/plans/rockets-and-devices.md, "The board the base station names"). The ID comes from
+beacons only, so a rocket first heard in flight or while it hops stays at the empty string
+until it beacons again.
+
+The duplicate-ID check compares beacons by the same identity: the hardware ID when the
+beacon carries one, else the name. Two boards with one name on one rocket id are flagged
+where their names never differed, and a board that is renamed is still one board.
 
 The transmit-slot controller moves a rocket only once its rocket ID looks like one rocket
 (`bs_dup_detect::identitySettled`). On the ground that takes two agreeing beacons. In
@@ -191,12 +220,18 @@ keeps its frames: while any rocket is in flight, no turn searches for a rocket t
 missing on the ground. The turns' 60 s leave out the flight's own time, so that search
 resumes after the flight.
 
+Each slot also keeps the rocket's **flight ID** (#2210), the number a SLOW frame of version 8
+carries so that this log and the rocket's own can be put together. The slot's copy is cleared when
+the rocket's frame counter starts over, until the next SLOW frame. The phone gets it as `"fid"` on
+some frames only (`bsRelayFlightId`): the one relayed for a SLOW frame, and every third 2 s repeat.
+What the number means is in [Protocols](protocols.md).
+
 Logging is decoupled from focus. You can watch one rocket while recording another, which
 matters when several people are flying on one ground station.
 
 ## Staying in contact
 
-This is the part worth understanding, because it is most of the file. Six independent
+This is the part worth understanding, because it is most of the file. Seven independent
 mechanisms, each catching a different failure:
 
 - **Heartbeat** — every 10 s, a quiet uplink telling the rocket "we hear you". Without it
@@ -206,6 +241,35 @@ mechanisms, each catching a different failure:
   channel an uplink would go to, and the Base Station needs those frames to learn the
   rocket's grid. On the hop bench of 2026-12-11 a first start frame came 405 ms late, and
   the uplinks that followed it took the radio off the frames that would have corrected it.
+- **Listening turns** — at the slowest hopping settings (SF10/BW250, SF9/BW125, SF11/BW500,
+  and SF9/BW250 in Taiwan and Hong Kong) a rocket's own frame uses up the airtime a channel
+  may carry, so no uplink ever fitted beside it: no command, and no heartbeat. On the ground
+  the rocket now leaves out one frame in three and listens on that turn's channel instead
+  ([Out Computer](out-computer.md)). `bs_hop_follow::listenTurnNow` finds the turn from the
+  sequence number of the frame just heard, `hopUplinkPlan` sends in it, and the follow
+  counts it as no miss. A command goes out about every 1.5 s, twice in a turn when it is
+  short; in flight none does. After a frame it did not hear, the Base Station leaves the
+  next listening turn unused, because the rocket may have launched; and also where the
+  frame shows that the two channel lists differ, because it cannot say then on which
+  channel the rocket listens. In Taiwan and Hong Kong one command goes per turn, and with
+  only 10 of the 13 channels in use none fits (`listenBudgetMs`). A rocket without the
+  feature is sent nothing at these settings, as before. What waits for the landing and
+  would be refused in flight is dropped wherever it waits in the queue
+  (`bs_start_relay::firstToDropInFlight`), so that no camera or logging command and no
+  simulation starts at touchdown. On the bench on 2026-12-29 the frames of a rocket that
+  takes listening turns came in damaged at SF10/BW250, 11 to 43 % of them, and none in
+  flight. Nearly all were the first frame after a listening turn: on the pad 78 % of those
+  when the Base Station had sent in the turn, 16 % when it had not, and 2 of 225 second
+  frames. The cause is heat: the radios drift off frequency as they cool in a pause and warm
+  up in the next transmission. A second bench the same day, at 22 dBm on both ends, had
+  109 of 639 frames damaged, the further off frequency the more often, and at 10 dBm 0 of
+  322. So at SF10/BW250 the radios now use LoRa's low data rate mode, which puts up with that
+  drift (`LoraLowDataRate.h`): the same bench with it had 0 of 642 damaged at 22 dBm, and the
+  drift was no smaller. Every board needs it, a LoRa daughterboard too: with an older one the two ends do not hear each other at that setting,
+  and nothing says why. SF9/BW125 and SF11/BW500 stay without it, because the longer frame
+  would end hopping at the first and leave no pause for a heartbeat on one channel at the
+  second; the same damage is likely there, but not measured. No app can choose these
+  settings.
 - **Silence recovery** — after 10 s of hearing nothing from any rocket, a two-phase hunt.
   Phase A tunes to the factory rendezvous channel and listens for 30 s. Phase B sweeps
   ±2 MHz around the NVS frequency in 21 steps of 200 kHz, dwelling one beacon cycle each.
@@ -218,7 +282,9 @@ mechanisms, each catching a different failure:
   within the last two minutes is still being searched for (`bs_hop_follow::kLostHoldMs`):
   the hop follow's search needs the hop channels and the session channel, and on the hop
   bench of 2026-12-11 recovery took the radio 3 s after the lost rocket's last frame and
-  its rendezvous visits came during the scan.
+  its rendezvous visits came during the scan. On a saved IREC channel the rocket does not
+  come to the rendezvous, so Phase A is a 10 s look with 30 s at home before each
+  (`bsRecoveryMayStart` in `LoraKeptChannel.h`).
 - **Transactional reconfigure** — changing frequency is a two-sided commit. The Base
   Station does not simply retune and hope; it confirms the rocket followed, and rolls
   back to the old frequency if not.
@@ -246,6 +312,14 @@ mechanisms, each catching a different failure:
   hears from each rocket on the ground (INITIALIZATION, READY, MAG_CALIBRATION, not
   hopping) after its list changed sends that rocket the list, so both hop over the same
   channels from the hop start.
+- **A scan asked for from the app** is refused while a rocket is in flight, by the same lock
+  that refuses a channel change (`freqLockedForRetune`, up to 20 minutes after a rocket fell
+  silent in flight): it would take the radio off the flight channel for its whole length. The app
+  gets `[0xD6][60][2]` ([Protocols](protocols.md)). An update of the base station is refused by
+  the same lock (`inflight_refused`), because it ends in a restart, and so is a change of its owner.
+  Both apps keep Start Scan and the base station's Flash off by the same rule, as far as they can
+  see it (`HeardFlight`: a heard rocket whose last state is in flight, for 20 minutes), and put
+  the base station's own refusal in a sentence.
 - **Auto-acquire** — one shot per power cycle: wait to hear a rocket, then converge on it.
 - **Resync services** — `serviceMaskDriftRepush`, `serviceHopModeResync`, and
   `serviceHopDisableDrain` each re-push a setting when received frames show the rocket
@@ -337,6 +411,15 @@ the session channel; a Base Station that restarts alone stays on rendezvous, and
 rocket, hearing it there on a rendezvous visit, stays too (see the out computer's
 rendezvous section).
 
+**IREC is the exception (2026-12-28).** The event assigns one channel and nothing may be
+sent on another one afterwards, so in that region both ends save the channel (NVS
+`lregion`, key `kept`; rules in `LoraKeptChannel.h`) and start on it. The Base Station
+saves on the commit of a cmd 10; the rocket on the first uplink it hears on the new channel
+after that, because it cannot tell a commit from a rollback. Picking another region or
+Automatic forgets it. A replacement Base Station, with nothing saved, does not find a
+rocket that has a channel saved: pick that channel in the app, or set the rocket to
+Automatic and back to IREC. The readback key is `lrk` (MHz; absent: none saved).
+
 **Identity NVS migrates; LoRa NVS wipes.** The two namespaces version separately and on
 purpose. Wiping identity is what caused the #133-era regression: the Base Station came
 back with `nid=0` while the rocket kept `nid=180`, and the network-id filter silently
@@ -392,12 +475,13 @@ Build the full base station with:
 idf.py -B build_v3 -DTR_BS_BOARD=3 build
 ```
 
-and the Tinker-Base with `-B build_v4 -DTR_BS_BOARD=4`. Its map is netlist-verified
-but has not run on hardware; it drives the on-board E220 over SPI (the direct path
+and the Tinker-Base V1 with `-B build_v4 -DTR_BS_BOARD=4`. Its map has run on
+hardware since 2026-11-12; it drives the on-board E220 over SPI (the direct path
 below), has no I²C bus, and reads its cell on V3's divider.
 
-The Tinker-Base V2 builds with `-B build_v5 -DTR_BS_BOARD=5`, also netlist-verified
-and not yet built. Its ESP32-S3FH4R2 boots from the 4 MB in its package, so the
+The Tinker-Base V2 builds with `-B build_v5 -DTR_BS_BOARD=5`, and first ran on
+hardware on 2026-12-24 ([results](../../hardware/tinker-base/README.md#status)).
+Its ESP32-S3FH4R2 boots from the 4 MB in its package, so the
 build takes `sdkconfig.defaults.flash4mb` and `partitions_4mb.csv` (two 1 MB app
 slots, 1.94 MB spiffs). It adds an I²C bus (SDA GPIO12, SCL GPIO10) whose only
 device is an INA230 on the cell (see *Power*), and a 16 MB NOR log flash on
@@ -418,6 +502,23 @@ right image with a radio that will not start stays reachable for an OTA of its o
 board's image, log download and diagnosis. (Before #837 item 15
 this paragraph claimed the opposite failure — "a working boot with the wrong pin map, no
 error" — which is not what happens either: the error is always logged.)
+
+**A new image confirms itself only with a phone connected (#2157).** On a board with an owner that
+means a phone that has given the owner's code. Until then a restart brings the old image back. A
+rocket's packet used to be enough, which would have kept an image that lets no phone in.
+
+**A base station with an owner puts that owner's mark behind every command (#2157).** One queue
+and one `send` carry them all, its own channel moves and heartbeats too, so `Queue::push` is the
+only place that adds it ([Protocols](protocols.md#oc--base-station--lora)). The four bytes cost
+about 5 ms at SF8/250 kHz. Short commands still fit between the frames of three rockets in slots. A
+channel move (21 bytes, 56 ms) no longer does by 1 ms, so it takes up to 2.0 s instead of 1.4 s and
+costs about six of their frames. Each rocket still hears at least 4 of its 8 repeats, and the base
+station keeps the new channel only once every rocket is heard there. These are calculated
+(`BsUplinkMark` in `test_bs_uplink_txwin.cpp`), not measured.
+
+**Switching it off and on lets a new owner in for two minutes**, for when the owner's code is lost
+([Protocols](protocols.md#device--app--ble-gatt)). Only a power-on start does that: not a crash, an
+update or a watchdog.
 
 **`sdkconfig` is generated and untracked, and it overrides `sdkconfig.defaults`.** Same
 trap as the other firmwares: editing the defaults file does nothing while a stale

@@ -43,10 +43,11 @@ final class BasemapOverlayController {
             overlay = nil
         }
         // Apple basemap cases render natively (no overlay); USGS cases draw a
-        // cached, basemap-replacing overlay above the labels.
+        // cached, basemap-replacing overlay above the labels, and under the
+        // tracks: those are not drawn again when only the source changes.
         if source.isCacheable {
             let tile = CachingTileOverlay(source: source)
-            mapView.addOverlay(tile, level: .aboveLabels)
+            mapView.insertOverlay(tile, at: 0, level: .aboveLabels)
             overlay = tile
         }
     }

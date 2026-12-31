@@ -64,6 +64,7 @@ static inline std::string itos(int v)
 #include "i2c_slave_recovery_policy.h"   // #1151: I2C slave device re-create retry timing
 #include "rail_restore_policy.h"
 #include "blind_window_policy.h"   // #1271: what a phone-IO blind window actually cost  // #825: boot rail re-assert decision
+#include "phone_io_launch_watch.h" // #2157 E5: a launch while the phone is served ends the transfer
 #include "flight_token_policy.h"  // #1176: tier-2 rail decision from a durable token
 #include "token_page_policy.h"   // #1659: room for W2 on the token's active NVS page
 #include "sim_token_retire_policy.h"   // #1781: a sim ended without LANDED clears the token
@@ -76,6 +77,7 @@ static inline std::string itos(int v)
 #include <esp_rtc_time.h>         // #1717: esp_rtc_get_time_us, the RTC copy's age
 #include <esp_system.h>           // esp_reset_reason
 #include <esp_random.h>           // esp_random: transmit-slot phase on a release
+#include <driver/usb_serial_jtag.h>  // whether a computer is on the USB port
 #include <esp_adc/adc_oneshot.h>  // #850: camera/servo IMON reads
 #include <esp_adc/adc_cali.h>
 #include <esp_adc/adc_cali_scheme.h>
@@ -84,6 +86,7 @@ static inline std::string itos(int v)
 #include "cmd_queue_session_policy.h" // #1105: retire one-shots when the FC reports a boot, or when they come too late
 #include "start_command_age_policy.h" // a servo test, ground test or simulation that waited too long is not started
 #include "cmd_queue_admit_policy.h"   // #1116: two slots held back for OTA_FINISH/ABORT
+#include "ota_veto_policy.h"
 #include "inflight_refusal_policy.h"  // #1162: INFLIGHT gates hold through a silent FC
 #include "restore_radio_defer_policy.h" // #1715: a restore boot hears the FC before the radio
 #include "logger_retry_policy.h"      // #1228: retrying a flight logger that failed to come up
@@ -92,6 +95,12 @@ static inline std::string itos(int v)
 #include "fc_reboot_display_policy.h" // an FC-only reboot on the ground reads as a fresh boot
 #include "power_off_policy.h"         // the power-off order, and the pads it drives low
 #include "pack_overvoltage_policy.h"  // a pack over 9 V on the Beetle: report it, refuse fire tests
+#include "BatteryType.h"              // what the 2S pack is, and how each kind is judged (cmd 88)
+#include "pack_sleep_policy.h"        // #2157: when this computer switches itself off to save a LiPo
+#include "battery_return_policy.h"    // #2157: the battery taken off and put back, which opens the way to a new owner
+#include "LoraUplinkMark.h"           // #2157: commands by radio carry the owner's mark
+#include "LoraPyroReport.h"           // #2157: which charges fired, in the SLOW frame
+#include "fired_first_policy.h"       // #2157: and that frame goes at once after a firing
 #include "arm_consent_policy.h"       // #1168: when the OC gives its half of the Beetle's pyro arm
 #include "pyro_fault_trip_policy.h"   // #1553: drop that consent on a shorted e-match mid-pulse
 #include "snapshot_answer_policy.h"   // when the OC may answer the FC's snapshot ask with "no flight"
@@ -122,6 +131,7 @@ static inline std::string itos(int v)
 #include <BleDownloadChunk.h>   // #1160 + nextSegment: what the download sends next, in what chunks
 #include <RocketComputerTypes.h>
 #include <LoraHopSchedule.h>   // several-rocket hopping: channel order + hop position
+#include <LoraKeptChannel.h>  // IREC: the assigned channel, saved through power-off
 #include <LoraRegionGrid.h>   // the region grid (68 kB flash): the rocket's own fix picks its LoRa band
 #include <RollProfileGate.h>    // #1115: shared roll-profile acceptance gate (host-tested)
 #include <PyroConfigGate.h>     // #1775: shared pyro trigger acceptance check (host-tested)
@@ -352,8 +362,13 @@ static std::string flightlogBuildFileListJson(uint8_t page, size_t per_page,
     // `per_page` is what the app asked for, derived from the MTU it
     // negotiated, or 0 when the app sent no per_page byte — which every app
     // predating this does, so 0 has to keep meaning the historical 5.
+    //
+    // #2210: sized for entries with a flight ID ("fid"), which this list has.
+    // An app sizes its request for entries without one, so this may serve a
+    // shorter page than it asked for, which both apps take (#1144).
     const size_t FILES_PER_PAGE = tr_flightlog::wire_format::clampFileListPerPage(
-        per_page, max_notify_bytes);
+        per_page, max_notify_bytes,
+        tr_flightlog::wire_format::kFileListEntryWithIdMaxBytes);
 
     static tr_flightlog::FlightIndexEntry entries[
         tr_flightlog::FlightIndex::MAX_ENTRIES];
@@ -381,7 +396,7 @@ static std::string flightlogBuildFileListJson(uint8_t page, size_t per_page,
     // exact silent-empty failure this issue is about. 512 was already only
     // just enough for 5 entries and nowhere near enough for the new ceiling.
     static char json[tr_flightlog::wire_format::kFileListMaxPerPage *
-                         (tr_flightlog::wire_format::kFileListEntryMaxBytes + 1) +
+                         (tr_flightlog::wire_format::kFileListEntryWithIdMaxBytes + 1) +
                      2];
     const size_t json_len = tr_flightlog::wire_format::encodeFileListJson(
         entries + s, n, json, sizeof(json));
@@ -670,7 +685,7 @@ static volatile uint8_t retiring_out_command = 0U;
 // ==========================================================================
 // ---- FC command queue (#366) -----------------------------------------------
 // The old single pending slot meant every setPendingCommand() overwrote the
-// previous one — the app's connect-time profile sync bursts ~13 commands
+// previous one — the app's connect-time settings sync burst ~13 commands
 // 60-90 ms apart while the FC drains one per 250 ms poll (or none at all with
 // the rail off), so most of the burst was silently lost; even the sim's
 // config+start pair raced (SIM_START stomped SIM_CONFIG → sims flew default
@@ -685,12 +700,13 @@ static volatile uint8_t retiring_out_command = 0U;
 //     carry a channel byte instead, so their key is (id, channel) — see
 //     cmd_queue_dedupe_policy.h and #837 item 11.
 //   - PYRO_FIRE_TEST / PYRO_CONT_TEST jump to the FRONT: a manual pyro test
-//     keeps its immediacy instead of waiting ~15 s behind a profile sync
+//     keeps its immediacy instead of waiting ~15 s behind a settings sync
 //   - one idle (cmd=0) poll is served between commands so the FC's dedup
 //     (#368: last_processed_cmd resets only when the OC reports 0) sees a
 //     reset edge even between back-to-back identical command ids
-// With the rail off the queue simply holds; powering on drains the whole
-// sync in order — connecting before power-on now works by design.
+// With the rail off the queue simply holds; powering on drains it in order.
+// (The apps send a setting only while the FC runs: a pulled battery empties
+// this queue.)
 // EXCEPTION: pyro test commands are never enqueued while the rail is off —
 // a held PYRO_FIRE_TEST (or PYRO_CONT_TEST's momentary ARM) would energize
 // the channel at the NEXT power-on, possibly while someone is handling the
@@ -721,7 +737,7 @@ struct QueuedCommand
 // pyro tests are now keyed by channel, so checking all four continuity
 // channels can hold 4 slots where the id-only dedupe collapsed them into 1.
 // 15 + 4 = 19 would have overflowed a 16-deep queue and dropped a pyro test
-// on the floor (logged, but invisible to the operator) if a profile sync were
+// on the floor (logged, but invisible to the operator) if a settings sync were
 // still draining. Costs 4 x sizeof(QueuedCommand) = 336 B of static RAM.
 static constexpr size_t CMD_QUEUE_DEPTH = 20;
 static QueuedCommand cmd_queue[CMD_QUEUE_DEPTH];
@@ -889,7 +905,7 @@ static void setPendingCommand(uint8_t cmd)
 // Command repeat: each served command is repeated for CMD_REPEAT_LIMIT polls.
 // Was 5 as insurance against the lossy pre-#399 channel; with the TX-ring
 // desync fixed the link runs 100% clean on the bench (311/0 reads through a
-// full flight), so 3 keeps plenty of margin while a queued 13-command profile
+// full flight), so 3 keeps plenty of margin while a queued 13-command settings
 // sync drains in ~13 s instead of ~20 s ((3+1 idle) x 250 ms per command).
 static const uint8_t CMD_REPEAT_LIMIT = 3;
 static uint8_t cmd_delivery_count = 0;
@@ -910,7 +926,7 @@ static uint8_t cmd_delivery_count = 0;
 //
 // Repeating the idle gap CMD_REPEAT_LIMIT times would also have closed it, but
 // at a cost the comment above deliberately tuned away: a queued 13-command
-// profile sync would go from ~13 s back to ~19.5 s.  The epoch costs one byte
+// settings sync would go from ~13 s back to ~19.5 s.  The epoch costs one byte
 // and no time.
 //
 // 0 is reserved to mean "idle / no window", so the counter skips it on wrap.
@@ -1081,11 +1097,16 @@ static volatile bool flash_op_active = false;   // set during blocking NAND ops 
 // to make the parse loop yield aggressively: the parse task simply
 // doesn't get work queued at all, the ring stays quiescent, and we
 // discard any stale bytes before resuming.
+//
+// "The rocket isn't flying" is checked, not assumed (#2157 E5): the callback
+// still picks the FC's state frames out of what it drops, and a launch ends the
+// transfer. See phone_io_launch_watch.h.
 static volatile bool i2s_ingest_paused = false;
 
 // Forward declarations — defined after the rx ring buffer block below.
 static inline void beginPhoneIO();
 static inline void endPhoneIO();
+static bool phoneIoLaunchHeard();
 
 // NVS persistence for LoRa settings (config.h values are factory defaults)
 static Preferences prefs;
@@ -1148,15 +1169,19 @@ static bool boot_rail_restored = false;  // this boot re-asserted the FC rail
 // move the rocket with cmd 10, and the slow rendezvous still visits the preset
 // after 15 s without an uplink if the BS is not on the session channel.
 struct LoraSessionRtc { uint32_t magic; float freq_mhz; float bw_khz;
-                        uint8_t sf; uint8_t cr; int8_t tx_dbm; };
+                        uint8_t sf; uint8_t cr; int8_t tx_dbm;
+                        uint8_t base_listens; };   // kLoraRtcBaseListens, or anything else for no
 static constexpr uint32_t kLoraSessionRtcMagic = 0x4C534553;  // "LSES"
+// Not a plain 1: a record from before this field holds whatever was in memory.
+static constexpr uint8_t kLoraRtcBaseListens = 0xB5;
 RTC_NOINIT_ATTR static LoraSessionRtc lora_session_rtc;
 
 // Stamp the channel we are operating on, so a restore boot can come back to it.
 static inline void loraSessionRtcStore(float freq_mhz, uint8_t sf, float bw_khz,
-                                       uint8_t cr, int8_t tx_dbm)
+                                       uint8_t cr, int8_t tx_dbm, bool base_listens)
 {
     lora_session_rtc.magic    = kLoraSessionRtcMagic;
+    lora_session_rtc.base_listens = base_listens ? kLoraRtcBaseListens : 0;
     lora_session_rtc.freq_mhz = freq_mhz;
     lora_session_rtc.bw_khz   = bw_khz;
     lora_session_rtc.sf       = sf;
@@ -1716,6 +1741,12 @@ static std::atomic<uint16_t> fc_gnss_track{GNSS_TRACK_UNKNOWN};
 // or from an FC image from before it), for the apps' "Mounting" dot ("mo").
 // Written by processFrame, read by the telemetry builders (fcMountNow).
 static std::atomic<uint8_t> fc_mount{0};
+// Why the FC's navigation filter started without GNSS, from the same frame
+// (v7's no_gnss_why, an FCS_NO_GNSS_WHY_* code; 0 when it did not, or from an
+// FC image from before v7), for the apps ("fs" bits 11-12) and the LoRa SLOW
+// frame.  Written by processFrame, read by the telemetry builders
+// (fcNoGnssWhyNow).
+static std::atomic<uint8_t> fc_no_gnss_why{FCS_NO_GNSS_WHY_NONE};
 
 // The gnss-sdr-dev board's IMU aiding as the FC last reported it, while that
 // report is recent (as fcCameraEngagedNow, below); 0 (not sent to the apps) otherwise.
@@ -1754,6 +1785,16 @@ static uint8_t fcMountNow()
 {
     if ((millis() - fc_status_last_ms) >= 1500U) return 0;
     return fc_mount.load(std::memory_order_relaxed);
+}
+
+// Why the navigation filter started without GNSS as the FC last reported it,
+// while that report is recent; 0 (the apps then say no reason) otherwise.  It
+// goes with the health word's SH_GNSS_ABSENT, which rides another frame, so for
+// up to one FC_STATUS (200 ms) after a start one can be there without the other.
+static uint8_t fcNoGnssWhyNow()
+{
+    if ((millis() - fc_status_last_ms) >= 1500U) return FCS_NO_GNSS_WHY_NONE;
+    return fc_no_gnss_why.load(std::memory_order_relaxed);
 }
 static bool peripherals_initialized = false; // Deferred init for peripherals behind PWR_PIN
 // #1228: the flight-logger half of initPeripherals() has a life of its own.
@@ -1898,6 +1939,7 @@ static bool    lora_tx_disabled   = false;
 // or 86 gives it a region): a base station never transmits there. The region picks the rendezvous preset, the hop table, the
 // default power (the region's limit) and the hourly airtime meter.
 static LoraRegionLatch  lora_region_latch;
+static LoraKeptChannel  lora_kept;                         // IREC's assigned channel (LoraKeptChannel.h)
 static bool             lora_region_booted      = false;   // NVS read once per power-on
 static Preferences      lora_region_prefs;                 // its own namespace: the "lora" one is wiped on a schema bump
 static LoraAirtimeMeter lora_airtime;                      // airtime per hour, where the region limits it
@@ -1946,6 +1988,7 @@ static bool loraRegionTxGate(uint32_t now_ms, uint32_t toa_ms, bool beacon = fal
 // The user's region override (BLE or relayed uplink cmd 85); defined with the
 // rest of the region code after the rendezvous section.
 static bool applyLoraRegionOverride(uint8_t code, const char* src);
+static void loraKeptOnUplink(bool heard_on_visit);
 // The user's pad rate override (BLE or relayed uplink cmd 87).
 static bool applyLoraPadFullRate(bool full, const char* src);
 
@@ -2395,6 +2438,11 @@ static void formatPyroCfg(char* buf, size_t n, const PyroConfigData& c)
 
 // Device identity (loaded from NVS "identity" namespace)
 static char    unit_id_hex[9] = {0};           // last 4 bytes of MAC as "a1b2c3d4"
+// The same four bytes as the name beacon sends them (loraBeaconBuild), so a
+// base station can tell the apps which board it hears. Not set until the
+// identity load: the beacon then goes without an ID, as it always did.
+static uint8_t unit_id_raw[LORA_BEACON_UID_BYTES] = {0};
+static bool    unit_id_raw_set = false;
 static char    unit_name[24]  = "TinkerRocket"; // default until NVS loads
 static uint8_t network_id     = config::DEFAULT_NETWORK_ID;
 static uint8_t rocket_id      = config::DEFAULT_ROCKET_ID;
@@ -2567,6 +2615,7 @@ static uint32_t lora_uplink_logged = 0;
 // the periodic LoRa stats line) because the #133-era nid-drift regression
 // was invisible precisely because this drop path said nothing.
 static uint32_t lora_uplink_nid_drops = 0;
+static uint32_t lora_uplink_owner_drops = 0;   // #2157: our network, without our owner's mark
 static uint32_t last_lora_tx_ms = 0;
 
 // Transmit slots (three rockets on one base station).  The base station times
@@ -2610,6 +2659,16 @@ static void loraSlotUnlock(const char* why)
 // proto v4 — see loraHopDwellForConfig() for why u8 was insufficient.
 // Wraps mod 65536; resets to 0 on reboot.
 static uint16_t lora_tx_seq = 0;
+static FiredFirst::Order lora_tx_order;   // #2157: the frame types' order, with a firing out of turn
+// Listening turns (LoraHopSchedule.h). base_listens: the base station that put
+// this rocket on its radio setting knows them (cmd 10); without that it takes
+// none. next: the next turn is one, the last frame named the channel after it
+// (named_ch). listened: the last turn was one.
+static bool     lora_base_listens = false;
+static bool     lora_listen_next  = false;
+static bool     lora_listened     = false;
+static uint8_t  lora_named_ch     = 0;
+static uint32_t lora_listen_turns = 0;   // taken since boot, for the stats line
 // lora_in_rx_mode forward-declared up with the hop state.
 static uint32_t lora_uplink_rx_count = 0;
 // CRC-passing decodes whose SNR was below loraMinValidSnrDb(current_sf)
@@ -3649,13 +3708,27 @@ static bool packRefusesFireTest()
     return config::OVERVOLTAGE_REFUSES_FIRE_TEST && pack_overvoltage.refuse;
 }
 
-// The battery's health for both downlinks: shBatteryState(), or bad while the
+// What the pack is (BLE cmd 88, BatteryType.h). This computer measures the pack,
+// so the setting stops here: nothing goes to the FC. A board nobody set judges
+// the pack as a LiPo and says in the readback that nobody set it ("bty":-1), so
+// its default is not taken for the rocket's own choice.
+static uint8_t cfg_battery_type     = battery::LIPO;
+static bool    cfg_battery_type_set = false;
+
+// pack_sleep_policy.h: the run before this one ended in enterPackSleep(). Kept
+// in NVS (only a battery that comes off and on again wakes the board, and RTC
+// memory does not outlive that) until a phone has been told.
+static bool             pack_slept_last_run = false;
+static bool             pack_slept_untold   = false;
+static PackSleep::Watch pack_sleep_watch;
+
+// The battery's health for both downlinks: battery::state(), or bad while the
 // pack is too high.
 static SensorHealthState ocBatteryState(float volts)
 {
     if (config::OVERVOLTAGE_REFUSES_FIRE_TEST && PackOvervoltage::showBad(pack_overvoltage, volts))
         return SH_BAD;
-    return shBatteryState(volts);
+    return battery::state(cfg_battery_type, volts, config::PACK_ON_V);
 }
 
 // The voltage to show on the direct link: the measured one where the record's
@@ -3695,19 +3768,6 @@ static bool commitPowerSample(float bus_v, float current_a)
     }
     consec_bad = 0;
 
-    // 2S LiPo voltage-to-SOC lookup (linear interp): 8.40V=100% ... 6.60V=0%.
-    static constexpr float SOC_V[] = { 6.60f, 7.00f, 7.40f, 7.60f, 7.80f, 8.40f };
-    static constexpr float SOC_P[] = { 0.0f,  10.0f, 25.0f, 50.0f, 75.0f, 100.0f };
-    float soc_pct = 0.0f;
-    if (bus_v <= SOC_V[0])      soc_pct = SOC_P[0];
-    else if (bus_v >= SOC_V[5]) soc_pct = SOC_P[5];
-    else for (int i = 0; i < 5; i++)
-        if (bus_v <= SOC_V[i + 1])
-        {
-            soc_pct = SOC_P[i] + (bus_v - SOC_V[i]) / (SOC_V[i + 1] - SOC_V[i]) * (SOC_P[i + 1] - SOC_P[i]);
-            break;
-        }
-
     POWERDataSI psi = {};
     // FC timebase if available (aligns power with the sensor logs); else OC micros().
     psi.time_us = (latest_non_sensor_valid && latest_non_sensor.time_us != 0)
@@ -3716,7 +3776,8 @@ static bool commitPowerSample(float bus_v, float current_a)
     psi.voltage = bus_v;
     // Negative = discharging; the INA shunt reads load current positive, so invert.
     psi.current = -current_a * 1000.0f;
-    psi.soc     = soc_pct;
+    // The charge in percent, or for a LiFePO4 pack the value that says so.
+    psi.soc     = battery::chargeField(cfg_battery_type, bus_v, config::PACK_ON_V);
     // #850: the two high-side-switch load currents ride the same sample so
     // they land in the same logged frame. NaN on boards without the monitors;
     // packPowerData encodes that as 0.
@@ -4147,7 +4208,7 @@ static void applyBLEParams(const char* what, const struct ble_gap_upd_params& pa
 
 // #542: how long after the connect-time config push to keep the FAST link
 // before dropping to the low-power idle set. The app's connect burst (identity,
-// config readbacks, MagCal read, profile sync) keeps issuing commands for a few
+// config readbacks, MagCal read, settings sync) keeps issuing commands for a few
 // seconds past the push; dropping to 200 ms/latency-4 mid-burst made every
 // remaining exchange cost ~500 ms (measured: first command 57 ms, then
 // 300-800 ms — 5-8 s of "connecting…" in the app). 8 s covers the burst with
@@ -4219,6 +4280,7 @@ static void ensureFastLinkForTransfer()
     while ((int32_t)(deadline - millis()) > 0)
     {
         delay(50);
+        if (phoneIoLaunchHeard()) return;   // #2157 E5: the caller gives it up
         if (ble_app.effectiveEventMs() <= FAST_LINK_EVENT_MS_MAX)
         {
             ESP_LOGI("BLE", "Link now %lu ms effective — starting transfer",
@@ -4710,19 +4772,20 @@ static constexpr uint32_t XFER_REPRINT_EVERY_MS  = 15000;
 // (the download loop breaks out, it never returns), so the PM lock cannot leak
 // and strand us at full power.
 //
-// #917: this pause makes the OC structurally DEAF to the FC for its duration —
-// a ~20 MB flight at the measured ~35 KB/s is about ten minutes — so a launch
-// that happens inside the window is not observed at all. The existing INFLIGHT
-// refusal cannot cover it: that is a request-time check on a state which is
-// frozen by the very operation it guards.
+// #917: nothing the FC sends reaches processFrame during this pause, and a
+// ~20 MB flight at the measured ~35 KB/s is about ten minutes of it. The
+// INFLIGHT refusal of a transfer cannot cover that: it is a request-time check
+// on a state which is frozen by the very operation it guards.
 //
-// This does NOT prevent it. Per the maintainer's 2026-08-25 assessment the
-// defect needs an unusual operator action to reach (starting a multi-minute
-// transfer and then flying the vehicle it is reading from), while every
-// preventive fix touches the ingest path that records the flight — a poor
-// trade. What is fixed here is the property that makes it nasty: the SILENCE.
-// The blind window is now recorded and, if the vehicle moved across it, said
-// out loud.
+// On 2026-08-25 that was accepted as an unlikely loss of data. It is worse on a
+// board with an arm consent line: loop_oc is in the transfer and the FC's
+// INFLIGHT goes unheard, so OC_ARM_EN stays low and every charge spends its one
+// pulse on an open switch (#2157 E5, 2026-12-27). So a launch now ENDS the
+// transfer: phone_io_watch hears it in the buffers the pause drops, the
+// transfer gives up, and finishPhoneIO() resumes ingest and raises consent.
+//
+// What is left of the window is recorded, and said out loud when it cost a
+// flight: a launch the watch did not hear, or a transfer that did not stop.
 static bool     phone_io_pre_launch_latched = false;
 static uint8_t  phone_io_pre_state          = 0;
 static uint32_t phone_io_pause_started_ms   = 0;
@@ -4762,6 +4825,20 @@ static volatile bool blind_window_write_pending = false;
 static uint32_t      blind_window_pending_value = 0;
 static portMUX_TYPE  blind_window_mux = portMUX_INITIALIZER_UNLOCKED;
 
+// #2157 E5: the launch watch. The tap is filled by the DMA ISR while ingest is
+// paused and drained by the parser task, which owns the watch; loop_oc starts
+// both here, on the parser's core and below its priority, so never in the
+// middle of its work.
+static PhoneIoLaunchWatch::FrameTap    phone_io_tap;
+static PhoneIoLaunchWatch::Watch       phone_io_watch;
+static PhoneIoLaunchWatch::AbortNotice phone_io_abort_notice;   // loop_oc only
+static_assert(sizeof(NonSensorData) <= PhoneIoLaunchWatch::kMaxPayload,
+              "NonSensorData outgrew the launch watch's tap: raise kMaxPayload");
+
+// Has the rocket launched since beginPhoneIO()? The transfers poll it, and so
+// does a file chunk that waits for the Bluetooth stack (setFileSendStop).
+static bool phoneIoLaunchHeard() { return phone_io_watch.heard(); }
+
 static inline void beginPhoneIO()
 {
     // #917: snapshot what the FC was doing before we stop listening.
@@ -4770,10 +4847,15 @@ static inline void beginPhoneIO()
     phone_io_pause_started_ms    = millis();
     phone_io_blind_check_pending = true;
 
+    phone_io_tap.clear();   // before the pause: the ISR fills it only while paused
+    phone_io_watch.begin(latest_non_sensor_valid, snapshotNonSensor().time_us);
+    ble_app.setFileSendStop(phoneIoLaunchHeard);
+
     i2s_ingest_paused = true;
     flash_op_active   = true;
     phoneIoPmAcquire();
 }
+// The transfers end through finishPhoneIO(), which calls this.
 static inline void endPhoneIO()
 {
     // Drain while the ISR is still suppressed — race-free.
@@ -4806,6 +4888,7 @@ static inline void endPhoneIO()
     }
     i2s_ingest_paused = false;
     flash_op_active   = false;
+    ble_app.setFileSendStop(nullptr);
     phoneIoPmRelease();
     // The verdict cannot be reached here: the backlog was just discarded, so
     // what the FC did during the pause is only knowable from the first RESUMED
@@ -4830,7 +4913,10 @@ static void ocPhoneIoBlindWindowCheck()
 
     const bool now_launched = nsFlagSet(latest_non_sensor.flags, NSF_LAUNCH);
     const bool sim_active   = nsFlagSet(latest_non_sensor.flags, NSF_SIM_ACTIVE);
-    const uint32_t blind_ms = millis() - phone_io_pause_started_ms;
+    // #2157 E5: with the launch heard, only what came after it was missed.
+    const uint32_t blind_ms = PhoneIoLaunchWatch::missedMs(
+        phone_io_watch.heard(), phone_io_watch.firstInflightMs(),
+        phone_io_pause_started_ms, millis());
 
     using BlindWindowPolicy::Verdict;
     const Verdict v = BlindWindowPolicy::classify(
@@ -4840,13 +4926,14 @@ static void ocPhoneIoBlindWindowCheck()
     {
     case Verdict::LaunchLost:
         oc_blind_window_launches++;
-        ESP_LOGE("OC", "#917: the rocket LAUNCHED during a %lu ms phone-IO pause "
-                       "(state %u -> %u). I2S ingest was suppressed for the whole "
-                       "transfer and the backlog was discarded, so the ascent was "
-                       "never received. Any log opened now starts mid-flight or "
-                       "not at all. Flagged to the app (#1271) until acknowledged.",
+        ESP_LOGE("OC", "#917: the rocket LAUNCHED during a phone-IO pause and %lu ms "
+                       "of the flight went unheard (state %u -> %u). Any log opened "
+                       "now starts mid-flight or not at all%s. Flagged to the app "
+                       "(#1271) until acknowledged.",
                  (unsigned long)blind_ms, (unsigned)phone_io_pre_state,
-                 (unsigned)latest_rocket_state);
+                 (unsigned)latest_rocket_state,
+                 config::ARM_CONSENT_PIN >= 0
+                     ? ", and arm consent was low until now, so no charge could fire" : "");
         // Stage the write; loop_oc performs it. See blindWindowServiceWrite().
         if (oc_blind_window_launches <= kBlindWindowMaxPersisted)
         {
@@ -4859,10 +4946,10 @@ static void ocPhoneIoBlindWindowCheck()
 
     case Verdict::LaunchClipped:
         // Not latched: the log exists, it just begins late.
-        ESP_LOGW("OC", "#917: the rocket launched during a SHORT %lu ms phone-IO "
-                       "pause (state %u -> %u). The launch edge is delayed rather "
-                       "than lost, so the flight log exists with roughly that much "
-                       "missing from the front. Not flagged.",
+        ESP_LOGW("OC", "#917: the rocket launched during a phone-IO pause and %lu ms "
+                       "of the flight went unheard (state %u -> %u). The launch edge "
+                       "is delayed rather than lost, so the flight log exists with "
+                       "roughly that much missing from the front. Not flagged.",
                  (unsigned long)blind_ms, (unsigned)phone_io_pre_state,
                  (unsigned)latest_rocket_state);
         break;
@@ -4871,8 +4958,8 @@ static void ocPhoneIoBlindWindowCheck()
         // A sim sets NSF_LAUNCH exactly as a real flight does. Say it, but
         // never latch: otherwise every bench run of this feature's own test
         // procedure leaves an acknowledgement-required warning behind.
-        ESP_LOGW("OC", "#917: a SIMULATED launch ran during a %lu ms phone-IO "
-                       "pause (state %u -> %u). Sim data is not flagged.",
+        ESP_LOGW("OC", "#917: a SIMULATED launch ran during a phone-IO pause, %lu ms "
+                       "of it unheard (state %u -> %u). Sim data is not flagged.",
                  (unsigned long)blind_ms, (unsigned)phone_io_pre_state,
                  (unsigned)latest_rocket_state);
         break;
@@ -5715,6 +5802,22 @@ static InflightHold inflightHold()
     return h;
 }
 
+// A flight the FC took up again after a restart is in progress, by a fresh
+// frame of its own: the only flight BLE cmd 69 can end, and what the app offers
+// it for ("fs" bit 14).  NSF2_REBOOT_RECOVERY is set for the whole of a restored
+// flight and covers BOTH restore paths (the tier-2 token and a tier-1 fault
+// reset), which the OC's own boot_token_restore would not.
+static bool fcFrameFresh()
+{
+    return latest_non_sensor_valid &&
+           (uint32_t)(millis() - latest_non_sensor_rx_ms) <= config::FC_FRAME_STALE_MS;
+}
+static bool restoredFlightInProgress()
+{
+    return fcFrameFresh() && latest_rocket_state == INFLIGHT &&
+           (latest_non_sensor.apogee_flags & NSF2_REBOOT_RECOVERY) != 0;
+}
+
 // Arm consent: the OC's half of the Beetle's two-processor pyro arm
 // (OC_ARM_EN -> Q14). The rule, what it covers and what it deliberately does
 // not are in arm_consent_policy.h. After setup_oc's boot-time LOW the pin is
@@ -6125,6 +6228,32 @@ static void fillPyroFaultTelem(TR_BLE_To_APP::TelemetryData& t)
     }
 }
 
+// Whether the flight computer's last NonSensorData speaks for now: it is fresh,
+// and not the previous session's while the FC restarts on the ground. The same
+// test as "ds" LIVE on a direct link.
+static bool fcWordCurrent()
+{
+    const uint32_t rx_ms = latest_non_sensor_rx_ms;   // read before millis(): never a negative age
+    return latest_non_sensor_valid
+        && !FcRebootDisplay::groundReboot(latest_rocket_state,
+                                          fc_boot_status_valid && !fc_ns_since_boot)
+        && (uint32_t)(millis() - rx_ms) <= config::FC_FRAME_STALE_MS;
+}
+
+// #2157: the SLOW frame's pyro byte, LORA_PYRO_*: which charges fired, and
+// whether this computer cut a pulse short. ns: the caller's sample.
+static uint8_t loraPyroNow(const NonSensorData& ns)
+{
+    bool fault_trip = false;
+    if constexpr (config::ARM_CONSENT_PIN >= 0)
+    {
+        portENTER_CRITICAL(&pyro_fault_mux);
+        fault_trip = pyro_fault.trips != 0;
+        portEXIT_CRITICAL(&pyro_fault_mux);
+    }
+    return lora_pyro::pack(ns.pyro_status, fcWordCurrent(), fault_trip);
+}
+
 static void serviceArmConsent()
 {
     if constexpr (config::ARM_CONSENT_PIN >= 0)
@@ -6213,6 +6342,33 @@ static void serviceArmConsent()
     }
 }
 
+// The end of a file list, delete or download. On the ground, that is
+// endPhoneIO(). In flight (#2157 E5), consent is due now: the FC's next frame is
+// at most a few milliseconds away, and the rest of this loop pass is not.
+static constexpr uint32_t kPhoneIoResumeWaitMs = 50;
+static void finishPhoneIO(const char* what)
+{
+    const bool launched = phoneIoLaunchHeard();
+    endPhoneIO();
+    if (!launched) return;
+
+    // processFrame publishes the state on the parser task, which preempts this.
+    const uint32_t t0 = millis();
+    while (latest_rocket_state != INFLIGHT && (uint32_t)(millis() - t0) < kPhoneIoResumeWaitMs)
+    {
+        vTaskDelay(1);
+    }
+    serviceArmConsent();
+    if (phone_io_pre_state == INFLIGHT) return;   // a file list in flight: nothing new
+    const uint32_t took_ms = millis() - phone_io_watch.firstInflightMs();
+    ESP_LOGW("OC", "#2157: the rocket launched during a file %s. The transfer is over and "
+                   "the FC is heard again (state %u): arm consent %s %lu ms after its first "
+                   "INFLIGHT frame",
+             what, (unsigned)latest_rocket_state,
+             config::ARM_CONSENT_PIN < 0 ? "not fitted," : arm_consent_pin_level ? "HIGH" : "LOW",
+             (unsigned long)took_ms);
+}
+
 static void armConsentFireTestStaged(uint8_t ch)
 {
     if constexpr (config::ARM_CONSENT_PIN >= 0)
@@ -6241,22 +6397,37 @@ static void armConsentFireTestStaged(uint8_t ch)
 // latest_rocket_state never ages, and the 3 s freshness term that used to be
 // the escape hatch opened this veto during an FC reboot). Runs on the NimBLE
 // host task; see inflightHold() for what it reads.
-static bool ocOtaSelfFlashPermitted(void* /*ctx*/)
+//
+// #2157 (GAP-U2): nor while the pyro arm line is up, and for the relayed
+// image as well as our own; ota_veto_policy.h has the rule. Returns the err
+// token the app is told, nullptr to go ahead.
+static const char* ocOtaVeto(void* /*ctx*/)
 {
     const InflightHold hold = inflightHold();
+    OtaVetoPolicy::Inputs in;
+    in.inflight_hold  = hold.refuse;
+    in.restore_wait   = hold.restore_wait;
+    in.fc_frame_fresh = latest_non_sensor_valid && hold.fc_age_ms <= config::FC_FRAME_STALE_MS;
+    in.fc_says_armed  = nsFlagSet(latest_non_sensor.flags, NSF_PYRO_ARMED);
+    in.consent_up     = arm_consent_reason != ArmConsentPolicy::Reason::None;
+    const OtaVetoPolicy::Refusal refusal = OtaVetoPolicy::decide(in);
     if (hold.refuse)
     {
-        ESP_LOGW("BLE", "OC self-OTA REFUSED: rocket is INFLIGHT (FC frame %lu ms ago, "
+        ESP_LOGW("BLE", "update REFUSED: rocket is INFLIGHT (FC frame %lu ms ago, "
                         "silent-FC hold %lu s left)",
                  (unsigned long)hold.fc_age_ms,
                  (unsigned long)(hold.hold_left_ms / 1000U));
     }
     else if (hold.restore_wait)
     {
-        ESP_LOGW("BLE", "OC self-OTA REFUSED: this boot restored a flight and the FC "
+        ESP_LOGW("BLE", "update REFUSED: this boot restored a flight and the FC "
                         "has not been heard yet (#1723)");
     }
-    return !hold.refuse && !hold.restore_wait;
+    else if (refusal == OtaVetoPolicy::Refusal::PyroArmed)
+    {
+        ESP_LOGW("BLE", "update REFUSED: the pyro arm line is up (#2157)");
+    }
+    return OtaVetoPolicy::token(refusal);
 }
 
 // #383: OTA_BEGIN handoff from the NimBLE host task to the loop task —
@@ -7390,6 +7561,7 @@ static void processFrame(const uint8_t* frame, size_t frame_len,
             fc_gnss_imu_why.store(fcStatusGnssImuWhy(payload, payload_len), std::memory_order_relaxed);
             fc_gnss_track.store(fcStatusGnssTrack(payload, payload_len), std::memory_order_relaxed);
             fc_mount.store(fcStatusMount(payload, payload_len), std::memory_order_relaxed);
+            fc_no_gnss_why.store(fcStatusNoGnssWhy(payload, payload_len), std::memory_order_relaxed);
 
             // #1409: the hold-up cap, where the sense line is the FC's. A v1
             // frame (an FC image from before #1409) has none: ABSENT.
@@ -8128,8 +8300,8 @@ static IRAM_ATTR bool i2sRecvCallback(const uint8_t* buf, size_t len, void* user
     // Early-exit while phone transfers are in flight: we deliberately
     // drop FC sensor data so the I2S parse task doesn't compete with
     // BLE + flash on CPU 1. DMA keeps writing its own internal buffers;
-    // we just skip the ring-push + task-notify work. See i2s_ingest_paused
-    // declaration for rationale.
+    // we just skip the ring-push, and wake the task only for the FC's state
+    // frames (#2157 E5). See i2s_ingest_paused declaration for rationale.
     // #1142 item 4: count the callback BEFORE the pause gate.
     //
     // dma_cb_count is deliberately gated — its other readers ask "did frames
@@ -8161,7 +8333,17 @@ static IRAM_ATTR bool i2sRecvCallback(const uint8_t* buf, size_t len, void* user
     }
     rx_cb_prev_us = now_us;
 
-    if (i2s_ingest_paused) return false;
+    if (i2s_ingest_paused)
+    {
+        // #2157 E5: dropped, but not unread. A launch has to end the transfer.
+        BaseType_t tap_wake = pdFALSE;
+        if (phone_io_tap.scan(buf, len, NON_SENSOR_MSG, sizeof(NonSensorData)) &&
+            i2s_rx_task_handle)
+        {
+            vTaskNotifyGiveFromISR(i2s_rx_task_handle, &tap_wake);
+        }
+        return tap_wake == pdTRUE;
+    }
 
     dma_cb_count = dma_cb_count + 1;  // volatile: '++' deprecated in C++20 (-Wvolatile)
     dma_total_bytes += len;
@@ -8208,6 +8390,36 @@ static IRAM_ATTR bool i2sRecvCallback(const uint8_t* buf, size_t len, void* user
 // non-zero rx_ring_overflow_drops, all in the same window.
 static volatile uint32_t parser_iter_max_us = 0;
 
+// #2157 E5: the state frames the DMA callback kept while ingest is paused, into
+// the launch watch. The rocket's state, and the consent that follows it, still
+// change only in processFrame. The simulation latch is this task's own and is
+// kept current here, because a simulation can start just before a pause: its
+// first INFLIGHT frame afterwards must not pass for a real flight.
+static void servicePhoneIoTap()
+{
+    PhoneIoLaunchWatch::Frame f;
+    while (phone_io_tap.pop(f))
+    {
+        uint8_t type = 0;
+        uint8_t payload[PhoneIoLaunchWatch::kMaxPayload];
+        size_t  payload_len = 0;
+        if (!TR_I2C_Interface::unpackMessage(f.bytes, f.len, type, payload, sizeof(payload),
+                                             payload_len, true) ||
+            payload_len < sizeof(NonSensorData))
+        {
+            continue;
+        }
+        NonSensorData ns;
+        memcpy(&ns, payload, sizeof(ns));
+        const uint32_t now_ms = millis();
+        if (!phone_io_watch.fresh(ns.time_us, now_ms)) continue;   // sent again: never stepped twice (#1774)
+        const bool inflight = ns.rocket_state == INFLIGHT;
+        (void)ArmConsentPolicy::step(arm_consent_sim_latch, inflight,
+                                     nsFlagSet(ns.flags, NSF_SIM_ACTIVE));
+        (void)phone_io_watch.step(inflight, now_ms);
+    }
+}
+
 // I2S parser task — woken by DMA callback, parses frames from rx_ring.
 // Unlike the old polling approach, this never reads stale DMA data because
 // the callback only fires when a fresh DMA buffer completes.
@@ -8217,6 +8429,8 @@ static void i2sParserTask(void *)
     {
         // Wait for notification from DMA callback (blocks, no CPU waste)
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+        servicePhoneIoTap();
 
         // Parse all complete frames in the ring
         const int64_t _t0 = esp_timer_get_time();
@@ -8302,6 +8516,18 @@ static void serviceI2CIngress()
 // ==========================================================================
 // SECTION: LoRa downlink: telemetry payload and beacon
 // ==========================================================================
+// A listening turn (LoraHopSchedule.h) follows the frame with this seq and state
+// byte: a frame of the hop schedule, on a hop channel, on the ground, not a
+// start-of-hopping frame or one off the schedule.
+static bool loraListenTurnFollows(uint8_t rocket_state, uint16_t seq)
+{
+    return lora_base_listens && hop_active_ &&
+           hop_fallback_state == HopFallbackState::NORMAL && !rendezvousOwnsRadio() &&
+           !loraHopStepperInBootstrap(&hop_stepper_) &&
+           loraHopNeedsListenTurns(lora_sf, lora_bw_khz, lora_cr) &&
+           loraHopListensInState(rocket_state) && loraHopListenTurnAfter(seq);
+}
+
 // #850: builds ONE of the two downlink frames. The caller picks the type —
 // the TX path from the slot schedule, the debug printer always FAST so its
 // dump shows the full picture. out_len reports what actually went in, because
@@ -8502,9 +8728,26 @@ static bool buildLoRaPayload(uint8_t out_payload[SIZE_OF_LORA_BUDGET], uint16_t 
     // #1755: and an AUTO mounting's pad confirmation, the apps' "Mounting"
     // dot (as "mo" on a direct link); bits 2-3 of the same status byte.
     lora.mount = fcMountNow();
+    // And why the navigation filter started without GNSS, which the FAST
+    // frame's health word reports without a reason; bits 4-5.
+    lora.no_gnss_why = fcNoGnssWhyNow();
+    // That it skips a frame now and then to hear commands, while it hops at a
+    // modulation whose frames leave no room for them; bit 6. A frame with such
+    // a turn after it names the channel of the frame after that.
+    lora.listen_turns = lora_base_listens && loraHopNeedsListenTurns(lora_sf, lora_bw_khz, lora_cr);
+    if (loraListenTurnFollows(lora.rocket_state, seq))
+    {
+        lora.next_channel_idx = loraHopStepperAfterTurn(&hop_stepper_, hopOrder());
+    }
     // v7: the region this rocket transmits under, for the base station to
     // follow and the apps to show.
     lora.region = g_lora_active_region;
+    // v8: which charges fired, and a pyro fault trip.
+    lora.pyro = loraPyroNow(ns);
+    // v8 (#2210): the flight ID, the one this flight's file is listed with
+    // ("fid", flightlogBuildFileListJson). From the flight-log prepare on, so
+    // on the pad too, and after the landing until the next prepare.
+    lora.flight_id = flightlog.radioFlightId();
 
     if (frame_type == LORA_FRAME_SLOW)
     {
@@ -8610,18 +8853,39 @@ static void serviceLoRa()
     {
         return;
     }
+
+    // A listening turn (LoraHopSchedule.h): the last frame told the base station
+    // that no frame comes now. The radio stays on this turn's channel, where a
+    // command can come until the next one. Nothing else moves: the seq
+    // waits, and the hop position counts periods, so the next frame counts this
+    // one. A rocket that has launched since, or left its hop schedule, sends
+    // after all.
+    if (lora_listen_next)
+    {
+        lora_listen_next = false;
+        if (hop_active_ && hop_fallback_state == HopFallbackState::NORMAL &&
+            !rendezvousOwnsRadio() && loraHopListensInState(latest_rocket_state) &&
+            lora_slot_follow::skipTurn(lora_slot, now_ms, last_lora_tx_ms, period_ms))
+        {
+            lora_listen_turns++;
+            lora_listened = true;
+            return;
+        }
+    }
+
     if (!lora_comms.canSend())
     {
         return;
     }
 
     // #850: five FAST frames then one SLOW, so the slow set rides every 6th
-    // transmission (3.0 s at LORA_TX_RATE_HZ = 2). Keyed off the SAME seq that
-    // goes on the wire, so the base station can predict the type from the seq
-    // alone if it ever needs to.
+    // transmission (3.0 s at LORA_TX_RATE_HZ = 2). #2157: except after a
+    // firing, when the next two frames are SLOW, so that it is known on the
+    // ground in about 1 s. The base station reads the type from the header.
     uint8_t payload[SIZE_OF_LORA_BUDGET] = {0};
     size_t  payload_len = 0;
-    const uint8_t frame_type = loraFrameTypeForSlot(lora_tx_seq);
+    lora_tx_order.onReport(loraPyroNow(snapshotNonSensor()));
+    const uint8_t frame_type = lora_tx_order.typeFor(loraFrameTypeForSlot(lora_tx_seq));
     const uint32_t frame_toa_ms = loraTimeOnAirMs(
         frame_type == LORA_FRAME_SLOW ? SIZE_OF_LORA_SLOW : SIZE_OF_LORA_FAST,
         lora_sf, lora_bw_khz, lora_cr, config::LORA_PREAMBLE_LEN);
@@ -8642,8 +8906,8 @@ static void serviceLoRa()
 
     // LoRa region: no region, no transmission; a region with an hourly airtime
     // limit spaces the pad's frames and keeps a flight's worth in reserve.  A
-    // held frame keeps its seq, so the frame types stay on their 5:1 pattern
-    // and the base station sees no gap that was not on the air.
+    // held frame keeps its seq and its type, so the frame types stay on their
+    // pattern and the base station sees no gap that was not on the air.
     if (!loraRegionTxGate(now_ms, frame_toa_ms))
     {
         loraRegionLogHeld(now_ms);
@@ -8664,9 +8928,13 @@ static void serviceLoRa()
     // it there and learns the new order from the channel it names.  Late by a
     // period or more, or early after a random phase: the schedule's channel
     // for this period, not the one the radio waited on.
-    const bool on_time = had_last && hop_stepper_.step == step_prev + 1u;
-    if (hop_active_ && !on_time &&
-        hopRetarget(loraHopStepperChannel(&hop_stepper_, hopOrder())) &&
+    // After a listening turn on time is two periods, and the channel the last
+    // frame named is not the one the radio waited on.
+    const bool on_time = had_last && hop_stepper_.step == step_prev + (lora_listened ? 2u : 1u);
+    const bool to_named = on_time && lora_listened;
+    lora_listened = false;
+    if (hop_active_ && (!on_time || to_named) &&
+        hopRetarget(to_named ? lora_named_ch : loraHopStepperChannel(&hop_stepper_, hopOrder())) &&
         hop_fallback_state == HopFallbackState::NORMAL && !rendezvousOwnsRadio())
     {
         hop_needs_retune_ = !hopApplyRetune();
@@ -8692,6 +8960,7 @@ static void serviceLoRa()
     if (lora_comms.send(payload, payload_len))
     {
         lora_tx_ok++;
+        lora_tx_order.onSent(frame_type);
         loraRegionTxRecord(send_ms, frame_toa_ms);
 
         // Transmit slots: remember when this seq went, so an uplink 82 that
@@ -8702,10 +8971,10 @@ static void serviceLoRa()
                                       frame_type == LORA_FRAME_SLOW);
 
         // Persist the exact bytes that just went on the air as a LORA_MSG
-        // (0xF1) record.  #850: that is now 55 B (FAST) or 22 B (SLOW), so
+        // (0xF1) record.  #850: that is now 55 B (FAST) or 27 B (SLOW), so
         // this logs payload_len, NOT sizeof(payload) — the buffer is sized for
         // the larger frame and a slow frame would otherwise be recorded with
-        // 33 bytes of trailing zeros that every parser would read as data.  The type has always been in the wire format and
+        // 28 bytes of trailing zeros that every parser would read as data.  The type has always been in the wire format and
         // every decoder already knows it, but nothing had emitted it — so
         // the rocket log carried no evidence the radio had even keyed up,
         // and a lost base-station log meant the whole downlink measurement
@@ -8727,7 +8996,7 @@ static void serviceLoRa()
         // log record carries.
         //
         // enqueueFrame() drops the frame when no session is open, so this
-        // costs nothing off-session; on-session it averages (5x55 + 22)/6 = 50 B
+        // costs nothing off-session; on-session it averages (5x55 + 25)/6 = 50 B
         // plus 8 B of framing at LORA_TX_RATE_HZ (~116 B/s at 2 Hz, down from
         // 146).  Name beacons are still NOT logged — they are a third,
         // variable-length payload and carry no LoRaFrameHeader to dispatch on.
@@ -8742,6 +9011,13 @@ static void serviceLoRa()
                 if (logger.enqueueFrame(lora_frame, lora_frame_len)) lora_tx_logged++;
             }
         }
+
+        // By the state the frame carries: the base station goes by that one.
+        LoRaFrameHeader hdr;
+        memcpy(&hdr, payload, sizeof(hdr));
+        lora_listen_next = loraListenTurnFollows((uint8_t)((hdr.flags_state >> LORA_STATE_SHIFT) & 0x07u),
+                                                 lora_tx_seq);
+        lora_named_ch    = hdr.next_channel_idx;
 
         // Advance the seq AFTER a successful send — failed startTransmit()
         // means nothing went over the air, so the BS shouldn't see a gap.
@@ -8799,29 +9075,23 @@ static void sendLoRaBeacon()
     if (lora_slot.locked && !lora_slot.beacon_owed) return;
     if (!lora_comms.canSend()) return;
 
-    // Beacon format: [0xBE][network_id][rocket_id][unit_name...]
-    uint8_t beacon[32];
-    beacon[0] = LORA_BEACON_SYNC;
-    beacon[1] = network_id;
-    beacon[2] = rocket_id;
-    size_t name_len = strlen(unit_name);
-    if (name_len > sizeof(beacon) - 3) name_len = sizeof(beacon) - 3;
-    memcpy(&beacon[3], unit_name, name_len);
-
+    // Beacon format: [0xBE][network_id][rocket_id][unit_name...], then behind
+    // a NUL this board's unit ID (loraBeaconBuild, RocketComputerTypes.h): the
+    // base station relays it so the apps know which board a rocket number is.
+    //
     // #1147 item 4: the base station tells a beacon from telemetry purely by
     // LENGTH, so a 19-character name made the beacon exactly SIZE_OF_LORA_SLOW
     // (22 B) and it was parsed as a SLOW frame, failed the protocol-version
     // check on unit_name[2], and was logged as a firmware mismatch.  A rocket
-    // named with 19 characters never appeared in the BS's list at all.  Pad
-    // with NUL past any colliding length: the BS copies rx_len - 3 bytes and
-    // NUL-terminates, so the embedded NUL just ends the string early and every
-    // base station already in the field reads the same name it always did.
-    size_t beacon_len = 3 + name_len;
-    const size_t pad = loraBeaconPadBytes(beacon_len);
-    for (size_t i = 0; i < pad && beacon_len < sizeof(beacon); ++i)
-    {
-        beacon[beacon_len++] = 0;
-    }
+    // named with 19 characters never appeared in the BS's list at all.  The
+    // builder pads with NUL past any colliding length: the BS copies
+    // rx_len - 3 bytes and NUL-terminates, so an embedded NUL just ends the
+    // string early and every base station already in the field reads the same
+    // name it always did.  The ID sits behind such a NUL for the same reason.
+    uint8_t beacon[LORA_BEACON_MAX_LEN];
+    const size_t beacon_len = loraBeaconBuild(beacon, sizeof(beacon), network_id, rocket_id,
+                                              unit_name, unit_id_raw_set ? unit_id_raw : nullptr);
+    if (beacon_len == 0) return;
 
     // Transmit slots: while locked, only right after a SLOW frame and only if
     // the beacon ends inside this rocket's slot.  A FAST frame (102 ms at
@@ -9021,7 +9291,7 @@ static void sendGuidTarget()
 
 // #915: the settings the "config" frame never carried, published from the
 // FC's own report so the app can SHOW and VERIFY them instead of displaying
-// profile values it has no way to check.  Split across four frames for the
+// its own values it has no way to check.  Split across four frames for the
 // same reason everything else here is kept small — sendConfigJSON silently
 // drops anything over the BLE notify MTU, so a single fat frame would vanish
 // without a trace.
@@ -9096,9 +9366,9 @@ static void sendConfigExtras()
     // their own: config_guid is already ~170 bytes against a 182-byte notify
     // at the usual iPhone MTU, and two more keys would have it skipped
     // outright.  Only from a v5 report — an older FC has no limits to show
-    // but its compiled ones, and the app keeps the profile's for it.  Keep it
-    // BEFORE config_roll: the apps' connect-time adopt runs when config_roll
-    // lands, and a later config_tilt would miss it.
+    // but its compiled ones, and the app keeps the rocket's for it.  Keep it
+    // BEFORE config_roll: an older app takes the settings over when
+    // config_roll lands, and a later config_tilt would miss it.
     if (has_flight_stabilization_tilt) {
         String t = "{\"type\":\"config_tilt\"";
         t += ",\"gtlb\":"; t += fmtf(r.flight_stabilization_tilt.tilt_limit_boost_deg, 1);
@@ -9271,7 +9541,8 @@ static void sendPyroConfigReadback()
 }
 
 // The LoRa region readback (lora-region-ble-protocol: lrg/lrs/lro/lrf/lrl/
-// lra/lrd/lru/lrp), a frame of its own in the config burst.
+// lra/lrd/lru/lrp/lrk), a frame of its own in the config burst. The battery
+// type ("bty") rides in it.
 static void sendLoraRegionReadback()
 {
     String j = "{\"type\":\"config_region\"";
@@ -9303,6 +9574,14 @@ static void sendLoraRegionReadback()
             j += ",\"lhp\":"; j += itos(hopTxDbmNow());
             j += ",\"lhpa\":"; j += lora_hop_tx_picked_ ? "false" : "true";
             j += ",\"lrd\":"; j += itos(rp->duty_permille);
+            // IREC: the saved channel this rocket starts on (absent: none, so
+            // it starts on the region's rendezvous).
+            if (loraKeptInForce(lora_kept))
+            {
+                char mhz[16];
+                snprintf(mhz, sizeof(mhz), "%.3f", (double)lora_kept.mhz);
+                j += ",\"lrk\":"; j += mhz;
+            }
             // #2030: why the region in force still sends nothing (absent: it
             // sends). 1: the region needs listen before talk, which this
             // radio path cannot do; 2: a telemetry frame at this modulation
@@ -9321,6 +9600,13 @@ static void sendLoraRegionReadback()
             }
         }
     }
+    // What the pack is (cmd 88): 0 LiPo or Li-ion, 1 LiFePO4, -1 nobody has set
+    // it on this board. Not a region key: it rides here because the main frame
+    // has no room, and an app that predates it would show a frame type of its
+    // own as blank telemetry (see config_pyro's camera keys). Absent from
+    // firmware with no such setting, which the apps read as "this rocket cannot
+    // change it".
+    j += ",\"bty\":"; j += itos(cfg_battery_type_set ? (int)cfg_battery_type : -1);
     j += "}";
     enqueueConfigReadback(j);
 }
@@ -9351,7 +9637,7 @@ static void sendCurrentConfig()
     j += ",\"pmx\":"; j += fmtf(cfg_pid_max, 1);
     // #1708: the FC's own when its report is current, the OC's cache otherwise
     // (rollReadback, roll_readback_policy.h), and which: "sensrc" / "gssrc"
-    // "fc" or "oc". The apps take only the FC's into the profile.
+    // "fc" or "oc". The apps take only the FC's into the rocket's settings.
     const RollReadback rb_servo = rollReadback(ROLL_SET_SERVO);
     const RollReadback rb_gs    = rollReadback(ROLL_SET_GAIN_SCHED);
     j += ",\"sen\":"; j += rb_servo.on ? "true" : "false";
@@ -9470,6 +9756,32 @@ static void sendCurrentConfig()
     sendImuOrientation();
     sendGuidTarget();
     sendConfigExtras();   // #915
+}
+
+// BLE cmd 88. The next power sample, at most a second away, is judged by the
+// new type. Refused in flight, so one flight's log and verdict have one type;
+// the readback puts back what the rocket holds after any refusal.
+static void applyBatteryType(uint8_t type)
+{
+    const bool in_flight = latest_rocket_state == INFLIGHT;
+    if (!battery::valid(type) || in_flight)
+    {
+        ESP_LOGW("BLE", "battery type %u refused (%s)", (unsigned)type, in_flight ? "in flight" : "no such type");
+        config_readback_dirty = true;
+        return;
+    }
+    const bool changed = !cfg_battery_type_set || type != cfg_battery_type;
+    cfg_battery_type     = type;
+    cfg_battery_type_set = true;
+    if (changed)
+    {
+        prefs.begin("battery", false);
+        prefs.putUChar("type", cfg_battery_type);
+        prefs.end();
+    }
+    ESP_LOGI("BLE", "battery type: %s%s", battery::name(type), changed ? "" : " (as it was)");
+    if (type == battery::LIFEPO4 && !battery::startsOnLiFePO4(config::PACK_ON_V))
+        ESP_LOGW("PWR", "this board's pack switch needs more than a LiFePO4 pack rests at: the battery reads bad");
 }
 
 // Cache servo config to NVS (mirrors what FlightComputer stores)
@@ -9753,9 +10065,11 @@ static void applyTxSlotAdjust(const uint8_t* payload, uint8_t target_rid)
 // "base station is on rendezvous" adoption (rocketAdoptRendezvousOnUplink) so
 // the two cannot drift: RAM copy, NVS, the skip-mask rule, the RTC session
 // stamp and the slot unlock all move together.
+// base_listens: the base station that asked for it knows listening turns.
 static void loraCommitSessionConfig(float freq_mhz, float bw_khz, uint8_t sf,
-                                    uint8_t cr, int8_t tx_power)
+                                    uint8_t cr, int8_t tx_power, bool base_listens = false)
 {
+    lora_base_listens = base_listens;
     const float old_bw = lora_bw_khz;
     lora_freq_mhz = freq_mhz;
     lora_bw_khz   = bw_khz;
@@ -9789,7 +10103,7 @@ static void loraCommitSessionConfig(float freq_mhz, float bw_khz, uint8_t sf,
     // RTC memory so an in-flight reboot resumes here instead of on the
     // rendezvous preset the BS is not listening on.
     loraSessionRtcStore(lora_freq_mhz, lora_sf, lora_bw_khz,
-                        lora_cr, lora_tx_power);
+                        lora_cr, lora_tx_power, lora_base_listens);
 
     // The caller put the radio on this config at tx_power; the hop state
     // (hopping, or the power rule for the link mode in force) may want another
@@ -10082,7 +10396,8 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
     }
     else if (cmd == 10 && payload_len >= 11)
     {
-        // LoRa reconfiguration via uplink: [freq:4f][bw:4f][sf:1][cr:1][txpwr:1]
+        // LoRa reconfiguration via uplink: [freq:4f][bw:4f][sf:1][cr:1][txpwr:1],
+        // and since 2026-12-28 [flags:1] (LORA_SESSION_FLAGS_AT)
 
         // Reject reconfigures while the link is "committed" — either
         // freq-locked for flight (issue #71) or actively hopping
@@ -10143,7 +10458,9 @@ static void processUplinkCommand(uint8_t cmd, const uint8_t* payload, size_t pay
         {
             // RAM, NVS, skip-mask, RTC session stamp (#1147 item 7) and the
             // slot unlock, in one place shared with the rendezvous adoption.
-            loraCommitSessionConfig(new_freq, new_bw, new_sf, new_cr, new_pwr);
+            loraCommitSessionConfig(new_freq, new_bw, new_sf, new_cr, new_pwr,
+                                    payload_len > LORA_SESSION_FLAGS_AT &&
+                                    (payload[LORA_SESSION_FLAGS_AT] & LORA_SESSION_BASE_LISTENS) != 0);
 
             ESP_LOGI("LORA", "UPLINK LoRa reconfigured + saved: %.1f MHz SF%u BW%.0f CR%u %d dBm",
                           (double)lora_freq_mhz, (unsigned)lora_sf,
@@ -10639,6 +10956,7 @@ static void serviceLoRaUplink()
         }
 
         // Uplink format v2: [0xCA][network_id][target_rid][next_channel_idx][cmd][len][payload...]
+        // and the owner's mark behind it (LoraUplinkMark.h).
         if (rx_len >= 6 && rx_buf[0] == config::UPLINK_SYNC_BYTE)
         {
             uint8_t pkt_nid = rx_buf[1];
@@ -10651,11 +10969,13 @@ static void serviceLoRaUplink()
                 // Phase 2 will hop to loraChannelMHz(bw, idx) here unless == 0xFF.
                 uint8_t cmd = rx_buf[4];
                 uint8_t payload_len = rx_buf[5];
-                if (rx_len >= (size_t)(6 + payload_len))
+                const auto mark = lora_uplink_mark::check(rx_buf, rx_len, ble_app.radioMark());
+                if (mark == lora_uplink_mark::Verdict::Ok)
                 {
                     // Read before the command runs: a cmd 10 retunes the radio.
                     const bool heard_on_visit = rendezvousVisiting();
                     logUplinkRx(ls, cmd, LORA_UL_ACCEPTED);
+                    loraKeptOnUplink(heard_on_visit);
                     processUplinkCommand(cmd, &rx_buf[6], payload_len, pkt_rid, uplink_age_ms);
                     lora_uplink_rx_count++;
                     last_uplink_rx_ms = millis();
@@ -10672,6 +10992,17 @@ static void serviceLoRaUplink()
                     {
                         rendezvousAdoptMeetingPoint();
                     }
+                }
+                else if (mark == lora_uplink_mark::Verdict::OtherOwner)
+                {
+                    // #2157: a base station on our network ID that is not our
+                    // owner's, or whose firmware is too old to send the mark.
+                    // Like a wrong network ID: it is not heard, to everything
+                    // that asks when a base station was.
+                    lora_uplink_owner_drops++;
+                    logUplinkRx(ls, cmd, LORA_UL_OWNER_DROP);
+                    ESP_LOGW("LORA", "Uplink cmd %u ignored: it does not carry this rocket's owner's mark",
+                             (unsigned)cmd);
                 }
                 else
                 {
@@ -10937,6 +11268,31 @@ static void loraRegionSaveUsed()
     lora_region_latch.saved = save;
 }
 
+// IREC's assigned channel (LoraKeptChannel.h), in the region's own namespace.
+static void loraKeptWrite()
+{
+    if (lora_region_prefs.begin("lregion", false))
+    {
+        lora_region_prefs.putBytes("kept", &lora_kept, sizeof(lora_kept));
+        lora_region_prefs.end();
+    }
+}
+
+// An accepted uplink, before its command runs.  Heard on the session channel,
+// it proves the base station is on it too: in a region that keeps its channel,
+// save it.  Writes flash only when the channel is a new one.
+static void loraKeptOnUplink(bool heard_on_visit)
+{
+    const bool in_flight = freq_locked_for_flight || latest_rocket_state == INFLIGHT;
+    if (!rocketUplinkConfirmsChannel(heard_on_visit, lora_region_move_owed, in_flight)) return;
+    if (!loraKeepSession(lora_kept, lora_freq_mhz, lora_sf, lora_bw_khz, lora_cr)) return;
+    loraKeptWrite();
+    ESP_LOGW("OC", "[REGION] base station heard on %.3f MHz SF%u: saved, this rocket now starts "
+                   "here and no longer visits %.3f MHz",
+             (double)lora_kept.mhz, (unsigned)lora_kept.sf, (double)loraRendezvousMHz());
+    sendCurrentConfig();
+}
+
 // Once per power-on, before the #136 rendezvous reset: the region this board
 // used last and the user's override, from NVS.
 static void loraRegionBootLoad()
@@ -10948,6 +11304,8 @@ static void loraRegionBootLoad()
     {
         saved = lora_region_prefs.getUChar("saved", LORA_REGION_NONE);
         ovr   = lora_region_prefs.getUChar("ovr",   LORA_REGION_NONE);
+        LoraKeptChannel k;
+        if (lora_region_prefs.getBytes("kept", &k, sizeof(k)) == sizeof(k)) lora_kept = k;
         const bool stale_padfull = lora_region_prefs.isKey("padfull");
         lora_region_prefs.end();
         // #2032: Full rate lasts one power-on. Builds before it kept it in NVS,
@@ -10972,6 +11330,11 @@ static void loraRegionBootLoad()
              lora_region_latch.saved ? loraRegionId(lora_region_latch.saved) : "none",
              lora_region_latch.override_ ? loraRegionId(lora_region_latch.override_) : "Automatic",
              lora_pad_full_rate ? "Full" : "Automatic");
+    if (loraKeptInForce(lora_kept))
+    {
+        ESP_LOGI("CFG", "[REGION] boot: starting on the saved channel %.3f MHz SF%u BW%.0f",
+                 (double)lora_kept.mhz, (unsigned)lora_kept.sf, (double)lora_kept.bw_khz);
+    }
 }
 
 // Feed the latch from the FC's GNSS, once a second and only on a sample that
@@ -11077,6 +11440,7 @@ static bool applyLoraRegionOverride(uint8_t code, const char* src)
         lora_region_prefs.putUChar("ovr", code);
         lora_region_prefs.end();
     }
+    if (loraKeptOnUserRegion(lora_kept, code)) loraKeptWrite();
     ESP_LOGI("LORA", "%s region override: %s", src, code ? loraRegionId(code) : "Automatic");
     loraRegionApplyEffective(src);
     sendCurrentConfig();
@@ -11132,6 +11496,13 @@ static void serviceRocketRendezvous()
     if (freq_locked_for_flight || hop_active_)
     {
         rendezvousExit(freq_locked_for_flight ? "flight locked" : "hopping active");
+        return;
+    }
+    // IREC: on the saved assigned channel the rocket never leaves it (nothing
+    // may be sent on another one).  The base station starts there too.
+    if (rocketStaysOnKeptChannel(lora_kept, lora_freq_mhz, lora_sf, lora_bw_khz, lora_cr))
+    {
+        rendezvousExit("on the saved channel");
         return;
     }
 
@@ -11411,7 +11782,7 @@ static void printLoRaPayloadDebug()
                   (double)decoded.altitude_rate,
                   (double)decoded.max_alt,
                   (double)decoded.max_speed);
-    ESP_LOGI("LORA", "LoRa tx state/flags=%u/%u%u%u%u | acc=%.1f,%.1f,%.1f | gyro=%.1f,%.1f,%.1f | v/i/soc=%.2f/%.0f/%.0f",
+    ESP_LOGI("LORA", "LoRa tx state/flags=%u/%u%u%u%u | acc=%.1f,%.1f,%.1f | gyro=%.1f,%.1f,%.1f | v/i/soc=%.2f/%.0f/%.0f | pyro=0x%02x | flight=%u",
                   (unsigned)decoded.rocket_state,
                   decoded.launch_flag ? 1U : 0U,
                   decoded.vel_u_apogee_flag ? 1U : 0U,
@@ -11425,7 +11796,9 @@ static void printLoRaPayloadDebug()
                   (double)decoded.gyro_z,
                   (double)decoded.voltage,
                   (double)decoded.current,
-                  (double)decoded.soc);
+                  (double)decoded.soc,
+                  (unsigned)decoded.pyro,
+                  (unsigned)decoded.flight_id);
 }
 
 // #398: per-task CPU utilization sampler.
@@ -11565,6 +11938,7 @@ static void printStats()
             POWERDataSI p = {};
             sensor_converter.convertPowerData(latest_power_raw, p);
             ble_telem.soc = p.soc;
+            ble_telem.battery_code = battery::codeOf(p.soc);   // "btp"
             ble_telem.current = p.current;
             ble_telem.voltage = ocBatteryVolts(p.voltage);
             ble_telem.cam_current   = p.cam_current;    // #850
@@ -11620,7 +11994,15 @@ static void printStats()
         ble_telem.bs_voltage = NAN;
         ble_telem.bs_current = NAN;
         ble_telem.pwr_pin_on = false;
+        ble_telem.battery_slept = PackSleep::tells(pack_slept_last_run, esp_timer_get_time() / 1000);   // "slp"
         ble_app.sendTelemetry(ble_telem);
+        if (ble_telem.battery_slept && pack_slept_untold && ble_app.isConnected() && ble_app.isReadyForNotify())
+        {
+            pack_slept_untold = false;   // told: not again at the next boot
+            prefs.begin("battery", false);
+            prefs.remove("slept");
+            prefs.end();
+        }
         // OC boots into low-power mode, so this is the path that runs right
         // after a post-OTA reboot + app reconnect — the critical place to
         // validate the new image. Gate on a live connection so we only cancel
@@ -11678,6 +12060,7 @@ static void printStats()
                 rss.flags |= RSS_FLAG_BLIND_LAUNCH;
                 oc_blind_window_reported = oc_blind_window_launches;
             }
+            rss.flags |= RSS_FLAG_HEARS_LAUNCH;   // #2157 E5: no app warning needed
             ble_app.sendStorageStats(0xCC, reinterpret_cast<const uint8_t*>(&rss), sizeof(rss));
         }
     }
@@ -12022,7 +12405,7 @@ static void printStats()
             // logged= counts LORA_MSG records the flight-log ring accepted.
             // Expect it to track tx= once a session is open, and to stay at 0
             // on the pad with no session — see lora_tx_logged.
-            ESP_LOGI("LORA", "LoRa tx=%lu/%lu logged=%lu rx=%lu crc_fail=%lu low_snr=%lu isr=%lu uplink_rx=%lu ul_logged=%lu nid_drop=%lu rxmode=%c",
+            ESP_LOGI("LORA", "LoRa tx=%lu/%lu logged=%lu rx=%lu crc_fail=%lu low_snr=%lu isr=%lu uplink_rx=%lu ul_logged=%lu nid_drop=%lu owner_drop=%lu listen_turns=%lu rxmode=%c",
                           (unsigned long)ls.tx_ok,
                           (unsigned long)ls.tx_fail,
                           (unsigned long)lora_tx_logged,
@@ -12033,6 +12416,8 @@ static void printStats()
                           (unsigned long)lora_uplink_rx_count,
                           (unsigned long)lora_uplink_logged,
                           (unsigned long)lora_uplink_nid_drops,
+                          (unsigned long)lora_uplink_owner_drops,
+                          (unsigned long)lora_listen_turns,
                           ls.rx_mode ? 'Y' : 'N');
         }
 
@@ -12132,6 +12517,7 @@ static void printStats()
         POWERDataSI p = {};
         sensor_converter.convertPowerData(latest_power_raw, p);
         ble_telem.soc = p.soc;
+        ble_telem.battery_code = battery::codeOf(p.soc);   // "btp"
         ble_telem.current = p.current;
         ble_telem.voltage = ocBatteryVolts(p.voltage);
         // #850: the rail currents ride the same INA230 sample as the pack, on
@@ -12150,6 +12536,9 @@ static void printStats()
     ble_telem.gnss_imu = fcGnssImuNow();
     ble_telem.gnss_imu_why = fcGnssImuWhyNow();
     ble_telem.mount = fcMountNow();
+    ble_telem.no_gnss_why = fcNoGnssWhyNow();   // only here: the OFF frame's "h" never says GNSS-absent
+    ble_telem.self_powered = boot_token_powered;   // #2157: what the FC's blue blink says (boot_cue_policy.h)
+    ble_telem.restored_flight = restoredFlightInProgress();
     ble_telem.lora_region = g_lora_active_region;   // "lrg": the LoRa region this rocket transmits under
     fillModemTelem(ble_telem);
     fillPyroFaultTelem(ble_telem);   // #1553
@@ -12409,6 +12798,21 @@ static void loadCachedPeripheralConfigFromNvs()
     }
     prefs.end();
     ESP_LOGI("CFG", "NVS GNSS log: %s", gnssLogName(cfg_gnss_log));
+
+    // What the pack is (cmd 88): kept and applied here.
+    prefs.begin("battery", false);
+    {
+        const uint8_t nvs_type = prefs.getUChar("type", 0xFF);
+        cfg_battery_type_set = battery::valid(nvs_type);
+        if (cfg_battery_type_set) cfg_battery_type = nvs_type;
+    }
+    pack_slept_last_run = pack_slept_untold = prefs.getUChar("slept", 0) != 0;
+    prefs.end();
+    ESP_LOGI("CFG", "NVS battery type: %s%s", battery::name(cfg_battery_type),
+             cfg_battery_type_set ? "" : " (never set)");
+    if (pack_slept_last_run)
+        ESP_LOGW("PWR", "the last run ended with this board switching itself off: the LiPo was under %.1f V",
+                 (double)PackSleep::kSleepBelowV);
 
     // Load the cached GNSS antenna offset, readback only (the FC applies its own).
     prefs.begin("antenna", false);
@@ -12876,6 +13280,10 @@ static bool initLoggingSubsystem()
             uint32_t fid = 0;
             if (flightlog.prepareFlight(fid) == tr_flightlog::Status::Ok)
             {
+                // #2210: these bytes are the end of an earlier session. They
+                // were never on the radio under the flight ID this prepare
+                // took, so the file is listed with none and none is sent.
+                flightlog.clearRadioFlightId();
                 const uint32_t bytes = logger.drainMramToSink();
                 char name[40];
                 // #1155 item 19: "flight_mram_recovered_%lu.bin" was 28+ chars
@@ -13476,6 +13884,7 @@ void initPeripherals(bool restore_boot = false)
             lora_bw_khz   = lora_session_rtc.bw_khz;
             lora_cr       = lora_session_rtc.cr;
             lora_tx_power = lora_session_rtc.tx_dbm;
+            lora_base_listens = lora_session_rtc.base_listens == kLoraRtcBaseListens;
             ESP_LOGW("CFG", "#1147: %s restore — resuming the SESSION "
                             "channel %.1f MHz SF%u BW%.0f CR%u %d dBm instead of "
                             "the rendezvous preset (the BS is listening there)",
@@ -13485,11 +13894,13 @@ void initPeripherals(bool restore_boot = false)
         }
         else
         {
-            lora_freq_mhz     = loraRendezvousMHz();
-            lora_sf           = LORA_FACTORY_RENDEZVOUS_SF;
-            lora_bw_khz       = loraRendezvousBwKHz();
-            lora_cr           = LORA_FACTORY_RENDEZVOUS_CR;
-            lora_tx_power     = loraRendezvousTxDbm();
+            // The rendezvous preset, or in IREC the saved assigned channel.
+            const LoraStartPreset start = loraStartPreset(lora_kept);
+            lora_freq_mhz     = start.mhz;
+            lora_sf           = start.sf;
+            lora_bw_khz       = start.bw_khz;
+            lora_cr           = start.cr;
+            lora_tx_power     = start.tx_dbm;
         }
 
         // Channel-set restore (#40 / #41 phase 3): skip-mask pushed by
@@ -14125,6 +14536,7 @@ static void setup_oc()
             lora_bw_khz   = lora_session_rtc.bw_khz;
             lora_cr       = lora_session_rtc.cr;
             lora_tx_power = lora_session_rtc.tx_dbm;
+            lora_base_listens = lora_session_rtc.base_listens == kLoraRtcBaseListens;
             ESP_LOGW("CFG", "#1147: %s restore — resuming the SESSION "
                             "channel %.1f MHz SF%u BW%.0f CR%u %d dBm instead of "
                             "the rendezvous preset (the BS is listening there)",
@@ -14134,11 +14546,13 @@ static void setup_oc()
         }
         else
         {
-            lora_freq_mhz     = loraRendezvousMHz();
-            lora_sf           = LORA_FACTORY_RENDEZVOUS_SF;
-            lora_bw_khz       = loraRendezvousBwKHz();
-            lora_cr           = LORA_FACTORY_RENDEZVOUS_CR;
-            lora_tx_power     = loraRendezvousTxDbm();
+            // The rendezvous preset, or in IREC the saved assigned channel.
+            const LoraStartPreset start = loraStartPreset(lora_kept);
+            lora_freq_mhz     = start.mhz;
+            lora_sf           = start.sf;
+            lora_bw_khz       = start.bw_khz;
+            lora_cr           = start.cr;
+            lora_tx_power     = start.tx_dbm;
         }
 
         prefs.begin("servo", false);
@@ -14193,6 +14607,8 @@ static void setup_oc()
         esp_efuse_mac_get_default(mac);
         snprintf(unit_id_hex, sizeof(unit_id_hex), "%02x%02x%02x%02x",
                  mac[2], mac[3], mac[4], mac[5]);
+        memcpy(unit_id_raw, &mac[2], sizeof(unit_id_raw));   // the beacon's copy, same order
+        unit_id_raw_set = true;
 
         prefs.begin("identity", false);
 
@@ -14402,6 +14818,13 @@ static void setup_oc()
     }
 #endif
 
+    // #2157: the owner code. This board takes the radio mark of the network it
+    // is on. And a battery that was just connected lets a new owner in for two
+    // minutes, but not with the flight computer on: a board that restored a
+    // flight above is in one.
+    ble_app.setTakesRadioMark(true);
+    if (esp_reset_reason() == ESP_RST_POWERON && !pwr_pin_on) ble_app.openTakeBack();
+
     // Only BLE starts at boot — everything else is behind PWR_PIN
     if (!ble_app.begin())
     {
@@ -14410,8 +14833,8 @@ static void setup_oc()
     // Relay target==1 (Flight Computer) OTA to the FC over I2C (#8 Phase 4).
     ble_app.setOtaRelayDelegate(ocOtaRelayBegin, ocOtaRelayFinish, ocOtaRelayAbort,
                                 ocOtaRelayData, nullptr);
-    // #1106: veto a self-OTA (target==0) while the FC reports INFLIGHT.
-    ble_app.setOtaPermitCallback(ocOtaSelfFlashPermitted, nullptr);
+    // #1106, #2157: no update while the FC reports INFLIGHT or the arm line is up.
+    ble_app.setOtaVetoCallback(ocOtaVeto, nullptr);
 
     if (boot_rail_restored || boot_token_restore)
     {
@@ -14673,6 +15096,55 @@ static void executePowerOff()
     vTaskDelay(pdMS_TO_TICKS(100));   // let rail drop, caps discharge
     esp_restart();
     // not reached
+}
+
+// Switch this board off to save a nearly empty LiPo (pack_sleep_policy.h): deep
+// sleep with nothing set to wake it. Only the battery, and USB where it is
+// plugged in, coming off and on again brings it back, as a cold boot. The rail
+// is already down, so the log is closed and the flight computer is off. Does
+// not return.
+static void enterPackSleep(float volts)
+{
+    ESP_LOGE("PWR", "LiPo at %.2f V, under %.1f V, and nobody is using this board: switching it off to "
+                    "save the pack. Unplug the battery and plug in a charged one to go on",
+             (double)volts, (double)PackSleep::kSleepBelowV);
+    prefs.begin("battery", false);
+    prefs.putUChar("slept", 1);
+    prefs.end();
+    // The current monitor stays on its supply and draws more than this chip
+    // does asleep. Mode 0 of its configuration register: power-down.
+    if (ina230_ok) ina230.writeRegister(INA230_Reg::CONFIGURATION, 0x0000);
+
+    // Every pad keeps its level in deep sleep, so the rail's enable stays low
+    // and does not float; the same for the other enables. Power coming back
+    // releases them.
+    digitalWrite(config::PWR_PIN, LOW);
+    for (const int pin : {config::PWR_PIN, config::GPS_PWR_PIN, config::ARM_CONSENT_PIN})
+        if (pin >= 0) gpio_hold_en((gpio_num_t)pin);
+    gpio_deep_sleep_hold_en();
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    vTaskDelay(pdMS_TO_TICKS(100));   // the log line above
+    esp_deep_sleep_start();
+}
+
+// Every pass with the rail off (loop_oc).
+static void servicePackSleep()
+{
+    if constexpr (PackSleep::boardNeedsIt(config::PACK_OFF_V))
+    {
+        PackSleep::Inputs in;
+        in.lipo          = cfg_battery_type == battery::LIPO;
+        in.rail_on       = pwr_pin_on;
+        in.consent_up    = arm_consent_pin_level;
+        in.flight_open   = boot_token_valid && boot_token.state == FlightTokenPolicy::kTokInflight;
+        in.phone         = ble_app.isConnected();
+        in.usb           = usb_serial_jtag_is_connected();
+        in.updating      = ble_app.isOtaActive() || g_ota_pending_verify;
+        in.volts_valid   = latest_power_valid;
+        in.volts         = latest_power_bus_v;
+        in.since_boot_ms = esp_timer_get_time() / 1000;
+        if (PackSleep::due(pack_sleep_watch, in)) enterPackSleep(in.volts);
+    }
 }
 
 // The OTA reboot's camera hold (loop_oc): on the first due pass with the FC
@@ -15233,12 +15705,17 @@ static void loop_oc()
                     const bool read_ok =
                         ina230.readBusVoltage_V(&bus_v) == TR_INA230_OK &&
                         ina230.readCurrent_A(&current_a) == TR_INA230_OK;
+                    // #2157: put back on after a while without: the same as a
+                    // start on a fresh battery (setup_oc).
+                    static BatteryReturn::Watch battery_return;
+                    if (battery_return.onReading(read_ok, bus_v)) ble_app.openTakeBack();
                     // Same validity + SOC + commit policy as the rail-on path
                     // (#272).  Continuous mode is free-running — no CVRF to check.
                     commitPowerSample(read_ok ? bus_v : 0.0f, read_ok ? current_a : 0.0f);
                 }
             }
         }
+        servicePackSleep();
 
         // Yield to FreeRTOS.  This was delay(1000) for power; a 1 s loop period
         // let a connect-time command burst overwrite the then-single-slot BLE
@@ -15490,8 +15967,12 @@ static void loop_oc()
         sendPyroConfigReadback();
     }
 
-    // Service the BLE library's poll-style work — currently just the OTA
-    // deferred-restart watchdog. handleOtaFinish() sets the boot partition and
+    // #2157: nobody takes this board over with the flight computer on. Before
+    // ble_app.loop(), which is where a new owner is stored.
+    if (pwr_pin_on) ble_app.closeTakeBack();
+
+    // Service the BLE library's poll-style work — the owner code's flash
+    // writes and the OTA deferred-restart watchdog. handleOtaFinish() sets the boot partition and
     // schedules esp_restart() ~500 ms out, but the reboot only fires from here.
     // Without this, an OTA completes and sets ota_1 yet the device never reboots
     // into the new image (#8 Phase-3 OC bench finding; loop_bs always called it).
@@ -15678,7 +16159,7 @@ static void loop_oc()
             uint8_t per_page = ble_app.getFileListPerPage();   // #1144: 0 = unset
             String json = flightlogBuildFileListJson(page, per_page, ble_app.maxNotifyBytes()).c_str();
             ble_app.sendFileList(json);
-            endPhoneIO();
+            finishPhoneIO("list");
             ESP_LOGI("BLE", "Sent file list page %u: %u bytes",
                      page, (unsigned)json.length());
         }
@@ -15778,7 +16259,7 @@ static void loop_oc()
                 ESP_LOGI("BLE", "Delete '%s': %s", filename.c_str(),
                          success ? "OK" : "FAIL");
                 ble_app.sendFileList(json);
-                endPhoneIO();
+                finishPhoneIO("delete");
             }
         }
         else
@@ -15786,12 +16267,21 @@ static void loop_oc()
             ble_cmd_missed_first_chain = true;   // #1422
         }
 
+        // #2157 E5: the app is still owed the end of a download that a launch
+        // ended on an earlier pass.
+        if (phone_io_abort_notice.due(millis()))
+        {
+            phone_io_abort_notice.tried(ble_app.trySendFileAbort(phone_io_abort_notice.offset()),
+                                        millis());
+        }
+
         // Handle file download requests from BLE app
         String download_filename = ble_app.getDownloadFilename();
         // #383: a download pauses I2S ingest + I2C service for the whole
         // multi-second transfer — mid-flight that would blind the OC and
         // drop the flight data it exists to record. Terminate the request
-        // cleanly. #526: send EOF|ABORT, not a bare EOF — a refusal is NOT a
+        // cleanly. (A launch during a download ends it: #2157 E5, below.)
+        // #526: send EOF|ABORT, not a bare EOF — a refusal is NOT a
         // complete zero-length file. Without the abort bit the app writes the
         // empty download to disk and reports success (completeDownload's
         // short-transfer guard is gated on the stall timer, not this path).
@@ -15818,6 +16308,8 @@ static void loop_oc()
         if (download_filename.length() > 0)
         {
             beginPhoneIO();  // pause I2C servicing + I2S ingest during blocking flash reads
+            bool phone_io_open = true;       // until finishPhoneIO()
+            phone_io_abort_notice.clear();   // this download has its own end
             ESP_LOGI("BLE", "Download file request: %s", download_filename.c_str());
 
             // #524: read RSSI on the QUIET link, before we put any load on it.
@@ -15908,7 +16400,7 @@ static void loop_oc()
             // accepts them (several per connection event), with no drops.
             bool send_failed = false;
 
-            while (!eof)
+            while (!eof && !phoneIoLaunchHeard())
             {
                 // Read next block from flash, appended after any carryover bytes
                 size_t flash_bytes_read = 0;
@@ -15989,7 +16481,8 @@ static void loop_oc()
                             // #524: could not send even after full backpressure. Do
                             // NOT keep going — that would hand the app a file with a
                             // hole in it and call it a success.
-                            ESP_LOGE("BLE", "BLE send failed mid-transfer, aborting download");
+                            if (!phoneIoLaunchHeard())   // #2157 E5: told to stop
+                                ESP_LOGE("BLE", "BLE send failed mid-transfer, aborting download");
                             send_failed = true;
                             break;
                         }
@@ -16017,8 +16510,9 @@ static void loop_oc()
                             ble_us += (uint32_t)(micros() - t_ble);
                             if (!sent)
                             {
-                                ESP_LOGE("BLE", "BLE send failed mid-transfer (piece %u/%u of a %u B segment), aborting download",
-                                         (unsigned)(i + 1), (unsigned)plan.direct_pieces, (unsigned)frame_size);
+                                if (!phoneIoLaunchHeard())
+                                    ESP_LOGE("BLE", "BLE send failed mid-transfer (piece %u/%u of a %u B segment), aborting download",
+                                             (unsigned)(i + 1), (unsigned)plan.direct_pieces, (unsigned)frame_size);
                                 send_failed = true;
                                 break;
                             }
@@ -16041,7 +16535,14 @@ static void loop_oc()
                 }
             }
 
-            if (send_failed)
+            // #2157 E5: the rocket launched. Nothing here may wait for the phone
+            // before consent is up, and the last chunk is no exception. The app
+            // hears of it from the next loop passes.
+            if (phoneIoLaunchHeard())
+            {
+                send_failed = true;
+            }
+            else if (send_failed)
             {
                 // #526: EOF|ABORT, not a bare EOF. The app must REJECT the partial
                 // file, not save the truncated bytes and call it complete. #558:
@@ -16067,13 +16568,25 @@ static void loop_oc()
             // must carry the SAME abort bit — otherwise a dropped abort-EOF
             // followed by a bare redundant EOF would resurrect the truncation bug
             // (the app would complete the partial file as if it were whole).
-            delay(50);
-            (void)ble_app.sendFileChunk(bytes_sent, nullptr, 0, true, /*abort=*/send_failed);
+            for (int i = 0; i < 10 && !phoneIoLaunchHeard(); ++i) delay(5);
+            if (!phoneIoLaunchHeard())
+            {
+                (void)ble_app.sendFileChunk(bytes_sent, nullptr, 0, true, /*abort=*/send_failed);
+            }
+            // Asked again after the sends: a launch can have cut one of them
+            // short. Where the app did get the whole file, it ignores the notice.
+            if (phoneIoLaunchHeard())
+            {
+                phone_io_abort_notice.begin(bytes_sent, millis());
+                finishPhoneIO("download");   // before the summary below is printed
+                phone_io_open = false;
+            }
 
             uint32_t elapsed_ms = millis() - start_ms;
             float kbps = (elapsed_ms > 0) ? (bytes_sent / 1024.0f) / (elapsed_ms / 1000.0f) : 0;
-            ESP_LOGI("BLE", "Download complete: %lu frames, %lu bytes in %.1fs (%.1f KB/s); "
+            ESP_LOGI("BLE", "Download %s: %lu frames, %lu bytes in %.1fs (%.1f KB/s); "
                             "%lu bytes outside a frame in %lu runs",
+                          send_failed ? "ended early" : "complete",
                           (unsigned long)frames_sent, (unsigned long)bytes_sent,
                           elapsed_ms / 1000.0f, kbps,
                           (unsigned long)loose_bytes, (unsigned long)loose_runs);
@@ -16143,14 +16656,14 @@ static void loop_oc()
             s_xfer_reprint_until_ms = millis() + XFER_REPRINT_WINDOW_MS;
             s_xfer_next_reprint_ms  = millis() + XFER_REPRINT_EVERY_MS;
             } // else (chunk_data_size > 0)
-            endPhoneIO();
+            if (phone_io_open) finishPhoneIO("download");
 
             // #524 follow-up: ensureFastLinkForTransfer() above moves an FC-off
             // download onto the FAST link, and nothing asked for the slow set back
             // — the slow request only fires on the connect edge — so after one
             // idle-time download the OC sat at the fast link's ~7 mA instead of
             // ~1 mA until the app disconnected. Mirror the connect-edge policy:
-            // rail off -> slow link. Sits after endPhoneIO() so it also covers the
+            // rail off -> slow link. Sits after finishPhoneIO() so it also covers the
             // abort paths (chunk size 0, flash read error, send_failed), which all
             // run after the fast-link switch. A redundant ask when the link never
             // left slow is one LL procedure, not a loop: requestConnParams records
@@ -16573,10 +17086,10 @@ static void loop_oc()
                 // redundancy for its own sake: the OC is the only hop that can
                 // refuse the frame while the operator is still standing at the
                 // pad with the app open, and it keeps the whole exchange out
-                // of the flight task.  Neither app clamps the free-text angle
-                // or time field (iOS `Float($0.angle) ?? 0`, Android
-                // `f32(w.angleDeg)`), so a ten-digit typo or a pasted "inf"
-                // arrives verbatim.  REJECT, never clamp — see RollProfileGate.h.
+                // of the flight task.  Both apps check the same bounds before
+                // they send (settings_limits.json); from an older one a ten-digit
+                // typo or a pasted "inf" arrives verbatim.  REJECT, never clamp —
+                // see RollProfileGate.h.
                 RollProfileData incoming;
                 memcpy(&incoming, payload, sizeof(RollProfileData));
                 const RollProfileRc prof_rc = rollProfileRc(incoming);
@@ -16909,6 +17422,15 @@ static void loop_oc()
             if (ble_app.getCommandPayloadLength() >= 1)
             {
                 (void)applyLoraPadFullRate(payload[0] != 0, "BLE");
+            }
+        }
+        else if (ble_cmd == BLE_CMD_SET_BATTERY_TYPE)
+        {
+            // What the pack is: [type], 0 = LiPo or Li-ion, 1 = LiFePO4.
+            const uint8_t* payload = ble_app.getCommandPayload();
+            if (ble_app.getCommandPayloadLength() >= 1)
+            {
+                applyBatteryType(payload[0]);
             }
         }
         else if (ble_cmd == BLE_CMD_SET_PHONE_REGION)
@@ -17267,8 +17789,8 @@ static void loop_oc()
             setPendingCommand(MAG_CAL_FORCE_APPLY);
             ESP_LOGI("BLE", "Mag cal FORCE_APPLY -> FlightComputer");
         }
-        // Issue #132 — app pushes a saved cal back into FC NVS as part of the
-        // rocket-profile auto-sync on connect.  14-byte payload mirrors the
+        // Issue #132 — app pushes the cal it has saved for this board back into
+        // FC NVS when it connects.  14-byte payload mirrors the
         // values cmd 52 would have persisted after a fresh sphere fit.
         else if (ble_cmd == 55)
         {
@@ -17285,11 +17807,11 @@ static void loop_oc()
                               (unsigned)plen, (unsigned)sizeof(MagCalApplyData));
             }
         }
-        // #132 profile-cal READ + sensor APPLY/READ.  Renumbered from
+        // #132 saved-cal READ + sensor APPLY/READ.  Renumbered from
         // 56/57/58 to 61/62/63: the #148 mag-cal verify commands
         // (VERIFY_DONE/RESET/FORCE_APPLY) own 56/57/58 and are matched first
         // in this if/else-if chain, so at 56/57/58 these three branches were
-        // dead and the app's connect-time profile reads mis-fired as
+        // dead and the app's connect-time cal reads mis-fired as
         // mag-verify commands.  Must stay in sync with BLEDevice.swift
         // (sendMagCalRead / sendSensorCalApply / sendSensorCalRead).
         else if (ble_cmd == 61)
@@ -17297,8 +17819,8 @@ static void loop_oc()
             setPendingCommand(MAG_CAL_READ);
             ESP_LOGI("BLE", "Mag cal READ -> FlightComputer");
         }
-        // Issue #132 — app pushes a saved sensor cal (gyro + high-g) back into
-        // FC NVS as part of the rocket-profile auto-sync on connect.
+        // Issue #132 — app pushes the sensor cal (gyro + high-g) it has saved
+        // for this board back into FC NVS when it connects.
         // (Renumbered 57 -> 62, see note on the MAG_CAL_READ case above.)
         else if (ble_cmd == 62)
         {
@@ -17406,26 +17928,16 @@ static void loop_oc()
             // "nothing happened" rather than "the recovery record is gone and
             // the rocket is still flying". The token is retired only by the
             // existing LANDED clear, which fires when the FC actually agrees.
-            const bool fc_fresh =
-                latest_non_sensor_valid &&
-                (uint32_t)(millis() - latest_non_sensor_rx_ms) <= config::FC_FRAME_STALE_MS;
-            const bool is_restored_flight =
-                fc_fresh && latest_rocket_state == INFLIGHT &&
-                (latest_non_sensor.apogee_flags & NSF2_REBOOT_RECOVERY) != 0;
-
-            if (!fc_fresh)
+            if (!fcFrameFresh())
             {
                 ESP_LOGW("OC", "#1176: end-restored-flight refused — no fresh FC "
                                "telemetry, so the rocket's state is unknown");
                 ble_app.sendRecoveryEndResult(1);
             }
-            else if (!is_restored_flight)
+            else if (!restoredFlightInProgress())
             {
                 // The load-bearing refusal: a normal, never-restored flight is
-                // untouchable from the ground. NSF2_REBOOT_RECOVERY is set for
-                // the whole of a restored flight and covers BOTH restore paths
-                // (the tier-2 token and a tier-1 fault reset), which the OC's
-                // own boot_token_restore would not.
+                // untouchable from the ground.
                 ESP_LOGW("OC", "#1176: end-restored-flight refused — this is not "
                                "a restored flight in progress (state=%u)",
                          (unsigned)latest_rocket_state);

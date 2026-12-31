@@ -128,6 +128,20 @@ constexpr bool startRefused(bool command_lockout_state)
     return command_lockout_state;
 }
 
+/// #2157: does a sim reset (a Stop, the next Start, the give-up) take back a
+/// channel's FIRED mark?  Only one a dry fire left: no pulse was given, so on
+/// the pad after the sim it called a live charge spent, over Bluetooth now and
+/// over the radio later.  Safing the channels keeps every mark on purpose
+/// (#382: LANDED must still say what deployed), and so does this for a mark a
+/// ground test left, which had a real pulse behind it.  A flown-out sim holds
+/// LANDED with its marks until the Stop, so the landed screens can be checked.
+///   `channel_fired`  the channel is Done
+///   `dry_fired`      it got there with the FIRE pin held low
+constexpr bool resetClearsFired(bool channel_fired, bool dry_fired)
+{
+    return channel_fired && dry_fired;
+}
+
 /// #1780: does this edge leave the OC a flight log to end?  The OC opens one
 /// on the FC's NSF_LAUNCH rising edge (`launch_reported`: the launch latched,
 /// or INFLIGHT) and ends it on END_FLIGHT, which the FC sends from LANDED, or

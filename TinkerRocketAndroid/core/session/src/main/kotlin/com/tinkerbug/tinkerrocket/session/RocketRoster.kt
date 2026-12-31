@@ -22,15 +22,23 @@ public object RocketRoster {
      * respect to its inputs; keys derive from the LIVE networkId so an entry
      * migrates from (0, rid) to (nid, rid) when the identity readback lands —
      * the roster never splits one rocket in two.
+     *
+     * @param known My Devices, for the name of a board that no link has given
+     *   one yet.
+     * @param lost the boards whose link dropped, with what they said last
      */
-    public fun build(devices: Collection<FleetDevice<DeviceSession>>): List<RocketSubject> {
+    public fun build(
+        devices: Collection<FleetDevice<DeviceSession>>,
+        known: List<KnownDevice>,
+        lost: List<LostLink<DeviceSession>> = emptyList(),
+    ): List<RocketSubject> {
         val direct = mutableMapOf<RocketKey, FleetDevice<DeviceSession>>()
         val identifying = mutableListOf<Pair<String, FleetDevice<DeviceSession>>>()
         val relays = mutableMapOf<RocketKey, MutableList<RelayPath>>()
 
-        for (device in devices) {
+        val stations = lost.map { it.device }.filter { it.session.isBaseStation }
+        for (device in devices.filter { it.session.isConnected.value } + stations) {
             val session = device.session
-            if (!session.isConnected.value) continue
             val identity = session.identity.value
             when (identity.deviceType) {
                 BleDeviceType.ROCKET, BleDeviceType.UNKNOWN -> {
@@ -54,17 +62,50 @@ public object RocketRoster {
             }
         }
 
+        // A dropped rocket, until something newer is heard of it. After Power
+        // off that takes a frame from after the drop: the last one before the
+        // board restarted can come over the radio.
+        val dropped = mutableMapOf<RocketKey, FleetDevice<DeviceSession>>()
+        val droppedIdentifying = mutableListOf<FleetDevice<DeviceSession>>()
+        for (link in lost) {
+            val session = link.device.session
+            if (session.isBaseStation) continue
+            val identity = session.identity.value
+            val rid = identity.rocketId ?: 0
+            if (identity.deviceType != BleDeviceType.ROCKET || rid <= 0) {
+                droppedIdentifying += link.device
+                continue
+            }
+            val key = RocketKey(identity.networkId ?: 0, rid)
+            val since = if (link.poweringOff) link.droppedAtMs else session.lastTelemetryAtMs ?: link.droppedAtMs
+            if (key !in direct && relays[key].orEmpty().none { it.remote.lastSeenMs > since }) dropped[key] = link.device
+        }
+
         val subjects = mutableListOf<RocketSubject>()
-        val knownKeys = (direct.keys + relays.keys)
+        val knownKeys = (direct.keys + relays.keys + dropped.keys)
             .sortedWith(compareBy({ it.networkId }, { it.rocketId }))
         for (key in knownKeys) {
             val dev = direct[key]
             val paths = relays[key].orEmpty()
             subjects += RocketSubject(
                 id = RocketSubject.Identity.Known(key),
-                name = resolveName(key, dev, paths),
+                name = KnownDeviceStore.heardName(
+                    known, key.networkId, key.rocketId, givenName(dev ?: dropped[key], paths),
+                    paths.maxByOrNull { it.remote.lastSeenMs }?.remote?.relayedUnitId,
+                    shared = paths.any { it.remote.telemetry.duplicateIdSuspected },
+                ),
                 direct = dev,
                 relays = paths,
+                lost = dropped[key],
+            )
+        }
+        for (device in droppedIdentifying) {
+            subjects += RocketSubject(
+                id = RocketSubject.Identity.Identifying(device.deviceId),
+                name = device.session.displayName,
+                direct = null,
+                relays = emptyList(),
+                lost = device,
             )
         }
         for ((deviceId, device) in identifying) {
@@ -97,15 +138,10 @@ public object RocketRoster {
         key.rocketId
     }.toSet()
 
-    private fun resolveName(
-        key: RocketKey,
-        direct: FleetDevice<DeviceSession>?,
-        relays: List<RelayPath>,
-    ): String {
-        direct?.session?.displayName?.takeIf { it.isNotEmpty() }?.let { return it }
-        relays.firstOrNull { it.remote.unitName.isNotEmpty() }?.let { return it.remote.unitName }
-        return "Rocket ${key.rocketId}"
-    }
+    /** A direct link's own name for a rocket, else the one its board sends over the radio. */
+    internal fun givenName(direct: FleetDevice<DeviceSession>?, relays: List<RelayPath>): String? =
+        direct?.session?.displayName?.ifEmpty { null }
+            ?: relays.firstOrNull { it.remote.unitName.isNotEmpty() }?.remote?.unitName
 }
 
 /**
@@ -116,7 +152,19 @@ public object RocketRoster {
  */
 public fun FleetManager<DeviceSession>.rocketIdsInUse(networkId: Int, excludingUnitId: String): Set<Int> =
     knownDevices.rocketIDsInUse(networkId, excludingUnitId) +
-        RocketRoster.rocketIdsHeard(RocketRoster.build(devices.value.values), networkId, excludingUnitId)
+        RocketRoster.rocketIdsHeard(
+            RocketRoster.build(devices.value.values, knownDevices.devices.value), networkId, excludingUnitId,
+        )
+
+/**
+ * What a link calls the rocket of [key]; null until one does.  For a saved
+ * landing ([LandingLog.nameFor]), which outlives what My Devices has on a board
+ * ID.
+ */
+public fun FleetManager<DeviceSession>.givenNameOf(key: RocketKey): String? =
+    RocketRoster.build(devices.value.values, knownDevices.devices.value)
+        .firstOrNull { subject -> subject.key?.let { LandingLog.sameRocket(it, key) } == true }
+        ?.givenName
 
 /** One base station currently relaying a rocket. */
 public data class RelayPath(
@@ -166,6 +214,23 @@ public sealed interface RocketFreshness {
             is Lost -> 0.35f
         }
 
+    /** The same once the link has dropped: never live, no next frame is due. */
+    public fun withoutLink(lastSeenMs: Long?, nowMs: Long): RocketFreshness = when (this) {
+        Live, is Paced -> Stale(lastSeenMs?.let { maxOf(0, nowMs - it) } ?: 0)
+        is Stale, is Lost -> this
+    }
+
+    /**
+     * Age to hold the go/no-go verdict at, or null while live. A paced rocket's
+     * verdict is not held: its last frame is the newest it will send until the
+     * next one is due.
+     */
+    public fun staleAgeSec(nowMs: Long): Double? = when (this) {
+        Live, is Paced -> null
+        is Stale -> ageMs / 1000.0
+        is Lost -> lastSeenMs?.let { (nowMs - it) / 1000.0 } ?: Double.POSITIVE_INFINITY
+    }
+
     public companion object {
         public const val STALE_AFTER_MS: Long = 3_000
         public const val LOST_AFTER_MS: Long = 60_000
@@ -199,9 +264,15 @@ public sealed interface RocketFreshness {
 /** One logical rocket as the app sees it right now. */
 public data class RocketSubject(
     val id: Identity,
+    /** What the screens call it ([KnownDeviceStore.heardName]). */
     val name: String,
     val direct: FleetDevice<DeviceSession>?,
     val relays: List<RelayPath>,
+    /**
+     * Its own link, which dropped by itself, while nothing newer was heard of it
+     * ([LostLink]).  Never beside [direct].
+     */
+    val lost: FleetDevice<DeviceSession>? = null,
 ) {
     /**
      * Stable identity: network-scoped for identified rockets; a direct link
@@ -216,6 +287,9 @@ public data class RocketSubject(
 
     public val key: RocketKey? get() = (id as? Identity.Known)?.key
 
+    /** The name that one of its links gives it; null until one does. */
+    public val givenName: String? get() = RocketRoster.givenName(direct ?: lost, relays)
+
     /** True while only reachable through a base station. */
     public val isRelayOnly: Boolean get() = direct == null && relays.isNotEmpty()
 
@@ -229,7 +303,7 @@ public data class RocketSubject(
     public val telemetry: TelemetryData?
         get() {
             direct?.let { if (it.session.isConnected.value) return it.session.telemetry.value }
-            return freshestRelay?.remote?.telemetry
+            return lost?.session?.telemetry?.value ?: freshestRelay?.remote?.telemetry
         }
 
     /** When this rocket was last heard on ANY link. */
@@ -241,11 +315,16 @@ public data class RocketSubject(
                     d.session.lastTelemetryAtMs?.let { candidates += it }
                 }
             }
+            lost?.session?.lastTelemetryAtMs?.let { candidates += it }
             return candidates.maxOrNull()
         }
 
-    public fun freshness(nowMs: Long): RocketFreshness =
-        RocketFreshness.from(lastSeenMs, nowMs, padGapMs)
+    public fun freshness(nowMs: Long): RocketFreshness {
+        val freshness = RocketFreshness.from(lastSeenMs, nowMs, padGapMs)
+        // The link its newest frame came over is gone: old from the first second.
+        val gone = lost != null || direct == null && freshestRelay?.baseStation?.session?.droppedAtMs != null
+        return if (gone) freshness.withoutLink(lastSeenMs, nowMs) else freshness
+    }
 
     /**
      * The spacing this rocket keeps between frames right now, ms: 0 over a
@@ -271,11 +350,12 @@ public data class RocketSubject(
      */
     public fun commandLink(foregroundBSID: String? = null): RocketCommandLink? {
         direct?.let { if (it.session.isConnected.value) return RocketCommandLink.Direct(it) }
-        if (relays.isEmpty()) return null
+        // Not through a base station whose link dropped.
+        val relays = relays.filter { it.baseStation.session.droppedAtMs == null }
         val foreground = foregroundBSID?.let { fg ->
             relays.firstOrNull { it.baseStation.deviceId == fg }
         }
-        val relay = foreground ?: freshestRelay ?: return null
+        val relay = foreground ?: relays.maxByOrNull { it.remote.lastSeenMs } ?: return null
         return RocketCommandLink.Relay(relay.baseStation, relay.remote.rocketId)
     }
 }

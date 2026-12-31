@@ -2,7 +2,6 @@ package com.tinkerbug.tinkerrocket.session
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -21,11 +20,11 @@ class BluetoothAvailabilityTest {
         // two answers would be actionable.
         assertEquals(
             BluetoothAvailability.NO_ADAPTER,
-            BluetoothAvailability.of(hasAdapter = false, adapterOn = false, permissionsGranted = false),
+            BluetoothAvailability.of(hasAdapter = false, adapterOn = false, nearby = NearbyDevices.REFUSED_FOR_GOOD),
         )
         assertEquals(
             BluetoothAvailability.NO_ADAPTER,
-            BluetoothAvailability.of(hasAdapter = false, adapterOn = true, permissionsGranted = true),
+            BluetoothAvailability.of(hasAdapter = false, adapterOn = true, nearby = NearbyDevices.ALLOWED),
         )
     }
 
@@ -35,11 +34,11 @@ class BluetoothAvailabilityTest {
         // reporting "off" here would be a guess presented as a fact.
         assertEquals(
             BluetoothAvailability.PERMISSION_DENIED,
-            BluetoothAvailability.of(hasAdapter = true, adapterOn = true, permissionsGranted = false),
+            BluetoothAvailability.of(hasAdapter = true, adapterOn = true, nearby = NearbyDevices.REFUSED_FOR_GOOD),
         )
         assertEquals(
             BluetoothAvailability.PERMISSION_DENIED,
-            BluetoothAvailability.of(hasAdapter = true, adapterOn = false, permissionsGranted = false),
+            BluetoothAvailability.of(hasAdapter = true, adapterOn = false, nearby = NearbyDevices.REFUSED_FOR_GOOD),
         )
     }
 
@@ -47,7 +46,7 @@ class BluetoothAvailabilityTest {
     fun `an adapter that is present and permitted but off says so`() {
         assertEquals(
             BluetoothAvailability.ADAPTER_OFF,
-            BluetoothAvailability.of(hasAdapter = true, adapterOn = false, permissionsGranted = true),
+            BluetoothAvailability.of(hasAdapter = true, adapterOn = false, nearby = NearbyDevices.ALLOWED),
         )
     }
 
@@ -55,8 +54,21 @@ class BluetoothAvailabilityTest {
     fun `everything in order is ready`() {
         assertEquals(
             BluetoothAvailability.READY,
-            BluetoothAvailability.of(hasAdapter = true, adapterOn = true, permissionsGranted = true),
+            BluetoothAvailability.of(hasAdapter = true, adapterOn = true, nearby = NearbyDevices.ALLOWED),
         )
+    }
+
+    /** Nothing is asked as the app opens (user, 2026-12-30): the scan does that. */
+    @Test
+    fun `never asked and refused once are not a denial`() {
+        for ((answer, state) in listOf(
+            NearbyDevices.NOT_ASKED to BluetoothAvailability.NOT_ASKED,
+            NearbyDevices.REFUSED to BluetoothAvailability.PERMISSION_REFUSED,
+        )) {
+            assertEquals(state, BluetoothAvailability.of(hasAdapter = true, adapterOn = false, nearby = answer))
+        }
+        assertNull(BluetoothAvailability.NOT_ASKED.advice, "nothing has gone wrong yet")
+        assertEquals("Not connected", BluetoothAvailability.NOT_ASKED.headline)
     }
 
     @Test
@@ -86,6 +98,8 @@ class BluetoothAvailabilityTest {
     @Test
     fun `a state with advice always has a button, and one without never does`() {
         for (state in BluetoothAvailability.entries) {
+            // Scan itself is the button: it asks again.
+            if (state == BluetoothAvailability.PERMISSION_REFUSED) continue
             if (state.advice == null) {
                 assertEquals(BluetoothFix.NONE, state.fix, "$state says nothing, so must offer nothing")
             } else {
@@ -95,10 +109,12 @@ class BluetoothAvailabilityTest {
     }
 
     @Test
-    fun `only ready can scan`() {
-        assertTrue(BluetoothAvailability.READY.canScan)
-        for (state in BluetoothAvailability.entries - BluetoothAvailability.READY) {
-            assertFalse(state.canScan, "$state must not start a scan that cannot run")
+    fun `only ready can scan, or once the phone has asked`() {
+        val can = setOf(
+            BluetoothAvailability.READY, BluetoothAvailability.NOT_ASKED, BluetoothAvailability.PERMISSION_REFUSED,
+        )
+        for (state in BluetoothAvailability.entries) {
+            assertEquals(state in can, state.canScan, "$state must not start a scan that cannot run")
         }
     }
 

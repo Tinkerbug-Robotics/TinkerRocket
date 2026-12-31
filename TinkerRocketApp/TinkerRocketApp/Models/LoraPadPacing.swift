@@ -23,7 +23,7 @@ enum LoraPadPacing {
     // MARK: - Firmware constants
 
     static let fastFrameBytes = 55        // SIZE_OF_LORA_FAST
-    static let slowFrameBytes = 24        // SIZE_OF_LORA_SLOW
+    static let slowFrameBytes = 27        // SIZE_OF_LORA_SLOW
     static let preambleSymbols = 12       // LORA_TELEM_PREAMBLE_SYMS
     static let txRateHz = 2               // LORA_TX_RATE_HZ
     static let flightReserveS = 300       // LORA_DUTY_FLIGHT_RESERVE_S
@@ -41,6 +41,12 @@ enum LoraPadPacing {
 
     // MARK: - The firmware's arithmetic
 
+    /// Whether the radios use the low data rate mode at a setting, which makes
+    /// frames longer: the firmware's `loraLowDataRate` (LoraLowDataRate.h).
+    static func lowDataRate(sf: Int, bwKHz: Float) -> Bool {
+        Float(1 << sf) / bwKHz >= 16 || (sf == 10 && abs(bwKHz - 250) < 0.5)
+    }
+
     /// Semtech AN1200.13 time on air, as `loraTimeOnAirMs` computes it, in
     /// 32-bit float so the rounding matches.  `cr` is 5...8 for 4/5...4/8.
     static func timeOnAirMs(payloadLen: Int, sf: Int, bwKHz: Double, cr: Int,
@@ -50,7 +56,7 @@ enum LoraPadPacing {
         let crIdx = min(max(cr - 4, 1), 4)
         let tsMs = Float(1 << sf) / bw
         let preambleMs = (Float(preambleSymbols) + 4.25) * tsMs
-        let de = tsMs >= 16 ? 1 : 0
+        let de = lowDataRate(sf: sf, bwKHz: bw) ? 1 : 0
         let num = 8 * payloadLen - 4 * sf + 28 + 16
         let den = 4 * (sf - 2 * de)
         var nPayload = 0
@@ -181,20 +187,14 @@ enum LoraPadPacing {
         return "last \(RocketFreshness.ageText(Double(ageMs) / 1000)) ago, \(next)"
     }
 
-    /// The dashboard banner's title: "Packets every ~41 s".
+    /// The dashboard's line on it starts "Packets every ~41 s".
     static func bannerTitle(gapMs: Int) -> String { "Packets every \(gapText(ms: gapMs))" }
 
-    /// The dashboard banner's line under the title.
+    /// The rest of that line.
     static func bannerDetail(ageMs: Int, gapMs: Int, regionName: String?) -> String {
         let limit = regionName.map { "The \($0) airtime limit" } ?? "The region's airtime limit"
         let lastNext = lastNextText(ageMs: ageMs, gapMs: gapMs)
         return lastNext.prefix(1).uppercased() + lastNext.dropFirst()
             + ". \(limit) spaces packets while the rocket is on the ground."
-    }
-
-    /// The one line on a fleet card: "Packets every ~41 s on the ground: last
-    /// 12 s ago, next in about 29 s".
-    static func cardLine(ageMs: Int, gapMs: Int) -> String {
-        "Packets every \(gapText(ms: gapMs)) on the ground: \(lastNextText(ageMs: ageMs, gapMs: gapMs))"
     }
 }

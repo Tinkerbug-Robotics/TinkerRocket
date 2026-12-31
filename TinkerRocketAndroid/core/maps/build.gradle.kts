@@ -25,4 +25,10 @@ dependencies {
 
 tasks.test {
     useJUnitPlatform()
+
+    // The cases both apps share, as in :core:session.
+    val appBehaviorDir =
+        rootProject.projectDir.parentFile.resolve("tests_cpp/fixtures/app_behavior")
+    systemProperty("tr.appBehaviorFixtures", appBehaviorDir.absolutePath)
+    inputs.dir(appBehaviorDir).withPropertyName("appBehaviorFixtures")
 }

@@ -45,14 +45,14 @@ private fun roundAwayFromZero(x: Double): Double =
     BigDecimal(x).setScale(0, RoundingMode.HALF_UP).toDouble()
 
 /** Sorted-key, absent-key-omitting object builder (mirrors iOS .sortedKeys + encodeIfPresent). */
-private fun jsonObj(vararg entries: Pair<String, JsonElement?>): JsonObject =
+internal fun jsonObj(vararg entries: Pair<String, JsonElement?>): JsonObject =
     JsonObject(
         entries.mapNotNull { (k, v) -> v?.let { k to it } }
             .sortedBy { it.first }
             .toMap(),
     )
 
-private val prettyJson = Json {
+internal val prettyJson = Json {
     prettyPrint = true
     prettyPrintIndent = "  "
 }
@@ -84,14 +84,49 @@ public data class FlightSummary(
      * null when neither knows, and for flights downloaded before this existed.
      */
     val source: FlightSource? = null,
+    // T08-S8 (#2157), by FlightNumbers. What the log can't support is left out.
+    val summaryVersion: Int? = null,
+    /** The highest acceleration along the rocket held under thrust (m/s²). */
+    val maxThrustAccelMps2: Double? = null,
+    /** Time from launch to the flight computer's landed flag (seconds). */
+    val flightTimeS: Double? = null,
+    /** The descent under a drogue (m/s), where a main slowed it later. */
+    val descentRateDrogueMps: Double? = null,
+    /** The descent under the main, or the whole way in with one parachute (m/s). */
+    val descentRateMainMps: Double? = null,
+    /** The last position in the log. */
+    val landing: FlightLanding? = null,
+    /** The pyro channels that fired after launch; empty when none did. */
+    val pyroEvents: List<FlightPyroEvent>? = null,
+    /**
+     * #2210: what the frames the rocket recorded as sent say of the flight;
+     * its frame list is empty for a log without any. [FlightPairing] puts the
+     * flight together with the base station log that heard those frames.
+     */
+    val radio: FlightRadio? = null,
+    /**
+     * #2210: the base station logs put on this flight by hand, and taken off
+     * it. The ones the app puts on by itself are not written down: they are
+     * worked out from the two summaries each time.
+     */
+    val baseLogs: FlightBaseLogs? = null,
 ) {
     public fun toJsonObject(): JsonObject = jsonObj(
+        "summary_version" to summaryVersion?.let(::JsonPrimitive),
+        "max_thrust_accel_mps2" to maxThrustAccelMps2?.let(::JsonPrimitive),
+        "flight_time_s" to flightTimeS?.let(::JsonPrimitive),
+        "descent_rate_drogue_mps" to descentRateDrogueMps?.let(::JsonPrimitive),
+        "descent_rate_main_mps" to descentRateMainMps?.let(::JsonPrimitive),
+        "landing" to landing?.toJsonObject(),
+        "pyro_events" to pyroEvents?.let { events -> JsonArray(events.map { it.toJsonObject() }) },
         "max_altitude_m" to maxAltitudeM?.let(::JsonPrimitive),
         "max_speed_mps" to maxSpeedMps?.let(::JsonPrimitive),
         "burnout_time_s" to burnoutTimeS?.let(::JsonPrimitive),
         "apogee_time_s" to apogeeTimeS?.let(::JsonPrimitive),
         "settings" to settings?.toJsonObject(),
         "source" to source?.toJsonObject(),
+        "radio" to radio?.toJsonObject(),
+        "base_logs" to baseLogs?.toJsonObject(),
     )
 
     /** Pretty-printed sidecar JSON — same keys/values as iOS `writeSummary`. */
@@ -100,29 +135,14 @@ public data class FlightSummary(
 
     public companion object {
         /**
-         * #1091 item 4: read the sidecar back. Android wrote this file on every
-         * download and never read it, so the Saved Flights row showed size and
-         * date where iOS shows Max Altitude / Max Speed / Burnout / Apogee.
-         *
-         * Headline numbers only. The nested `settings` block has grown fields
-         * over time and is deliberately NOT decoded here — a stale nested
-         * schema blanked every iOS row for two months (#1077) — so a summary
-         * with any four of these keys always renders.
+         * Which numbers this file holds: from 2 on those from
+         * maxThrustAccelMps2 on, from 3 on a max altitude without the pressure
+         * pulse of a motor's own ejection charge, from 4 on what the radio
+         * frames say ([radio]; a base station log's summary has the same on
+         * each flight it heard, #2210). The app works an older one out again
+         * from the kept log (FlightCache.refreshSummary).
          */
-        public fun fromJson(text: String): FlightSummary? = try {
-            val obj = Json.parseToJsonElement(text) as? JsonObject ?: return null
-            fun d(key: String): Double? =
-                (obj[key] as? JsonPrimitive)?.content?.toDoubleOrNull()?.takeIf { it.isFinite() }
-            FlightSummary(
-                maxAltitudeM = d("max_altitude_m"),
-                maxSpeedMps = d("max_speed_mps"),
-                burnoutTimeS = d("burnout_time_s"),
-                apogeeTimeS = d("apogee_time_s"),
-                settings = null,
-            )
-        } catch (_: Exception) {
-            null
-        }
+        public const val CURRENT_VERSION: Int = 4
 
         /**
          * #1658: the sidecar's `source` block, read on its own like the
@@ -153,7 +173,7 @@ public data class FlightSummary(
 /**
  * #1658: where a flight came from. Filled from the live identity of the
  * computer the app was downloading from (config_identity, fc_identity) and the
- * rocket profile bound to it. Every field is optional and omitted when
+ * rocket its board flies in. Every field is optional and omitted when
  * unknown, so "not reported" never reads as a value. Keys match iOS
  * `FlightSource` in CSVGenerator.swift.
  */
@@ -162,9 +182,15 @@ public data class FlightSource(
     val unitId: String? = null,
     /** The out computer's unit name ("TR-R-e150" until renamed). */
     val unitName: String? = null,
-    /** The phone's rocket profile bound to that unit at download. */
+    /** The name of the rocket that board was in at download, else of its last. */
     val rocketProfile: String? = null,
     val rocketId: Int? = null,
+    /**
+     * #2210: the radio network the rocket was on, and the flight ID its rocket
+     * listed this flight with ("fid"; null: none, or an older rocket).
+     */
+    val networkId: Int? = null,
+    val flightId: Int? = null,
     /** Provisioned board revisions (#773), e.g. "V9" or "M1 (asserted)". */
     val fcBoard: String? = null,
     val ocBoard: String? = null,
@@ -187,7 +213,7 @@ public data class FlightSource(
     /** When this phone downloaded the flight, ISO 8601 UTC. */
     val downloadedAt: String? = null,
 ) {
-    /** The name a list shows beside the date: the rocket profile, else the unit name. */
+    /** The name a list shows beside the date: the rocket, else the computer's unit name. */
     val rocketLabel: String? get() = rocketProfile ?: unitName
 
     public fun toJsonObject(): JsonObject = jsonObj(
@@ -195,6 +221,8 @@ public data class FlightSource(
         "unit_name" to unitName?.let(::JsonPrimitive),
         "rocket_profile" to rocketProfile?.let(::JsonPrimitive),
         "rocket_id" to rocketId?.let(::JsonPrimitive),
+        "network_id" to networkId?.let(::JsonPrimitive),
+        "flight_id" to flightId?.let(::JsonPrimitive),
         "fc_board" to fcBoard?.let(::JsonPrimitive),
         "oc_board" to ocBoard?.let(::JsonPrimitive),
         "fc_fw" to fcFw?.let(::JsonPrimitive),
@@ -210,6 +238,8 @@ public data class FlightSource(
             unitId = id.unitId.ifEmpty { null },
             unitName = id.unitName.ifEmpty { null },
             rocketId = id.rocketId,
+            // #2210: 0 is no network set, and no word on which it was.
+            networkId = id.networkId.takeIf { it != 0 },
             ocBoard = if (id.boardRevCode == 0) null else id.boardRevName,
             ocFw = id.fwVersion.ifEmpty { null },
         )
@@ -218,8 +248,8 @@ public data class FlightSource(
          * The log's record wins for what it knows: the computer that wrote the
          * log, its name and IDs as they were at the flight, its board and
          * firmware, and the GNSS receiver that flew (another may be fitted by
-         * the download). The live identity at download fills the rest (the bound
-         * profile, the flight computer, when) and anything the log lacks.
+         * the download). The live identity at download fills the rest (the
+         * rocket, the flight computer, when) and anything the log lacks.
          * Same as iOS `FlightSource.merged`.
          */
         public fun merged(log: FlightSource?, live: FlightSource?): FlightSource? {
@@ -230,6 +260,8 @@ public data class FlightSource(
                 unitName = log.unitName ?: live.unitName,
                 rocketProfile = live.rocketProfile ?: log.rocketProfile,
                 rocketId = log.rocketId ?: live.rocketId,
+                networkId = log.networkId ?: live.networkId,
+                flightId = live.flightId ?: log.flightId,
                 fcBoard = live.fcBoard ?: log.fcBoard,
                 ocBoard = log.ocBoard ?: live.ocBoard,
                 fcFw = live.fcFw ?: log.fcFw,
@@ -248,6 +280,8 @@ public data class FlightSource(
                 unitName = s("unit_name"),
                 rocketProfile = s("rocket_profile"),
                 rocketId = (obj["rocket_id"] as? JsonPrimitive)?.content?.toIntOrNull(),
+                networkId = (obj["network_id"] as? JsonPrimitive)?.content?.toIntOrNull(),
+                flightId = (obj["flight_id"] as? JsonPrimitive)?.content?.toIntOrNull(),
                 fcBoard = s("fc_board"),
                 ocBoard = s("oc_board"),
                 fcFw = s("fc_fw"),
@@ -528,18 +562,22 @@ public data class PyroChannelSettings(
     )
 
     public companion object {
+        /**
+         * The names the flight report uses (flight_settings.py PYRO_MODES). A
+         * mode the firmware does not define reads as time after apogee, as it
+         * always has.
+         */
+        public fun modeName(mode: Int): String = when (mode) {
+            PyroTriggerRule.MODE_ALTITUDE_ON_DESCENT -> "altitude_on_descent"
+            PyroTriggerRule.MODE_TIME_AFTER_LAUNCH -> "time_after_launch"
+            PyroTriggerRule.MODE_TIME_AFTER_BURNOUT -> "time_after_burnout"
+            else -> "time_after_apogee"
+        }
+
         public fun from(enabled: Boolean, mode: Int, value: Float): PyroChannelSettings =
             PyroChannelSettings(
                 enabled = enabled,
-                // The names the flight report uses (flight_settings.py
-                // PYRO_MODES). A mode the firmware does not define reads as
-                // time after apogee, as it always has.
-                triggerMode = when (mode) {
-                    PyroTriggerRule.MODE_ALTITUDE_ON_DESCENT -> "altitude_on_descent"
-                    PyroTriggerRule.MODE_TIME_AFTER_LAUNCH -> "time_after_launch"
-                    PyroTriggerRule.MODE_TIME_AFTER_BURNOUT -> "time_after_burnout"
-                    else -> "time_after_apogee"
-                },
+                triggerMode = modeName(mode),
                 triggerValue = sigFig(value),
             )
     }

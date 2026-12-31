@@ -220,6 +220,77 @@ class LandingLogTest {
         assertTrue(log.landings.value.isEmpty())
     }
 
+    /**
+     * T08-S11: the highest altitude and speed heard stay with the landing. The
+     * rocket sends nothing for them once it is off, and starts from zero when
+     * it gets ready for the next flight.
+     */
+    @Test
+    fun theHighestAltitudeAndSpeedHeard_areKept() = runTest {
+        val file = tempFile()
+        val log = log(file)
+        fun peaks(st: String, fs: Int, rest: String) {
+            nowMs += 500
+            log.noteFrame(frame("{\"st\":\"$st\",\"fs\":$fs$rest}"), key)
+        }
+        log.noteFrame(pad(), key)
+        repeat(2) { peaks("INFLIGHT", 1, "") }
+        log.flush()
+        assertNull(log.landings.value.first().maxAltitudeM, "not heard is not 0")
+        for ((alt, speed) in listOf(200.0 to 90.0, 1126.0 to 451.1, 900.0 to 300.0)) {
+            peaks("INFLIGHT", 1, ",\"malt\":$alt,\"mspd\":$speed")
+        }
+        peaks("LANDED", 1545, ",\"malt\":0,\"mspd\":0")
+        peaks("LANDED", 1545, "")
+        log.flush()
+        runCurrent()
+        val saved = log(file).landings.value.first()
+        assertEquals(1126.0, saved.maxAltitudeM!!, 0.01)
+        assertEquals(451.1, saved.maxSpeedMps!!, 0.01)
+        assertEquals(
+            "Apogee 3694 ft · Max Speed 1480 ft/s (Mach 1.3), heard live",
+            SavedLandingText.peakLine(saved, UnitSystem.IMPERIAL),
+        )
+        // An entry an older app saved has neither, nor a flight ID (#2210), and still loads.
+        val older = file.readText().replace(Regex("\"(maxAltitudeM|maxSpeedMps|flightId)\":[0-9.a-z]+,"), "")
+        for (gone in listOf("maxAltitudeM", "maxSpeedMps", "flightId")) assertTrue(gone !in older, gone)
+        file.writeText(older)
+        val old = log(file).landings.value.first()
+        assertEquals(saved.id, old.id)
+        assertNull(old.maxAltitudeM)
+        assertNull(old.flightId)
+        assertNull(SavedLandingText.peakLine(old, UnitSystem.IMPERIAL))
+    }
+
+    /**
+     * #2210: the flight ID a base station relays stays with the landing. It
+     * comes on one frame in a few, and a frame without it changes nothing.
+     */
+    @Test
+    fun theFlightIdHeard_isKept() {
+        runTest {
+            val file = tempFile()
+            val log = log(file)
+            fun heard(st: String, fs: Int, rest: String) {
+                nowMs += 500
+                log.noteFrame(frame("{\"st\":\"$st\",\"fs\":$fs$rest}"), key)
+            }
+            heard("READY", 0, ",\"fid\":528")
+            // Two: the record is in the list once a frame has changed it.
+            repeat(2) { heard("INFLIGHT", 1, "") }
+            log.flush()
+            assertNull(log.landings.value.single().flightId, "the one heard on the pad was another record's")
+            heard("INFLIGHT", 1, ",\"fid\":529")
+            heard("INFLIGHT", 1, ",\"fid\":0")
+            heard("INFLIGHT", 1, ",\"fid\":70000")
+            heard("LANDED", 1545, "")
+            log.flush()
+            runCurrent()
+            assertEquals(529, log(file).landings.value.first().flightId)
+            assertTrue("\"flightId\":529" in file.readText())
+        }
+    }
+
     /** The list's words, in feet. */
     @Test
     fun rowsRead_inFeet() = runTest {
@@ -232,7 +303,16 @@ class LandingLogTest {
             "Last heard 12 min ago, 394 ft up",
             SavedLandingText.heardLine(l, nowMs + 720_000, null, null, UnitSystem.IMPERIAL),
         )
-        assertEquals("±100 ft, predicted from 394 ft up", SavedLandingText.predictionLine(l.prediction!!, UnitSystem.IMPERIAL))
+        val p = l.prediction!!
+        assertEquals(
+            "Predicted landing ±100 ft, predicted from 394 ft up",
+            SavedLandingText.predictionLine(p, UnitSystem.IMPERIAL),
+        )
+        // A rough one claims no radius, and says so.
+        assertEquals(
+            "Rough predicted landing, predicted from 394 ft up",
+            SavedLandingText.predictionLine(p.copy(radiusM = 0.0), UnitSystem.IMPERIAL),
+        )
         assertTrue(SavedLandingText.launchLine(l, ZoneOffset.UTC).startsWith("Launched "))
         assertEquals("3 h 5 min", SavedLandingText.age((3 * 3600 + 5 * 60) * 1000L))
     }
@@ -252,20 +332,20 @@ class LandingLogTest {
                 override fun saveActiveId(id: String?) { this.id = id }
             }) { 1_000 }
             val rocket = store.addRocket("Log")
-            store.setActive(assertNotNull(store.moveBoard("u", rocket.id)).id)
-            val predictor = LandingPredictor(backgroundScope, windFetcher = { _, _ -> null }, clock = { nowMs })
+            store.moveBoard("a1b2c3d4", rocket.id)
+            val predictor = LandingPredictor(backgroundScope, KnownDeviceStore(InMemoryKnownStorage()), windFetcher = { _, _ -> null }, clock = { nowMs })
             val fw = FakeFirmware(backgroundScope)
             val session = DeviceSession(scope = backgroundScope, transport = fw, connectedDeviceName = "TR-R-Log", clock = { nowMs })
             session.start()
             predictor.onPrediction = { p, f, s -> s?.let { LandingLog.keyFor(it, f) }?.let { log.notePrediction(p, f, it) } }
             predictor.attach(session, store, deviceKey = "dev:log")
             runCurrent()
+            fw.emitTelemetryJson(FakeFirmware.DEFAULT_IDENTITY_JSON)   // Board ID 3
+            runCurrent()
 
-            // The session has no identity readback here, so the frames name the
-            // rocket the way a base station's relay does ("rid").
             log.noteFrame(descent(39.002, 300.0), RocketKey(0, 3))
             predictor.handleTelemetry(
-                frame("""{"st":"INFLIGHT","fs":1537,"rid":3,"lat":39.002,"lon":-76.1,"nsat":8,"palt":300.0,"arate":-20.0}"""),
+                frame("""{"st":"INFLIGHT","fs":1537,"lat":39.002,"lon":-76.1,"nsat":8,"palt":300.0,"arate":-20.0}"""),
             )
             log.flush()
             val saved = log.landings.value.single()

@@ -121,6 +121,7 @@ final class RocketUpdateSessionFlowTests: XCTestCase {
             init(_ rocket: FakeRocket) { self.rocket = rocket }
 
             var isConnected = true
+            var isBaseStation: Bool { false }
             var otaStatus: OTAStatusUpdate?
             var otaMaxChunkSize = 507
             var unitID: String { "u1" }
@@ -461,6 +462,19 @@ final class RocketUpdateSessionFlowTests: XCTestCase {
         XCTAssertTrue({ if case .failed = session.phase { return true }; return false }())
     }
 
+    func testNotConnected_saysSoAndRecordsNothing() async throws {
+        let rocket = FakeRocket(oc: oldOC, fc: oldFC)
+        rocket.link = nil
+        let store = RocketUpdateStore(directory: nil)
+        let session = make(rocket, store: store)
+
+        session.start(oc: espImage(newOC), fc: espImage(newFC), target: newTarget, mode: .full)
+        try await waitUntil("the run ends") { isTerminal(session.phase) }
+
+        XCTAssertEqual(session.phase, .failed("The board is not connected."))
+        XCTAssertNil(store.record(for: "u1"))
+    }
+
     // MARK: - Finishing
 
     func testFinish_afterTheOutComputerLanded_flashesOnlyTheFlightComputer() async throws {
@@ -503,10 +517,7 @@ final class RocketUpdateSessionFlowTests: XCTestCase {
         let rocket = FakeRocket(oc: newOC, fc: oldFC)
         let session = make(rocket, store: RocketUpdateStore(directory: nil))
         session.finish()
-        guard case .failed(let reason) = session.phase else {
-            return XCTFail("expected a refusal, got \(session.phase)")
-        }
-        XCTAssertTrue(reason.contains("no unfinished update"), reason)
+        XCTAssertEqual(session.phase, .failed("There is no unfinished update for this board on this phone."))
     }
 
     func testDiscard_dropsTheRecord_liftsTheHold_andLetsTheSyncerSend() {

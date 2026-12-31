@@ -27,15 +27,21 @@ from plot_flight_data_mini import (  # noqa: E402
     get_array,
 )
 
+from .. import radio_logs
 from ..flight import Flight
 from ..registry import AnalysisResult
 from .power import chatter_in_flight
 
 OK, CHECK, PROBLEM = "OK", "CHECK", "PROBLEM"
 
-# A 2S lithium pack: 7.4 V nominal, 6.0 V is empty and unhealthy under load.
+# A 2S LiPo or Li-ion pack: 7.4 V nominal, 6.0 V is empty and unhealthy under load.
 BATT_LOW_V = 7.0
 BATT_CRITICAL_V = 6.6
+# A 2S LiFePO4 pack rests near 6.6 V. Low is the app's own "Do not fly" line
+# (BatteryType.h, kLfpMinV); critical is where a Beetle V4's pack switch opens
+# (calculated, not measured on a board).
+LIFEPO4_LOW_V = 6.4
+LIFEPO4_CRITICAL_V = 5.74
 # Below this many satellites a fix is not trustworthy for recovery.
 SATS_MIN = 6
 PDOP_MAX = 5.0
@@ -56,13 +62,17 @@ def _battery(recs, flight: Optional[Flight] = None) -> Optional[dict[str, Any]]:
 
     low = float(np.min(v))
     detail = f"{low:.2f} V lowest, {float(v[-1]):.2f} V at the end"
+    # The log says when the pack is a LiFePO4 one, which has no percentage.
+    lifepo4 = bool(pw[-1].get("lifepo4"))
     soc = get_array(pw, "soc")
-    if soc.size:
+    if lifepo4:
+        detail += " · LiFePO4"
+    elif soc.size:
         detail += f" · {float(soc[-1]):.0f}% charge remaining"
 
-    if low < BATT_CRITICAL_V:
+    if low < (LIFEPO4_CRITICAL_V if lifepo4 else BATT_CRITICAL_V):
         return _verdict(PROBLEM, detail + " — the pack sagged below a safe level under load")
-    if low < BATT_LOW_V:
+    if low < (LIFEPO4_LOW_V if lifepo4 else BATT_LOW_V):
         return _verdict(CHECK, detail + " — charge before the next flight")
 
     # A pack can be full and still be about to disconnect. A single-sample
@@ -134,11 +144,10 @@ def _logging(recs, stats) -> Optional[dict[str, Any]]:
 
 
 def _radio(flight) -> Optional[dict[str, Any]]:
-    # #850: ground-station logs are binary now; older ones are CSV. Globbing
-    # only .csv reported "no ground-station log" for every post-#850 flight —
-    # a missing check that looks exactly like a check that passed.
-    logs = sorted(list(flight.bin_path.parent.glob("lora_*.bin"))
-                  + list(flight.bin_path.parent.glob("lora_*.csv")))
+    # #2210: the logs that are of THIS flight, as the Radio Link section
+    # picks them. Counting every log in the folder said "telemetry captured"
+    # of a flight whose only neighbour was another flight's log.
+    logs = radio_logs.base_logs(flight)
     if not logs:
         return None
     return _verdict(OK, f"telemetry captured in {len(logs)} ground-station log"

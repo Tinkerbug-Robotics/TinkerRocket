@@ -6,12 +6,12 @@
 //  in one place so the sheet and its tests agree.  Android twin:
 //  `settingsAccess()` in core/protocol SettingsAccess.kt.
 //
-//  The sheet used to have two separate gates.  "Rocket is off" swapped the
+//  The sheet used to have two separate gates.  "Flight computer is off" swapped the
 //  config sections out and kept Firmware.  INITIALIZATION laid a full-sheet
 //  "Initializing…" overlay over everything, Firmware included, and over the
 //  rocket-off view too (a rail-off FC reads INITIALIZATION as often as not).
 //  The overlay was the bug reported 2026-10-16: an FC stuck on "Starting
-//  sensors" locked out Settings → Firmware → Update firmware…, which is the
+//  sensors" locked out Settings → Firmware, which is the
 //  one way to replace a bad FC image without opening the airframe.
 //
 //  The rule now is the one the rocket actually imposes.  The settings the
@@ -54,7 +54,7 @@ enum SettingsAccess: Equatable {
                          state: String,
                          bootStepReported: Bool,
                          firmwareUpdateHeld: Bool = false) -> SettingsAccess {
-        // Offline, profile edits are saved and pushed on a later connect. A base
+        // Offline, edits are saved and sent on a later connect. A base
         // station has its own read-only layout, and its relayed telemetry never
         // carries pwr_pin_on (the LoRa packet has no room), so a gate scoped
         // to it would lock its Settings for good.

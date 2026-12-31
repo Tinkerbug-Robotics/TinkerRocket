@@ -12,11 +12,17 @@ import MapKit
 
 /// Annotation subclass so the renderer can tell rocket vs predicted-landing
 /// pins apart by type, without smuggling a flag through the subtitle.
-private final class PredictedLandingAnnotation: MKPointAnnotation {}
+private final class PredictedLandingAnnotation: MKPointAnnotation {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
+}
 
 /// A saved landing's pin (`LandingLog`): purple, so it never reads as the
 /// live rocket (red/orange) or the live prediction (green).
 fileprivate final class SavedLandingAnnotation: MKPointAnnotation {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
+
     var predicted = false
 }
 
@@ -27,6 +33,9 @@ private let savedLandingCircleTitle = "saved-landing"
 /// One rocket's pin. `focused` (the base station's followed rocket, or the
 /// direct link) draws red and on top; the others draw orange.
 fileprivate final class RocketPinAnnotation: MKPointAnnotation {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
+
     var focused = false
 }
 
@@ -56,7 +65,9 @@ protocol RocketMapSurface: AnyObject {
     var drawnOverlays: [MKOverlay] { get }
     func addAnnotation(_ annotation: MKAnnotation)
     func removeAnnotation(_ annotation: MKAnnotation)
-    func addOverlay(_ overlay: MKOverlay)
+    /// Always `.aboveLabels`: the USGS tiles are on that level, and they hide
+    /// whatever is on the level under it, where a plain `addOverlay` puts it.
+    func addOverlay(_ overlay: MKOverlay, level: MKOverlayLevel)
     func removeOverlays(_ overlays: [MKOverlay])
     /// Re-style a pin already on the map after its focus changed. Marker
     /// views do not observe custom annotation properties, and re-adding the
@@ -341,7 +352,7 @@ struct RocketMapView: UIViewRepresentable {
                 let c = MKCircle(center: CLLocationCoordinate2D(latitude: k.lat, longitude: k.lon),
                                  radius: k.radius)
                 c.title = savedLandingCircleTitle
-                mapView.addOverlay(c)
+                mapView.addOverlay(c, level: .aboveLabels)
             }
 
             // Uncertainty circle (#191).  Added before the descent polyline
@@ -349,13 +360,13 @@ struct RocketMapView: UIViewRepresentable {
             if let k = newCircle {
                 mapView.addOverlay(MKCircle(
                     center: CLLocationCoordinate2D(latitude: k.lat, longitude: k.lon),
-                    radius: k.radius))
+                    radius: k.radius), level: .aboveLabels)
             }
             if descentTrack.count >= 2 {
                 var coords = descentTrack
                 let line = MKPolyline(coordinates: &coords, count: coords.count)
                 line.title = "predicted-descent"
-                mapView.addOverlay(line)
+                mapView.addOverlay(line, level: .aboveLabels)
             }
         }
 
@@ -432,6 +443,8 @@ struct RocketMapView: UIViewRepresentable {
                     view?.glyphImage = UIImage(systemName: "flag.fill")
                     view?.markerTintColor = .systemGreen
                     view?.canShowCallout = true
+                    // Or MapKit leaves it out next to a rocket's pin.
+                    view?.displayPriority = .required
                 } else {
                     view?.annotation = annotation
                 }
@@ -506,7 +519,7 @@ struct MapView: View {
     @AppStorage("showSavedLandings") private var showSavedLandings = false
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
-    @State private var tileSource: TileSource = .appleHybrid
+    @StateObject private var layer = MapLayer()
     // Only a placeholder until onAppear picks the rocket or the phone; it is
     // never what the flyer sees unless both are unavailable.
     @State private var region = MKCoordinateRegion(
@@ -554,7 +567,7 @@ struct MapView: View {
             // would freeze at whatever it was on the most recent re-render.
             TimelineView(.periodic(from: .now, by: 1.0)) { context in
                 RocketMapView(
-                    tileSource: $tileSource,
+                    tileSource: layer.selection,
                     rocketCoordinate: rocketCoordinate,
                     rocketSubtitle: markerSubtitle(now: context.date),
                     rocketPins: rocketPins(now: context.date),
@@ -572,28 +585,38 @@ struct MapView: View {
             }
             .ignoresSafeArea(edges: .bottom)
 
-            // Top-leading staleness badge — only shown while a prediction
-            // exists.  Ticks with the same TimelineView upstream so the
-            // age string stays live.
-            if landingPredictor.prediction != nil {
-                TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                    predictionBadge(now: context.date)
+            // Under each other, clear of the buttons at the top right.
+            VStack(alignment: .leading, spacing: 6) {
+                // Staleness badge — only shown while a prediction exists.
+                // Ticks once a second so the age string stays live.
+                if landingPredictor.prediction != nil {
+                    TimelineView(.periodic(from: .now, by: 1.0)) { context in
+                        predictionBadge(now: context.date)
+                    }
                 }
-                .padding(.leading, 12)
-                .padding(.top, 12)
-                .frame(maxWidth: .infinity, alignment: .topLeading)
+                if let fix = device.lastValidRocketFix {
+                    RocketPlate(name: rocketPins(now: Date())?.first(where: \.focused)?.title, fix: fix,
+                                phone: locationManager.userLocation,
+                                padGapMs: { device.focusedPadGapMs })
+                }
             }
+            // Larger than this, the two cover the rocket in the middle of the map.
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            .padding(.leading, 12)
+            .padding(.top, 12)
+            .padding(.trailing, 68)
+            .frame(maxWidth: .infinity, alignment: .topLeading)
 
-            // Offline indicator (top-center) when there's no connection.
+            // Offline indicator, out of the plates' way (as on Android).
             OfflinePill()
-                .padding(.top, 12)
-                .frame(maxWidth: .infinity, alignment: .top)
+                .padding(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
 
             // Active source + attribution, so it's clear which provider renders.
             // The name carries the "(online)" marker too: this plate is the
             // one place the active basemap is always visible, so it is where
             // "this will go blank out of signal" belongs.
-            MapSourcePlate(tileSource: tileSource)
+            MapSourcePlate(tileSource: layer.source)
             .padding(.leading, 12)
             .padding(.bottom, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
@@ -602,7 +625,7 @@ struct MapView: View {
             VStack(spacing: 12) {
                 // Map source picker + offline downloads (shared with Drift
                 // Cast and the Saved Landings screen).
-                MapSourceMenu(tileSource: $tileSource, showOfflineMaps: $showOfflineMaps)
+                MapSourceMenu(tileSource: layer.selection, showOfflineMaps: $showOfflineMaps)
 
                 // Re-center on rocket — and resume following it (#1068).
                 Button(action: {
@@ -622,6 +645,7 @@ struct MapView: View {
             .padding(.top, 12)
         }
         .onChange(of: device.lastValidRocketFix) { _ in
+            layer.isAbout(rocketCoordinate)
             if !hasInitializedRegion {
                 centerOnRocket()
                 hasInitializedRegion = true
@@ -637,10 +661,18 @@ struct MapView: View {
             // A cold GPS lands well after the map does; take the first fix,
             // but never over a rocket we are already showing.
             if rocketCoordinate == nil { centerOnPhone() }
+            layer.isAbout(rocketCoordinate ?? locationManager.userLocation)
+        }
+        // Offline with no fix at all: the saved area, until there is one.
+        .onReceive(layer.$area) { area in
+            guard let area, rocketCoordinate == nil, !hasCenteredOnPhone else { return }
+            region = area.mapRegion
         }
         .onAppear {
+            locationManager.ask()
             centerOnRocket()
             if rocketCoordinate == nil { centerOnPhone() }
+            layer.isAbout(rocketCoordinate ?? locationManager.userLocation)
         }
         .sheet(isPresented: $showOfflineMaps) {
             OfflineMapsView(suggestedCenter: region.center)
@@ -653,18 +685,21 @@ struct MapView: View {
     private func predictionBadge(now: Date) -> some View {
         if let p = landingPredictor.prediction {
             let age = max(0, now.timeIntervalSince(p.sampleAt))
-            let color: Color = {
-                if p.snapshotSource == .latched { return .orange }
-                if age < 5  { return .green }
-                if age < 30 { return .yellow }
-                return .red
-            }()
+            let color: Color = p.snapshotSource == .latched
+                ? .orange : AgeGrade.of(ageS: age, padGapMs: device.focusedPadGapMs).color
             HStack(spacing: 6) {
                 Image(systemName: "flag.fill")
                     .foregroundColor(color)
-                Text("Predicted landing • T+\(formatAge(Int(age))) ago")
-                    .font(.caption.monospacedDigit())
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(DriftPredictionText.title(radiusM: p.uncertaintyMeters, system: unitSystem))
+                        .font(.caption.weight(.semibold))
+                    ForEach(DriftPredictionText.lines(ageS: Int(age), landed: p.snapshotSource == .latched,
+                                                      rough: p.isRough, winds: p.hasWinds), id: \.self) {
+                        Text($0).font(.caption2.monospacedDigit())
+                    }
+                }
             }
+            .accessibilityElement(children: .combine)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(.ultraThinMaterial)
@@ -677,10 +712,9 @@ struct MapView: View {
     private func predictedSubtitle(now: Date) -> String? {
         guard let p = landingPredictor.prediction else { return nil }
         let age = max(0, Int(now.timeIntervalSince(p.sampleAt)))
-        let basis = (p.snapshotSource == .latched) ? "latched" : "live"
-        let r = p.uncertaintyMeters
-        let radius = r > 0 ? String(format: " ±%.0f m", r) : ""
-        return "From telemetry \(formatAge(age)) ago (\(basis))\(radius)"
+        return DriftPredictionText.lines(ageS: age, landed: p.snapshotSource == .latched,
+                                         rough: p.isRough, winds: p.hasWinds)
+            .joined(separator: " · ")
     }
 
     /// Polyline coordinates for the predicted descent track.  The track
@@ -733,12 +767,14 @@ struct MapView: View {
 
     private func fixSubtitle(_ fix: LastValidRocketFix, now: Date) -> String {
         let age = max(0, Int(now.timeIntervalSince(fix.fixDate)))
-        return "\(fix.numSats) sats • \(formatAge(age)) ago"
+        // 0: a fix the base station remembered, which does not say.
+        return (fix.numSats > 0 ? "\(fix.numSats) sats • " : "") + "\(formatAge(age)) ago"
     }
 
-    /// A pin for every rocket on the dashboard that has a latched fix, titled
-    /// with its name; the one this screen's link follows is highlighted.
-    /// Read from the fleet's fix cache, filtered to the dashboard's own keys —
+    /// A pin for every rocket of the dashboard that has a latched fix, titled
+    /// with its name; the one this screen's link follows is highlighted.  A
+    /// hidden one too: Hide takes a row away, and the pin is how the rocket is
+    /// found.  Read from the fleet's fix cache, filtered to these rockets' keys:
     /// the cache also holds entries recorded under network 0 before an
     /// identity readback, which must not draw a second pin.
     private func rocketPins(now: Date) -> [RocketMapPin]? {
@@ -746,7 +782,7 @@ struct MapView: View {
         let focused: RocketKey? = device.isBaseStation
             ? device.focusRocketID.map { RocketKey(networkID: device.networkID, rocketID: $0) }
             : (device.rocketID > 0 ? RocketKey(networkID: device.networkID, rocketID: device.rocketID) : nil)
-        return Self.rocketPins(for: fleet.dashboardRockets, fixes: fleet.lastValidRocketFixes,
+        return Self.rocketPins(for: fleet.scopedRockets, fixes: fleet.lastValidRocketFixes,
                                focused: focused) { fixSubtitle($0, now: now) }
     }
 
@@ -767,6 +803,57 @@ struct MapView: View {
     private func formatAge(_ seconds: Int) -> String {
         if seconds < 60 { return "\(seconds)s" }
         return formatElapsed(seconds: seconds)
+    }
+}
+
+// MARK: - Where the rocket is, in words
+
+/// The followed rocket's last fix, to walk to and to read out over the radio
+/// (#2157 `T06-S7`). A tap copies or shares the position.
+struct RocketPlate: View {
+    /// Nil or empty: the only rocket, or one without a name.
+    let name: String?
+    let fix: LastValidRocketFix
+    let phone: CLLocationCoordinate2D?
+    /// The spacing the rocket keeps between frames right now; read again on every tick.
+    var padGapMs: () -> Int = { 0 }
+    @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
+
+    var body: some View {
+        let position = RocketPlateText.position(fix)
+        Menu {
+            Button { UIPasteboard.general.string = position } label: {
+                Label("Copy Position", systemImage: "doc.on.doc")
+            }
+            ShareLink(item: position) { Label("Share Position", systemImage: "square.and.arrow.up") }
+        } label: {
+            // Inside the label: the open menu is not rebuilt every second.
+            TimelineView(.periodic(from: .now, by: 1.0)) { plate(position, now: $0.date) }
+        }
+    }
+
+    private func plate(_ position: String, now: Date) -> some View {
+        let age = max(0, now.timeIntervalSince(fix.fixDate))
+        return HStack(spacing: 6) {
+            Image(systemName: "mappin").foregroundColor(AgeGrade.of(ageS: age, padGapMs: padGapMs()).color)
+            VStack(alignment: .leading, spacing: 2) {
+                if let name, !name.isEmpty { Text(name).font(.caption.weight(.semibold)) }
+                Text(RocketPlateText.lastFix(ageS: age, sats: fix.numSats)).font(.caption2.monospacedDigit())
+                if let phone {
+                    Text(RocketPlateText.away(.init(from: phone, to: fix.coordinate), system: unitSystem))
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                }
+                Text(position).font(.system(.caption2, design: .monospaced))
+            }
+            .multilineTextAlignment(.leading)
+        }
+        .foregroundColor(.primary)
+        .accessibilityElement(children: .combine)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.ultraThinMaterial)
+        .cornerRadius(8)
+        .shadow(radius: 2)
     }
 }
 

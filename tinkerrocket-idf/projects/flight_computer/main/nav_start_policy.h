@@ -198,6 +198,45 @@ inline bool fixesHeldOut(bool degraded_started, RocketState state)
     return degraded_started && (state == INFLIGHT || state == LANDED);
 }
 
+// Why the filter is on a start without GNSS, for FC_STATUS_MSG v7
+// (FCS_NO_GNSS_WHY_*, RocketComputerTypes.h): SH_GNSS_ABSENT in the health word
+// says only that it is, and since #1762 a working receiver indoors gets it as a
+// dead one does.
+//
+//   degraded_started  gnss_absent_flight: the start without GNSS stands
+//   receiver_absent   gnss_absent_mode, latched at boot: the receiver failed
+//                     its bring-up, or this image only logs it
+//   receiver_online   isGnssOnline(): it came up.  With receiver_absent, that
+//                     is the one this image only logs
+//   receiver_wanted   gnssWantedThisBoot(): false when a crash restart left it
+//                     out, or the build has none
+//   last_heard_ms     millis() of the last thing it sent, a fix or not; 0 never
+//
+// A bring-up that passed does not prove a receiver: the gnss-sdr-dev board's
+// driver, and a raw receiver's on a reboot in flight, come up with nothing on
+// J1.  So "it answers" is said only of one heard in the last kReceiverSilentMs.
+// Every receiver sends without a fix: a u-blox, a mosaic-G5 and a PX1105R or
+// PX100 their epoch, the gnss-sdr-dev board its status once a second.  30 s is
+// as long as the raw drivers look for theirs, so one that is still starting, or
+// a u-blox setting itself up again after a gap (ublox_link_watch.h, seconds), is
+// not called silent; until then after boot nothing is said of one never heard.
+static constexpr uint32_t kReceiverSilentMs = 30000u;
+
+inline uint8_t noGnssWhy(bool degraded_started, bool receiver_absent, bool receiver_online, bool receiver_wanted,
+                         uint32_t last_heard_ms, uint32_t now_ms)
+{
+    if (!degraded_started)
+        return FCS_NO_GNSS_WHY_NONE;
+    if (!receiver_wanted || (receiver_absent && receiver_online))
+        return FCS_NO_GNSS_WHY_LEFT_OUT;
+    if (receiver_absent || !receiver_online)
+        return FCS_NO_GNSS_WHY_NO_ANSWER;
+    if (last_heard_ms == 0)
+        return now_ms < kReceiverSilentMs ? FCS_NO_GNSS_WHY_NONE : FCS_NO_GNSS_WHY_NO_ANSWER;
+    return (uint32_t)(now_ms - last_heard_ms) < kReceiverSilentMs ? FCS_NO_GNSS_WHY_NO_FIX
+                                                                  : FCS_NO_GNSS_WHY_NO_ANSWER;
+}
+
 // The snapshot's ekf_initialized byte (RocketComputerTypes.h SNAP_EKF_*): the
 // filter started, and whether on a degraded start, so a reboot in flight
 // keeps it. Every older writer wrote 0 or 1: started on fixes, as restored

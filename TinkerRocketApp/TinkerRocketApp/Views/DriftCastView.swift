@@ -48,44 +48,7 @@ struct DriftCastMapView: UIViewRepresentable {
         }
         context.coordinator.basemap.apply(tileSource, to: mapView)
 
-        // Update annotations
-        mapView.removeAnnotations(mapView.annotations)
-
-        if let coord = launchCoord {
-            let ann = MKPointAnnotation()
-            ann.coordinate = coord
-            ann.title = "Launch Pad"
-            ann.subtitle = "launch"
-            mapView.addAnnotation(ann)
-        }
-        if let coord = landingCoord {
-            let ann = MKPointAnnotation()
-            ann.coordinate = coord
-            ann.title = landingTitle
-            ann.subtitle = "landing"
-            mapView.addAnnotation(ann)
-        }
-        if let coord = flightStabilizationCoord {
-            let ann = MKPointAnnotation()
-            ann.coordinate = coord
-            ann.title = "Flight Stabilization Point"
-            ann.subtitle = "flight stabilization"
-            mapView.addAnnotation(ann)
-        }
-
-        // Update DATA overlays only; leave the basemap tile overlay in place.
-        mapView.removeOverlays(mapView.overlays.filter { !($0 is MKTileOverlay) })
-
-        if descentTrack.count > 1 {
-            let polyline = MKPolyline(coordinates: descentTrack, count: descentTrack.count)
-            polyline.title = "descent"
-            mapView.addOverlay(polyline)
-        }
-        if boostLine.count == 2 {
-            let polyline = MKPolyline(coordinates: boostLine, count: 2)
-            polyline.title = "boost"
-            mapView.addOverlay(polyline)
-        }
+        context.coordinator.sync(self, on: mapView)
 
         // Update region if significantly different
         let centerDelta = abs(mapView.region.center.latitude - region.center.latitude) +
@@ -100,13 +63,56 @@ struct DriftCastMapView: UIViewRepresentable {
     }
 
     class Coordinator: NSObject, MKMapViewDelegate {
+        // The swiftlang/swift#87316 workaround, see BLEFleet.
+        nonisolated deinit {}
+
         var parent: DriftCastMapView
         var userIsInteracting = false
         /// Shared basemap overlay controller (aligns Drift Cast with Rocket Map).
         let basemap = BasemapOverlayController()
 
+        /// The pins on the map, by kind.
+        private var pins: [String: MKPointAnnotation] = [:]
+        /// The lines on the map: [latitude, longitude] of each point.
+        private var lines: [[[Double]]] = [[], []]
+
         init(_ parent: DriftCastMapView) {
             self.parent = parent
+        }
+
+        /// The screen is drawn again with every turn of the phone (its compass),
+        /// so only what changed is touched: a pin that is taken off the map and
+        /// put back blinks (owner, 2026-12-30).
+        func sync(_ new: DriftCastMapView, on mapView: RocketMapSurface) {
+            for (kind, title, coord) in [("launch", "Launch Pad", new.launchCoord),
+                                         ("landing", new.landingTitle, new.landingCoord),
+                                         ("flight stabilization", "Flight Stabilization Point", new.flightStabilizationCoord)] {
+                if let coord, let pin = pins[kind] {
+                    if !RocketMapView.sameCoordinate(pin.coordinate, coord) { pin.coordinate = coord }
+                    if pin.title != title { pin.title = title }
+                } else if let coord {
+                    let pin = MKPointAnnotation()
+                    pin.coordinate = coord
+                    pin.title = title
+                    pin.subtitle = kind
+                    pins[kind] = pin
+                    mapView.addAnnotation(pin)
+                } else if let pin = pins.removeValue(forKey: kind) {
+                    mapView.removeAnnotation(pin)
+                }
+            }
+
+            let wanted = [("descent", new.descentTrack), ("boost", new.boostLine)]
+            let newLines = wanted.map { $0.1.map { [$0.latitude, $0.longitude] } }
+            guard newLines != lines else { return }
+            lines = newLines
+            // The basemap's tiles stay.
+            mapView.removeOverlays(mapView.drawnOverlays.filter { !($0 is MKTileOverlay) })
+            for (kind, points) in wanted where points.count > 1 {
+                let line = MKPolyline(coordinates: points, count: points.count)
+                line.title = kind
+                mapView.addOverlay(line, level: .aboveLabels)
+            }
         }
 
         @objc func handleTap(_ gesture: UITapGestureRecognizer) {
@@ -227,7 +233,12 @@ struct Trajectory3DView: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
-    class Coordinator { var lastHash = "" }
+    class Coordinator {
+        // The swiftlang/swift#87316 workaround, see BLEFleet.
+        nonisolated deinit {}
+
+        var lastHash = ""
+    }
 
     // MARK: - Geo Conversion
 
@@ -501,7 +512,7 @@ struct DriftCastView: View {
     /// with no live device (#42).  Only "Send to Unit" needs a connection, and
     /// that control (DriftCastSendButton) is shown only when a device exists.
     var device: BLEDevice?
-    /// The rocket the cast is for (from a board's Flight stabilization settings); nil =
+    /// The rocket the cast is for (from a rocket's Flight stabilization settings); nil =
     /// the active board's rocket.
     var rocketId: UUID? = nil
     @Environment(\.dismiss) var dismiss
@@ -519,7 +530,7 @@ struct DriftCastView: View {
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
     // Map state
-    @State private var tileSource: TileSource = .appleHybrid
+    @StateObject private var layer = MapLayer()
     @State private var showOfflineMaps = false
     /// Per-open guard: auto-seed launch/landing + map from the first GPS fix
     /// once each time the view opens, unless the user has already acted.
@@ -605,10 +616,14 @@ struct DriftCastView: View {
         guard let _ = Double(launchLat), let _ = Double(launchLon),
               let _ = Double(landingLat), let _ = Double(landingLon),
               let a = Double(apogeeFt), a > 0,
-              let d = Double(drogueRate), d > 0,
               let m = Double(mainRate), m > 0,
-              let md = Double(mainDeploy), md > 0,
               let ms = Double(maxSteering), ms > 0 else {
+            return false
+        }
+        // The two fields a rocket with no drogue does not show.
+        guard castHasDrogue else { return true }
+        guard let d = Double(drogueRate), d > 0,
+              let md = Double(mainDeploy), md > 0 else {
             return false
         }
         return true
@@ -641,8 +656,16 @@ struct DriftCastView: View {
                 }
             }
             .onAppear {
+                locationManager.ask()
                 locationManager.startUpdates()
                 seedFromRocket()
+                layer.isAbout(launchCoord)
+            }
+            .onChange(of: launchLat) { _ in layer.isAbout(launchCoord) }
+            .onChange(of: launchLon) { _ in layer.isAbout(launchCoord) }
+            // Offline with no pad yet: the saved area.
+            .onReceive(layer.$area) { area in
+                if let area, launchCoord == nil { mapRegion = area.mapRegion }
             }
             .onDisappear { locationManager.stopUpdates() }
             // Seed from the first GPS fix once per open: the launch point every
@@ -687,7 +710,7 @@ struct DriftCastView: View {
 
                 // Basemap source + offline downloads (shared with Rocket Map).
                 Menu {
-                    Picker("Map source", selection: $tileSource) {
+                    Picker("Map source", selection: layer.selection) {
                         ForEach(TileSource.allCases) { src in
                             Label(src.pickerLabel, systemImage: src.symbol).tag(src)
                         }
@@ -729,7 +752,7 @@ struct DriftCastView: View {
                         .padding(.horizontal)
                 } else {
                     DriftCastMapView(
-                        tileSource: $tileSource,
+                        tileSource: layer.selection,
                         launchCoord: launchCoord,
                         landingCoord: landingCoord,
                         flightStabilizationCoord: flightStabilizationCoord,
@@ -768,9 +791,19 @@ struct DriftCastView: View {
             // Flight parameters
             sectionCard(title: "Flight Parameters") {
                 paramRow(label: "Apogee", value: $apogeeFt, unit: "ft AGL")
-                paramRow(label: "Drogue rate", value: $drogueRate, unit: "fps")
-                paramRow(label: "Main rate", value: $mainRate, unit: "fps")
-                paramRow(label: "Main deploy", value: $mainDeploy, unit: "ft")
+                // A rocket with no drogue (its Recovery's Drogue switch) comes
+                // down at one rate.
+                if castHasDrogue {
+                    paramRow(label: "Drogue rate", value: $drogueRate, unit: "fps")
+                    paramRow(label: "Main rate", value: $mainRate, unit: "fps")
+                    if let main = castMain {
+                        PyroMainRow(main: main)
+                    } else {
+                        paramRow(label: "Main deploy", value: $mainDeploy, unit: "ft")
+                    }
+                } else {
+                    paramRow(label: "Descent rate", value: $mainRate, unit: "fps")
+                }
                 if let r = castRocket {
                     Text("From \u{201C}\(r.name)\u{201D}; edits save to the rocket.")
                         .font(.caption2)
@@ -1009,10 +1042,17 @@ struct DriftCastView: View {
 
     // MARK: - Rocket sync (#191)
 
-    /// The rocket this cast is for: the one given, else the active board's.
+    /// The rocket this cast is for: the one given, else the active one.
     private var castRocket: Rocket? {
-        profileStore.rocket(rocketId ?? profileStore.activeProfile?.rocketId)
+        profileStore.rocket(rocketId ?? profileStore.activeId)
     }
+
+    /// Whether the cast flies two rates: the rocket's Drogue switch, and with
+    /// no rocket (the fields stand alone) always.
+    private var castHasDrogue: Bool { castRocket?.hasDrogue ?? true }
+
+    /// The pyro channel that has the say about its main deploy height.
+    private var castMain: PyroMain? { profileStore.settings(of: castRocket?.id)?.pyroMain }
 
     /// Mirror the rocket's recovery fields into the editable strings.
     /// Unconditional overwrite (unlike the GPS auto-seed): the rocket is the
@@ -1026,11 +1066,11 @@ struct DriftCastView: View {
         mainDeploy = formatFieldValue(r.mainDeployAltAglFt)
     }
 
-    /// Persist a parsed-valid field edit into the rocket (the store copies
-    /// recovery to each board's settings). Runs on every keystroke, so it
-    /// must be tolerant: unparseable or non-positive mid-edit strings are
-    /// ignored, and writing the value the rocket already holds is suppressed
-    /// (blocks the seeding echo and pointless updatedAt bumps / disk writes).
+    /// Persist a parsed-valid field edit into the rocket. Runs on every
+    /// keystroke, so it must be tolerant: unparseable or non-positive mid-edit
+    /// strings are ignored, and writing the value the rocket already holds is
+    /// suppressed (blocks the seeding echo and pointless updatedAt bumps / disk
+    /// writes).
     private func writeBackToRocket(_ kp: WritableKeyPath<Rocket, Double>, _ s: String) {
         guard let r = castRocket, let v = Double(s), v > 0, r[keyPath: kp] != v else { return }
         profileStore.updateRocket(r.id) { $0[keyPath: kp] = v }
@@ -1046,10 +1086,14 @@ struct DriftCastView: View {
         guard let laLat = Double(launchLat), let laLon = Double(launchLon),
               let ldLat = Double(landingLat), let ldLon = Double(landingLon),
               let apo = Double(apogeeFt),
-              let dRate = Double(drogueRate),
               let mRate = Double(mainRate),
-              let mDeploy = Double(mainDeploy),
               let maxSteer = Double(maxSteering) else { return }
+        // No drogue: the one rate above the main deploy altitude too, which
+        // then splits nothing.
+        let rocket = castRocket
+        let twoRates = rocket?.hasDrogue ?? true
+        guard let dRate = twoRates ? Double(drogueRate) : mRate,
+              let mDeploy = twoRates && castMain == nil ? Double(mainDeploy) : rocket?.mainDeployAltAglFt else { return }
 
         isComputing = true
         errorMessage = nil
@@ -1231,9 +1275,9 @@ private struct DriftCastSendButton: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            // Live FC-side target state (#435 decision 5): the connect-time
-            // profile push asserting its own target visibly wipes a
-            // previously sent Drift-Cast point right here.
+            // Live FC-side target state (#435 decision 5): the rocket's
+            // flight stabilization settings carry a target of their own, and sending them
+            // visibly wipes a previously sent Drift-Cast point right here.
             if let echo = device.flightStabilizationTargetEcho {
                 HStack {
                     Text("Unit target")
@@ -1248,7 +1292,7 @@ private struct DriftCastSendButton: View {
             // The flight computer's own word ("gen"), not the out computer's
             // copy: a lost flight stabilization send must not read as "on" here.
             if device.rocketConfig?.flightStabilizationEnabledOnFlightComputer == false {
-                Label("Rocket flight stabilization is OFF. Turn it on or the aim point won't fly.",
+                Label("Flight stabilization is OFF on this board. Turn it on or the aim point won't fly.",
                       systemImage: "exclamationmark.triangle")
                     .font(.caption)
                     .foregroundColor(.orange)
@@ -1303,8 +1347,9 @@ private struct DriftCastSendButton: View {
             EmptyView()
         case .confirmed:
             // "Accepted", never "locked": the FC re-converts against the
-            // frozen GNSS reference at launch, and a later profile push can
-            // still overwrite the point (watch the Unit target row).
+            // frozen GNSS reference at launch, and the rocket's flight stabilization
+            // settings, sent later, still overwrite the point (watch the Unit
+            // target row).
             Label("Rocket accepted the aim point for Station-Keep. A settings push or reboot clears it, so recheck Unit target before launch.",
                   systemImage: "checkmark.circle")
                 .font(.caption)
@@ -1316,7 +1361,7 @@ private struct DriftCastSendButton: View {
                 .foregroundColor(.red)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .sentUnconfirmedBS:
-            Label("Sent via base station. Delivery and acceptance UNCONFIRMED: the radio link has no acknowledgment. Verify over a direct connection, or fly the profile target.",
+            Label("Sent via base station. Delivery and acceptance UNCONFIRMED: the radio link has no acknowledgment. Verify over a direct connection, or fly the target in the rocket's settings.",
                   systemImage: "exclamationmark.triangle")
                 .font(.caption)
                 .foregroundColor(.orange)
@@ -1330,7 +1375,7 @@ private struct DriftCastSendButton: View {
             return String(format: "%.6f, %.6f (%@)", echo.lat, echo.lon,
                           UnitFormatter.altitude(Double(echo.altM), system: unitSystem))
         case FlightStabilizationTargetEcho.statusEnActive:
-            return "profile E/N point"
+            return "E/N point from the settings"
         default:
             return "none (overhead)"
         }

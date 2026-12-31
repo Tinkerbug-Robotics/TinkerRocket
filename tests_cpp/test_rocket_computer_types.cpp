@@ -58,13 +58,16 @@ TEST(RocketComputerTypes, KnownSizes) {
     // v6 appends the barometer's restarts (two counts and the chip ID the
     // last one read back); v5 (26 B) stays a length decoders and the out
     // computer must still accept.
-    EXPECT_EQ(sizeof(FcStatusData),    31u);
+    // v7 appends why the navigation filter started without GNSS (one byte);
+    // v6 (31 B) stays a length decoders and the out computer must still accept.
+    EXPECT_EQ(sizeof(FcStatusData),    32u);
     EXPECT_EQ(FC_STATUS_V1_SIZE,       5u);
     EXPECT_EQ(FC_STATUS_V2_SIZE,       7u);
     EXPECT_EQ(FC_STATUS_V3_SIZE,       23u);
     EXPECT_EQ(FC_STATUS_V4_SIZE,       24u);
     EXPECT_EQ(FC_STATUS_V5_SIZE,       26u);
     EXPECT_EQ(FC_STATUS_V6_SIZE,       31u);
+    EXPECT_EQ(FC_STATUS_V7_SIZE,       32u);
     EXPECT_EQ(offsetof(FcStatusData, time_us), 0u);
     EXPECT_EQ(offsetof(FcStatusData, flags),   4u);
     EXPECT_EQ(offsetof(FcStatusData, scap_mv), 5u);
@@ -78,9 +81,10 @@ TEST(RocketComputerTypes, KnownSizes) {
     EXPECT_EQ(offsetof(FcStatusData, baro_restarts), 26u);
     EXPECT_EQ(offsetof(FcStatusData, baro_restarts_ok), 28u);
     EXPECT_EQ(offsetof(FcStatusData, baro_chip_id), 30u);
+    EXPECT_EQ(offsetof(FcStatusData, no_gnss_why), 31u);
     EXPECT_EQ(sizeof(LoRaFrameHeader), 7u);   // #850: shared prefix, both frames
     EXPECT_EQ(sizeof(LoRaFastData),   55u);  // #850: 5-of-6 slots
-    EXPECT_EQ(sizeof(LoRaSlowData),   24u);  // #850: 1-of-6 slots; v6: + status; v7: + region
+    EXPECT_EQ(sizeof(LoRaSlowData),   27u);  // #850: 1-of-6 slots; v6: + status; v7: + region; v8: + pyro, + flight ID (#2210)
     EXPECT_EQ(sizeof(LoRaUplinkData), 13u);  // uplink RSSI/SNR log record (0xF9)
     EXPECT_EQ(sizeof(PyroFaultTripData), 13u);  // #1553 fault-current trip log record (0x94)
     EXPECT_EQ(sizeof(SupplyStatusData), 42u);   // #1409 supply status log record (0x70)
@@ -2486,7 +2490,7 @@ namespace fhss150 {
 // Production telemetry frame: sizeof(LoRaData), pinned at 65 by the
 // header's static_asserts (#191 repack: 65 B is airtime-identical to the
 // 66 B frame these numbers were derived at — LoRa symbol-block
-// quantization).  Growing the frame has a real regulatory cost — at 73 B
+// quantization).  Growing the frame has a real regulatory cost — at 56 B
 // the SF10/BW250 long-range rung crosses the FCC 400 ms occupancy line —
 // so the table below fails deliberately if it changes.
 // #850: budget against the LARGER of the two frames. Sizing the schedule
@@ -2519,8 +2523,13 @@ TEST(LoraTimeOnAir, PinsTheNumbersTheDwellTableRestsOn) {
     // The long-range rung. This is the number the whole frame budget exists to
     // protect: at 65 B it was 386 ms against a 390 ms dwell budget — 4 ms of
     // margin, which is why the #150 doc says frame growth "breaks this first".
-    // The two-frame split bought back 41 ms.
-    EXPECT_NEAR(telemToaMs(10, 250.0f), 345.0, 3.0);   // was 386
+    // The two-frame split bought back 41 ms, and the low data rate mode
+    // (LoraLowDataRate.h) spends them: 345 ms without it. At 56 B it is over.
+    EXPECT_EQ(telemToaMs(10, 250.0f), 386u);
+    EXPECT_GT(loraTimeOnAirMs(kTelemFrameLen + 1, 10, 250.0f, kCr, LORA_TELEM_PREAMBLE_SYMS),
+              LORA_HOP_DWELL_BUDGET_MS);
+    EXPECT_EQ(telemToaMs(11, 500.0f), 304u);   // not on here: it would be 366
+    EXPECT_EQ(telemToaMs(9, 125.0f), 366u);    // nor here: 427
     // SF11 @ BW250 still cannot fit even one packet in the budget.
     EXPECT_GT(telemToaMs(11, 250.0f), LORA_HOP_DWELL_BUDGET_MS);
 }
@@ -3236,29 +3245,32 @@ TEST(LoraHopModeSendAllowed, TheBaseIsNeverLooserThanTheRocket) {
 // exactly 22 bytes: the beacon fell through to the telemetry branch, read
 // ver_type from unit_name[2], failed the protocol-version check and was logged
 // as a firmware mismatch. That rocket never appeared in the BS's list. Since
-// v6 (SLOW 23 B, v5's 22 still read) both slow sizes are padded around, and
-// since v7 (SLOW 24 B) all three.
+// v6 (SLOW 23 B, v5's 22 still read) both slow sizes are padded around, since
+// v7 (SLOW 24 B) all three, and since v8 (SLOW 27 B) that one too: 25 and 26
+// are no frame's length (#2210), so a beacon of either goes out as it is.
 
 TEST(LoraBeaconPadBytes, NineteenCharacterNameIsThePathologicalCase) {
     // 3 + 19 == SIZE_OF_LORA_SLOW_V5: the exact reported collision; 3 + 20 is
     // v6's and 3 + 21 v7's, so all three step past all three.
     ASSERT_EQ(SIZE_OF_LORA_SLOW_V5, 22u);
     ASSERT_EQ(SIZE_OF_LORA_SLOW_V6, 23u);
-    ASSERT_EQ(SIZE_OF_LORA_SLOW, 24u);
+    ASSERT_EQ(SIZE_OF_LORA_SLOW_V7, 24u);
+    ASSERT_EQ(SIZE_OF_LORA_SLOW, 27u);
     EXPECT_EQ(loraBeaconPadBytes(3 + 19), 3u);
     EXPECT_EQ(loraBeaconPadBytes(3 + 20), 2u);
     EXPECT_EQ(loraBeaconPadBytes(3 + 21), 1u);
-    EXPECT_EQ(3 + 19 + loraBeaconPadBytes(3 + 19), 25u);
-    EXPECT_EQ(3 + 20 + loraBeaconPadBytes(3 + 20), 25u);
-    EXPECT_EQ(3 + 21 + loraBeaconPadBytes(3 + 21), 25u);
+    for (size_t n = 19; n <= 21; ++n) EXPECT_EQ(3 + n + loraBeaconPadBytes(3 + n), 25u) << n;
+    // 25 and 26 are free, and v8's own length steps past itself alone.
+    EXPECT_EQ(loraBeaconPadBytes(25), 0u);
+    EXPECT_EQ(loraBeaconPadBytes(26), 0u);
+    EXPECT_EQ(loraBeaconPadBytes(SIZE_OF_LORA_SLOW), 1u);
 }
 
 TEST(LoraBeaconPadBytes, OrdinaryNamesAreNotPadded) {
     // Padding costs a byte of airtime, so it must apply only where needed.
     for (size_t name_len = 1; name_len <= 20; ++name_len) {
         const size_t len = 3 + name_len;
-        if (len == SIZE_OF_LORA_SLOW || len == SIZE_OF_LORA_SLOW_V6 || len == SIZE_OF_LORA_SLOW_V5 ||
-            len == SIZE_OF_LORA_FAST) continue;
+        if (loraIsTelemetryLen(len)) continue;
         EXPECT_EQ(loraBeaconPadBytes(len), 0u) << "padded a safe name_len "
                                                << name_len;
     }
@@ -3271,6 +3283,7 @@ TEST(LoraBeaconPadBytes, NoReachableNameLengthCanCollideAfterPadding) {
         const size_t len = 3 + name_len + loraBeaconPadBytes(3 + name_len);
         EXPECT_NE(len, SIZE_OF_LORA_FAST) << "name_len " << name_len;
         EXPECT_NE(len, SIZE_OF_LORA_SLOW) << "name_len " << name_len;
+        EXPECT_NE(len, SIZE_OF_LORA_SLOW_V7) << "name_len " << name_len;
         EXPECT_NE(len, SIZE_OF_LORA_SLOW_V6) << "name_len " << name_len;
         EXPECT_NE(len, SIZE_OF_LORA_SLOW_V5) << "name_len " << name_len;
     }
@@ -3284,8 +3297,10 @@ TEST(LoraBeaconPadBytes, PaddingWouldStepPastTwoAdjacentFrameSizes) {
     const size_t len = SIZE_OF_LORA_FAST + loraBeaconPadBytes(SIZE_OF_LORA_FAST);
     EXPECT_NE(len, SIZE_OF_LORA_FAST);
     EXPECT_NE(len, SIZE_OF_LORA_SLOW);
-    // v7's three slow sizes ARE adjacent: a v5-slow-length beacon clears all three.
-    EXPECT_EQ(SIZE_OF_LORA_SLOW_V5 + loraBeaconPadBytes(SIZE_OF_LORA_SLOW_V5), SIZE_OF_LORA_SLOW + 1);
+    // The three older slow sizes ARE adjacent: a v5-slow-length beacon clears
+    // all three, and stops there: v8's length is two further on.
+    EXPECT_EQ(SIZE_OF_LORA_SLOW_V5 + loraBeaconPadBytes(SIZE_OF_LORA_SLOW_V5), SIZE_OF_LORA_SLOW_V7 + 1);
+    EXPECT_LT(SIZE_OF_LORA_SLOW_V7 + 1, SIZE_OF_LORA_SLOW);
 }
 
 TEST(LoraBeaconPadBytes, TheBaseStationStillReadsTheSameName) {
@@ -3316,14 +3331,206 @@ TEST(LoraBeaconPadBytes, TheBaseStationStillReadsTheSameName) {
     EXPECT_STREQ(received, nineteen);
 }
 
-// ── LoRa v7: which frames the base station reads as telemetry ──
-// v7 frames, a v6 rocket's (the SLOW one without its region byte) and a v5
-// rocket's (without its status byte too); every other combination is a
-// beacon, corrupt, or another build.
-TEST(LoraTelemetryLenOk, V7V6AndV5FramesAndNothingElse) {
-    EXPECT_EQ(LORA_PROTO_VERSION, 7u);
+// ── The name beacon's unit ID (2026-12-24) ──
+// Behind the name and a NUL: a tag and the board's four ID bytes, so a base
+// station can tell the apps which board a rocket number is. No air-format
+// break: a base station from before this reads the name it always read.
+
+namespace {
+
+// How every base station build before this one reads a beacon's name (its
+// receive branch, verbatim: rx_len - 3 bytes, cut to 23, a NUL behind them).
+std::string nameAsAnOlderBaseStationReadsIt(const uint8_t* beacon, size_t len)
+{
+    char received[24] = {};
+    size_t name_len = len - 3;
+    if (name_len >= sizeof(received)) name_len = sizeof(received) - 1;
+    memcpy(received, &beacon[3], name_len);
+    received[name_len] = '\0';
+    return std::string(received);
+}
+
+// A beacon as rocket firmware before this built it: the name, then the pad.
+size_t olderRocketsBeacon(uint8_t* beacon, size_t cap, const char* name)
+{
+    beacon[0] = LORA_BEACON_SYNC;
+    beacon[1] = 0;
+    beacon[2] = 1;
+    size_t name_len = strlen(name);
+    if (name_len > cap - 3) name_len = cap - 3;
+    memcpy(&beacon[3], name, name_len);
+    size_t len = 3 + name_len;
+    const size_t pad = loraBeaconPadBytes(len);
+    for (size_t i = 0; i < pad && len < cap; ++i) beacon[len++] = 0;
+    return len;
+}
+
+const uint8_t kUid[LORA_BEACON_UID_BYTES] = {0xA1, 0xB2, 0x00, 0xD4};   // a zero byte inside
+
+}  // namespace
+
+TEST(LoraBeaconUid, EveryNameLengthRoundTripsAndFitsTheBuffer) {
+    EXPECT_EQ(LORA_BEACON_MAX_LEN, 32u);
+    for (size_t n = 0; n <= LORA_BEACON_NAME_MAX; n++)
+    {
+        const std::string name(n, 'x');
+        uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
+        const size_t len = loraBeaconBuild(beacon, sizeof(beacon), 42, 7, name.c_str(), kUid);
+        ASSERT_GE(len, 3 + n + 2 + LORA_BEACON_UID_BYTES) << n;
+        ASSERT_LE(len, sizeof(beacon)) << n;
+        // Never a telemetry length (the base station tells them apart by it).
+        EXPECT_NE(len, SIZE_OF_LORA_FAST) << n;
+        EXPECT_NE(len, SIZE_OF_LORA_SLOW) << n;
+        EXPECT_NE(len, SIZE_OF_LORA_SLOW_V7) << n;
+        EXPECT_NE(len, SIZE_OF_LORA_SLOW_V6) << n;
+        EXPECT_NE(len, SIZE_OF_LORA_SLOW_V5) << n;
+
+        LoraBeaconFields f;
+        ASSERT_TRUE(loraBeaconParse(beacon, len, f)) << n;
+        EXPECT_EQ(std::string(f.name), name) << n;
+        ASSERT_TRUE(f.has_uid) << n;
+        EXPECT_EQ(memcmp(f.uid, kUid, sizeof(kUid)), 0) << n;
+        EXPECT_EQ(beacon[1], 42u);
+        EXPECT_EQ(beacon[2], 7u);
+    }
+}
+
+TEST(LoraBeaconUid, AnOlderBaseStationReadsTheSameName) {
+    // Every name length, with the ID behind it: the name an older base station
+    // shows is the name the rocket has.
+    for (size_t n = 1; n <= LORA_BEACON_NAME_MAX; n++)
+    {
+        const std::string name(n, 'x');
+        uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
+        const size_t len = loraBeaconBuild(beacon, sizeof(beacon), 0, 1, name.c_str(), kUid);
+        EXPECT_EQ(nameAsAnOlderBaseStationReadsIt(beacon, len), name) << n;
+        // And it takes the beacon branch: not a telemetry frame by its length.
+        const uint8_t vt = beacon[offsetof(LoRaFrameHeader, ver_type)];
+        EXPECT_FALSE(len >= sizeof(LoRaFrameHeader)
+                     && loraTelemetryLenOk(loraFrameVersion(vt), loraFrameType(vt), len)) << n;
+    }
+}
+
+TEST(LoraBeaconUid, AnOlderRocketsBeaconCarriesNone) {
+    // Its pad is at most four NULs, three of them behind the first: never the
+    // five bytes an ID takes, whatever the name is.
+    for (size_t n = 1; n <= LORA_BEACON_NAME_MAX; n++)
+    {
+        const std::string name(n, 'U');   // 0x55, the tag's own value, as the name
+        uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
+        const size_t len = olderRocketsBeacon(beacon, sizeof(beacon), name.c_str());
+        LoraBeaconFields f;
+        ASSERT_TRUE(loraBeaconParse(beacon, len, f)) << n;
+        EXPECT_EQ(std::string(f.name), name) << n;
+        EXPECT_FALSE(f.has_uid) << n;
+    }
+}
+
+TEST(LoraBeaconUid, WithoutAnIdTheBeaconIsTheOldOne) {
+    // No ID to send (before the identity load): byte for byte what the rocket
+    // sent before, pad included.
+    for (size_t n = 0; n <= LORA_BEACON_NAME_MAX; n++)
+    {
+        const std::string name(n, 'x');
+        uint8_t was[LORA_BEACON_MAX_LEN] = {};
+        uint8_t now[LORA_BEACON_MAX_LEN] = {};
+        const size_t was_len = olderRocketsBeacon(was, sizeof(was), name.c_str());
+        const size_t now_len = loraBeaconBuild(now, sizeof(now), 0, 1, name.c_str(), nullptr);
+        ASSERT_EQ(now_len, was_len) << n;
+        EXPECT_EQ(memcmp(now, was, was_len), 0) << n;
+    }
+}
+
+TEST(LoraBeaconUid, ThePadGoesBehindTheId) {
+    // A 13-character name with its ID is 22 bytes, v5's SLOW length: padded to
+    // 25, and the ID is still found, from the name's NUL and not from the end.
+    uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
+    const size_t len = loraBeaconBuild(beacon, sizeof(beacon), 0, 1, "ThirteenChars", kUid);
+    EXPECT_EQ(len, 25u);
+    EXPECT_EQ(beacon[3 + 13], 0u);
+    EXPECT_EQ(beacon[3 + 13 + 1], LORA_BEACON_UID_TAG);
+    for (size_t i = 22; i < 25; ++i) EXPECT_EQ(beacon[i], 0u) << i;
+    LoraBeaconFields f;
+    ASSERT_TRUE(loraBeaconParse(beacon, len, f));
+    EXPECT_STREQ(f.name, "ThirteenChars");
+    ASSERT_TRUE(f.has_uid);
+    EXPECT_EQ(memcmp(f.uid, kUid, sizeof(kUid)), 0);
+}
+
+TEST(LoraBeaconUid, AnEighteenCharacterNameStepsPastTheV8SlowLength) {
+    // #2210: with its ID that name is 27 bytes, v8's SLOW length. One NUL
+    // behind the ID, and both are read as before.
+    uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
+    const size_t len = loraBeaconBuild(beacon, sizeof(beacon), 0, 1, "RollyPollyTheThird", kUid);
+    ASSERT_EQ(3u + 18 + 2 + LORA_BEACON_UID_BYTES, SIZE_OF_LORA_SLOW);
+    EXPECT_EQ(len, SIZE_OF_LORA_SLOW + 1);
+    EXPECT_EQ(beacon[len - 1], 0u);
+    LoraBeaconFields f;
+    ASSERT_TRUE(loraBeaconParse(beacon, len, f));
+    EXPECT_STREQ(f.name, "RollyPollyTheThird");
+    ASSERT_TRUE(f.has_uid);
+    EXPECT_EQ(memcmp(f.uid, kUid, sizeof(kUid)), 0);
+}
+
+TEST(LoraBeaconUid, ATruncatedOrOddTailIsNoId) {
+    uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
+    const size_t len = loraBeaconBuild(beacon, sizeof(beacon), 0, 1, "Atlas", kUid);
+    ASSERT_EQ(len, 3u + 5 + 2 + LORA_BEACON_UID_BYTES);
+    LoraBeaconFields f;
+    // One ID byte short.
+    ASSERT_TRUE(loraBeaconParse(beacon, len - 1, f));
+    EXPECT_STREQ(f.name, "Atlas");
+    EXPECT_FALSE(f.has_uid);
+    // Another tag: a later firmware's field this build does not know.
+    beacon[3 + 5 + 1] = 0x56;
+    ASSERT_TRUE(loraBeaconParse(beacon, len, f));
+    EXPECT_STREQ(f.name, "Atlas");
+    EXPECT_FALSE(f.has_uid);
+    // Not a beacon at all.
+    beacon[0] = 0x00;
+    EXPECT_FALSE(loraBeaconParse(beacon, len, f));
+    EXPECT_FALSE(loraBeaconParse(beacon, 2, f));
+}
+
+TEST(LoraBeaconUid, ABufferTooSmallForTheIdKeepsTheName) {
+    uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
+    const size_t len = loraBeaconBuild(beacon, 3 + 5 + 3, 0, 1, "Atlas", kUid);
+    EXPECT_EQ(len, 3u + 5);
+    LoraBeaconFields f;
+    ASSERT_TRUE(loraBeaconParse(beacon, len, f));
+    EXPECT_STREQ(f.name, "Atlas");
+    EXPECT_FALSE(f.has_uid);
+    EXPECT_EQ(loraBeaconBuild(beacon, 3 + 4, 0, 1, "Atlas", kUid), 0u);   // not even the name
+}
+
+TEST(LoraBeaconUid, WhatTheIdCostsOnTheAir) {
+    // "TinkerRocket", the name a skipped setup leaves: 15 B -> 21 B, 50 -> 56 ms
+    // at SF8/BW250. The longest beacon is 71 ms, which the transmit slot's
+    // beacon rule already budgets (test_lora_slot_follow_policy).
+    uint8_t beacon[LORA_BEACON_MAX_LEN] = {};
+    const size_t len = loraBeaconBuild(beacon, sizeof(beacon), 0, 1, "TinkerRocket", kUid);
+    EXPECT_EQ(len, 21u);
+    EXPECT_EQ(loraTimeOnAirMs(15, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS), 50u);
+    EXPECT_EQ(loraTimeOnAirMs(21, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS), 56u);
+    EXPECT_EQ(loraTimeOnAirMs(LORA_BEACON_MAX_LEN, 8, 250.0f, 5, LORA_TELEM_PREAMBLE_SYMS), 71u);
+}
+
+// ── LoRa v8: which frames the base station reads as telemetry ──
+// v8 frames, a v7 rocket's (the SLOW one without its pyro byte and flight ID),
+// a v6 rocket's (without its region byte too) and a v5 rocket's (without its
+// status byte too); every other combination is a beacon, corrupt, or another
+// build.
+TEST(LoraTelemetryLenOk, V8V7V6AndV5FramesAndNothingElse) {
+    EXPECT_EQ(LORA_PROTO_VERSION, 8u);
+    EXPECT_EQ(LORA_PROTO_VERSION_FAST, 7u);
+    EXPECT_EQ(LORA_PROTO_VERSION_V7, 7u);
     EXPECT_EQ(LORA_PROTO_VERSION_V6, 6u);
     EXPECT_EQ(LORA_PROTO_VERSION_V5, 5u);
+    EXPECT_TRUE(loraTelemetryLenOk(8, LORA_FRAME_SLOW, 27));
+    EXPECT_FALSE(loraTelemetryLenOk(8, LORA_FRAME_SLOW, 24));   // v8 always sends the pyro byte
+    EXPECT_FALSE(loraTelemetryLenOk(8, LORA_FRAME_SLOW, 25));   // and the flight ID: #2175's 25-byte
+    EXPECT_FALSE(loraTelemetryLenOk(8, LORA_FRAME_SLOW, 26));   // v8, bench boards only, is not read
+    EXPECT_FALSE(loraTelemetryLenOk(7, LORA_FRAME_SLOW, 27));
     EXPECT_TRUE(loraTelemetryLenOk(7, LORA_FRAME_FAST, 55));
     EXPECT_TRUE(loraTelemetryLenOk(7, LORA_FRAME_SLOW, 24));
     EXPECT_FALSE(loraTelemetryLenOk(7, LORA_FRAME_SLOW, 23));   // v7 always sends the region
@@ -3337,8 +3544,43 @@ TEST(LoraTelemetryLenOk, V7V6AndV5FramesAndNothingElse) {
     EXPECT_FALSE(loraTelemetryLenOk(6, LORA_FRAME_SLOW, 55));   // type and length disagree
     EXPECT_FALSE(loraTelemetryLenOk(6, LORA_FRAME_FAST, 23));
     EXPECT_FALSE(loraTelemetryLenOk(4, LORA_FRAME_FAST, 55));   // another build's
-    EXPECT_FALSE(loraTelemetryLenOk(8, LORA_FRAME_SLOW, 24));
+    EXPECT_FALSE(loraTelemetryLenOk(9, LORA_FRAME_SLOW, 27));
+    EXPECT_FALSE(loraTelemetryLenOk(9, LORA_FRAME_FAST, 55));
     EXPECT_FALSE(loraTelemetryLenOk(6, 2, 23));                 // no such frame type
+}
+
+// loraIsTelemetryLen: exactly the lengths some version sends.
+TEST(LoraTelemetryLenOk, TheTelemetryLengths) {
+    for (size_t len = 0; len <= 80; ++len) {
+        bool some_version = false;
+        for (uint8_t v = 0; v < 16; ++v)
+            for (uint8_t t : {LORA_FRAME_FAST, LORA_FRAME_SLOW})
+                some_version = some_version || loraTelemetryLenOk(v, t, len);
+        EXPECT_EQ(loraIsTelemetryLen(len), some_version) << len;
+    }
+    // #2210: by name, since they stopped being one run of lengths.
+    for (size_t len = 0; len <= 80; ++len)
+        EXPECT_EQ(loraIsTelemetryLen(len), len == 22 || len == 23 || len == 24 || len == 27 || len == 55) << len;
+}
+
+TEST(LoraTelemetryLenOk, AnOlderRocketsBeaconIsNotAV8SlowFrame) {
+    // A rocket from before #2210 sends an 18-character name with its unit ID
+    // as exactly 27 bytes, v8's SLOW length, which it does not pad around. The
+    // byte where a frame has its version is the name's third letter there, and
+    // none that starts a letter reads as version 8, type SLOW.
+    uint8_t beacon[27] = {};
+    ASSERT_EQ(sizeof(beacon), SIZE_OF_LORA_SLOW);
+    beacon[0] = LORA_BEACON_SYNC;
+    beacon[2] = 7;
+    memcpy(&beacon[3], "RollyPollyTheThird", 18);
+    beacon[3 + 18 + 1] = LORA_BEACON_UID_TAG;
+    memcpy(&beacon[3 + 18 + 2], kUid, LORA_BEACON_UID_BYTES);
+    for (int c = 0; c < 256; ++c) {
+        beacon[5] = (uint8_t)c;
+        const uint8_t vt = beacon[offsetof(LoRaFrameHeader, ver_type)];
+        const bool telemetry = loraTelemetryLenOk(loraFrameVersion(vt), loraFrameType(vt), sizeof(beacon));
+        EXPECT_EQ(telemetry, c == 0x81) << c;   // the second half of a letter like A with an accent
+    }
 }
 
 TEST(LoraTelemetryLenOk, AV5RocketsLongNameBeaconIsNotTelemetry) {
@@ -3365,6 +3607,45 @@ TEST(LoraSlowStatus, TheMountBitsSitAboveTheGnssImu) {
     EXPECT_EQ(LORA_SLOW_MOUNT_MASK & LORA_SLOW_GNSS_IMU_MASK, 0u);
     EXPECT_EQ(offsetof(LoRaSlowData, status), 22u);
     EXPECT_EQ(SIZE_OF_LORA_SLOW_V6, 23u);
+}
+
+// Bits 4-5 why the navigation filter started without GNSS, above both and, as
+// they were, without a version change.
+TEST(LoraSlowStatus, TheNoGnssBitsSitAboveTheMount) {
+    EXPECT_EQ(LORA_SLOW_NO_GNSS_SHIFT, 4u);
+    EXPECT_EQ(LORA_SLOW_NO_GNSS_MASK, 0x30u);
+    EXPECT_EQ(LORA_SLOW_NO_GNSS_MASK & (LORA_SLOW_GNSS_IMU_MASK | LORA_SLOW_MOUNT_MASK), 0u);
+    EXPECT_LE(FCS_NO_GNSS_WHY_COUNT, 4u);   // every code fits the two bits
+}
+
+// v8 (#2157): the pyro byte, behind everything v7 sends.
+TEST(LoraSlowPyro, TheByteFollowsV7AndItsBitsDoNotOverlap) {
+    EXPECT_EQ(offsetof(LoRaSlowData, pyro), 24u);
+    EXPECT_EQ(SIZE_OF_LORA_SLOW_V7, 24u);
+    EXPECT_EQ(LORA_PYRO_FIRED_MASK, 0x0Fu);
+    EXPECT_EQ(LORA_PYRO_FC_CURRENT, 0x10u);
+    EXPECT_EQ(LORA_PYRO_FAULT_TRIP, 0x20u);
+}
+
+// v8 (#2210): the flight ID, two bytes behind the pyro byte and the frame's
+// last, low byte first as every other field.
+TEST(LoraSlowFlightId, TheLastTwoBytes) {
+    EXPECT_EQ(offsetof(LoRaSlowData, flight_id), 25u);
+    EXPECT_EQ(sizeof(LoRaSlowData::flight_id), 2u);
+    EXPECT_EQ(offsetof(LoRaSlowData, flight_id) + sizeof(LoRaSlowData::flight_id), SIZE_OF_LORA_SLOW);
+    LoRaSlowData f{};
+    f.flight_id = 0x1234;
+    uint8_t bytes[sizeof(f)];
+    memcpy(bytes, &f, sizeof(f));
+    EXPECT_EQ(bytes[25], 0x34u);
+    EXPECT_EQ(bytes[26], 0x12u);
+}
+
+// Bit 6 that the rocket takes listening turns (LoraHopSchedule.h), the same way.
+TEST(LoraSlowStatus, TheListeningBitSitsAboveTheNoGnssBits) {
+    EXPECT_EQ(LORA_SLOW_LISTENS_MASK, 0x40u);
+    EXPECT_EQ(LORA_SLOW_LISTENS_MASK &
+              (LORA_SLOW_GNSS_IMU_MASK | LORA_SLOW_MOUNT_MASK | LORA_SLOW_NO_GNSS_MASK), 0u);
 }
 
 // ============================================================================
@@ -3559,6 +3840,50 @@ TEST(RocketComputerTypes, FcStatusGnssImuWhy)
     EXPECT_EQ(FCS_GNSS_IMU_WHY_PAD_CHECK, 11u);
     EXPECT_EQ(FCS_GNSS_IMU_WHY_DROPPED, 12u);
     EXPECT_EQ(FCS_GNSS_IMU_WHY_COUNT, 13u);
+}
+
+// v7: why the navigation filter started without GNSS, read only from a frame
+// long enough to carry it (an FC image from before v7 says nothing: 0) and only
+// as a code the two bits onward can hold.
+TEST(RocketComputerTypes, FcStatusNoGnssWhy)
+{
+    for (uint8_t why : {uint8_t{FCS_NO_GNSS_WHY_NONE}, uint8_t{FCS_NO_GNSS_WHY_NO_ANSWER},
+                        uint8_t{FCS_NO_GNSS_WHY_NO_FIX}, uint8_t{FCS_NO_GNSS_WHY_LEFT_OUT}})
+    {
+        FcStatusData fcs{};
+        fcs.baro_chip_id = 0x50;
+        fcs.no_gnss_why  = why;
+        uint8_t buf[sizeof(FcStatusData)];
+        memcpy(buf, &fcs, sizeof(buf));
+        EXPECT_EQ(buf[FC_STATUS_V6_SIZE], why);              // v7 is v6 and this byte
+        EXPECT_EQ(fcStatusNoGnssWhy(buf, sizeof(buf)), why);
+        // an older image's frame, none
+        for (size_t len : {FC_STATUS_V6_SIZE, FC_STATUS_V5_SIZE, FC_STATUS_V4_SIZE, FC_STATUS_V3_SIZE,
+                           FC_STATUS_V2_SIZE, FC_STATUS_V1_SIZE, size_t{0}})
+            EXPECT_EQ(fcStatusNoGnssWhy(buf, len), FCS_NO_GNSS_WHY_NONE) << len;
+        EXPECT_EQ(fcStatusNoGnssWhy(nullptr, sizeof(buf)), FCS_NO_GNSS_WHY_NONE);
+        // a later version that appends still reads here
+        uint8_t longer[sizeof(FcStatusData) + 4] = {};
+        memcpy(longer, buf, sizeof(buf));
+        EXPECT_EQ(fcStatusNoGnssWhy(longer, sizeof(longer)), why);
+    }
+    // a code from a newer FC that the two bits onward cannot hold says nothing,
+    // rather than wrap into another reason
+    for (uint8_t why : {uint8_t{FCS_NO_GNSS_WHY_COUNT}, uint8_t{5}, uint8_t{0xFF}})
+    {
+        FcStatusData fcs{};
+        fcs.no_gnss_why = why;
+        uint8_t buf[sizeof(FcStatusData)];
+        memcpy(buf, &fcs, sizeof(buf));
+        EXPECT_EQ(fcStatusNoGnssWhy(buf, sizeof(buf)), FCS_NO_GNSS_WHY_NONE) << int(why);
+    }
+    // The numbers are the wire's (LoRa status bits 4-5, Bluetooth "fs" bits
+    // 11-12): both apps and the log readers key on them, so they never change.
+    EXPECT_EQ(FCS_NO_GNSS_WHY_NONE, 0u);
+    EXPECT_EQ(FCS_NO_GNSS_WHY_NO_ANSWER, 1u);
+    EXPECT_EQ(FCS_NO_GNSS_WHY_NO_FIX, 2u);
+    EXPECT_EQ(FCS_NO_GNSS_WHY_LEFT_OUT, 3u);
+    EXPECT_EQ(FCS_NO_GNSS_WHY_COUNT, 4u);
 }
 
 // v5: what the receiver tracks, fix or no fix, read only from a frame long

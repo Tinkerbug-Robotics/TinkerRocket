@@ -71,15 +71,15 @@ def test_every_command_passes_the_rules_on_its_way_in():
 def test_a_config_that_leaves_the_queue_is_noted():
     assert BS.count("uplink_q.pop();") == 1
     assert "sim_gate.leaves(*tx); uplink_q.pop();" in between(BS, "static void popUplinkHead() {", "startUplinkHead();")
-    # The other way out takes a pyro test, or a start.
-    assert BS.count("uplink_q.removeAt(") == 2
+    # The other way out takes a pyro test, a start, or what a rocket in flight refuses.
+    assert BS.count("uplink_q.removeAt(") == 3
     assert "uplink_q.removeAt(" in between(BS, "static void dropOldPyroTests() {", "static void dropLateStarts() {")
 
 
 def test_a_late_start_is_dropped_before_the_next_transmission():
     assert BS.count("dropLateStarts();") == 1
     assert SERVICE.index("dropLateStarts();") < SERVICE.index("uplink_q.head();") < SERVICE.index("lora_comms.send(")
-    drop = between(BS, "static void dropLateStarts() {", "static uint32_t chanKey(")
+    drop = between(BS, "static void dropLateStarts() {", "static void dropRefusedInFlight(")
     assert ("(i = bs_start_relay::firstToDrop(uplink_q, sim_gate, now, uplink_moved_ms)) < uplink_q.size();" in drop)
     assert "if (i == 0) popUplinkHead(); else { sim_gate.leaves(e); uplink_q.removeAt(i); }" in drop
     # Not the pyro tests' message (0xCE): both apps take one with a command other than 35 for a refused test fire.
@@ -87,7 +87,12 @@ def test_a_late_start_is_dropped_before_the_next_transmission():
 
 
 def test_the_queue_knows_when_it_last_moved():
-    assert re.findall(r"uplink_moved_ms = [^;]*;", BS) == ["uplink_moved_ms = 0;"] + 2 * ["uplink_moved_ms = now;"]
+    assert re.findall(r"uplink_moved_ms = [^;]*;", BS) == [
+        "uplink_moved_ms = 0;",
+        "uplink_moved_ms = now;",
+        "uplink_moved_ms = moved_before;",
+        "uplink_moved_ms = now;",
+    ]
     # A scan, the radio and the region's airtime hold the queue still. The waits behind them are for the rockets' own
     # frames, the pace of a healthy link, unless the radio failed the last time.
     moved = SERVICE.index("if (!uplink_tx_failed) uplink_moved_ms = now;")
@@ -95,6 +100,20 @@ def test_the_queue_knows_when_it_last_moved():
     trying = SERVICE.index("uplink_tx_failed = true;")
     for wait in ("if (plan.hold) {", "if (!go) {", "if (lora_comms.rxFrameInProgress()) {"):
         assert moved < SERVICE.index(wait) < trying
+    # But a rocket that takes no listening turns now (LoraHopSchedule.h: in flight) is no such wait: the queue has stood
+    # still, so a start is too late for it when it lands. Only there, and before anything is sent.
+    before = SERVICE.index("const uint32_t moved_before = uplink_moved_ms;")
+    assert before < moved
+    hold = SERVICE[SERVICE.index("if (plan.hold) {"):SERVICE.index("if (!go) {")]
+    no_turns = hold[hold.index("if (plan.no_turns) {"):hold.index("return;")]
+    assert "uplink_moved_ms = moved_before;" in no_turns
+    # What the rocket refuses in flight goes then, wherever it waits in the queue.
+    assert BS.count("dropRefusedInFlight(") == 2
+    assert ("const TrackedRocket& held = tracked_rockets[plan.idx]; "
+            "if (held.last_data.rocket_state == INFLIGHT) dropRefusedInFlight(held.rocket_id);") in no_turns
+    drop = between(BS, "static void dropRefusedInFlight(uint8_t rid) {", "static uint32_t chanKey(")
+    assert "(i = bs_start_relay::firstToDropInFlight(uplink_q, rid)) < uplink_q.size();" in drop
+    assert "if (i == 0) popUplinkHead(); else { sim_gate.leaves(e); uplink_q.removeAt(i); }" in drop
     # Whatever fails from there on, only a transmission ends it.
     send = SERVICE.index("if (lora_comms.send(tx->buf, tx->len)) {")
     assert trying < SERVICE.index("if (!hopTxRetune(plan)) {") < SERVICE.index("lora_comms.reconfigure(") < send

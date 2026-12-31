@@ -68,12 +68,17 @@ inline constexpr uint32_t kMaxPlausibleMs  = 2000;
 class RxCadence
 {
 public:
-    // Call on every accepted downlink packet.
-    void onPacket(uint32_t now_ms)
+    // Call on every accepted downlink packet. after_listen_turn: the packet
+    // before this one was followed by a listening turn (LoraHopSchedule.h), so
+    // a whole period of the time between them had no packet in it.
+    void onPacket(uint32_t now_ms, bool after_listen_turn = false)
     {
         if (last_ms_ != 0)
         {
-            const uint32_t delta = now_ms - last_ms_;
+            uint32_t delta = now_ms - last_ms_;
+            // Not when the rocket sent in it after all (it had just launched).
+            if (after_listen_turn && delta > kDefaultPeriodMs + kDefaultPeriodMs / 2u)
+                delta -= kDefaultPeriodMs;
             // Ignore duplicates/bursts and long dropouts — neither is the cadence.
             if (delta >= kMinPlausibleMs && delta <= kMaxPlausibleMs)
             {
@@ -217,6 +222,10 @@ struct RocketPhase
     // BW250, against 102 for FAST) leaves a ~106 ms hole before the next
     // slot, the one a 33 B channel-set push fits. 0 = assume a FAST frame.
     uint16_t heard_air_ms   = 0;
+    // A listening turn follows the heard frame (LoraHopSchedule.h): the rocket
+    // sends nothing one period after it and listens, so its next frame is the
+    // one two periods after.
+    bool     listen_next    = false;
 };
 
 // True when a TX of tx_airtime_ms starting at now overlaps no predicted frame of
@@ -243,7 +252,8 @@ inline bool clearOfRocket(uint32_t now_ms, uint32_t tx_airtime_ms,
     // stops a TX clipping the tail of a frame that is a few ms late.
     // First k >= 1 whose guarded end is after now:
     const uint32_t tail = frame_airtime_ms + margin_ms;
-    const uint32_t k = (e >= tail) ? ((e - tail) / period_ms + 1u) : 1u;
+    uint32_t k = (e >= tail) ? ((e - tail) / period_ms + 1u) : 1u;
+    if (r.listen_next && k < 2u) k = 2u;
     const uint32_t next_start = k * period_ms;   // relative to r.start_ms
     // Blocked when that frame's guarded window starts before our TX ends (or
     // has not yet ended: next_start <= e). Later frames start later still.

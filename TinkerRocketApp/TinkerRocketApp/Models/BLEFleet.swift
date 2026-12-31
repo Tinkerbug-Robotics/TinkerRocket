@@ -55,6 +55,26 @@ class BLEFleet: NSObject, ObservableObject {
     /// on every config_identity readback — including for non-active devices.
     let knownDevices: KnownDeviceStore
 
+    /// The owner codes on this phone (BLEFleetOwner.swift).
+    let owners: OwnerCodeStore
+    /// The board whose code is being entered.
+    @Published var codeRequest: OwnerCodeRequest?
+    @Published var ownerNotice: OwnerNotice?
+    /// What there is to say or ask about owner codes that nobody tapped for: on
+    /// the page, never over it (user, 2026-12-30).
+    @Published var ownerLine: OwnerLine?
+    /// So is a board that turned this phone away.
+    @Published var codeNeeded: OwnerCodeRequest?
+    /// The link "Make It Mine" was tapped for, until its board has a new owner.
+    @Published var takingBack: UUID?
+    /// It was connected after its two minutes were over.
+    @Published var takeBackTooLate = false
+    /// What the board of `watch` broadcasts.
+    @Published private(set) var watched: OwnerBroadcast?
+    private var watchedLink: UUID?
+    /// Proofs in a row that a link ended on.
+    var wrongCodes: [UUID: Int] = [:]
+
     /// The live BLEDevice for a hardware unitID, if that device is currently
     /// connected AND has completed its identity readback.  Used by the
     /// device manager to decide push-now vs queue-for-next-connect.
@@ -63,8 +83,17 @@ class BLEFleet: NSObject, ObservableObject {
         return devices.first { $0.unitID == unitID }
     }
 
-    /// Which device the dashboard is currently showing.
+    /// Which connected device the dashboard is showing (`shownRocket`).
     @Published var activeDeviceID: UUID?
+
+    /// The boards whose link dropped by itself, the last one last (`LostLink`).
+    /// They are not among `devices`: nothing is sent to them, and voice and the
+    /// settings sync leave them alone.
+    @Published private(set) var lostLinks: [LostLink] = []
+
+    /// The one of them that still has the dashboard, instead of a connected
+    /// board: it was on screen when it dropped, and gets the screen back.
+    @Published var heldLinkID: UUID?
 
     /// Latest usable rocket GPS fix per rocket.  Lives on the fleet
     /// (not on a BLEDevice) because BLEFleet destroys+recreates a
@@ -89,11 +118,64 @@ class BLEFleet: NSObject, ObservableObject {
     /// (lost, last fix) when it goes quiet on the ground. In-memory only.
     @Published private(set) var flownRockets: Set<RocketKey> = []
 
+    /// What was seen of each rocket's flight, for its Flight card. On the
+    /// fleet for the reason `flownRockets` is. Not `@Published`: it changes with
+    /// a frame, and that redraws the card.
+    private var flightWatches: [RocketKey: FlightWatch] = [:]
+
+    /// The settings of the rocket that a board, by its hardware ID, is in. Set
+    /// by the dashboard, which has them.
+    var settingsOf: (String) -> RocketProfile? = { _ in nil }
+
+    /// Of the rocket that the board `boardID` of `device` is in. nil when it is
+    /// not known which that is: never another rocket's.
+    private func settings(ofBoard boardID: UInt8, on device: BLEDevice) -> RocketProfile? {
+        let board = device.isBaseStation
+            ? knownDevices.heardBoard(boardID: boardID, by: device)?.unitID : device.unitID
+        return board.flatMap(settingsOf)
+    }
+
+    private func recovery(ofBoard boardID: UInt8, on device: BLEDevice) -> RecoveryProfile? {
+        settings(ofBoard: boardID, on: device).map { RecoveryProfile($0) }
+    }
+
+    /// Of the rocket that the callouts follow.
+    private var voiceRecovery: RecoveryProfile? {
+        guard let link = calloutLink, let rid = link.voiceStreamRocketID else { return nil }
+        return recovery(ofBoard: rid, on: link)
+    }
+
+    /// What the app says of its rockets with no screen asking: a rocket that
+    /// turned red on the pad, and the radio link (`FleetAlerts`).
+    private(set) lazy var alerts = FleetAlerts(fleet: self)
+
+    func flightSeen(of key: RocketKey?) -> FlightSeen? {
+        key.flatMap { flightWatches[watchKey(of: $0)] }?.seen
+    }
+
+    /// In the first second of a link the network is not known yet
+    /// (`LandingLog.sameRocket`).
+    private func watchKey(of key: RocketKey) -> RocketKey {
+        flightWatches[key] != nil ? key : flightWatches.keys.first { LandingLog.sameRocket($0, key) } ?? key
+    }
+
+    private func watchFlight(_ telemetry: TelemetryData, key: RocketKey, from device: BLEDevice) {
+        let known = watchKey(of: key)
+        var watch = flightWatches.removeValue(forKey: known) ?? FlightWatch()
+        watch.note(telemetry, now: device.nowProvider(), padGapMs: {
+            guard device.isBaseStation else { return 0 }
+            return device.remoteRockets.first { $0.rocketID == key.rocketID }?.padGapMs(baseStation: device.rocketConfig) ?? 0
+        }, recovery: { recovery(ofBoard: key.rocketID, on: device) })
+        flightWatches[known.networkID == 0 ? key : known] = watch
+    }
+
     /// Every rocket frame `BLEDevice` decodes, relayed or direct, under the
-    /// rocket's own key: the flown latch, and the saved landings (the virtual
-    /// rocket's scripted flights are not saved).
+    /// rocket's own key: the flown latch, what the Flight card says, and the
+    /// saved landings (the virtual rocket's scripted flights are not saved).
     func noteRocketFrame(_ telemetry: TelemetryData, key: RocketKey, from device: BLEDevice) {
         noteFlightProgress(telemetry, key: key)
+        watchFlight(telemetry, key: key, from: device)
+        alerts.noteFrame(telemetry, key: key, from: device)
         if device.peripheralID != VirtualRocketDriver.peripheralID {
             landingLog.noteFrame(telemetry, key: key)
         }
@@ -167,7 +249,7 @@ class BLEFleet: NSObject, ObservableObject {
 
     /// Called with a board's hardware id when a rocket update on it has
     /// finished and the settings hold is lifted. The dashboard points it at
-    /// the profile syncer, which then sends what it held back.
+    /// the settings syncer, which then sends what it held back.
     var onRocketUpdateFinished: ((String) -> Void)?
 
     /// Get-or-create the rocket update driver for `device`.
@@ -204,7 +286,7 @@ class BLEFleet: NSObject, ObservableObject {
     /// last one the fleet held for that peripheral, disconnected: the versions
     /// it last heard, not the ones the screen was opened with. After a rocket
     /// update the phone may drop once the check has read the new versions, and
-    /// the Device card read the pre-update ones under a green "Rocket updated"
+    /// the Device card read the pre-update ones under a green "Board updated"
     /// (2026-12-20).
     func liveDevice(for device: BLEDevice) -> BLEDevice {
         guard let id = device.peripheralID else { return device }
@@ -227,6 +309,23 @@ class BLEFleet: NSObject, ObservableObject {
         !devices.isEmpty
     }
 
+    /// The dashboard is up: a board is connected, or one dropped and its last
+    /// values are there until the flier closes the page.
+    var showsDashboard: Bool { isConnected || !lostLinks.isEmpty }
+
+    func lostLink(of device: BLEDevice?) -> LostLink? {
+        lostLinks.first { $0.device === device }
+    }
+
+    var heldDevice: BLEDevice? { lostLinks.first { $0.id == heldLinkID }?.device }
+
+    /// The base station of the page: `foregroundBaseStation`, or the one whose
+    /// link dropped. Only to show it: commands and voice go by the former.
+    var shownBaseStation: BLEDevice? {
+        if let held = heldDevice, held.isBaseStation { return held }
+        return foregroundBaseStation ?? lostLinks.last { $0.device.isBaseStation }?.device
+    }
+
     // MARK: - Rocket roster (#390)
 
     /// Connected base-station links.
@@ -234,26 +333,41 @@ class BLEFleet: NSObject, ObservableObject {
         devices.filter { $0.isBaseStation && $0.isConnected }
     }
 
+    /// #2210: the connected base station whose log of a rocket's flight is
+    /// downloaded with the flight. One set to another network cannot have
+    /// heard the rocket. Of several, the one on screen.
+    func baseStation(hearing rocket: BLEDevice) -> BLEDevice? {
+        guard !rocket.isBaseStation else { return nil }
+        let fits = baseStations.filter {
+            $0.networkID == 0 || rocket.networkID == 0 || $0.networkID == rocket.networkID
+        }
+        return fits.first { $0.peripheralID == foregroundBaseStation?.peripheralID } ?? fits.first
+    }
+
     /// The base station whose pair is on screen: the user's explicit pick
     /// while that BS is still connected, else the first connected BS.
     var foregroundBaseStation: BLEDevice? {
         if let id = foregroundBSID,
-           let bs = baseStations.first(where: { $0.peripheral?.identifier == id }) {
+           let bs = baseStations.first(where: { $0.peripheralID == id }) {
             return bs
         }
         return baseStations.first
     }
 
-    /// #390: the link the toolbar's screens (files, map, settings) open on —
-    /// the foreground base station when one is connected, since it is the
-    /// session's infrastructure, else the active link.
-    var toolbarDevice: BLEDevice? {
-        foregroundBaseStation ?? activeDevice
+    /// #390: the link the map draws and the landing predictor listens to — the
+    /// foreground base station when one is connected, since it is the session's
+    /// infrastructure and outlasts a rocket's own link at launch, else the
+    /// active link.  When that drops with the page still on it, or with
+    /// nothing else connected, it stays: the map keeps its last fix, and the
+    /// predictor its prediction.  Files and Settings are `barDevice`'s.
+    var mapDevice: BLEDevice? {
+        if let held = heldDevice, held.isBaseStation { return held }
+        return foregroundBaseStation ?? activeDevice ?? heldDevice ?? lostLinks.last?.device
     }
 
     /// Every rocket currently known, merged across links (#390).
     var rockets: [RocketSubject] {
-        RocketRoster.build(devices: devices)
+        RocketRoster.build(devices: devices, lost: lostLinks, knownDevices: knownDevices)
     }
 
     /// The roster minus rockets the user hid — what the dashboard shows.
@@ -268,19 +382,21 @@ class BLEFleet: NSObject, ObservableObject {
     /// carries, plus anything directly connected (an explicit user action
     /// always shows), plus identifying links.
     var scopedRockets: [RocketSubject] {
-        let foreground = foregroundBaseStation
+        let foreground = shownBaseStation
         return rockets.filter { subject in
-            if subject.direct != nil { return true }
+            if subject.direct != nil || subject.lost != nil { return true }
             guard let fg = foreground else { return false }
             return subject.relays.contains { $0.baseStation === fg }
         }
     }
 
-    /// `scopedRockets` minus the ones the user hid — one section each on the
-    /// dashboard, one pin each on the map.
+    /// `scopedRockets` minus the ones the user hid — one row each on the
+    /// dashboard.  The one whose cards are on screen always has its row.  The
+    /// map takes `scopedRockets`: a hidden rocket keeps its pin.
     var dashboardRockets: [RocketSubject] {
-        scopedRockets.filter { subject in
-            guard let key = subject.key else { return true }
+        let shown = shownRocket?.id
+        return scopedRockets.filter { subject in
+            guard let key = subject.key, subject.id != shown else { return true }
             return !hiddenRocketKeys.contains(key)
         }
     }
@@ -340,7 +456,13 @@ class BLEFleet: NSObject, ObservableObject {
 
     // MARK: - Private state
 
-    private var centralManager: CBCentralManager!
+    /// nil until the phone may be asked about Bluetooth: making it asks.
+    private var centralManager: CBCentralManager?
+    /// Scan or Add was tapped before that, and goes on once Bluetooth is
+    /// allowed: whether it was Add (`userInitiatedScan`).
+    private var scanOnceAllowed: Bool?
+    /// Bluetooth was just allowed, after that tap.
+    var onBluetoothAllowed: (() -> Void)?
     private let serviceUUID = CBUUID(string: "4fafc201-1fb5-459e-8fcc-c5c9c331914b")
 
     // Reconnection state
@@ -351,7 +473,12 @@ class BLEFleet: NSObject, ObservableObject {
     // board, which was confusing. So an unexpected drop no longer starts a
     // reconnect, and no scan or parked connect brings the board back.
     //
-    // The one exception is a deliberate flow: a firmware update of the board's
+    // Two exceptions, both with an end (owner, 2026-12-28, `LinkLoss`): the
+    // restart that a confirmed Power Off causes, and the base station on the
+    // dashboard. Those are pending connects (`look(for:until:)`), as is what
+    // the Reconnect button starts.
+    //
+    // And one deliberate flow: a firmware update of the board's
     // own computer reboots it, and the update waits up to 60 s for the board to
     // come back to confirm the new version (OTASession, step 7/8). That drop,
     // and only while the update is still waiting, takes the reboot reconnect
@@ -380,10 +507,9 @@ class BLEFleet: NSObject, ObservableObject {
     /// cancelled every connection in a loop, but the FIRST didDisconnect
     /// consumed it — so with a base station and a rocket both up (an
     /// explicitly supported pairing), the second device fell through to the
-    /// automatic-reconnect ladder and came back ~1 s later. On the resulting
-    /// didConnect the syncer re-attached and re-pushed the whole active
-    /// profile, sendPyroConfig included, to a rocket the user had just
-    /// disconnected from.
+    /// automatic-reconnect ladder and came back ~1 s later, to a board the
+    /// user had just disconnected from: the syncer would attach to it and send
+    /// what it is owed, pyro included.
     ///
     /// Per-peripheral, so each cancel is matched by exactly the callback it
     /// caused. It also fixes a second-order leak of the old Bool: disconnect()
@@ -395,7 +521,8 @@ class BLEFleet: NSObject, ObservableObject {
     /// drop differ only in the status line and in the scan list being cleared.
     /// The ledger still decides that, and it keeps a user disconnect from ever
     /// taking the reboot reconnect.
-    private var userInitiatedDisconnects = UserDisconnectLedger()
+    /// Not private: a test has no peripheral to disconnect.
+    var userInitiatedDisconnects = UserDisconnectLedger()
     // #571: ALL peripherals handed back by CoreBluetooth state restoration —
     // a BS + direct-rocket session restores two, and keeping only .first
     // silently lost the second (it never reappeared because the restored
@@ -411,17 +538,28 @@ class BLEFleet: NSObject, ObservableObject {
     // connection resolves (didConnect / didFailToConnect / didDisconnect).
     private var connectingPeripherals: [UUID: CBPeripheral] = [:]
 
-    // #390: fleet-level views (roster, units bar) derive from state that
+    /// What the boards' last connections left open of their settings. Every
+    /// connection has a BLEDevice of its own; the board and what waits in its
+    /// memory stay the same.
+    private let leftOpenSettings = LeftOpenSettings()
+
+    // #390: fleet-level views (roster, pinned rows) derive from state that
     // lives on child objects (device.remoteRockets, identity readbacks).
     // BLEFleet doesn't otherwise republish when a child mutates, so forward
     // each device's objectWillChange while it is connected.
     private var deviceObservers: [UUID: AnyCancellable] = [:]
 
-    /// Wire a freshly connected device into the fleet: back-reference,
-    /// focus re-seed (sticky across the BLEDevice recreation on reconnect),
-    /// and child-change forwarding for roster-derived views.
+    /// The same for the registry: what a pre-flight checklist says goes by what
+    /// My Devices has of a board (its name, its ID, what kind it is).
+    private var registryObserver: AnyCancellable?
+
+    /// Wire a freshly connected device into the fleet: back-reference, what
+    /// the board's last connection left open, focus re-seed (sticky across the
+    /// BLEDevice recreation on reconnect), and child-change forwarding for
+    /// roster-derived views.
     private func adopt(_ device: BLEDevice, peripheralID: UUID) {
         device.fleet = self
+        device.leftOpenSettings = leftOpenSettings
         // #547: seed the type from the known-device registry before the
         // config_identity readback — renamed devices carry no TR- prefix
         // and can mis-parse via the legacy substring check.
@@ -458,33 +596,73 @@ class BLEFleet: NSObject, ObservableObject {
     /// with the toolbar speaker icon still green — it reports audio-session
     /// health, and the session was fine.  Nothing was wrong except the wire.
     var flightAnnouncer: (any TelemetryAnnouncer)? {
-        didSet { routeDeviceBindings() }
+        didSet {
+            flightAnnouncer?.recovery = { [weak self] in self?.voiceRecovery }
+            flightAnnouncer?.voiceRocket = { [weak self] in self?.alerts.voiceRocket() }
+            flightAnnouncer?.hasBaseStation = { [weak self] in self?.voiceDevice != nil }
+            routeDeviceBindings()
+        }
     }
 
-    /// Where the profile syncer binds, called with nil when no direct rocket
-    /// link exists.  A closure rather than the syncer itself so the BLE layer
-    /// stays free of profile-layer types — and so the routing is testable
-    /// without building a real syncer and store.
+    /// Where the settings syncer attaches, called with nil when no direct
+    /// rocket link exists.  A closure rather than the syncer itself so the BLE
+    /// layer stays free of settings-layer types — and so the routing is
+    /// testable without building a real syncer and store.
     ///
     /// Same story as `flightAnnouncer`: this used to be decided inside
     /// `DashboardView.attachActiveDevice()`, so a reconnect while the app was
     /// backgrounded left the syncer bound to a dead BLEDevice.  Lower stakes
-    /// than the voice bug — an unsynced rocket shows `.awaitingSync` rather
-    /// than going quiet — but the same defect, and #375 exists precisely
-    /// because silent non-sync is how an unsynced rocket reached the pad.
+    /// than the voice bug — an unsynced rocket says that it is one
+    /// (`ActiveRocketSyncer.state(of:)`) — but the same defect, and #375
+    /// exists precisely because silent non-sync is how an unsynced rocket
+    /// reached the pad.
     var onDirectRocketChange: ((BLEDevice?) -> Void)? {
         didSet { routeProfileSync() }
     }
 
-    /// The connected direct rocket link, if there is one.  Profiles only push
-    /// over a direct link.
+    /// The flight computer whose settings are synced.  Of those connected
+    /// directly it is the active device, else the one it was, else the one
+    /// connected first.  nil when there is none: settings only go over a
+    /// direct link.
     var directRocket: BLEDevice? {
-        devices.first { $0.isConnected && $0.deviceType == .rocket }
+        let connected = devices.filter { $0.isConnected && $0.deviceType == .rocket }
+        return [activeDevice, boundRocket].compactMap { $0 }.first { device in connected.contains { $0 === device } }
+            ?? connected.first
     }
 
-    /// The link that speaks: the foreground base station, and only ever a
-    /// base station.  It speaks one rocket, `voiceRocketKey`, so callouts
-    /// never interleave two rockets.
+    /// The one handed to `onDirectRocketChange` last.
+    private weak var boundRocket: BLEDevice?
+
+    /// The settings or the tools of `device` are opened: it is the active
+    /// device now, so its settings are the ones synced.  Not a base station:
+    /// it takes none, and the toolbar is its own while it is connected.
+    func makeActive(_ device: BLEDevice) {
+        guard device.isConnected, device.deviceType == .rocket, let id = device.peripheralID,
+              activeDeviceID != id else { return }
+        activeDeviceID = id
+    }
+
+    /// The link of the board whose settings or tools are open, or that speaks
+    /// for the rocket whose checklist is; nil with none.  Settings and tools
+    /// stay open while a firmware update restarts the board.
+    var openedLink: UUID? {
+        didSet {
+            if let openedLink, let device = device(forLink: openedLink) { makeActive(device) }
+        }
+    }
+
+    /// The boards to ask about setting them up, the first in front: never set
+    /// up on this phone, and not asked about on this connection.  The flight
+    /// computer whose settings are synced comes before the active device: with
+    /// a base station active it is the one connected beside it.
+    var boardsToSetUp: [BLEDevice] {
+        [directRocket, activeDevice].compactMap { $0 }
+            .filter { !knownDevices.isProvisioned($0.unitID) && !$0.asked.contains(.setUp) }
+    }
+
+    /// The link that a flight is called out from: the foreground base station,
+    /// and only ever a base station.  It speaks one rocket, `voiceRocketKey`,
+    /// so callouts never interleave two rockets.
     ///
     /// A direct rocket link used to win here (full frame rate), with the base
     /// station as the fallback.  But a direct link always leaves range at
@@ -493,15 +671,26 @@ class BLEFleet: NSObject, ObservableObject {
     /// to the base station mid-boost — and moved back whenever the rocket
     /// briefly reconnected.  Whether the callouts followed the rocket or the
     /// base station depended on whether the rocket happened to be paired.
-    /// With no base station connected there are no callouts.
+    /// With no base station connected no real flight is called out; a simulated
+    /// one is, from `calloutLink`.
     var voiceDevice: BLEDevice? { foregroundBaseStation }
 
+    /// The link that holds the announcer: `voiceDevice`, or with no base station
+    /// connected the direct rocket, for its simulated flights and nothing else
+    /// (`BLEDevice.callOutSimulatedFlight`). A simulated flight stays on the
+    /// bench, so the link does not leave it (user, 2026-12-30: a simulated
+    /// flight on Bluetooth alone was silent, with the voice on).
+    var calloutLink: BLEDevice? { voiceDevice ?? directRocket }
+
     /// The rocket the callouts follow: the computer the dashboard is showing,
-    /// usually the followed one (`VoiceRocketPolicy`). The units bar and the
-    /// section headers mark it.
+    /// usually the followed one (`VoiceRocketPolicy`). Its pinned row
+    /// has a speaker.
     var voiceRocketKey: RocketKey? {
-        guard let bs = voiceDevice, let rid = bs.voiceRocketID else { return nil }
-        return RocketKey(networkID: bs.networkID, rocketID: rid)
+        if let bs = voiceDevice {
+            return bs.voiceRocketID.map { RocketKey(networkID: bs.networkID, rocketID: $0) }
+        }
+        guard let rocket = directRocket, rocket.telemetry.sim_active else { return nil }
+        return RocketKey(networkID: rocket.networkID, rocketID: rocket.rocketID)
     }
 
     /// The in-flight landing predictor (#156) — one for the app, here beside
@@ -545,25 +734,25 @@ class BLEFleet: NSObject, ObservableObject {
     }
 
     /// Point the landing predictor at the link the map draws
-    /// (`toolbarDevice`), whether or not the map is on screen; with no link,
+    /// (`mapDevice`), whether or not the map is on screen; with no link,
     /// unsubscribe and keep the pin and the winds.  `attach` is a no-op for
     /// the link it already follows and resets only for another device.
     func routeLandingPredictor() {
-        if let device = toolbarDevice {
+        if let device = mapDevice {
             landingPredictor.attach(device: device)
         } else {
             landingPredictor.detach()
         }
     }
 
-    /// Point the announcer at `voiceDevice` and clear it everywhere else.
+    /// Point the announcer at `calloutLink` and clear it everywhere else.
     func routeAnnouncer() {
-        let voice = voiceDevice
-        for device in devices where device !== voice {
+        let link = calloutLink
+        for device in devices where device !== link {
             device.flightAnnouncer = nil
         }
-        voice?.flightAnnouncer = flightAnnouncer
-        recordLinksForAudio(voice: voice)
+        link?.flightAnnouncer = flightAnnouncer
+        recordLinksForAudio(voice: voiceDevice)
     }
 
     /// The audio record (#2052), set by the dashboard with the announcer.
@@ -577,7 +766,7 @@ class BLEFleet: NSObject, ObservableObject {
     private func recordLinksForAudio(voice: BLEDevice?) {
         guard let audioEvents else { return }
         let links = "callouts follow \(voice?.displayName ?? "no base station"); "
-            + "on screen \(toolbarDevice?.displayName ?? "nothing"); "
+            + "on screen \(mapDevice?.displayName ?? "nothing"); "
             + "\(devices.count) linked"
         guard links != lastAudioLinks else { return }
         lastAudioLinks = links
@@ -589,7 +778,9 @@ class BLEFleet: NSObject, ObservableObject {
     /// for the same device+store pair and deliberately falls through to a full
     /// re-attach for a new object, which is exactly the reconnect case.
     func routeProfileSync() {
-        onDirectRocketChange?(directRocket)
+        let rocket = directRocket
+        boundRocket = rocket
+        onDirectRocketChange?(rocket)
     }
 
     /// Re-route on the fleet-level changes that can move the voice device or
@@ -621,36 +812,178 @@ class BLEFleet: NSObject, ObservableObject {
     /// registry (UserDefaults.standard); the app uses the default.  So is
     /// `landingLog`: without one a fleet keeps its saved landings in memory,
     /// and only the app's (`init()`) writes the file in Application Support.
-    init(knownDevices: KnownDeviceStore, landingLog: LandingLog? = nil) {
+    /// So are the owner codes, which the app keeps in the Keychain, and whether
+    /// the phone was ever asked about Bluetooth.
+    init(knownDevices: KnownDeviceStore, landingLog: LandingLog? = nil, owners: OwnerCodeStore? = nil,
+         isBluetoothAsked: Bool = CBCentralManager.authorization != .notDetermined) {
         self.knownDevices = knownDevices
+        self.owners = owners ?? OwnerCodeStore(storage: MemoryOwnerCodes())
         self.landingLog = landingLog ?? LandingLog(fileURL: nil)
         super.init()
+        registryObserver = knownDevices.objectWillChange
+            .sink { [weak self] _ in self?.objectWillChange.send() }
+        // The rocket the frame names, which need not be the active one.
+        landingPredictor.settings = { [weak self] frame, device in
+            self?.settings(ofBoard: UInt8(clamping: frame.source_rocket_id ?? 0), on: device)
+        }
         // Called inside the predictor's frame handling, so the key is read
         // while its link is still the one it predicted for.
         landingPredictor.onPrediction = { [weak self] p, frame in
             self?.noteLandingPrediction(p, from: frame)
         }
         self.landingLog.nameFor = { [weak self] key in
-            self?.rockets.first { $0.key.map { LandingLog.sameRocket($0, key) } ?? false }?.name
+            self?.rockets.first { $0.key.map { LandingLog.sameRocket($0, key) } ?? false }?.givenName
         }
         rebootReconnectExpected = { [weak self] id in
             self?.otaSessions[id]?.awaitsRebootReconnect ?? false
         }
+        requestLink = { [weak self] device in
+            guard let self, let peripheral = device.peripheral else { return }
+            // Retained as any other connect (#173).
+            self.connectingPeripherals[peripheral.identifier] = peripheral
+            // Off: asked again once it is on (centralManagerDidUpdateState).
+            if self.centralManager?.state == .poweredOn { self.centralManager?.connect(peripheral, options: nil) }
+        }
+        cancelLink = { [weak self] device in
+            guard let self, let peripheral = device.peripheral, self.centralManager?.state == .poweredOn else { return }
+            self.centralManager?.cancelPeripheralConnection(peripheral)
+        }
+        // At once when it was: iOS hands back the links it kept.
+        if isBluetoothAsked { startBluetooth() } else { bluetoothAvailability = .notAsked }
+        startBindingRouting()
+    }
+
+    private func startBluetooth() {
         centralManager = CBCentralManager(
             delegate: self,
             queue: nil,
             options: [CBCentralManagerOptionRestoreIdentifierKey: "TinkerRocketBLE"]
         )
-        startBindingRouting()
     }
 
     override convenience init() {
-        self.init(knownDevices: KnownDeviceStore(), landingLog: LandingLog())
+        self.init(knownDevices: KnownDeviceStore(), landingLog: LandingLog(), owners: .shared)
+        lookLimitStore = .standard
+    }
+
+    // MARK: - Boards whose link dropped
+
+    /// The clock of the limits below: the wall's, which goes on while the app
+    /// sleeps. A seam for the tests.
+    var nowProvider: () -> Date = { Date() }
+
+    /// Asks iOS for the link of a dropped board. It has no timeout and holds
+    /// while the app sleeps. A seam, with the next: a CBPeripheral cannot be
+    /// built in a test.
+    var requestLink: (BLEDevice) -> Void = { _ in }
+    /// Takes that back, or ends a link that came too late.
+    var cancelLink: (BLEDevice) -> Void = { _ in }
+
+    /// When each base station dropped lately (`LinkLoss.looksFor`).
+    private var baseStationDrops: [UUID: [Date]] = [:]
+    private var lookTimers: [UUID: Timer] = [:]
+
+    /// The limits on disk, by peripheral: iOS may close the app while it
+    /// sleeps, keep the pending connect, and start the app again with the link.
+    /// nil in tests, which must not write the app's own defaults.
+    private var lookLimitStore: UserDefaults?
+    private static let lookLimitsKey = "bleLookingUntil"
+    private var lookLimits: [String: Double] {
+        get { lookLimitStore?.dictionary(forKey: Self.lookLimitsKey) as? [String: Double] ?? [:] }
+        set { lookLimitStore?.set(newValue, forKey: Self.lookLimitsKey) }
+    }
+
+    /// Reconnect was tapped: look for the board until it connects or the flier
+    /// stops it.
+    func look(for id: UUID) { look(for: id, until: nil) }
+
+    private func look(for id: UUID, until limit: Date?) {
+        guard let i = lostLinks.firstIndex(where: { $0.id == id }) else { return }
+        endLookTimer(id)
+        lostLinks[i].looking = limit.map(LostLink.Looking.until) ?? .untilFound
+        if let limit {
+            lookLimits[id.uuidString] = limit.timeIntervalSince1970
+            lookTimers[id] = Timer.scheduledTimer(withTimeInterval: limit.timeIntervalSince(nowProvider()),
+                                                  repeats: false) { [weak self] _ in
+                // The phone's clock may have been set back in between.
+                self?.endOverdueLooks(at: max(limit, self?.nowProvider() ?? limit))
+            }
+        }
+        requestLink(lostLinks[i].device)
+    }
+
+    /// At a limit, and when the app wakes up past one.
+    func endOverdueLooks(at now: Date) {
+        for link in lostLinks where link.isLooking && link.isTooLate(at: now) { stopLooking(for: link.id) }
+    }
+
+    func stopLooking(for id: UUID) {
+        guard let i = lostLinks.firstIndex(where: { $0.id == id }), lostLinks[i].isLooking else { return }
+        endLookTimer(id)
+        lostLinks[i].looking = .ended
+        connectingPeripherals[id] = nil
+        cancelLink(lostLinks[i].device)
+    }
+
+    private func endLookTimer(_ id: UUID) {
+        lookTimers.removeValue(forKey: id)?.invalidate()
+        if lookLimits[id.uuidString] != nil { lookLimits[id.uuidString] = nil }
+    }
+
+    /// The flier is done with it: nothing looks for it or shows it any more.
+    func forget(_ id: UUID) {
+        stopLooking(for: id)
+        lostLinks.removeAll { $0.id == id }
+        if heldLinkID == id { heldLinkID = nil }
+    }
+
+    func forgetLostLinks() { lostLinks.map(\.id).forEach(forget) }
+
+    /// A dropped rocket that a base station took over, and nobody looks for:
+    /// its old values are not to come back when that base station goes too.
+    private func forgetTakenOver() {
+        let shown = rockets.compactMap(\.lost)
+        for link in lostLinks where !link.device.isBaseStation && !link.isLooking
+            && !shown.contains(where: { $0 === link.device }) { forget(link.id) }
+    }
+
+    /// The link of `device` dropped by itself: the dashboard keeps it, and the
+    /// app looks for it where `LinkLoss` says so.
+    private func keep(_ device: BLEDevice, link id: UUID, at now: Date, wasOnScreen: Bool, wasBaseOfPage: Bool,
+                      wasPoweringOff: Bool) {
+        lostLinks.removeAll { $0.id == id }
+        lostLinks.append(LostLink(id: id, device: device, droppedAt: now, poweringOff: wasPoweringOff))
+        let isBase = device.isBaseStation
+        // A base station still hears that rocket, which goes on from there.
+        guard isBase || wasPoweringOff || rockets.contains(where: { $0.lost === device }) else {
+            lostLinks.removeLast()
+            return
+        }
+        // A rocket leaves the page to a board that is still connected, as it
+        // always has; its own row stays. Not when the flier has just asked it to
+        // power off, and a base station's page is the flight.
+        if wasOnScreen, isBase || wasPoweringOff || devices.isEmpty { heldLinkID = id }
+
+        let earlier = (baseStationDrops[id] ?? []).map { now.timeIntervalSince($0) }
+        if isBase {
+            baseStationDrops[id] = (baseStationDrops[id] ?? [])
+                .filter { now.timeIntervalSince($0) < LinkLoss.dropsWithinSec } + [now]
+        }
+        if let sec = LinkLoss.looksFor(isBaseStation: isBase, onDashboard: wasBaseOfPage,
+                                       poweringOff: wasPoweringOff && !device.comesBackFromPowerOff,
+                                       earlierDrops: earlier) {
+            look(for: id, until: now.addingTimeInterval(sec))
+        }
     }
 
     // MARK: - Scanning
 
     func startScanning(userInitiated: Bool = false) {
+        guard let centralManager else {
+            // The first one: the phone asks about Bluetooth.
+            scanOnceAllowed = userInitiated
+            return startBluetooth()
+        }
         guard centralManager.state == .poweredOn else {
             // #1413: say which way it is not ready. The callers that gate on
             // bluetoothAvailability.canScan never reach this, but the
@@ -660,6 +993,7 @@ class BLEFleet: NSObject, ObservableObject {
                 ? "Bluetooth not ready" : bluetoothAvailability.headline
             return
         }
+        owners.reload()   // one may have come from the user's other phone
         discoveredDevices = []
         statusMessage = "Scanning..."
         isScanning = true
@@ -681,22 +1015,65 @@ class BLEFleet: NSObject, ObservableObject {
     }
 
     func stopScanning() {
-        centralManager.stopScan()
+        centralManager?.stopScan()
+        // Stopped before it found anything: the status line must not go on
+        // saying that it scans.
+        if isScanning, discoveredDevices.isEmpty, devices.isEmpty { statusMessage = "Not connected" }
         isScanning = false
         userInitiatedScan = false  // #394
     }
 
     // MARK: - Connection
 
-    func connect(to device: DiscoveredDevice) {
+    func connect(to device: DiscoveredDevice) { connect(device.peripheral, name: device.name) }
+
+    /// The board of an owner code that was entered, or of "Make It Mine". iOS
+    /// knows its peripheral: it was in a scan.
+    func connect(link id: UUID, name: String) {
+        guard let peripheral = discoveredDevices.first(where: { $0.id == id })?.peripheral
+                ?? centralManager?.retrievePeripherals(withIdentifiers: [id]).first else {
+            statusMessage = "Connection failed"
+            takeBackEnded(id)
+            return
+        }
+        connect(peripheral, name: name)
+    }
+
+    private func connect(_ peripheral: CBPeripheral, name: String) {
+        stopWatching()
         stopScanning()
-        statusMessage = "Connecting to \(device.name)..."
+        statusMessage = "Connecting to \(name)..."
         // Retain the peripheral for the duration of the connect (#173).
-        connectingPeripherals[device.peripheral.identifier] = device.peripheral
-        centralManager.connect(device.peripheral, options: nil)
+        connectingPeripherals[peripheral.identifier] = peripheral
+        // By hand, so whatever the app was doing about it is over.
+        if let i = lostLinks.firstIndex(where: { $0.id == peripheral.identifier }) {
+            endLookTimer(peripheral.identifier)
+            lostLinks[i].looking = .untilFound
+        }
+        centralManager?.connect(peripheral, options: nil)
+    }
+
+    /// What one board broadcasts, for as long as it is asked: whether it can be
+    /// taken back changes while the page is up.
+    func watch(_ id: UUID) {
+        stopScanning()
+        watchedLink = id
+        watched = nil
+        guard centralManager?.state == .poweredOn else { return }
+        centralManager?.scanForPeripherals(withServices: [serviceUUID],
+                                          options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+    }
+
+    func stopWatching() {
+        guard watchedLink != nil else { return }
+        watchedLink = nil
+        watched = nil
+        if !isScanning { centralManager?.stopScan() }
     }
 
     func disconnect(_ device: BLEDevice) {
+        // It dropped by itself while the flier was asked.
+        if let lost = lostLink(of: device) { return forget(lost.id) }
         // Virtual rocket: no peripheral, no CoreBluetooth teardown — stop
         // the driver and remove directly (the didDisconnect path can never
         // fire for it).
@@ -710,12 +1087,13 @@ class BLEFleet: NSObject, ObservableObject {
         }
         if let peripheral = device.peripheral {
             userInitiatedDisconnects.mark(peripheral.identifier)
-            centralManager.cancelPeripheralConnection(peripheral)
+            centralManager?.cancelPeripheralConnection(peripheral)
         }
     }
 
-    /// Disconnect all devices (convenience for single-device mode).
+    /// Disconnect all devices, and be done with those that dropped.
     func disconnectAll() {
+        forgetLostLinks()
         if let v = virtualDriver {
             v.stop()
             v.device.onDisconnect()
@@ -728,7 +1106,7 @@ class BLEFleet: NSObject, ObservableObject {
         for device in devices {
             if let peripheral = device.peripheral {
                 userInitiatedDisconnects.mark(peripheral.identifier)
-                centralManager.cancelPeripheralConnection(peripheral)
+                centralManager?.cancelPeripheralConnection(peripheral)
             }
         }
     }
@@ -743,8 +1121,8 @@ class BLEFleet: NSObject, ObservableObject {
 
     /// Whether `device` is the virtual base station.  Its scripted flights
     /// look like any relayed rocket's (no sim flag), and its network and
-    /// rocket numbers can match a real board's, so what it shows must never
-    /// be kept as a real rocket's record (the pre-flight checklist asks).
+    /// board IDs can match a real board's, so what it shows must never be
+    /// kept as a real rocket's record (the pre-flight checklist asks).
     func isVirtualRocket(_ device: BLEDevice) -> Bool {
         device === virtualDriver?.device
     }
@@ -776,11 +1154,11 @@ class BLEFleet: NSObject, ObservableObject {
 
     /// Seed a just-created BLEDevice's type from what we already know,
     /// BEFORE the config_identity readback arrives.  Registry knowledge
-    /// wins over BLEDevice.init's name parse (mirrors DiscoveredDevice's
-    /// precedence): the firmware advertises the raw user-set name, so a
+    /// wins over BLEDevice.init's name parse (as in the scan list,
+    /// BoardText.scanRow): the firmware advertises the raw user-set name, so a
     /// renamed device either parses .unknown or — worse — mis-parses via
     /// the legacy substring check (a rocket called "SUBSONIC" reads as a
-    /// base station), and a wrong role at connect latches the profile
+    /// base station), and a wrong role at connect latches the settings
     /// syncer (#375).  Prefers the scan-time DiscoveredDevice identity:
     /// peripheral.name is iOS-cached and can be nil/stale after a
     /// re-flash, while the scan response carried the real name.  The
@@ -805,11 +1183,21 @@ class BLEFleet: NSObject, ObservableObject {
     @discardableResult
     func recordRocketFix(from telemetry: TelemetryData,
                          key: RocketKey) -> LastValidRocketFix? {
-        if let fresh = LastValidRocketFix.fromTelemetry(telemetry, rocketID: key.rocketID) {
+        let cached = lastValidRocketFixes[key]
+        if let fresh = LastValidRocketFix.fromTelemetry(telemetry, rocketID: key.rocketID)?.keepingAltitude(of: cached) {
+            // A repeat of an old packet: the direct link may have heard more since.
+            if telemetry.data_status == .stale, let cached, cached.fixDate >= fresh.fixDate { return cached }
             lastValidRocketFixes[key] = fresh
             return fresh
         }
-        return lastValidRocketFixes[key]
+        // #2157, T05-S1: no usable position in this packet.  The base station
+        // may remember one from before this phone was listening.
+        if let kept = LastValidRocketFix.keptByBaseStation(telemetry, rocketID: key.rocketID),
+           cached.map({ kept.fixDate.timeIntervalSince($0.fixDate) > LastValidRocketFix.keptFixMargin }) ?? true {
+            lastValidRocketFixes[key] = kept
+            return kept
+        }
+        return cached
     }
 }
 
@@ -832,13 +1220,16 @@ extension BLEFleet: CBCentralManagerDelegate {
 
     func centralManagerDidUpdateState(_ central: CBCentralManager) {
         bluetoothAvailability = BluetoothAvailability(central.state)
+        if scanOnceAllowed != nil, CBCentralManager.authorization == .allowedAlways {
+            onBluetoothAllowed?()
+            onBluetoothAllowed = nil
+        }
         switch central.state {
         case .poweredOn:
             statusMessage = "Bluetooth ready"
             // #571: resume every restored peripheral that is still connected.
             // Those links never dropped: iOS kept them up while the app was
             // relaunched, so resuming them is not a reconnect.
-            var resumedAny = false
             var anyNotConnected = false
             for p in restoredPeripherals {
                 guard p.state == .connected else {
@@ -853,6 +1244,13 @@ extension BLEFleet: CBCentralManagerDelegate {
                     anyNotConnected = true
                     continue
                 }
+                // The app had stopped looking for it by the time it came
+                // (`lookLimits`).
+                if let limit = lookLimits[p.identifier.uuidString], nowProvider().timeIntervalSince1970 > limit {
+                    central.cancelPeripheralConnection(p)
+                    anyNotConnected = true
+                    continue
+                }
                 print("[BLE] Restored peripheral still connected — resuming \(p.name ?? "unknown")")
                 let device = BLEDevice(peripheral: p, name: p.name ?? "Restored")
                 // #290: mirror the didConnect path. Without the fleet backref,
@@ -863,15 +1261,23 @@ extension BLEFleet: CBCentralManagerDelegate {
                 device.onConnect()
                 devices.append(device)
                 if activeDeviceID == nil { activeDeviceID = p.identifier }
-                resumedAny = true
             }
             restoredPeripherals = []
+            // Bluetooth was off and is back: what the app was looking for it
+            // still is. Any other limit on disk was an earlier launch's.
+            endOverdueLooks(at: nowProvider())
+            let looking = Set(lostLinks.filter(\.isLooking).map(\.id.uuidString))
+            lookLimits = lookLimits.filter { looking.contains($0.key) }
+            for link in lostLinks where link.isLooking { requestLink(link.device) }
             // Scan when anything is missing: nothing restored at all, or a
             // restored link that didn't survive the relaunch. The scan only
             // fills the list; connecting is the user's tap. (When every
             // restored link resumed, behave as before — no scan while
             // connected.)
-            if !resumedAny || anyNotConnected {
+            if let userInitiated = scanOnceAllowed {
+                scanOnceAllowed = nil
+                startScanning(userInitiated: userInitiated)
+            } else if !showsDashboard || anyNotConnected {
                 startScanning()
             }
         default:
@@ -896,6 +1302,12 @@ extension BLEFleet: CBCentralManagerDelegate {
         // when present so the prefix filter works on first discovery.
         let advertisedName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
         let name = advertisedName ?? peripheral.name ?? "Unknown"
+        let owner = OwnerBroadcast(advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data)
+        if let owner { owners.noteLink(peripheral.identifier, label: owner.hasOwner ? owner.label.hex : nil) }
+        if watchedLink != nil {
+            if watchedLink == peripheral.identifier, watched != owner { watched = owner }
+            return
+        }
         print("Discovered: \(name) RSSI: \(RSSI)")
 
         // No name filter here: the scan is already service-UUID-filtered
@@ -907,6 +1319,7 @@ extension BLEFleet: CBCentralManagerDelegate {
 
         if let idx = discoveredDevices.firstIndex(where: { $0.id == peripheral.identifier }) {
             discoveredDevices[idx].rssi = RSSI.intValue
+            if let owner { discoveredDevices[idx].owner = owner }
             // Upgrade the name when a later report brings a real one. The
             // board carries its name in the SCAN RESPONSE — flags plus the
             // 128-bit service UUID leave only 8 characters of the 31-byte
@@ -933,7 +1346,8 @@ extension BLEFleet: CBCentralManagerDelegate {
                 // Renames happen through this app, so a renamed device's
                 // advertised name matches its registry record — recover the
                 // type the name prefix no longer carries.
-                knownType: knownDevices.deviceType(forAdvertisedName: name)
+                knownType: knownDevices.deviceType(forAdvertisedName: name),
+                owner: owner
             )
             discoveredDevices.append(device)
         }
@@ -979,9 +1393,18 @@ extension BLEFleet {
     /// A link came up: the user's own connect, a still-pending connect from
     /// before, or the reboot reconnect of a firmware update.
     func linkDidConnect(_ device: BLEDevice, link id: UUID, name: String) {
+        let lost = lostLinks.first { $0.id == id }
+        if let lost, lost.isTooLate(at: nowProvider()) {
+            // iOS held the pending connect while the app slept.
+            if lost.isLooking { stopLooking(for: id) } else { cancelLink(device) }
+            return
+        }
         // A reboot reconnect that landed is over; for any other connect this
         // clears nothing.
         endRebootReconnect(id)
+        // The same board, by its peripheral: a renamed one's name does not say
+        // which kind it is.
+        if let lost, device.deviceType == .unknown { device.deviceType = lost.device.deviceType }
         // Connection resolved — the BLEDevice now owns the peripheral (#173).
         connectingPeripherals[id] = nil
         // Any pending user-disconnect marker for this peripheral is now stale:
@@ -991,11 +1414,24 @@ extension BLEFleet {
         adopt(device, peripheralID: id)
         device.onConnect()
         devices.append(device)
+        if let lost {
+            endLookTimer(id)
+            lostLinks.removeAll { $0.id == id }
+            if lost.poweringOff { device.awaitPowerOff() }
+        }
 
         // A board that connects never takes the dashboard from one already on
-        // it: it becomes active only when nothing is.
-        if activeDeviceID == nil {
+        // it: it becomes active only when nothing is, or when it is back from a
+        // restart with its settings or tools still open.  One that dropped while
+        // it was on screen, and still is, goes on where it was.
+        if heldLinkID == id {
+            heldLinkID = nil
             activeDeviceID = id
+            if device.isBaseStation, foregroundBaseStation !== device { foregroundBSID = id }
+        } else if activeDeviceID == nil {
+            activeDeviceID = id
+        } else if openedLink == id {
+            makeActive(device)
         }
 
         statusMessage = "Connected to \(name)"
@@ -1003,26 +1439,47 @@ extension BLEFleet {
 
     /// A link ended. A board that dropped stays disconnected until the user
     /// connects to it again (owner's rule, 2026-12-04): no reconnect, no scan,
-    /// no parked connect. The one exception is the reboot a firmware update of
-    /// that board causes, while the update still waits for it; `reconnect`
-    /// starts that.
+    /// no parked connect. The exceptions are the two of `LinkLoss` (`keep`), and
+    /// the reboot a firmware update of that board causes, while the update still
+    /// waits for it; `reconnect` starts that.
     ///
     /// The other boards are left alone: only this link's device, observer and
     /// pending connect go, and the active board changes only when it is the
-    /// one that dropped (it then falls to the next connected board, or none).
+    /// one that dropped (it then falls to the base station that still hears its
+    /// rocket, else to the next connected board, or none).
     func linkDidDrop(_ id: UUID, name: String, reconnect: () -> Void) {
+        forgetTakenOver()
         let dropped = device(forLink: id)
-        dropped?.onDisconnect()
+        let onScreen = shownRocket
+        let shown = onScreen.flatMap { $0.direct === dropped ? $0.key : nil }
+        let wasOnScreen = heldDevice?.isBaseStation != true && onScreen?.lost == nil
+            && dropped === (onScreen?.direct ?? foregroundBaseStation)
+        let wasBaseOfPage = dropped === shownBaseStation
+        // A direct rocket only once it was called out: until then the announcer
+        // still has the flight of a base station that may come back.
+        let wasVoice = dropped === voiceDevice || dropped?.voiceStreamRocketID != nil
+        let wasPoweringOff = dropped?.isPoweringOff == true
+        // A board that does not take the code is not looked for: the app asks.
+        let byUser = userInitiatedDisconnects.consume(id) || proofFailed(dropped, link: id)
+        let restarts = !byUser && rebootReconnectExpected(id)
+        let now = nowProvider()
+        if byUser || restarts {
+            dropped?.onDisconnect()
+            // The board no longer has the announcer: the routing took it away.
+            if wasVoice { flightAnnouncer?.reset() }
+        } else {
+            dropped?.onDrop(at: now)
+        }
         devices.removeAll { $0.peripheralID == id }
         // No longer connecting/connected — drop the strong ref (#173).
         connectingPeripherals[id] = nil
         deviceObservers[id] = nil  // #390
 
         if activeDeviceID == id {
-            activeDeviceID = devices.first?.peripheralID
+            activeDeviceID = (baseStation(takingOver: shown) ?? devices.first)?.peripheralID
         }
 
-        if userInitiatedDisconnects.consume(id) {
+        if byUser {
             endRebootReconnect(id)
             statusMessage = "Disconnected"
             discoveredDevices = []
@@ -1036,14 +1493,21 @@ extension BLEFleet {
         // reboot reconnect's watchdog cancelled, or a restored one). There is
         // no drop to report, and a running reboot reconnect has already taken
         // its next step.
-        guard dropped != nil else { return }
+        guard let dropped else { return }
 
-        if rebootReconnectExpected(id) {
+        if restarts {
             reconnect()
             return
         }
         endRebootReconnect(id)
         statusMessage = "Disconnected from \(name)"
+        keep(dropped, link: id, at: now, wasOnScreen: wasOnScreen, wasBaseOfPage: wasBaseOfPage,
+             wasPoweringOff: wasPoweringOff)
+        // Another base station speaks from here on, of another flight. With
+        // none, the flight's own state stays: the callouts go on where they
+        // were once the link is back. The drop itself is on the screen and is
+        // never spoken (owner, 2026-12-29: a Bluetooth link is not called out).
+        if wasVoice, voiceDevice != nil { flightAnnouncer?.reset() }
     }
 
     /// A connect attempt failed. Only a running reboot reconnect tries again;
@@ -1054,11 +1518,19 @@ extension BLEFleet {
         reconnectWatchdogs.removeValue(forKey: id)?.invalidate()
         userInitiatedDisconnects.forget(id)
         statusMessage = "Connection failed"
+        takeBackEnded(id)
         // #1087: a failure mid-reconnect takes the next attempt instead of
         // ending the reconnect. scheduleReconnect re-asks whether the update
         // still waits.
         if reconnectAttempts[id] != nil {
             reconnect()
+        } else if lostLinks.contains(where: { $0.id == id && $0.isLooking }) {
+            // What looks for a dropped board goes on looking, a little later: a
+            // failure can come back at once.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                guard let self, let link = self.lostLinks.first(where: { $0.id == id }), link.isLooking else { return }
+                self.requestLink(link.device)
+            }
         }
     }
 
@@ -1095,7 +1567,7 @@ extension BLEFleet {
             }
             // Retain across the reconnect attempt too (#173).
             self.connectingPeripherals[id] = peripheral
-            self.centralManager.connect(peripheral, options: nil)
+            self.centralManager?.connect(peripheral, options: nil)
             self.armConnectWatchdog(peripheral)
         }
     }
@@ -1109,7 +1581,7 @@ extension BLEFleet {
             guard let self = self else { return }
             self.reconnectWatchdogs.removeValue(forKey: id)
             guard self.device(for: peripheral) == nil else { return }
-            self.centralManager.cancelPeripheralConnection(peripheral)
+            self.centralManager?.cancelPeripheralConnection(peripheral)
             self.connectingPeripherals[id] = nil
             self.scheduleReconnect(peripheral)
         }

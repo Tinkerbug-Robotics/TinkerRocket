@@ -1,0 +1,125 @@
+{
+  "_comment": [
+    "What an update of one computer says when it fails, while it runs and when it ends (#2157, GAP-U7 and",
+    "GAP-U8), consumed by BOTH app test suites:",
+    "  iOS     TinkerRocketAppTests/UpdateFailureTests.swift       (UpdateFailureText, UpdateScreenText)",
+    "  Android core/session  UpdateFailureTest.kt                 (UpdateFailureText, UpdateScreenText)",
+    "Each suite runs every case through its own platform's code, so changing one platform without the",
+    "other fails that platform's build.",
+    "",
+    "failures: one failed update. 'message' is the sentence for the person holding the phone: what the",
+    "  unit runs now, and what to do next. 'detail' is the unit's own word and the byte counts, shown small",
+    "  under it; null when there is none. unit is outComputer, flightComputer or baseStation. The words",
+    "  inflight_refused and pyro_armed keep the board's own sentence (update_and_scan_checks.json).",
+    "  A sentence says what THIS unit kept, never 'nothing was installed': in an update of the whole board",
+    "  the out computer may already have its new firmware when the flight computer's transfer stops.",
+    "iphoneOnly: two failures only the iPhone app can have (it sends from a file, where Android sends from",
+    "  bytes it has already read). The Android suite does not play them.",
+    "boardUpdate: how an update of the whole board reports a computer that failed.",
+    "screen: the one-computer update's own words. flash: the button; after a failure it starts the same",
+    "  file again.",
+    "pairRefusal: why two picked files are not a board's pair (the rule is in rocket_update.json).",
+    "notFirmware: a picked file that is not a firmware file at all."
+  ],
+  "failures": [
+    {"name": "cancelled during the transfer", "kind": "cancelled", "unit": "outComputer", "whileChecking": false, "message": "Update cancelled. The out computer keeps the firmware it had.", "detail": null},
+    {"name": "cancelled, base station", "kind": "cancelled", "unit": "baseStation", "whileChecking": false, "message": "Update cancelled. The base station keeps the firmware it had.", "detail": null},
+    {"name": "cancelled while the unit checked the file", "kind": "cancelled", "unit": "flightComputer", "whileChecking": true, "message": "Update cancelled, but the flight computer already had the whole file and may still switch to it. Look at the firmware version it reports.", "detail": null},
+    {"name": "a file too small to be firmware", "kind": "fileTooSmall", "unit": "outComputer", "bytes": 12, "message": "This file is too small to be firmware. The out computer keeps the firmware it had. Choose the firmware file again.", "detail": "12 bytes"},
+    {"name": "not connected at the start", "kind": "notConnected", "unit": "outComputer", "message": "The phone is not connected to the board, so the update did not start. The out computer keeps the firmware it had.", "detail": null},
+    {"name": "not connected at the start, flight computer", "kind": "notConnected", "unit": "flightComputer", "message": "The phone is not connected to the board, so the update did not start. The flight computer keeps the firmware it had.", "detail": null},
+    {"name": "not connected at the start, base station", "kind": "notConnected", "unit": "baseStation", "message": "The phone is not connected to the base station, so the update did not start. The base station keeps the firmware it had.", "detail": null},
+    {"name": "start refused with a word of the unit's", "kind": "startRefused", "unit": "outComputer", "err": "bad_target", "message": "The out computer did not start the update, and keeps the firmware it had. Try again.", "detail": "Start refused: bad_target"},
+    {"name": "start refused by the flight computer", "kind": "startRefused", "unit": "flightComputer", "err": "fc_begin_failed", "message": "The flight computer did not start the update, and keeps the firmware it had. Try again.", "detail": "Start refused: fc_begin_failed"},
+    {"name": "start refused with no word", "kind": "startRefused", "unit": "baseStation", "err": null, "message": "The base station did not start the update, and keeps the firmware it had. Try again.", "detail": "Start refused: unknown"},
+    {"name": "start refused in flight: the board's own sentence", "kind": "startRefused", "unit": "outComputer", "err": "inflight_refused", "message": "The board refused the update: the rocket is in flight. Nothing was installed. Update it after the rocket has landed.", "detail": null},
+    {"name": "start refused in flight, base station", "kind": "startRefused", "unit": "baseStation", "err": "inflight_refused", "message": "The base station refused the update: a rocket it heard in flight has not reported landing. Nothing was installed. Update it after the rocket has landed.", "detail": null},
+    {"name": "start refused while a channel fires", "kind": "startRefused", "unit": "flightComputer", "err": "pyro_armed", "message": "The board refused the update: a channel is firing now. Nothing was installed. Try again.", "detail": null},
+    {"name": "start not answered", "kind": "startNotAnswered", "unit": "outComputer", "timeoutS": 5, "message": "The out computer did not answer within 5 s, so the update did not start. It keeps the firmware it had. Try again.", "detail": null},
+    {"name": "start not answered, base station", "kind": "startNotAnswered", "unit": "baseStation", "timeoutS": 5, "message": "The base station did not answer within 5 s, so the update did not start. It keeps the firmware it had. Try again.", "detail": null},
+    {"name": "start not answered by the flight computer", "kind": "startNotAnswered", "unit": "flightComputer", "timeoutS": 90, "message": "The flight computer did not answer within 90s. It takes updates once it is running, or in rescue mode, but not while it is still starting up. Firmware with rescue mode switches to it about two minutes after a stalled start; try again then. Older firmware needs a USB flash.", "detail": null},
+    {"name": "a part of the file refused", "kind": "transferRefused", "unit": "outComputer", "err": "bad_offset", "took": 220, "total": 200000, "message": "The transfer stopped part-way. The out computer keeps the firmware it had. Keep the phone next to the rocket and try again.", "detail": "Transfer refused: bad_offset, 220 of 200000 B taken"},
+    {"name": "a part of the file refused, base station", "kind": "transferRefused", "unit": "baseStation", "err": "write_failed", "took": 4096, "total": 815696, "message": "The transfer stopped part-way. The base station keeps the firmware it had. Keep the phone next to the base station and try again.", "detail": "Transfer refused: write_failed, 4096 of 815696 B taken"},
+    {"name": "firmware for something else, refused at its first part", "kind": "transferRefused", "unit": "flightComputer", "err": "fc_image_identity_mismatch", "took": 0, "total": 200000, "message": "The flight computer refused this file: it is firmware for something else. It keeps the firmware it had. Choose the file made for it.", "detail": "Transfer refused: fc_image_identity_mismatch, 0 of 200000 B taken"},
+    {"name": "firmware for something else, out computer", "kind": "transferRefused", "unit": "outComputer", "err": "image_identity_mismatch", "took": 0, "total": 200000, "message": "The out computer refused this file: it is firmware for something else. It keeps the firmware it had. Choose the file made for it.", "detail": "Transfer refused: image_identity_mismatch, 0 of 200000 B taken"},
+    {"name": "a launch during the transfer", "kind": "transferRefused", "unit": "outComputer", "err": "inflight_refused", "took": 1000, "total": 200000, "message": "The board refused the update: the rocket is in flight. Nothing was installed. Update it after the rocket has landed.", "detail": null},
+    {"name": "the link dropped during the transfer", "kind": "linkLost", "unit": "outComputer", "sent": 1024, "total": 200000, "message": "The phone lost its connection during the transfer. The out computer keeps the firmware it had. Keep the phone next to the rocket and try again.", "detail": "Connection lost at 1024 of 200000 B"},
+    {"name": "the link dropped, base station", "kind": "linkLost", "unit": "baseStation", "sent": 0, "total": 815696, "message": "The phone lost its connection during the transfer. The base station keeps the firmware it had. Keep the phone next to the base station and try again.", "detail": "Connection lost at 0 of 815696 B"},
+    {"name": "the phone's write failed", "kind": "writeFailed", "unit": "flightComputer", "sent": 2048, "total": 200000, "error": null, "message": "The phone could not send part of the file. The flight computer keeps the firmware it had. Keep the phone next to the rocket and try again.", "detail": "Write failed at 2048 of 200000 B"},
+    {"name": "the phone's write failed, with the phone's word", "kind": "writeFailed", "unit": "outComputer", "sent": 2048, "total": 200000, "error": "The connection has timed out.", "message": "The phone could not send part of the file. The out computer keeps the firmware it had. Keep the phone next to the rocket and try again.", "detail": "Write failed at 2048 of 200000 B: The connection has timed out."},
+    {"name": "the file arrived damaged", "kind": "checkFailed", "unit": "outComputer", "err": "sha_mismatch", "took": 200000, "total": 200000, "message": "The file did not arrive whole, so the out computer discarded it and keeps the firmware it had. Keep the phone next to the rocket and try again.", "detail": "Check failed: sha_mismatch, 200000 of 200000 B taken"},
+    {"name": "the relay dropped parts of the file", "kind": "checkFailed", "unit": "flightComputer", "err": "fc_size_mismatch", "took": 180000, "total": 200000, "message": "The file did not arrive whole, so the flight computer discarded it and keeps the firmware it had. Keep the phone next to the rocket and try again.", "detail": "Check failed: fc_size_mismatch, 180000 of 200000 B taken"},
+    {"name": "the file arrived damaged, base station", "kind": "checkFailed", "unit": "baseStation", "err": "sha_mismatch", "took": 600, "total": 600, "message": "The file did not arrive whole, so the base station discarded it and keeps the firmware it had. Keep the phone next to the base station and try again.", "detail": "Check failed: sha_mismatch, 600 of 600 B taken"},
+    {"name": "the unit could not finish", "kind": "checkFailed", "unit": "outComputer", "err": "set_boot_failed", "took": 200000, "total": 200000, "message": "The out computer could not finish the update, and keeps the firmware it had. Try again.", "detail": "Check failed: set_boot_failed, 200000 of 200000 B taken"},
+    {"name": "the unit could not finish, no word", "kind": "checkFailed", "unit": "flightComputer", "err": null, "took": 0, "total": 200000, "message": "The flight computer could not finish the update, and keeps the firmware it had. Try again.", "detail": "Check failed: unknown, 0 of 200000 B taken"},
+    {"name": "firmware for something else, found at the end", "kind": "checkFailed", "unit": "flightComputer", "err": "fc_image_identity_mismatch", "took": 200000, "total": 200000, "message": "The flight computer refused this file: it is firmware for something else. It keeps the firmware it had. Choose the file made for it.", "detail": "Check failed: fc_image_identity_mismatch, 200000 of 200000 B taken"},
+    {"name": "a launch before the file was checked", "kind": "checkFailed", "unit": "outComputer", "err": "inflight_refused", "took": 200000, "total": 200000, "message": "The board refused the update: the rocket is in flight. Nothing was installed. Update it after the rocket has landed.", "detail": null},
+    {"name": "checking, then silence", "kind": "checkStalled", "unit": "outComputer", "timeoutS": 45, "message": "The out computer began checking the file and then stopped answering for 45 s. Leave it on, and look at the firmware version it reports: if it is still the old one, try again.", "detail": null},
+    {"name": "checking, then silence, flight computer", "kind": "checkStalled", "unit": "flightComputer", "timeoutS": 60, "message": "The flight computer began checking the file and then stopped answering for 60 s. Leave it on, and look at the firmware version it reports: if it is still the old one, try again.", "detail": null},
+    {"name": "never said it had the file", "kind": "checkSilent", "unit": "outComputer", "timeoutS": 45, "message": "The out computer did not confirm the file within 45 s. Look at the firmware version it reports: if it is still the old one, try again.", "detail": null},
+    {"name": "never said it had the file, base station", "kind": "checkSilent", "unit": "baseStation", "timeoutS": 45, "message": "The base station did not confirm the file within 45 s. Look at the firmware version it reports: if it is still the old one, try again.", "detail": null},
+    {"name": "restarted and not found again", "kind": "notBack", "unit": "outComputer", "timeoutS": 60, "message": "The out computer took the update and restarted, but the phone did not find it again within 60 s. Once it is connected again, check the firmware version it reports. If the board does not show up, disconnect the battery, wait 10 seconds, and connect it again.", "detail": null},
+    {"name": "restarted and not found again, base station", "kind": "notBack", "unit": "baseStation", "timeoutS": 60, "message": "The base station took the update and restarted, but the phone did not find it again within 60 s. Once it is connected again, check the firmware version it reports. If the base station does not show up, switch it off and on again.", "detail": null}
+  ],
+  "iphoneOnly": [
+    {"name": "the phone could not read the file", "kind": "fileUnreadable", "unit": "outComputer", "error": "The file couldn’t be opened.", "message": "The app could not read this file. The out computer keeps the firmware it had. Choose the file again.", "detail": "The file couldn’t be opened."},
+    {"name": "the file changed under the transfer", "kind": "fileChanged", "unit": "flightComputer", "before": "0a1b2c3d", "after": "9f8e7d6c", "message": "The file changed while it was being sent, so the update was stopped. The flight computer keeps the firmware it had. Copy the file onto this phone (not iCloud Drive), then choose it again.", "detail": "Hash 0a1b2c3d before, 9f8e7d6c after"}
+  ],
+  "boardUpdate": [
+    {"computer": "out computer", "message": "The transfer stopped part-way. The out computer keeps the firmware it had. Keep the phone next to the rocket and try again.", "detail": "Transfer refused: bad_offset, 220 of 200000 B taken", "expect": "Updating the out computer stopped. The transfer stopped part-way. The out computer keeps the firmware it had. Keep the phone next to the rocket and try again. (Transfer refused: bad_offset, 220 of 200000 B taken)"},
+    {"computer": "flight computer", "message": "The board refused the update: a channel is firing now. Nothing was installed. Try again.", "detail": null, "expect": "Updating the flight computer stopped. The board refused the update: a channel is firing now. Nothing was installed. Try again."}
+  ],
+  "screen": {
+    "reading": "Reading the file…",
+    "sending": "Sending the file…",
+    "checking": [
+      {"unit": "outComputer", "text": "The out computer is checking the file…"},
+      {"unit": "flightComputer", "text": "The flight computer is checking the file…"},
+      {"unit": "baseStation", "text": "The base station is checking the file…"}
+    ],
+    "restarting": [
+      {"unit": "outComputer", "reconnectS": 60, "text": "The out computer is restarting. Waiting up to 60 s for it to connect again…"},
+      {"unit": "baseStation", "reconnectS": 60, "text": "The base station is restarting. Waiting up to 60 s for it to connect again…"},
+      {"unit": "flightComputer", "reconnectS": 60, "text": "The flight computer is restarting. Waiting for it to report its firmware version…"}
+    ],
+    "updated": "Updated",
+    "wentBackTitle": "Not Updated",
+    "notReportedTitle": "Version Not Reported",
+    "failed": "Update Failed",
+    "previous": "Previous",
+    "nowRunning": "Now Running",
+    "wentBack": [
+      {"unit": "outComputer", "version": "ab12cd34-m3+20261201-1000", "text": "The out computer is back on the firmware it had (ab12cd34-m3+20261201-1000): the new firmware did not start. If that happens again, this file is the problem. Choose a file to try again."},
+      {"unit": "baseStation", "version": "1.0.0", "text": "The base station is back on the firmware it had (1.0.0): the new firmware did not start. If that happens again, this file is the problem. Choose a file to try again."}
+    ],
+    "notReported": [
+      {"unit": "flightComputer", "text": "The flight computer took the whole file and restarted, but has not reported which firmware it runs, so the update cannot be confirmed."},
+      {"unit": "outComputer", "text": "The out computer took the whole file and restarted, but has not reported which firmware it runs, so the update cannot be confirmed."}
+    ],
+    "keepNear": [
+      {"unit": "outComputer", "text": "Keep the phone next to the rocket and this app open until the update finishes. If the new firmware does not start, the out computer goes back to the firmware it had."},
+      {"unit": "flightComputer", "text": "Keep the phone next to the rocket and this app open until the update finishes. If the new firmware does not start, the flight computer goes back to the firmware it had."},
+      {"unit": "baseStation", "text": "Keep the phone next to the base station and this app open until the update finishes. If the new firmware does not start, the base station goes back to the firmware it had."}
+    ],
+    "flash": [
+      {"failed": false, "targetIsFC": false, "name": "Atlas", "text": "Flash Atlas"},
+      {"failed": false, "targetIsFC": true, "name": "Atlas", "text": "Flash Flight Computer"},
+      {"failed": true, "targetIsFC": false, "name": "Atlas", "text": "Try again"},
+      {"failed": true, "targetIsFC": true, "name": "Atlas", "text": "Try again"}
+    ],
+    "firmwareLabel": [
+      {"unit": "outComputer", "text": "Out Computer"},
+      {"unit": "flightComputer", "text": "Flight Computer"},
+      {"unit": "baseStation", "text": "Firmware"}
+    ],
+    "versionNotReported": "Not Reported"
+  },
+  "pairRefusal": [
+    {"refusal": "notTwo", "text": "Choose exactly two files: the out computer's .bin and the flight computer's .bin."},
+    {"refusal": "notFirmware", "text": "One of the files is not a firmware file. Choose the .trfw file of a release, or its two .bin files."},
+    {"refusal": "noOutComputer", "text": "Neither file is the out computer's firmware."},
+    {"refusal": "noFlightComputer", "text": "Neither file is the flight computer's firmware."},
+    {"refusal": "differentCommits", "text": "The two files are not from the same release. Choose two files from one release."}
+  ],
+  "notFirmware": "This file is not a firmware file. Choose the .bin file of a release, not a .zip, an .elf or a log."
+}

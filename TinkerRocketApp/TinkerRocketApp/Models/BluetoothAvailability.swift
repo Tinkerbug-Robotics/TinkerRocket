@@ -24,6 +24,9 @@ enum BluetoothAvailability: Equatable {
     /// the radio may well be fine, and guessing produces a flash of advice
     /// that disappears a moment later.
     case unknown
+    /// The phone was never asked: a tap on Scan does that (user, 2026-12-30:
+    /// nothing is asked as the app opens).
+    case notAsked
     case ready
     /// Adapter off. Anyone can fix it; nothing to authorise.
     case off
@@ -50,6 +53,7 @@ enum BluetoothAvailability: Equatable {
         case .denied:      return "Bluetooth not authorized"
         case .unsupported: return "Bluetooth not supported"
         case .unknown:     return "Bluetooth unknown state"
+        case .notAsked:    return "Not connected"
         }
     }
 
@@ -61,7 +65,7 @@ enum BluetoothAvailability: Equatable {
     /// where there is nothing the reader can do and nothing has gone wrong.
     var advice: String? {
         switch self {
-        case .ready, .unsupported, .unknown:
+        case .ready, .unsupported, .unknown, .notAsked:
             return nil
         case .off:
             // iOS has no supported deep link to the Bluetooth pane, so this
@@ -78,7 +82,8 @@ enum BluetoothAvailability: Equatable {
     /// the wrong page for a powered-off adapter.
     var offersAppSettings: Bool { self == .denied }
 
-    /// Whether a scan could actually run. The Scan and Add controls gate on
-    /// this so they stop starting scans that cannot do anything.
-    var canScan: Bool { self == .ready }
+    /// Whether a scan could actually run, once the phone has asked if it never
+    /// did. The Scan and Add controls gate on this so they stop starting scans
+    /// that cannot do anything.
+    var canScan: Bool { self == .ready || self == .notAsked }
 }

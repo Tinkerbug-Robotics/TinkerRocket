@@ -32,6 +32,10 @@ public data class RegionSpec(
             val dLon = radiusMeters / (111_320.0 * cosLat)
             return Bbox(centerLat - dLat, centerLat + dLat, centerLon - dLon, centerLon + dLon)
         }
+
+    /** Whether the tiles for this region include the ones of a place. */
+    public fun covers(lat: Double, lon: Double): Boolean =
+        bbox.let { lat in it.latMin..it.latMax && lon in it.lonMin..it.lonMax }
 }
 
 public data class Bbox(val latMin: Double, val latMax: Double, val lonMin: Double, val lonMax: Double)

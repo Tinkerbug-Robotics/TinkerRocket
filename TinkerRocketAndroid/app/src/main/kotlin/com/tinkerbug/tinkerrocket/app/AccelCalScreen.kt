@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -45,6 +47,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,11 +56,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -65,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.R
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.AccelCalStatus
+import com.tinkerbug.tinkerrocket.protocol.AppFeatures
 import com.tinkerbug.tinkerrocket.protocol.SdrAlignCommand
 import com.tinkerbug.tinkerrocket.protocol.SdrAlignHave
 import com.tinkerbug.tinkerrocket.protocol.SdrAlignSaved
@@ -96,17 +106,17 @@ import kotlinx.coroutines.launch
  * readAccelCal / measureAccelFace / applyAccelCal.  This screen is the
  * checklist, the buttons and the report.
  *
- * The offset is a property of the board, stored on it.  It is in no rocket
- * profile, and nothing pushes it on connect: this screen is the one place that
+ * The offset is a property of the board, stored on it.  The app keeps no copy
+ * of it, and nothing pushes it on connect: this screen is the one place that
  * writes it.
  *
  * The same windows carry the high-g's reading (a flight and out computer that
  * send it): the screen fits it to the low-g ([AccelSixFace.solveHighG]), shows
  * its scale, offset, cross-axis, fit and its own gravity fit's agreement, and
  * saves it after the offset (80, read back with 77).  The pad calibration
- * then keeps the alignment and re-measures only the high-g's bias; a rocket
- * profile holding this board's sensor cal gets the new bias ([syncer]'s
- * adoptHighGBias), so its connect-time push does not put the old one back.
+ * then keeps the alignment and re-measures only the high-g's bias; the sensor
+ * cal the app saved for this board gets the new bias ([syncer]'s
+ * adoptHighGBias), so the phone's copy does not have the old one.
  *
  * With a gnss-sdr-dev board on J1 the same faces calibrate its IMU too: the
  * board pairs each still second the flight computer sends it with its own
@@ -249,8 +259,8 @@ fun AccelCalScreen(
     val highGStored = status?.highG?.stored == true
 
     /**
-     * A confirmed high-g save: the active profile's sensor cal (this board's)
-     * takes the new bias, so the connect-time push keeps it.
+     * A confirmed high-g save: the board's saved sensor cal takes the new
+     * bias, so the phone's copy is what the board has.
      */
     fun highGWritten(r: AccelSixFace.HighGWriteReport) {
         val w = r.write as? HighGWrite.Save ?: return
@@ -449,8 +459,19 @@ fun AccelCalScreen(
         }
     }
 
+    // The poses open under the faces, and take the Measure button with them:
+    // bring them on screen (iOS: the page's onChange of posesOpen).
+    val page = rememberScrollState()
+    var posesTop by remember { mutableIntStateOf(0) }
+    LaunchedEffect(posesOpen) {
+        if (posesOpen) {
+            withFrameNanos { }   // the section is laid out in this frame
+            page.animateScrollTo(posesTop)
+        }
+    }
+
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().verticalScroll(page).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -511,18 +532,7 @@ fun AccelCalScreen(
 
         // ── Six Faces ───────────────────────────────────────────────────
         Section(AccelCalReadout.FACES_TITLE) {
-            // The Beetle's axes, drawn; any other board's, in a line
-            // (AppFeatures.beetleAxesDiagram).
-            if (features.beetleAxesDiagram) {
-                Image(
-                    painterResource(R.drawable.beetle_board_axes),
-                    contentDescription = AccelCalReadout.BEETLE_AXES_DESCRIPTION,
-                    contentScale = ContentScale.FillWidth,
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)),
-                )
-            } else {
-                Caption(AccelCalReadout.BOARD_AXES)
-            }
+            BoardAxes(features)
             Caption(AccelCalReadout.FACES_HOW)
             // boardRev: the board's flow changed (its status, its restart)
             val boardFaces = boardRev.let { board.status?.takeIf { s -> gnssBoard && s.boardPresent } }
@@ -554,11 +564,30 @@ fun AccelCalScreen(
         }
 
         // ── The three 45° poses, once the six faces are saved ───────────
-        // The live gauge (each named axis's angle up against the 25° floor,
+        // A picture of each (of a Beetle, as the axes picture over the faces
+        // is), the live gauge (each named axis's angle up against the 25° floor,
         // the third against 10° of level, all green exactly when the
         // measurement would keep it), a row per pose, and the Measure button.
         if (posesOpen) {
-            Section(AccelCalReadout.POSES_TITLE) {
+            @Composable
+            fun Placement() = placementPose?.let {
+                Text(AccelCalReadout.placement(it), style = MaterialTheme.typography.bodyMedium)
+            }
+            Section(
+                AccelCalReadout.POSES_TITLE,
+                Modifier.onGloballyPositioned { posesTop = it.positionInParent().y.toInt() },
+            ) {
+                if (features.beetleAxesDiagram) {
+                    PosePictures(
+                        captured = poses.keys, live = live.onPose,
+                        onTap = {
+                            placementPose = it
+                            placementFace = null
+                        },
+                    )
+                    // Under the picture that was tapped; the rows may end off screen.
+                    Placement()
+                }
                 Caption(AccelCalReadout.POSES_HOW)
                 if (live.exact) Caption(AccelCalReadout.POSES_AUTO) else PoseGauge(liveBoth.gauge, gauge)
                 Pose.entries.forEach { pose ->
@@ -573,9 +602,7 @@ fun AccelCalScreen(
                 // Three poses the nine-window fit could barely solve: the
                 // six faces' fit stands, and this names the pose to redo.
                 solution?.let { AccelCalReadout.redoPose(it) }?.let { Caption(it) }
-                placementPose?.let {
-                    Text(AccelCalReadout.placement(it), style = MaterialTheme.typography.bodyMedium)
-                }
+                if (!features.beetleAxesDiagram) Placement()
                 measureBlock()
             }
         }
@@ -779,8 +806,8 @@ private data class AccelFaceReport(val line: AccelCalReadout.Line, val detail: S
 
 /** One of the screen's cards, its title inside like Settings' sections. */
 @Composable
-private fun Section(title: String?, content: @Composable () -> Unit) {
-    Card {
+private fun Section(title: String?, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Card(modifier) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             title?.let { Text(it, style = MaterialTheme.typography.titleMedium) }
             content()
@@ -1121,6 +1148,92 @@ private fun ReadoutText(line: AccelCalReadout.Line, small: Boolean = false) {
             AccelCalReadout.Tone.NORMAL -> MaterialTheme.colorScheme.onSurface
         },
     )
+}
+
+/**
+ * The three 45° poses side by side, each drawn on the table with its two axes
+ * at 45° (rendered from the Beetle V3's board file, in the colours of the axes
+ * picture).  A measured one is ticked, and the one the board is on now is
+ * outlined.  A tap shows how to set the board, as on the pose's row.  The names
+ * are text, so they grow with the phone's text size.  iOS twin: PosePictures.
+ */
+@Composable
+internal fun PosePictures(captured: Set<Pose>, live: Pose?, onTap: (Pose) -> Unit) {
+    val tr = TrTheme.colors
+    val shape = RoundedCornerShape(8.dp)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Pose.entries.forEach { pose ->
+            Column(
+                Modifier
+                    .weight(1f)
+                    .clip(shape)
+                    .clickable(onClickLabel = AccelCalReadout.POSE_ROW_ACTION, role = Role.Button) { onTap(pose) }
+                    .clearAndSetSemantics {
+                        contentDescription = "${pose.label}. ${AccelCalReadout.picture(pose)}"
+                        if (pose in captured) stateDescription = "Measured"
+                        else if (pose == live) stateDescription = AccelCalReadout.NOW
+                        role = Role.Button
+                        onClick(AccelCalReadout.POSE_ROW_ACTION) {
+                            onTap(pose)
+                            true
+                        }
+                    },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box {
+                    Image(
+                        painterResource(
+                            when (pose) {
+                                Pose.XY -> R.drawable.beetle_pose_xy
+                                Pose.XZ -> R.drawable.beetle_pose_xz
+                                Pose.YZ -> R.drawable.beetle_pose_yz
+                            },
+                        ),
+                        contentDescription = null,
+                        contentScale = ContentScale.FillWidth,
+                        modifier = Modifier.fillMaxWidth().clip(shape).border(
+                            if (pose == live) 3.dp else 0.5.dp,
+                            if (pose == live) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                            shape,
+                        ),
+                    )
+                    if (pose in captured) {
+                        Icon(
+                            Icons.Filled.CheckCircle, contentDescription = null, tint = tr.statusOk,
+                            // The corner no axis letter is in.
+                            modifier = Modifier.align(Alignment.BottomStart)
+                                .padding(4.dp).size(20.dp).background(Color.White, CircleShape),
+                        )
+                    }
+                }
+                Text(
+                    pose.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * The board's axes: the Beetle's, drawn; any other board's, in a line
+ * ([AppFeatures.beetleAxesDiagram]).  On the six-face screen, and in a board's
+ * settings beside IMU Mounting's nose axis.  iOS twin: BoardAxesView.
+ */
+@Composable
+internal fun BoardAxes(features: AppFeatures) {
+    if (features.beetleAxesDiagram) {
+        Image(
+            painterResource(R.drawable.beetle_board_axes),
+            contentDescription = AccelCalReadout.BEETLE_AXES_DESCRIPTION,
+            contentScale = ContentScale.FillWidth,
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)),
+        )
+    } else {
+        Caption(AccelCalReadout.BOARD_AXES)
+    }
 }
 
 @Composable

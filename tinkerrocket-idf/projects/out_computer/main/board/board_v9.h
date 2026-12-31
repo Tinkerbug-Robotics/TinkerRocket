@@ -61,6 +61,16 @@ struct board_pins
     // No hardware arm trip either (Beetle V3 / Mantis V11 only).
     static constexpr bool INA_ALERT_DRIVES_ARM_TRIP = false;
     static constexpr bool OVERVOLTAGE_REFUSES_FIRE_TEST = false;   // the Beetle only (pack_overvoltage_policy.h)
+
+    // --- Pack switch (U19 eFuse, VBAT_CON -> VBATT) ---
+    // The pack voltages it turns on and off at, calculated from its EN/UVLO
+    // divider (R44 1 M, R45 210 k). They decide
+    // whether the board starts on a LiFePO4 pack at all, and whether a LiPo
+    // needs the pack sleep (BatteryType.h, pack_sleep_policy.h). Change them
+    // with the divider.
+    static constexpr float PACK_ON_V  = 6.91f;
+    static constexpr float PACK_OFF_V = 6.34f;
+
     static constexpr int PG_RAIL_PIN = -1;
     static constexpr int VBUCK_OK_PIN = -1;
 

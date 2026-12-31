@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#include "LoraLowDataRate.h"   // which settings use the low data rate mode
 #include "LoraRegion.h"   // band profile by region (generated table + latch, meter, checks)
 
 // Logging state flag structure
@@ -544,13 +545,15 @@ static constexpr uint8_t LORA_CMD_SET_HOP_TX_POWER = 18;  // BS BLE + uplink cmd
 // #1155 item 11: ONE bound for an uplink air frame, shared by the base
 // station's queue (bs_uplink_queue::kMaxPacket, static_asserted equal in
 // base_station/main.cpp) and the rocket receive buffers. Wire format
-// [0xCA][nid][rid][next_ch][cmd][len][payload...] — 6 header bytes, so the
-// largest deliverable payload is LORA_UPLINK_MAX_PACKET - 6. The rocket read
+// [0xCA][nid][rid][next_ch][cmd][len][payload...][mark 4] — 6 header bytes and
+// the owner's mark (LoraUplinkMark.h, #2157), which grew the bound from 40 so
+// that the longest payload stayed what it was. The rocket read
 // buffer was 32 bytes while the queue accepted 39-byte packets, and
 // readPacket() DROPS (never truncates) a frame longer than its buffer — so the
 // BW=125 channel-set push (27 payload bytes, 33 on air) never reached the
 // rocket, and the only trace was the generic rx_len_drop counter.
-static constexpr size_t  LORA_UPLINK_MAX_PACKET   = 40;
+static constexpr size_t  LORA_UPLINK_MARK_BYTES   = 4;
+static constexpr size_t  LORA_UPLINK_MAX_PACKET   = 44;
 // LoRa transmit mute ("LoRa off").  1 byte payload: 1 = radio silent, 0 =
 // transmitting (the default).  ONE number for two transports: the app sends
 // it straight to a rocket over BLE, and the base station relays the same
@@ -578,6 +581,11 @@ static constexpr uint8_t BLE_CMD_SET_PHONE_REGION   = 86;
 // straight to a rocket, or relayed by the base station as an uplink). Refused
 // in flight; NVS. Not a toggle.
 static constexpr uint8_t LORA_CMD_SET_PAD_FULL_RATE = 87;  // uplink + rocket BLE cmd: [full], 1 = Full rate, 0 = Automatic
+// What the rocket's pack is (BatteryType.h): payload [type], 0 = LiPo or
+// Li-ion (default), 1 = LiFePO4. The out computer measures the pack, so it
+// keeps the setting (NVS) and relays nothing. Refused in flight, so a pack
+// cannot change its verdict in the air. Rocket BLE only. Not a toggle.
+static constexpr uint8_t BLE_CMD_SET_BATTERY_TYPE   = 88;
 // Transmit slots (up to three rockets on one base station).  The BASE STATION
 // runs them: it times each rocket's frames on its own clock and tells each
 // rocket where to put its transmit grid, so slot k (0..2) starts k * 500/3 ms
@@ -938,8 +946,8 @@ static inline uint32_t loraTimeOnAirMs(size_t payload_len, uint8_t sf, float bw_
     const float ts_ms = (float)(1u << sf) / bw_khz;      // symbol time, ms (bw in kHz)
     const float preamble_ms = ((float)preamble_syms + 4.25f) * ts_ms;
 
-    // Low-data-rate optimise kicks in when a symbol is long (SF11/12 @125k).
-    const int de = (ts_ms >= 16.0f) ? 1 : 0;
+    // The low data rate mode, by the rule the radio itself is set by.
+    const int de = loraLowDataRate(sf, bw_khz) ? 1 : 0;
 
     const int num = 8 * (int)payload_len - 4 * (int)sf + 28 + 16;   // explicit header, CRC on
     const int den = 4 * ((int)sf - 2 * de);
@@ -966,7 +974,8 @@ static inline uint32_t loraTimeOnAirMs(size_t payload_len, uint8_t sf, float bw_
 //
 // The budget is 390 ms, not 400: headroom for formula-vs-measured drift,
 // while still admitting the long-range SF10/BW250 rung whose single
-// 66-byte packet is ~386 ms.  Any frame growth pushes SF10 over budget
+// 55-byte packet is ~386 ms in the low data rate mode (LoraLowDataRate.h).
+// One byte more pushes SF10 over budget
 // and the AdaptiveTable gtest will fail — that is deliberate: growing
 // the telemetry frame has a real regulatory cost and should be a
 // conscious decision.
@@ -1743,7 +1752,8 @@ typedef struct __attribute__((packed))
     uint32_t time_us;
     uint16_t voltage_raw; // (V / 10.0) * 65535        → 0..10 V
     int16_t  current_raw; // (mA / 10000.0) * 32767   → -10000..+10000 mA
-    int16_t  soc_raw;     // (soc + 25) * (32767/150) → -25..+125 %
+    int16_t  soc_raw;     // (soc + 25) * (32767/150) → -25..+125 %; negative = no percentage (BatteryType.h):
+                          // -1 a LiFePO4 pack, -2 the same on a board that does not start on one
 
     // --- v2 (#850): high-side-switch load currents, milliamps, OC-measured ---
     // Straight mA, NOT a scaled raw — one encoding shared by both channels so
@@ -2015,7 +2025,8 @@ static_assert(sizeof(MagCalStatusData) == 36,
 // QMC5883P's own, or an MMC5983MA board's restated at 0.15 µT, mag_cal_mmc.h)
 // plus the R / residual diagnostics so NVS state is bit-identical to what
 // cmd 52 writes after a fresh cal — re-boot path is the same regardless of
-// whether cal came from the sphere fit or an app push.  No soft-iron.
+// whether cal came from the sphere fit or an app push.  No soft-iron.  The app
+// pushes it at every connect; the FC takes it only when it has none (#2157).
 typedef struct __attribute__((packed))
 {
     int16_t cx;        // raw IIS2MDC LSB
@@ -2118,6 +2129,11 @@ static_assert(sizeof(FcBootStatusData) == 4,
 // say whether it converts again and the ID whether it answered at all. Each
 // count saturates at 65535. Log-only. 5 bytes at 5 Hz (test_i2s_link_budget).
 // v1-v5 frames stay valid: no counts.
+//
+// v7 appends `no_gnss_why`: why the navigation filter is on a start without
+// GNSS (SH_GNSS_ABSENT_SHIFT's state, which only says that it is), one
+// FCS_NO_GNSS_WHY_* code (below), 0 while it is not. `flags` is full. 1 byte
+// at 5 Hz. v1-v6 frames stay valid: no reason.
 typedef struct __attribute__((packed))
 {
     uint32_t time_us;   // FC clock at send — same micros() origin as every
@@ -2135,15 +2151,17 @@ typedef struct __attribute__((packed))
     uint16_t baro_restarts;    // v6: soft resets sent a silent barometer, since boot (saturates)
     uint16_t baro_restarts_ok; // v6: of them, the chip answered its init and took its configuration
     uint8_t  baro_chip_id;     // v6: the chip ID the last restart read back (0: none yet)
+    uint8_t  no_gnss_why;      // v7: why the filter started without GNSS (FCS_NO_GNSS_WHY_*; 0 it did not)
 } FcStatusData;
-static_assert(sizeof(FcStatusData) == 31,
-              "FcStatusData must be 31 bytes");
+static_assert(sizeof(FcStatusData) == 32,
+              "FcStatusData must be 32 bytes");
 static constexpr size_t FC_STATUS_V1_SIZE = 5;    // time_us + flags, before #1409
 static constexpr size_t FC_STATUS_V2_SIZE = 7;    // + scap_mv, before #1800
 static constexpr size_t FC_STATUS_V3_SIZE = 23;   // + the four drop counts (#1800)
 static constexpr size_t FC_STATUS_V4_SIZE = 24;   // + gnss_imu_why
 static constexpr size_t FC_STATUS_V5_SIZE = 26;   // + gnss_tracked, gnss_cn0_max
 static constexpr size_t FC_STATUS_V6_SIZE = 31;   // + the barometer's restarts
+static constexpr size_t FC_STATUS_V7_SIZE = 32;   // + no_gnss_why
 static_assert(FC_STATUS_V1_SIZE == offsetof(FcStatusData, scap_mv),
               "FcStatusData v2 only appends: v1 is its first FC_STATUS_V1_SIZE bytes");
 static_assert(FC_STATUS_V2_SIZE == offsetof(FcStatusData, i2s_drops),
@@ -2160,6 +2178,9 @@ static_assert(FC_STATUS_V5_SIZE == offsetof(FcStatusData, gnss_cn0_max) + sizeof
 static_assert(FC_STATUS_V5_SIZE == offsetof(FcStatusData, baro_restarts) &&
               FC_STATUS_V6_SIZE == offsetof(FcStatusData, baro_chip_id) + sizeof(uint8_t),
               "FcStatusData v6 appends the barometer's restarts after v5 and ends at baro_chip_id: a v7 only appends");
+static_assert(FC_STATUS_V6_SIZE == offsetof(FcStatusData, no_gnss_why) &&
+              FC_STATUS_V7_SIZE == offsetof(FcStatusData, no_gnss_why) + sizeof(uint8_t),
+              "FcStatusData v7 appends no_gnss_why after v6 and ends there: a v8 only appends");
 
 // A decoder's side (the host tests; the OC passes the frame through to its log
 // and reads none of these): v3's drop counts, false for a v1 or v2 frame (an
@@ -2278,6 +2299,31 @@ static inline uint16_t fcStatusGnssTrack(const uint8_t* payload, size_t len)
     const uint8_t sats = payload[offsetof(FcStatusData, gnss_tracked)];
     if (sats == 0xFFu) return GNSS_TRACK_UNKNOWN;
     return gnssTrackWord(sats, payload[offsetof(FcStatusData, gnss_cn0_max)]);
+}
+
+// v7's no_gnss_why: why the navigation filter is on a start without GNSS, the
+// state SH_GNSS_ABSENT_SHIFT reports without a reason. Decided by
+// nav_start::noGnssWhy (flight_computer main/nav_start_policy.h) from what the
+// flight computer hears now, so it can change while the start stands.
+//
+// Two bits wide everywhere after the flight computer: LoRaSlowData.status bits
+// 4-5 over LoRa, bits 11-12 of the apps' "fs" over Bluetooth. All four values
+// are taken, so a fifth reason needs a wider field in both.
+static constexpr uint8_t FCS_NO_GNSS_WHY_NONE      = 0;   // no such start, not known yet, or an image before v7
+static constexpr uint8_t FCS_NO_GNSS_WHY_NO_ANSWER = 1;   // the receiver does not answer: it failed its bring-up
+                                                          // (dead or deaf UART), or went silent since
+static constexpr uint8_t FCS_NO_GNSS_WHY_NO_FIX    = 2;   // the receiver answers, and gave no usable fix
+static constexpr uint8_t FCS_NO_GNSS_WHY_LEFT_OUT  = 3;   // this boot does not use it: left out after a crash
+                                                          // restart, or one this image only logs
+static constexpr uint8_t FCS_NO_GNSS_WHY_COUNT     = 4;
+// The out computer's side: v7's reason in an FC_STATUS_MSG payload; 0 for a
+// v1-v6 frame (an FC image from before v7), and for a value past the two bits
+// that carry it on.
+static inline uint8_t fcStatusNoGnssWhy(const uint8_t* payload, size_t len)
+{
+    if (payload == nullptr || len < FC_STATUS_V7_SIZE) return FCS_NO_GNSS_WHY_NONE;
+    const uint8_t why = payload[offsetof(FcStatusData, no_gnss_why)];
+    return why < FCS_NO_GNSS_WHY_COUNT ? why : FCS_NO_GNSS_WHY_NONE;
 }
 
 // Bits 5-6 (#1755): on AUTO board-to-rocket mounting, whether a still pad
@@ -2778,7 +2824,8 @@ static constexpr uint8_t FCB_DEG_SERVOS  = 1u << 2;  // servo init failed
 static constexpr uint8_t FCB_DEG_NVS     = 1u << 3;  // stored config unreadable
 
 // Sensor cal payload (issue #132): gyro zero-rate bias in raw LSB (subtracted
-// from raw gyro) + high-g accel bias in m/s².  app→FC via SENSOR_CAL_APPLY_MSG.
+// from raw gyro) + high-g accel bias in m/s².  app→FC via SENSOR_CAL_APPLY_MSG,
+// at every connect; the FC takes only what it has none of its own of (#2157).
 typedef struct __attribute__((packed))
 {
     int16_t gyro_x;    // raw gyro LSB
@@ -3185,6 +3232,12 @@ static constexpr uint8_t RSS_FLAG_AUTO_EVICTED = (1u << 1);
 // still exists, because the OC's launch edge is delayed rather than missed.
 // See out_computer/main/blind_window_policy.h for that rule.
 static constexpr uint8_t RSS_FLAG_BLIND_LAUNCH = (1u << 2);
+// #2157 E5: this out computer hears a launch during a file transfer, ends the
+// transfer and gives its arm consent (out_computer/main/phone_io_launch_watch.h).
+// Always set by firmware that does. Clear means older firmware, on which a
+// launch during a download is one no charge can fire on, and the app has to say
+// "do not launch" before it starts one.
+static constexpr uint8_t RSS_FLAG_HEARS_LAUNCH = (1u << 3);
 
 // BS→app flash-space stats for the base station's own log filesystem.  Rides the
 // file_ops characteristic behind a 0xCD discriminator.  Bytes (not blocks) since
@@ -3426,12 +3479,20 @@ static constexpr uint8_t SH_PYRO_SHIFT[4] = { 12, 14, 16, 18 };
 // — the silent failure mode that lost the 2026-06-25 guided flight.
 static constexpr uint8_t SH_STORAGE_SHIFT = 20;
 // #557: GNSS-absent degraded flight mode.  DISTINCT from SH_GNSS (shift 8,
-// which reports fix health): this reports that the FC committed to the
-// baro+IMU-only EKF path because the module failed bring-up (dead/deaf UART),
-// so there is no absolute position, flight stabilization is forced off, and roll control is
-// rate-null only.  Encoded SH_BAD = degraded mode active, SH_NA = normal.  Rides
-// the existing sensor_health carrier to the app on BOTH the direct-BLE and
-// LoRa/BS-relay paths (BLE JSON key "h") — no new wire field needed.
+// which reports fix health): this reports that the FC started its navigation
+// filter on the barometer and the IMU alone, so the filter has no absolute
+// position, flight stabilization is forced off, and roll control is rate-null
+// only.  Encoded SH_BAD = degraded mode active, SH_NA = normal.  Rides the
+// existing sensor_health carrier to the app on BOTH the direct-BLE and
+// LoRa/BS-relay paths (BLE JSON key "h").
+//
+// It does NOT say that the module is missing.  Until #1762 only a receiver that
+// failed its bring-up got this start; since then one that answers but gives no
+// usable fix gets it too (2 min after boot in READY, at once in PRELAUNCH:
+// nav_start_policy.h).  Why is FC_STATUS_MSG v7's no_gnss_why
+// (FCS_NO_GNSS_WHY_*).  The value stays SH_BAD for every reason: the apps show
+// their banner for SH_BAD alone, so another value would hide it on every phone
+// whose app is from before the reason.
 static constexpr uint8_t SH_GNSS_ABSENT_SHIFT = 22;
 // Per pyro channel, MEASURED continuity — reported for EVERY channel whether or
 // not it is configured for flight.  Distinct from SH_PYRO_SHIFT above, which is
@@ -3459,9 +3520,11 @@ static inline uint32_t shSet(uint32_t field, uint8_t shift, SensorHealthState st
 static inline uint8_t shGet(uint32_t field, uint8_t shift) {
     return (uint8_t)((field >> shift) & 0x3u);
 }
-// Battery verdict from pack voltage (2S Li-ion).  The OC owns this — the FC
-// never reads the pack — so both OC downlink paths (LoRa relay + direct BLE)
-// classify here to keep the thresholds in one place.  NaN/implausible -> NA.
+// Battery verdict from pack voltage (2S LiPo or Li-ion; battery::state() in
+// BatteryType.h asks here for that type and has a LiFePO4 pack's own lines).
+// The OC owns this — the FC never reads the pack — so both OC downlink paths
+// (LoRa relay + direct BLE) classify here to keep the thresholds in one place.
+// NaN/implausible -> NA.
 //
 // Thresholds (#1029, 2026-09-12).  The eFuse's UVLO re-enables only above
 // ~6.96 V on the mini (R44/R45/R85 on the TPS2596 EN/UVLO pin) and 6.91 V on
@@ -3691,13 +3754,30 @@ static constexpr uint8_t IDENTITY_NVS_SCHEMA_VERSION = 1;
 //       #1755 took `status` bits 2-3 (LORA_SLOW_MOUNT_MASK) with no version
 //       change: a rocket from before it sends them 0 (N/A in the apps), and a
 //       base station from before it never reads them (the apps show N/A).
+//       Bit 6 (LORA_SLOW_LISTENS_MASK, listening turns, LoraHopSchedule.h)
+//       the same way: a rocket sets it only for a base station that said it
+//       knows them (LORA_SESSION_BASE_LISTENS, uplink cmd 10), and that one
+//       does not look for them at a rocket that sends 0.
 //   v7: SLOW frame 24 B, appending `region` (the LoRa region the rocket
 //       transmits under, LoraRegion.h). The FAST frame is unchanged. A v7
 //       base station still reads v6 and v5 frames; a rocket that sends no
 //       region never tells it which region it is in, so the base station
 //       keeps the region the user picked, the phone's, or its saved one
 //       (with none of those it only listens).
-static constexpr uint8_t LORA_PROTO_VERSION = 7;
+//   v8: SLOW frame 27 B, appending `pyro` (which charges fired, and the pyro
+//       fault trip, LORA_PYRO_*, #2157) and `flight_id` (the flight ID, #2210:
+//       see the last lines of this note). The FAST frame is unchanged and stays
+//       stamped 7: a base station drops every frame of a version it does not
+//       know, so one from before v8 loses the SLOW frames of a v8 rocket
+//       (battery, maxima, region) but keeps its position, altitude and state.
+//       A v8 base station still reads v7, v6 and v5.
+//       #2210 added `flight_id` to v8 itself (SLOW frame 27 B) and made no v9:
+//       the 25-byte v8 of #2175 ran on bench boards only, in no release. A
+//       25-byte v8 SLOW frame is therefore read by nothing, and those boards
+//       are flashed again, rockets and base stations together.
+static constexpr uint8_t LORA_PROTO_VERSION = 8;      // the SLOW frame's
+static constexpr uint8_t LORA_PROTO_VERSION_FAST = 7; // the FAST frame's: its layout is v7's
+static constexpr uint8_t LORA_PROTO_VERSION_V7 = 7;   // still read: no pyro byte
 static constexpr uint8_t LORA_PROTO_VERSION_V6 = 6;   // still read: no region byte
 static constexpr uint8_t LORA_PROTO_VERSION_V5 = 5;   // still read: see v6 above
 
@@ -3749,6 +3829,10 @@ static constexpr uint8_t LORA_CMD_HEARTBEAT = 0xFE;
 //   old single      65    112 ms       3      336 ms     386 ms         4 ms
 //   FAST            55    102 ms       3      306 ms     345 ms        45 ms
 //   SLOW            22     56 ms       4      224 ms     202 ms       188 ms
+//
+// (At SF10/BW250 as it was then. The low data rate mode, on there since
+// 2026-12-29, takes FAST to 386 ms and SLOW, 27 bytes by now, to 243 ms, so the
+// margin is back to 4 ms: LoraLowDataRate.h.)
 //
 // Airtime per 3 s falls from 672 ms to 566 ms (22.4% -> 18.9% duty), and the
 // SF10 margin goes from 4 ms to 45 ms — an 11x improvement in the constraint
@@ -3848,7 +3932,7 @@ typedef struct __attribute__((packed))
     int16_t temp_x10;        // degC * 10
     uint8_t voltage_u8;      // encodeVoltage_2_10_01()
     int16_t current_ma;      // mA
-    int8_t  soc_i8;          // -128..127
+    int8_t  soc_i8;          // percent, -25..125; -100 / -101 = a LiFePO4 pack (BatteryType.h)
 
     // #850: high-side-switch load currents, milliamps. 0 on any board without
     // the TPS22811 monitors fitted (V7/V8, mini) — the ground renders a
@@ -3861,7 +3945,11 @@ typedef struct __attribute__((packed))
     // the apps' "GNSS IMU" dot on a relayed link; bits 2-3 (#1755) whether a
     // still pad window confirmed an AUTO mounting recently (FCS_MOUNT_*, a
     // SensorHealthState; 0 = a manual code, off the pad, or a rocket without
-    // it), the apps' "Mounting" dot; bits 4-7 spare (0).
+    // it), the apps' "Mounting" dot; bits 4-5 why the navigation filter
+    // started without GNSS (FCS_NO_GNSS_WHY_*; 0 = it did not, or a rocket
+    // without it); bit 6 the rocket takes listening turns while it hops at the
+    // modulation it is on (LoraHopSchedule.h; 0 = it does not, or a rocket
+    // without them); bit 7 spare (0).
     uint8_t  status;
 
     // v7: the LoRa region the rocket transmits under (LoraRegionProfile::code;
@@ -3870,19 +3958,39 @@ typedef struct __attribute__((packed))
     // which region's rules to transmit under; 922.5 MHz alone is the
     // rendezvous of 14 regions.
     uint8_t  region;
+
+    // v8: which charges fired, LORA_PYRO_* below. LoraPyroReport.h has what it
+    // means and how long it holds.
+    uint8_t  pyro;
+
+    // v8 (#2210): the flight ID. The number of the flight whose log this board
+    // has prepared, or last prepared since it started; 0 before the first. A
+    // base station logs it with the frame, and the rocket lists it with the
+    // flight's file, so the two logs of one flight can be put together.
+    // tr_flightlog::radioFlightIdFor has where the number comes from, and why
+    // it is never taken as proof alone.
+    uint16_t flight_id;
 } LoRaSlowData;
 
-static_assert(sizeof(LoRaSlowData) == 24, "LoRaSlowData must be 24 bytes");
+static_assert(sizeof(LoRaSlowData) == 27, "LoRaSlowData must be 27 bytes");
 static constexpr uint8_t LORA_SLOW_GNSS_IMU_MASK = 0x03u;   // LoRaSlowData.status bits 0-1
 static constexpr uint8_t LORA_SLOW_MOUNT_SHIFT   = 2;       // LoRaSlowData.status bits 2-3 (#1755)
 static constexpr uint8_t LORA_SLOW_MOUNT_MASK    = (uint8_t)(0x3u << LORA_SLOW_MOUNT_SHIFT);
+static constexpr uint8_t LORA_SLOW_NO_GNSS_SHIFT = 4;       // LoRaSlowData.status bits 4-5 (FCS_NO_GNSS_WHY_*)
+static constexpr uint8_t LORA_SLOW_NO_GNSS_MASK  = (uint8_t)(0x3u << LORA_SLOW_NO_GNSS_SHIFT);
+static constexpr uint8_t LORA_SLOW_LISTENS_MASK  = (1u << 6);   // LoRaSlowData.status bit 6: listening turns
+static constexpr uint8_t LORA_PYRO_FIRED_MASK = 0x0Fu;        // LoRaSlowData.pyro bits 0-3: CH1 to CH4 fired
+static constexpr uint8_t LORA_PYRO_FC_CURRENT = (1u << 4);    // the flight computer's word is current (0: bits 0-3 are 0)
+static constexpr uint8_t LORA_PYRO_FAULT_TRIP = (1u << 5);    // a pyro fault trip since the out computer started
+                                                              // bits 6-7 spare (0)
 
 // The two frames MUST agree on the shared prefix, or dispatch reads garbage.
 static_assert(offsetof(LoRaFastData, hdr) == 0, "header must lead the fast frame");
 static_assert(offsetof(LoRaSlowData, hdr) == 0, "header must lead the slow frame");
 
 // Slot schedule: five FAST then one SLOW, so SLOW rides every 6th transmission
-// (3.0 s at the 2 Hz LORA_TX_RATE_HZ).
+// (3.0 s at the 2 Hz LORA_TX_RATE_HZ). After a firing two SLOW frames go out of
+// turn (#2157), so a receiver takes the type from ver_type, never from the seq.
 static constexpr uint8_t LORA_SLOT_CYCLE     = 6;
 static constexpr uint8_t LORA_SLOW_SLOT      = 5;   // 0-based index within the cycle
 
@@ -3964,7 +4072,7 @@ typedef struct
     float   temp;                   // 0.1 deg      : -40 to 200
     float   voltage;                // 0.1          : 3 to 10
     float   current;                // 1 mA         : -10000 to 10000
-    float   soc;                    // 1%           : -25 to 125
+    float   soc;                    // 1%           : -25 to 125, or a LiFePO4 pack's code (BatteryType.h)
     // #850: high-side-switch load currents, AMPS, carried on the SLOW frame.
     // 0 on any board without the TPS22811 monitors fitted (V7/V8, mini). The
     // base station forwards these to the app, which renders "no monitor" from
@@ -3996,8 +4104,16 @@ typedef struct
                                     // IMU aiding, a SensorHealthState (0 = not reported)
     uint8_t mount;                  // SLOW status bits 2-3 (#1755): an AUTO mounting's
                                     // pad confirmation, a SensorHealthState (0 = not reported)
+    uint8_t no_gnss_why;            // SLOW status bits 4-5: why the navigation filter started
+                                    // without GNSS, FCS_NO_GNSS_WHY_* (0 = not reported)
+    bool listen_turns;              // SLOW status bit 6: takes listening turns while it hops
+                                    // at this modulation (LoraHopSchedule.h)
     uint8_t region;                 // v7 SLOW byte 23: the LoRa region the rocket transmits
                                     // under (LoraRegion.h; 0 = not reported, a v6/v5 rocket)
+    uint8_t pyro;                   // v8 SLOW byte 24: LORA_PYRO_*, which charges fired. 0 from
+                                    // an older rocket too: lora_pyro::Kept knows which it is
+    uint16_t flight_id;             // v8 SLOW bytes 25-26 (#2210): the flight ID. 0 = no flight
+                                    // prepared since the rocket started, or an older rocket
 } LoRaDataSI;
 
 
@@ -4255,19 +4371,19 @@ static constexpr uint8_t MAG_CAL_VERIFY_RESET = 0xDE;  // OC→FC: clear verify 
 // gate evaluation entirely and writes NVS unconditionally.
 static constexpr uint8_t MAG_CAL_FORCE_APPLY  = 0xDF;
 
-// --- App-driven mag cal apply / read (issue #132 — rocket profiles) ---
-// The iOS app holds source-of-truth for cal as part of a rocket profile.
-// On connect, the app pushes the saved cal back into FC NVS (APPLY) or
-// reads what's already there (READ).  Both bypass the cal flow entirely
+// --- App-driven mag cal apply / read (issue #132) ---
+// The apps keep a board's saved cal with the board, whatever rocket it
+// flies in.  On connect they push it back into FC NVS (APPLY) or, with none
+// saved, read what's already there (READ).  Both bypass the cal flow entirely
 // — no sphere fit, no MAG_CALIBRATION state transition.
 static constexpr uint8_t MAG_CAL_APPLY_PENDING = 0xDA;  // OC→FC: payload follows as MAG_CAL_APPLY_MSG
 static constexpr uint8_t MAG_CAL_APPLY_MSG     = 0xDB;  // 14-byte MagCalApplyData payload
 static constexpr uint8_t MAG_CAL_READ          = 0xDC;  // OC→FC: publish current NVS cal as a status frame
 
-// --- App-driven sensor cal apply / read (issue #132 — rocket profiles) ---
+// --- App-driven sensor cal apply / read (issue #132) ---
 // The on-pad "Calibrate Sensors" routine produces a gyro zero-rate bias and
-// a high-g accel bias.  Mirroring mag cal, the app stores both per-rocket and
-// pushes them back on connect (APPLY) or reads what's stored (READ).  The
+// a high-g accel bias.  Mirroring mag cal, the apps keep both with the board
+// and push them back on connect (APPLY) or read what's stored (READ).  The
 // low-g accelerometer is this cal's reference, not corrected by it; its own
 // offset is the six-face hand calibration's (ACC_CAL_*, below).
 //
@@ -4646,7 +4762,8 @@ typedef struct __attribute__((packed))
     int16_t  snr_db_x10;     // dB  * 10
     uint32_t rx_freq_hz;     // channel it was received on (hop state)
     // The raw LoRa frame follows immediately: SIZE_OF_LORA_FAST or
-    // SIZE_OF_LORA_SLOW bytes (SIZE_OF_LORA_SLOW_V5 from a v5 rocket),
+    // SIZE_OF_LORA_SLOW bytes (an older version's SLOW frame is shorter, down
+    // to SIZE_OF_LORA_SLOW_V5),
     // verbatim, self-describing through its own ver_type. NOT repeated here — the record's length byte gives the frame
     // length as (payload_len - sizeof(BsLoRaRxHeader)), so the two can never
     // disagree the way a duplicated length field can.
@@ -4694,6 +4811,7 @@ static constexpr uint8_t LORA_UL_SNR_DROP   = (1u << 1);  // under loraMinValidS
 static constexpr uint8_t LORA_UL_NID_DROP   = (1u << 2);  // wrong network_id
 static constexpr uint8_t LORA_UL_NOT_FOR_US = (1u << 3);  // our network, another rocket_id
 static constexpr uint8_t LORA_UL_MALFORMED  = (1u << 4);  // bad sync byte or short frame
+static constexpr uint8_t LORA_UL_OWNER_DROP = (1u << 5);  // our network and rocket_id, without our owner's mark (#2157)
 
 // 0.1-unit fixed point, saturating.  NAN and out-of-range readings clamp
 // rather than wrap: a garbage RSSI that wraps to a plausible value would be
@@ -5391,9 +5509,9 @@ enum RollSegmentMode : uint8_t
 // times).  A rejected profile is not clamped and not persisted: the rocket
 // keeps the profile it already had, so a client that sends an out-of-range
 // value gets the OLD profile back in the config report, not the one it sent.
-// Neither app clamps its free-text entry, and both adopt the reported config
-// only on attach, so a client wanting the operator to see the error at the
-// moment they type it must validate its own input against these bounds.
+// A client that wants the operator to see the error at the moment they type
+// it must validate its own input against these bounds, as both apps do
+// (tests_cpp/fixtures/app_behavior/settings_limits.json).
 typedef struct __attribute__((packed))
 {
     float   time_s;     // seconds after launch; finite, 0..600, non-decreasing
@@ -6222,7 +6340,7 @@ static constexpr size_t SIZE_OF_NON_SENSOR_DATA = sizeof(NonSensorData);
 // loud compile error on firmware and host builds alike. Values were
 // derived from the declared layouts; the compiler proves each line.
 static_assert(sizeof(LoRaFastData) == 55, "LoRaFastData wire size");
-static_assert(sizeof(LoRaSlowData) == 24, "LoRaSlowData wire size");
+static_assert(sizeof(LoRaSlowData) == 27, "LoRaSlowData wire size");
 // Shared header — byte-identical in both frames, which is what makes
 // dispatch-before-you-know-the-size safe. If these ever diverge, a receiver
 // reads ver_type out of the middle of a payload field.
@@ -6269,6 +6387,8 @@ static_assert(offsetof(LoRaSlowData, cam_ma) == 18, "slow.cam_ma moved");
 static_assert(offsetof(LoRaSlowData, servo_ma) == 20, "slow.servo_ma moved");
 static_assert(offsetof(LoRaSlowData, status) == 22, "slow.status moved");
 static_assert(offsetof(LoRaSlowData, region) == 23, "slow.region moved");
+static_assert(offsetof(LoRaSlowData, pyro) == 24, "slow.pyro moved");
+static_assert(offsetof(LoRaSlowData, flight_id) == 25, "slow.flight_id moved");
 
 static_assert(sizeof(GNSSData) == 42, "GNSSData wire size");
 static_assert(offsetof(GNSSData, time_us) == 0, "GNSSData.time_us moved");
@@ -6371,8 +6491,13 @@ static_assert(sizeof(LoRaChannelSetSelection) == 1 + LORA_SKIP_MASK_MAX_BYTES,
 
 static constexpr size_t SIZE_OF_LORA_FAST       = sizeof(LoRaFastData);
 static constexpr size_t SIZE_OF_LORA_SLOW       = sizeof(LoRaSlowData);
+// A v7 rocket's SLOW frame: v8's without its last three bytes (pyro and the
+// flight ID). Still read.
+static constexpr size_t SIZE_OF_LORA_SLOW_V7    = SIZE_OF_LORA_SLOW - 3;
+static_assert(offsetof(LoRaSlowData, pyro) == SIZE_OF_LORA_SLOW_V7,
+              "v8 only appends to the v7 SLOW frame");
 // A v6 rocket's SLOW frame: v7's without its last byte (region). Still read.
-static constexpr size_t SIZE_OF_LORA_SLOW_V6    = SIZE_OF_LORA_SLOW - 1;
+static constexpr size_t SIZE_OF_LORA_SLOW_V6    = SIZE_OF_LORA_SLOW_V7 - 1;
 static_assert(offsetof(LoRaSlowData, region) == SIZE_OF_LORA_SLOW_V6,
               "v7 only appends to the v6 SLOW frame");
 // A v5 rocket's SLOW frame: v6's without its last byte (status). Still read.
@@ -6384,14 +6509,24 @@ static_assert(offsetof(LoRaSlowData, status) == SIZE_OF_LORA_SLOW_V5,
 static inline constexpr size_t loraSlowLenForVersion(uint8_t version)
 {
     return version == LORA_PROTO_VERSION    ? SIZE_OF_LORA_SLOW
+         : version == LORA_PROTO_VERSION_V7 ? SIZE_OF_LORA_SLOW_V7
          : version == LORA_PROTO_VERSION_V6 ? SIZE_OF_LORA_SLOW_V6
          : version == LORA_PROTO_VERSION_V5 ? SIZE_OF_LORA_SLOW_V5
          : 0;
 }
 
+// Whether a length is one of the telemetry frames': the FAST one, or any SLOW
+// one this build reads. Each by name: since v8 they are no longer one run of
+// lengths (22, 23, 24, then 27), and 25 and 26 are no frame's.
+static inline constexpr bool loraIsTelemetryLen(size_t len)
+{
+    return len == SIZE_OF_LORA_FAST || len == SIZE_OF_LORA_SLOW || len == SIZE_OF_LORA_SLOW_V7
+        || len == SIZE_OF_LORA_SLOW_V6 || len == SIZE_OF_LORA_SLOW_V5;
+}
+
 // Whether a received frame is telemetry this build reads: its header's
-// version and type, and its length, agree. v7, v6 and v5 frames (the same
-// FAST frame; each older SLOW frame a byte shorter). Anything else is a beacon (if it
+// version and type, and its length, agree. v8, v7, v6 and v5 frames (the same
+// FAST frame; each older SLOW frame shorter). Anything else is a beacon (if it
 // starts with LORA_BEACON_SYNC), corrupt, or another build's.
 static inline constexpr bool loraTelemetryLenOk(uint8_t version, uint8_t frame_type, size_t len)
 {
@@ -6406,7 +6541,8 @@ static inline constexpr bool loraTelemetryLenOk(uint8_t version, uint8_t frame_t
 // The beacon is [0xBE][network_id][rocket_id][unit_name...] with no length
 // field, and the base station tells beacons from telemetry PURELY by length:
 // `rx_len >= 3 && rx_len != SIZE_OF_LORA_FAST && rx_len != SIZE_OF_LORA_SLOW
-// && rx_buf[0] == LORA_BEACON_SYNC`.  SIZE_OF_LORA_SLOW was 22 (v5), so a
+// && rx_buf[0] == LORA_BEACON_SYNC` (since v6 by the header's version and type
+// too, loraTelemetryLenOk).  SIZE_OF_LORA_SLOW was 22 (v5), so a
 // 19-character rocket name produced exactly 22 bytes and fell through to the
 // telemetry branch, where ver_type is read from unit_name[2] and almost never
 // matches LORA_PROTO_VERSION -- so the beacon was counted as a version
@@ -6422,19 +6558,113 @@ static inline constexpr bool loraTelemetryLenOk(uint8_t version, uint8_t frame_t
 // Loops rather than returning a flat 1 so that a future frame size landing on
 // beacon_len + 1 cannot silently reintroduce the collision. v6: v5's SLOW
 // size too, since a v6 base station still reads v5 frames (and a v5 base
-// station reads that length as telemetry).
+// station reads that length as telemetry). v8: a rocket from before it sends
+// exactly 27 bytes, the v8 SLOW length, when its name has 18 characters and its
+// ID follows. A base station tells the two apart by the header's version nibble
+// (loraTelemetryLenOk): in a beacon that byte is the name's third letter, and
+// only 0x81 there, the second half of a letter like "Á", would read as a v8
+// SLOW frame.
 static inline size_t loraBeaconPadBytes(size_t beacon_len)
 {
     size_t pad = 0;
-    while ((beacon_len + pad) == SIZE_OF_LORA_FAST ||
-           (beacon_len + pad) == SIZE_OF_LORA_SLOW ||
-           (beacon_len + pad) == SIZE_OF_LORA_SLOW_V6 ||
-           (beacon_len + pad) == SIZE_OF_LORA_SLOW_V5)
+    while (loraIsTelemetryLen(beacon_len + pad))
     {
         pad++;
     }
     return pad;
 }
+
+// ── The name beacon's unit ID (2026-12-24) ──
+// A rocket's name beacon also says which BOARD it is, so a base station can
+// tell the apps (Tier 1 "rui") and they need not guess a board from its
+// rocket number and name: two of one person's boards on one number are both
+// "TinkerRocket" after a skipped setup.
+//
+//   [0xBE][network_id][rocket_id][unit_name...][0x00][0x55][unit ID, 4 bytes]
+//
+// The unit ID is the out computer's own (the last four bytes of its eFuse MAC,
+// "uid" in its identity readback, the key of the apps' My Devices), in that
+// byte order.
+//
+// No air-format break: every base station copies rx_len - 3 bytes and ends the
+// string with a NUL (loraBeaconPadBytes above relies on the same), so a base
+// station from before this reads the name it always read and nothing else. An
+// beacon without an ID has at most three bytes behind its first NUL (its pad),
+// so it can never look like one that carries an ID.
+//
+// The ID rides the beacon only: the telemetry frames have no room for it
+// without a new protocol version. It is therefore as fresh as the beacon, and
+// a rocket sends none in flight or while its hop schedule runs.
+static constexpr uint8_t LORA_BEACON_UID_TAG   = 0x55;
+static constexpr size_t  LORA_BEACON_UID_BYTES = 4;
+static constexpr size_t  LORA_BEACON_NAME_MAX  = 23;   // = unit_name[24] less its NUL
+// The longest beacon: a 23-character name with its ID. No pad at this length.
+static constexpr size_t  LORA_BEACON_MAX_LEN   = 3 + LORA_BEACON_NAME_MAX + 2 + LORA_BEACON_UID_BYTES;
+
+// Build a name beacon into out (cap bytes; LORA_BEACON_MAX_LEN always takes
+// it). uid: LORA_BEACON_UID_BYTES bytes, or nullptr for a beacon without one.
+// Returns its length, padded off every telemetry length; 0 when cap cannot
+// hold even the name. An ID that does not fit is left out, never the name.
+static inline size_t loraBeaconBuild(uint8_t* out, size_t cap, uint8_t network_id,
+                                     uint8_t rocket_id, const char* name, const uint8_t* uid)
+{
+    if (out == nullptr || cap < 3) return 0;
+    size_t name_len = 0;
+    while (name != nullptr && name[name_len] != '\0' && name_len < LORA_BEACON_NAME_MAX) name_len++;
+    if (3 + name_len > cap) return 0;
+
+    size_t len = 0;
+    out[len++] = LORA_BEACON_SYNC;
+    out[len++] = network_id;
+    out[len++] = rocket_id;
+    for (size_t i = 0; i < name_len; i++) out[len++] = (uint8_t)name[i];
+
+    const size_t tail = 2 + LORA_BEACON_UID_BYTES;
+    if (uid != nullptr && len + tail + loraBeaconPadBytes(len + tail) <= cap)
+    {
+        out[len++] = 0;
+        out[len++] = LORA_BEACON_UID_TAG;
+        for (size_t i = 0; i < LORA_BEACON_UID_BYTES; i++) out[len++] = uid[i];
+    }
+    // The pad goes last: the ID is found from the first NUL, not from the end.
+    for (size_t pad = loraBeaconPadBytes(len); pad > 0 && len < cap; pad--) out[len++] = 0;
+    return len;
+}
+
+struct LoraBeaconFields
+{
+    char    name[LORA_BEACON_NAME_MAX + 1];
+    bool    has_uid;
+    uint8_t uid[LORA_BEACON_UID_BYTES];
+};
+
+// Read a received name beacon (buf[0] is LORA_BEACON_SYNC; the caller has
+// ruled out telemetry). The name ends at its first NUL or at 23 characters,
+// as every base station has read it.
+static inline bool loraBeaconParse(const uint8_t* buf, size_t len, LoraBeaconFields& out)
+{
+    out = LoraBeaconFields{};
+    if (buf == nullptr || len < 3 || buf[0] != LORA_BEACON_SYNC) return false;
+    const size_t body = len - 3;
+    size_t name_len = 0;
+    while (name_len < body && buf[3 + name_len] != 0) name_len++;
+    const size_t keep = name_len < LORA_BEACON_NAME_MAX ? name_len : LORA_BEACON_NAME_MAX;
+    for (size_t i = 0; i < keep; i++) out.name[i] = (char)buf[3 + i];
+    out.name[keep] = '\0';
+
+    // Behind the name's NUL: the tag and the ID. Anything shorter is a pad.
+    if (name_len < body)
+    {
+        const size_t at = 3 + name_len + 1;
+        if (len - at >= 1 + LORA_BEACON_UID_BYTES && buf[at] == LORA_BEACON_UID_TAG)
+        {
+            for (size_t i = 0; i < LORA_BEACON_UID_BYTES; i++) out.uid[i] = buf[at + 1 + i];
+            out.has_uid = true;
+        }
+    }
+    return true;
+}
+
 // Airtime, dwell and the BS's RX reserve must all be budgeted against the
 // LARGER frame, or a schedule sized on the slow one under-counts the fast one
 // and walks into the occupancy limit. There is exactly one right answer here,

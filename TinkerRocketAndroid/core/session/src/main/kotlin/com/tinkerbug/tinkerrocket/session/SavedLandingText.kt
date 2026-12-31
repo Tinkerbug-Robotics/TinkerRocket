@@ -12,6 +12,41 @@ import java.util.Locale
 public object SavedLandingText {
     private val WHEN = DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US)
 
+    /** A place to go to or to pass on, and which one it is. */
+    public data class Place(
+        /** "Last Heard", "Predicted Landing" or "Rough Predicted Landing". */
+        val title: String,
+        val latitude: Double,
+        val longitude: Double,
+        /**
+         * What Share sends: who, which, from when and where. A helper must see
+         * that it is a guess, or how old it is.
+         */
+        val shared: String,
+    ) {
+        val position: String get() = RocketPlateText.position(latitude, longitude)
+    }
+
+    /** Where to walk first, then the other one if there are two (iOS `places`). */
+    public fun places(l: SavedLanding, zone: ZoneId = ZoneId.systemDefault()): List<Place> {
+        fun place(title: String, words: String, lat: Double, lon: Double, atMs: Long) = Place(
+            title, lat, lon,
+            "${l.rocketName}, $words ${WHEN.format(Instant.ofEpochMilli(atMs).atZone(zone))}: " +
+                RocketPlateText.position(lat, lon),
+        )
+        val heard = l.lastPosition?.let {
+            place("Last Heard", "last heard", it.latitude, it.longitude, it.heardAtMs)
+        }
+        val predicted = l.prediction?.let {
+            place(
+                if (it.isRough) "Rough Predicted Landing" else "Predicted Landing",
+                if (it.isRough) "rough predicted landing as of" else "predicted landing as of",
+                it.latitude, it.longitude, it.madeAtMs,
+            )
+        }
+        return if (l.landed) listOfNotNull(heard, predicted) else listOfNotNull(predicted, heard)
+    }
+
     /** "Launched Dec 6, 2:14 PM", plus " · Landed" when it reported LANDED. */
     public fun launchLine(l: SavedLanding, zone: ZoneId = ZoneId.systemDefault()): String =
         "Launched " + WHEN.format(Instant.ofEpochMilli(l.launchedAtMs).atZone(zone)) +
@@ -36,10 +71,14 @@ public object SavedLandingText {
         return s
     }
 
-    /** "±100 ft, predicted from 394 ft up". */
+    /** "Apogee 3694 ft · Max Speed 1480 ft/s, heard live". */
+    public fun peakLine(l: SavedLanding, system: UnitSystem): String? =
+        SavedFlightText.heardLive(l.maxAltitudeM, l.maxSpeedMps, system)
+
+    /** "Predicted landing ±100 ft, predicted from 394 ft up", or "Rough predicted landing, …". */
     public fun predictionLine(p: SavedLanding.Prediction, system: UnitSystem): String =
-        "±${UnitFormatter.distance(p.radiusM, system)}, " +
-            "predicted from ${UnitFormatter.altitude(p.fromAltitudeM, system)} up"
+        (if (p.isRough) "Rough predicted landing" else "Predicted landing ±${UnitFormatter.distance(p.radiusM, system)}") +
+            ", predicted from ${UnitFormatter.altitude(p.fromAltitudeM, system)} up"
 
     /** "45 s", "12 min", "3 h 5 min", "2 d". */
     public fun age(ms: Long): String {

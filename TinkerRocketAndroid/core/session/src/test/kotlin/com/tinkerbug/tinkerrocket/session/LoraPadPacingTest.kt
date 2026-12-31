@@ -36,25 +36,27 @@ class LoraPadPacingTest {
 
     /**
      * Printed from the firmware's own loraTimeOnAirMs / loraRegionPadGapMs
-     * (RocketComputerTypes.h, LoraRegion.h) for the 55-byte FAST and 24-byte
+     * (RocketComputerTypes.h, LoraRegion.h) for the 55-byte FAST and 27-byte
      * SLOW frames, CR 4/5, 12-symbol preamble.
      */
     @Test
     fun timeOnAir_matchesFirmware() {
         assertEquals(102L, LoraPadPacing.timeOnAirMs(55, 8, 250.0, 5))
-        assertEquals(61L, LoraPadPacing.timeOnAirMs(24, 8, 250.0, 5))
+        assertEquals(66L, LoraPadPacing.timeOnAirMs(27, 8, 250.0, 5))
         assertEquals(112L, LoraPadPacing.timeOnAirMs(55, 7, 125.0, 5))
-        assertEquals(66L, LoraPadPacing.timeOnAirMs(24, 7, 125.0, 5))
+        assertEquals(71L, LoraPadPacing.timeOnAirMs(27, 7, 125.0, 5))
         assertEquals(203L, LoraPadPacing.timeOnAirMs(55, 8, 125.0, 5))
-        assertEquals(345L, LoraPadPacing.timeOnAirMs(55, 10, 250.0, 5))
-        assertEquals(202L, LoraPadPacing.timeOnAirMs(24, 10, 250.0, 5))
+        assertEquals(386L, LoraPadPacing.timeOnAirMs(55, 10, 250.0, 5))
+        assertEquals(243L, LoraPadPacing.timeOnAirMs(27, 10, 250.0, 5))
+        assertEquals(304L, LoraPadPacing.timeOnAirMs(55, 11, 500.0, 5))
+        assertEquals(366L, LoraPadPacing.timeOnAirMs(55, 9, 125.0, 5))
         assertEquals(690L, LoraPadPacing.timeOnAirMs(55, 10, 125.0, 5))
     }
 
     @Test
     fun padGap_matchesFirmware() {
-        assertEquals(1211L, LoraPadPacing.padGapMs(duty(eu), 8, 250.0, 5))
-        assertEquals(7419L, LoraPadPacing.padGapMs(duty(eu), 10, 250.0, 5))
+        assertEquals(1214L, LoraPadPacing.padGapMs(duty(eu), 8, 250.0, 5))
+        assertEquals(9731L, LoraPadPacing.padGapMs(duty(eu), 10, 250.0, 5))
         assertEquals(81200L, LoraPadPacing.padGapMs(duty(israel), 8, 125.0, 5))
         assertEquals(44800L, LoraPadPacing.padGapMs(duty(israel), 7, 125.0, 5))
         assertEquals(276000L, LoraPadPacing.padGapMs(duty(israel), 10, 125.0, 5))
@@ -75,7 +77,7 @@ class LoraPadPacingTest {
         assertEquals(0L, gap("UNKNOWN"))
         assertEquals(0L, gap(""))
         assertEquals(
-            1211L, LoraPadPacing.expectedGapMs(duty(eu), 8, 250.0, 5, "LANDED"),
+            1214L, LoraPadPacing.expectedGapMs(duty(eu), 8, 250.0, 5, "LANDED"),
             "landed keeps the pad's spacing when it is under the 10 s floor",
         )
     }
@@ -141,7 +143,7 @@ class LoraPadPacingTest {
     @Test
     fun thresholds() {
         assertEquals(3000L, LoraPadPacing.staleAfterMs(0))
-        assertEquals(3000L, LoraPadPacing.staleAfterMs(1211), "10 % at SF8: the usual 3 s")
+        assertEquals(3000L, LoraPadPacing.staleAfterMs(1214), "10 % at SF8: the usual 3 s")
         assertEquals(43800L, LoraPadPacing.staleAfterMs(40800))
         assertEquals(60000L, LoraPadPacing.lostAfterMs(0))
         assertEquals(60000L, LoraPadPacing.lostAfterMs(10000))
@@ -164,7 +166,7 @@ class LoraPadPacingTest {
         fun at(ageMs: Long, gap: Long) = RocketFreshness.from(1_000_000L - ageMs, 1_000_000L, gap)
         assertEquals(RocketFreshness.Live, at(2000, 0))
         assertEquals(RocketFreshness.Stale(4000), at(4000, 0))
-        assertEquals(RocketFreshness.Stale(4000), at(4000, 1211), "10 % at SF8 keeps the usual 3 s")
+        assertEquals(RocketFreshness.Stale(4000), at(4000, 1214), "10 % at SF8 keeps the usual 3 s")
         assertEquals(RocketFreshness.Stale(59000), at(59000, 0))
         assertIs<RocketFreshness.Lost>(at(61000, 0))
     }
@@ -190,14 +192,6 @@ class LoraPadPacingTest {
             "Last 42 s ago, next one due now. " +
                 "The region's airtime limit spaces packets while the rocket is on the ground.",
             LoraPadPacing.bannerDetail(42000, 40800, null),
-        )
-        assertEquals(
-            "Packets every ~41 s on the ground: last 12 s ago, next in about 29 s",
-            LoraPadPacing.cardLine(12000, 40800),
-        )
-        assertEquals(
-            "Packets every ~41 s on the ground: last 12 s ago, next in about 29 s",
-            FleetDashboard.staleAdvisory(RocketFreshness.Paced(12000, 40800), 0),
         )
     }
 
@@ -246,7 +240,7 @@ class LoraPadPacingTest {
         val heardAt = currentTime
         advanceTimeBy(30_000)
         runCurrent()
-        val subject = RocketRoster.build(listOf(fw.device(bs))).first { it.key?.rocketId == 1 }
+        val subject = RocketRoster.build(listOf(fw.device(bs)), known = emptyList()).first { it.key?.rocketId == 1 }
         assertEquals(RocketFreshness.Paced(currentTime - heardAt, 81200), subject.freshness(currentTime))
     }
 
@@ -257,7 +251,7 @@ class LoraPadPacingTest {
         runCurrent()
         advanceTimeBy(5_000)
         runCurrent()
-        val subject = RocketRoster.build(listOf(fw.device(bs))).first { it.key?.rocketId == 1 }
+        val subject = RocketRoster.build(listOf(fw.device(bs)), known = emptyList()).first { it.key?.rocketId == 1 }
         assertIs<RocketFreshness.Stale>(subject.freshness(currentTime), "a flight dropout must show after 3 s")
     }
 
@@ -280,6 +274,10 @@ class LoraPadPacingTest {
         advanceTimeBy(60_000)
         runCurrent()
         assertNull(bs.focusedPadPacing.value, "the next frame is late: stale again")
+        // The map's colors still know the spacing (#2157, T05-S1): aging, not
+        // the red of a rocket nobody hears.
+        assertEquals(81200L, bs.focusedPadGapMs)
+        assertEquals(AgeGrade.AGING, AgeGrade.of(90_000, bs.focusedPadGapMs))
     }
 
     @Test
@@ -290,6 +288,7 @@ class LoraPadPacingTest {
         advanceTimeBy(10_000)
         runCurrent()
         assertNull(bs.focusedPadPacing.value)
+        assertEquals(0L, bs.focusedPadGapMs)
         assertEquals(TelemetryData.DataStatus.STALE, bs.effectiveDataStatus.value)
     }
 

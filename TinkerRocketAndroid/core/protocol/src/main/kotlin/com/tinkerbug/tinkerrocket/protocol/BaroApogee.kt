@@ -8,7 +8,7 @@ import kotlin.math.round
 /**
  * The saved flight summary's pad pressure and max altitude, by the flight
  * report's rules (Data_Analysis/flight_report: summary.clean_baro_agl,
- * events.CHARGE_SKIP_S, events.pyro_fires), so the number the app saves at
+ * events.CHARGE_SKIP_S, events.deployment_charges), so the number the app saves at
  * download agrees with the report's Apogee card. Port of iOS `BaroApogee`;
  * keep the two twins.
  *
@@ -80,24 +80,35 @@ internal object BaroApogee {
     }
 
     /**
-     * The recovery charges, in µs on the flight computer's clock: when the
-     * flight computer first flagged a deployment, and each recovery channel's
-     * first fired bit less its pulse. Channels set for an ascent event are
-     * left out.
+     * When each pyro channel (1-4) that fired did, in µs on the flight
+     * computer's clock: its first fired bit less its pulse.
      */
-    fun charges(nonSensor: List<Pair<Long, NonSensorDataSi>>, ascentChannels: Set<Int>): List<Long> {
+    fun fires(nonSensor: List<Pair<Long, NonSensorDataSi>>): Map<Int, Long> {
         val sorted = nonSensor.sortedBy { it.first }
-        val out = ArrayList<Long>()
-        sorted.firstOrNull { it.second.deployedFlag }?.let { out.add(it.first) }
-        val fired: List<Pair<Int, (NonSensorDataSi) -> Boolean>> = listOf(
-            1 to { it.pyro1Fired }, 2 to { it.pyro2Fired },
-            3 to { it.pyro3Fired }, 4 to { it.pyro4Fired },
-        )
-        for ((channel, bit) in fired) {
-            if (channel in ascentChannels) continue
-            sorted.firstOrNull { bit(it.second) }?.let { out.add(it.first - PYRO_PULSE_US) }
+        val bits: List<(NonSensorDataSi) -> Boolean> =
+            listOf({ it.pyro1Fired }, { it.pyro2Fired }, { it.pyro3Fired }, { it.pyro4Fired })
+        val out = LinkedHashMap<Int, Long>()
+        bits.forEachIndexed { index, bit ->
+            sorted.firstOrNull { bit(it.second) }?.let { out[index + 1] = it.first - PYRO_PULSE_US }
         }
-        return out.sorted()
+        return out
+    }
+
+    /**
+     * The recovery charges, in µs on the flight computer's clock: when the
+     * flight computer first flagged a deployment, each recovery channel's
+     * fire, and the motor's own charge ([MotorEjection]) if it came before
+     * those fires. Channels set for an ascent event are left out.
+     */
+    fun charges(
+        nonSensor: List<Pair<Long, NonSensorDataSi>>,
+        ascentChannels: Set<Int>,
+        motorEjection: Long? = null,
+    ): List<Long> {
+        val fires = fires(nonSensor).filterKeys { it !in ascentChannels }.values
+        val motor = motorEjection?.takeIf { it < (fires.minOrNull() ?: Long.MAX_VALUE) }
+        val deployed = nonSensor.filter { it.second.deployedFlag }.minOfOrNull { it.first }
+        return (fires + listOfNotNull(motor, deployed)).sorted()
     }
 
     /** The channels (1-4) the flight's settings put on an ascent event. */

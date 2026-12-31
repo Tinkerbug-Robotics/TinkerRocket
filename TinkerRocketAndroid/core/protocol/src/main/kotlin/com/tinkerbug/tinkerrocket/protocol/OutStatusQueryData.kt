@@ -28,6 +28,10 @@ public data class OutStatusQueryData(
     val formatVersion: Int,      // u8
     val iis2mdcRotZCdeg: Int?,   // i16, centi-degrees; null pre-v4 (#204)
     val magType: Int? = null,    // u8, MAG_TYPE_*; null pre-v6
+    /** The high-g part less the low-g one, m/s², board frame; null pre-v2. */
+    val hgBiasMps2: List<Double>? = null,
+    /** Board to rocket, scalar first; null pre-v3. */
+    val b2rQuat: List<Double>? = null,
 ) {
     /** IMU rotation in degrees. */
     public val imuRotationDeg: Double get() = ism6RotZCdeg / 100.0
@@ -76,6 +80,8 @@ public data class OutStatusQueryData(
 
     public companion object {
         public const val MIN_SIZE: Int = 10
+        /** Fixed offset of the v3 board to rocket quaternion. */
+        public const val B2R_QUAT_OFFSET: Int = 18
         /** Fixed offset of the v4 IIS2MDC rotation tail (#204). */
         public const val IIS_ROT_OFFSET: Int = 26
         /** Fixed offset of the v6 mag_type byte. */
@@ -105,6 +111,19 @@ public data class OutStatusQueryData(
             val mmcRotZCdeg = b.i16()
             val formatVersion = b.u8()
 
+            val hgBiasMps2 = if (formatVersion >= 2 && payload.size >= 16) {
+                List(3) { b.i16() / 100.0 }
+            } else {
+                null
+            }
+            // v3: b2r code and mode, then the quaternion.
+            val b2rQuat = if (formatVersion >= 3 && payload.size >= 26) {
+                val q = LeBuffer(payload, B2R_QUAT_OFFSET)
+                List(4) { q.i16() / 10_000.0 }
+            } else {
+                null
+            }
+
             val iis2mdcRotZCdeg: Int? = if (formatVersion >= 4 && payload.size >= 28) {
                 LeBuffer(payload, IIS_ROT_OFFSET).i16()
             } else {
@@ -126,6 +145,8 @@ public data class OutStatusQueryData(
                 formatVersion = formatVersion,
                 iis2mdcRotZCdeg = iis2mdcRotZCdeg,
                 magType = magType,
+                hgBiasMps2 = hgBiasMps2,
+                b2rQuat = b2rQuat,
             )
         }
     }

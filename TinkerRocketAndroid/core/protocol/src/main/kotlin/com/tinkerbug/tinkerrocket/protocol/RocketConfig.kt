@@ -77,7 +77,7 @@ public data class ReportedRollWaypoint(val timeS: Float, val angleDeg: Float)
 /**
  * GNSS antenna offset (cmd 81) — port of iOS `AntennaOffset`: from the flight
  * computer's IMU to the GNSS antenna's phase center, mm along the board's own
- * axes, or unknown.  One value for the profile, the
+ * axes, or unknown.  One value for the rocket's settings, the
  * `"antk"/"antx"/"anty"/"antz"` readback and the cmd-81 frame.  Unknown
  * always carries zeros, as it goes on the wire — build it through [of] or
  * use [UNKNOWN].
@@ -137,8 +137,8 @@ public data class RocketConfig(
     val servoMaxUs: Int = 2000,                 // i16, "smx"
     // #915: match RocketProfile and config.h KP/KI/KD/MIN_CMD/MAX_CMD, the
     // same alignment #407 and #561 made for the servo fields.  These defaults
-    // survive into the profile whenever a readback omits the key, so a stale
-    // set here is a silent re-tune.
+    // survive into the rocket's settings whenever a readback omits the key, so
+    // a stale set here is a silent re-tune.
     val pidKp: Float = 0.12f,                   // "kp"
     val pidKi: Float = 0.01f,                   // "ki"
     val pidKd: Float = 0.0f,                    // "kd"
@@ -152,16 +152,17 @@ public data class RocketConfig(
      *  off, a command still on its way, or a flight computer too old to
      *  report it), which the flight computer may not hold; an out computer
      *  that predates the keys reads the same. Only the flight computer's is
-     *  adopted into the profile. */
+     *  read into the rocket's settings. */
     val servoEnabledFromFlightComputer: Boolean = false,   // "sensrc"
     val gainScheduleFromFlightComputer: Boolean = false,   // "gssrc"
     val useAngleControl: Boolean = false,       // "ac"
     val rollDelayMs: Int = 0,                   // u16, "rdly"
     /**
      * Control-authority speed gate (m/s): roll control and flight stabilization wait for
-     * this airspeed as well as [rollDelayMs].  0 = no speed gate.
+     * this airspeed as well as [rollDelayMs].  0 = no speed gate, null = not
+     * reported: firmware from before 2026-09-05.
      */
-    val rollMinSpeedMps: Float = 0f,            // "rmspd"
+    val rollMinSpeedMps: Float? = null,         // "rmspd"
     val rateCapDps: Float = 60f,                // "rcap" (#253 sentinel: <= 0 → keep default)
     /** Outer angle-loop P-gain (cascaded angle control). */
     val kpAngle: Float = 2.0f,                  // "kpang" (#253 sentinel: <= 0 → keep default)
@@ -170,8 +171,8 @@ public data class RocketConfig(
     /**
      * True once the rocket reported real roll-control gains rather than the
      * #253 "use firmware default" sentinels.  Until then the three fields
-     * above hold the APP's defaults, not the rocket's values — #915 adoption
-     * must not mistake them for a report.  Not a wire field.
+     * above hold the APP's defaults, not the rocket's values, and are no
+     * report.  Not a wire field.
      */
     val rollGainsReported: Boolean = false,
     /**
@@ -199,6 +200,12 @@ public data class RocketConfig(
     /** The GNSS log setting, cmd 79: 0 detailed, 1 reduced (null = firmware
      *  that has no such setting). */
     val gnssLogSetting: Int? = null,            // u8?, "glog"
+    /** What the pack is, cmd 88: [BatteryType.raw].  A rocket sends it in
+     *  "config_region", which has the room (null = firmware that has no such
+     *  setting). */
+    val batteryType: Int? = null,               // "bty"
+    /** Nobody has set it on this board ("bty" -1): it judges the pack as a LiPo. */
+    val batteryTypeNeverSet: Boolean = false,
     /** The GNSS antenna offset, cmd 81, in the board's own axes (null =
      *  firmware that has no such setting, or a report missing a key or
      *  holding a value the firmware would refuse). */
@@ -207,8 +214,8 @@ public data class RocketConfig(
      *  ("antsrc":"fc"). False for the out computer's copy of the last cmd 81
      *  it relayed ("oc": the rail off, or a flight computer too old to report
      *  it), which the flight computer may not hold; an out computer that
-     *  predates the key reads the same. Only the flight computer's is adopted
-     *  into the profile. */
+     *  predates the key reads the same. Only the flight computer's is read
+     *  into the rocket's settings. */
     val antennaOffsetFromFlightComputer: Boolean = false,   // "antsrc"
     val loraFreqMHz: Float? = null,             // "lf"
     val loraSF: Int? = null,                    // u8?, "lsf"
@@ -259,6 +266,8 @@ public data class RocketConfig(
     val loraRocketRegion: Int? = null,          // "lrr", base station: what the latest rocket heard reports
     val loraPadFullRate: Boolean? = null,       // "lrp", rocket: pad rate override (cmd 87); true = Full rate
     val loraRegionHeld: Int? = null,            // "lrh" (#2030): 1 needs listen before talk, 2 frame too long; null = sends
+    /** "lrk": the saved channel this board starts on, MHz, in a region that keeps its channel (IREC); null = none saved. */
+    val loraKeptMHz: Double? = null,
     val pyro1Enabled: Boolean = false,          // "p1e" (config_pyro only)
     val pyro1TriggerMode: Int = 0,              // u8, "p1m"
     val pyro1TriggerValue: Float = 1.0f,        // "p1v"
@@ -276,7 +285,7 @@ public data class RocketConfig(
      * config_pyro only).  The rocket reports one only for a channel in an
      * ascent mode (2, 3), so null = never reported, and a frame without the
      * key keeps the value held here: a channel in a recovery mode has no
-     * tilt limit the rocket reads, and the profile keeps its own.
+     * tilt limit the rocket reads, and the settings keep their own.
      */
     val pyro1MaxTiltDeg: Int? = null,           // u8, "p1t"
     val pyro2MaxTiltDeg: Int? = null,
@@ -336,8 +345,7 @@ public data class RocketConfig(
     /**
      * `config_tilt`.  null = not reported: the frame comes only from a flight
      * computer whose report carries the limits, so an older one never sends
-     * it and flies its compiled limits.  Not one of the groups
-     * [configReportGroupsMissing] waits on, for that reason.
+     * it and flies its compiled limits.
      */
     val flightStabilizationTilt: FlightStabilizationTilt? = null,
     /**
@@ -363,46 +371,18 @@ public data class RocketConfig(
 
     /**
      * True when [cameraType] is the mode the flight computer will drive
-     * (#1472) — the only camera type the profile may adopt.
+     * (#1472) — the only camera type read into the rocket's settings.
      */
     public val cameraIsFlightComputerSourced: Boolean
         get() = cameraSource == CameraTypeSource.FLIGHT_COMPUTER
 
     /**
-     * Flight stabilization on/off as the flight computer holds it — the only value the
-     * profile may adopt or a screen may present as the rocket's.  null = not
-     * vouched for (see [RocketFlightStabilizationExtras.enabled]).
+     * Flight stabilization on/off as the flight computer holds it — the only value read
+     * into the rocket's settings, or that a screen may present as the board's.
+     * null = not vouched for (see [RocketFlightStabilizationExtras.enabled]).
      */
     public val flightStabilizationEnabledOnFlightComputer: Boolean?
         get() = flightStabilizationExtras?.enabled
-
-    /**
-     * True while any of the three #915 config-report groups is still missing.
-     * The connect-time re-adopt waits on exactly this, NOT on
-     * [unreportedGroups] being empty: that list also names the camera (#1472),
-     * which an out computer that predates `"camsrc"` never verifies — waiting
-     * on it would stop the fin layout, flight stabilization and roll groups from ever
-     * being re-adopted from such a rocket.
-     */
-    public val configReportGroupsMissing: Boolean
-        get() = servoExtras == null || flightStabilizationExtras == null || rollWaypoints == null
-
-    /**
-     * Setting groups this rocket does not report back.  Empty once the config
-     * report has landed; the pre-#915 list on firmware that can't send one.
-     * "Camera" whenever the camera type the rocket reported is not the flight
-     * computer's own (#1472): rail off, a pre-v3 flight computer, or an out
-     * computer that predates the provenance key.
-     */
-    public val unreportedGroups: List<String>
-        get() = buildList {
-            if (servoExtras == null) {
-                addAll(listOf("Servo trim 2-4", "Fin travel", "Fin layout"))
-            }
-            if (flightStabilizationExtras == null) add("Flight stabilization parameters")
-            if (rollWaypoints == null) add("Roll profile")
-            if (cameraSource != null && !cameraIsFlightComputerSourced) add("Camera")
-        }
 }
 
 /**
@@ -433,11 +413,10 @@ public enum class PyroConfigSource(public val wire: String?) {
  *
  * The `config` frame's `"camt"` has no provenance, and on firmware before
  * #1472 it was always the out computer's copy of the last cmd 33 it relayed —
- * which the flight computer may never have applied.  The app adopted it into
- * the profile on connect and "Send all" then wrote it to the FC, which is how a
- * GoPro rocket could be switched to RunCam mode.  Since #1472 the camera type
- * also rides `config_pyro` with a `"camsrc"` key, and only a
- * flight-computer-sourced value is adopted.
+ * which the flight computer may never have applied.  Read into the rocket's
+ * settings and sent back by "Send all", it could switch a GoPro rocket to
+ * RunCam mode.  Since #1472 the camera type also rides `config_pyro` with a
+ * `"camsrc"` key, and only a flight-computer-sourced value is read.
  */
 public enum class CameraTypeSource {
     /**
@@ -518,6 +497,7 @@ public data class ConfigMessage(
     val lhp: Long? = null,
     val lhpa: Boolean? = null,
     val lrh: Long? = null,
+    val lrk: Double? = null,
 ) {
     /**
      * Port of the iOS `"type":"config"` handler (BLEDevice.parseTelemetryData):
@@ -556,9 +536,9 @@ public data class ConfigMessage(
             gainScheduleFromFlightComputer = gssrc == "fc",
             useAngleControl = ac ?: d.useAngleControl,
             rollDelayMs = (rdly ?: d.rollDelayMs.toLong()).coerceIn(0, 0xFFFF).toInt(),
-            // Absent on firmware built before the speed gate — keep whatever the
-            // app already holds rather than reading a missing key as 0 (off).
-            rollMinSpeedMps = rmspd?.takeIf { it >= 0 } ?: d.rollMinSpeedMps,
+            // Absent on firmware built before the speed gate: not reported, and
+            // not 0 (off).
+            rollMinSpeedMps = rmspd?.takeIf { it >= 0 },
             // #253 sentinel gates — keep the default on sentinel values.
             rateCapDps = rcap?.takeIf { it > 0 } ?: d.rateCapDps,
             kpAngle = kpang?.takeIf { it > 0 } ?: d.kpAngle,
@@ -644,7 +624,7 @@ public data class ConfigMessage(
             // it (with them, a Mantis board's config frame would pass the BLE
             // notify limit). So a config frame without them keeps the region
             // the last config_region gave, as the pyro fields are kept.
-            val region = ConfigRegionMessage(lrg, lrs, lro, lrf, lrl, lra, lrd, lru, lrr, lrp, lhp, lhpa, lrh)
+            val region = ConfigRegionMessage(lrg, lrs, lro, lrf, lrl, lra, lrd, lru, lrr, lrp, lhp, lhpa, lrh, lrk)
             if (region.carriesAny) region.applyTo(cfg) else ConfigRegionMessage.carry(previous, cfg)
         }
     }
@@ -707,6 +687,7 @@ public data class ConfigMessage(
             lhp = JsonBridging.nsInt(json, "lhp"),
             lhpa = JsonBridging.nsBool(json, "lhpa"),
             lrh = JsonBridging.nsInt(json, "lrh"),
+            lrk = JsonBridging.nsDouble(json, "lrk"),
         )
     }
 }
@@ -820,8 +801,9 @@ public data class ConfigPyroMessage(
 /**
  * The LoRa region keys (lora-region-ble-protocol.md): a rocket's own
  * `"type":"config_region"` readback, sent right after `"config"`, and the same
- * keys inside a base station's `"config"`. [applyTo] replaces every region
- * field with what this frame says (an absent key reads as not reported: "lrf"
+ * keys inside a base station's `"config"`. The battery type rides in a
+ * rocket's frame too. [applyTo] replaces every one of these
+ * fields with what this frame says (an absent key reads as not reported: "lrf"
  * is absent until a good fix, "lrl" with no region) and edits nothing else. A
  * value out of range reads as not reported rather than as some region. iOS
  * `BLEDevice.decodeLoraRegion`.
@@ -840,12 +822,18 @@ public data class ConfigRegionMessage(
     val lhp: Long? = null,
     val lhpa: Boolean? = null,
     val lrh: Long? = null,
+    val lrk: Double? = null,
+    val bty: Long? = null,
 ) {
+    /** The battery type this frame gives; one this app does not know reads as not reported. */
+    private val battery: BatteryType?
+        get() = if (bty == NEVER_SET) BatteryType.LIPO else BatteryType.entries.firstOrNull { it.raw.toLong() == bty }
+
     /** Whether the frame carries any region key at all. */
     public val carriesAny: Boolean
         get() = lrg != null || lrs != null || lro != null || lrf != null || lrl != null ||
             lra != null || lrd != null || lru != null || lrr != null || lrp != null ||
-            lhp != null || lhpa != null || lrh != null
+            lhp != null || lhpa != null || lrh != null || lrk != null
 
     public fun applyTo(previous: RocketConfig?): RocketConfig = (previous ?: RocketConfig()).copy(
         loraRegion = lrg.regionCode(),
@@ -864,11 +852,17 @@ public data class ConfigRegionMessage(
         loraHopTxPower = lhp?.takeIf { it in -128L..127L }?.toInt(),
         loraHopTxAuto = lhpa,
         loraRegionHeld = lrh?.takeIf { it in 1L..255L }?.toInt(),
+        loraKeptMHz = lrk?.takeIf { it > 0.0 },
+        batteryType = battery?.raw,
+        batteryTypeNeverSet = bty == NEVER_SET,
     )
 
     private fun Long?.regionCode(): Int? = this?.takeIf { it in 0L..255L }?.toInt()
 
     public companion object {
+        /** "bty" of a board nobody has set a battery type on. */
+        private const val NEVER_SET = -1L
+
         public fun parse(json: JsonObject): ConfigRegionMessage = ConfigRegionMessage(
             lrg = JsonBridging.nsInt(json, "lrg"),
             lrs = JsonBridging.nsInt(json, "lrs"),
@@ -883,9 +877,11 @@ public data class ConfigRegionMessage(
             lhp = JsonBridging.nsInt(json, "lhp"),
             lhpa = JsonBridging.nsBool(json, "lhpa"),
             lrh = JsonBridging.nsInt(json, "lrh"),
+            lrk = JsonBridging.nsDouble(json, "lrk"),
+            bty = JsonBridging.nsInt(json, "bty"),
         )
 
-        /** [into] with [from]'s region fields (none when [from] is null). */
+        /** [into] with [from]'s fields of this frame (none when [from] is null). */
         public fun carry(from: RocketConfig?, into: RocketConfig): RocketConfig = into.copy(
             loraRegion = from?.loraRegion,
             loraRegionSource = from?.loraRegionSource,
@@ -900,6 +896,9 @@ public data class ConfigRegionMessage(
             loraHopTxPower = from?.loraHopTxPower,
             loraHopTxAuto = from?.loraHopTxAuto,
             loraRegionHeld = from?.loraRegionHeld,
+            loraKeptMHz = from?.loraKeptMHz,
+            batteryType = from?.batteryType,
+            batteryTypeNeverSet = from?.batteryTypeNeverSet == true,
         )
     }
 }

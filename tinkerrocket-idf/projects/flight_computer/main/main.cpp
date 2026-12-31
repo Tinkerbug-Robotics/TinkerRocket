@@ -62,6 +62,7 @@
 #include <esp_attr.h>            // RTC_NOINIT_ATTR for the #848 power-hold latch flag
 #include "pwr_hold_policy.h"     // #848: boot reconciliation decision table
 #include "boot_cue_policy.h"     // #1188: boot LED cue decision table
+#include "heartbeat_policy.h"    // #2157: blue flashes per heartbeat
 #include "runcam_probe_policy.h" // CENJARS 11-01: the RunCam readiness probe never waits on the loop
 #include "gopro_close_policy.h"  // 2026-12-04: GoPro presses closed on the camera rail's current
 #include "pwr_hold_release_policy.h" // #1137 item 9: the LANDED hold-release test
@@ -86,6 +87,7 @@
 #include "pad_cont_policy.h"        // #1716: pad continuity read once a second (host-tested)
 #include "oc_poll_hold.h"           // #1730: no OC poll while launch is counting (host-tested)
 #include "restore_control_policy.h" // #1769: roll control after a restore waits for a trusted velocity
+#include "record_schedule.h"        // when the 500 Hz flight record is due (host-tested)
 #include "restore_clock_policy.h"   // #1777: the restored flight clock counts this boot from its start
 #include "landed_sends_policy.h"    // #1779: the LANDED clear, retried and repeated, and END_FLIGHT
 #include "mount_health_policy.h"    // #1755: the apps' "Mounting" dot: an AUTO frame confirmed on the pad lately
@@ -452,7 +454,7 @@ static size_t   cfg_read_cache_len = 0;
 // Flight loop parameters
 uint32_t last_flight_loop_update_time = 0;
 uint32_t flight_loop_period = (uint32_t)(1000000/config::FLIGHT_LOOP_UPDATE_RATE);
-uint32_t last_non_sensor_tx_time_us = 0;
+static RecordSchedule non_sensor_schedule;
 uint32_t non_sensor_tx_period_us = (uint32_t)(1000000UL / config::NON_SENSOR_UPDATE_RATE);
 
 uint32_t i2s_tx_ok = 0;
@@ -579,11 +581,15 @@ static bool gnss_started = false;
 // #557 GNSS-absent degraded flight.  A dead/deaf-UART module makes the GNSS
 // bring-up fail; the FC then flies without GNSS instead of hanging.
 //   gnss_absent_mode   — latched once at boot from the collector: the module
-//                        failed bring-up.  Makes the baro+IMU-only EKF init
-//                        ELIGIBLE (no fix will ever arrive).
+//                        failed bring-up (or is only logged by this image).
+//                        Makes the baro+IMU-only EKF init due at once (no fix
+//                        will ever arrive).
 //   gnss_absent_flight — set true when the EKF was actually initialized on the
-//                        degraded path this session.  Drives the SH_GNSS_ABSENT
-//                        telemetry flag and the launch-time flight stabilization force-off.
+//                        degraded path this session, whatever the reason: since
+//                        #1762 a receiver that answers but gives no usable fix
+//                        gets it too.  Drives the SH_GNSS_ABSENT telemetry flag
+//                        and the launch-time flight stabilization force-off; FC_STATUS_MSG's
+//                        no_gnss_why says which it is (nav_start::noGnssWhy).
 //                        Reset per sim run so a sim re-evaluates on the normal path.
 //   gnss_absent_dwell_ms — earliest millis() a degraded init may fire.  A short
 //                        settle after boot / sim-reset so an injected sim GNSS
@@ -601,6 +607,14 @@ static bool     gnss_absent_flight  = false;
 static uint32_t nav_last_usable_fix_ms = 0;
 static bool     nav_filter_on_fixes    = false;
 static uint32_t nav_reinit_ms          = 0;
+// millis() of the last thing the receiver itself sent, a fix or not, never a
+// sim's (0: nothing this boot): nav_start::noGnssWhy
+static uint32_t gnss_heard_ms          = 0;
+static void noteGnssHeard()
+{
+    const uint32_t m = millis();
+    gnss_heard_ms = m ? m : 1u;
+}
 static uint32_t gnss_absent_dwell_ms = 0;
 static bool ground_pressure_found = false;
 static GroundRefFreeze::State ground_ref_freeze;   // #1108
@@ -1019,7 +1033,7 @@ static uint32_t burnout_time_ms = 0;
 // Consecutive-sample hysteresis for burnout detection (#197). Prevents
 // single-sample noise / vibration / wind dips from latching the flag
 // prematurely; require N consecutive negative body_ax samples first.
-static uint16_t burnout_neg_count = 0;
+static tr::PassHold burnout_neg_hold;
 
 // --- Recovery deployment detection + dynamic logging rate ---
 // The user's logging-rate SETTING (BLE cmd 67, persisted in NVS "imu"/"rate").
@@ -1214,8 +1228,7 @@ static float nvsTuning(Preferences& p, const char* key, float dflt, bool (*ok)(f
     return dflt;
 }
 static uint32_t last_heartbeat_ms = 0;
-static bool blue_led_flash_active = false;
-static uint32_t blue_led_flash_end_ms = 0;
+static HeartbeatPolicy::Flasher blue_led_flasher;
 
 // --- Pyro channel state ---
 // New PCB: single PYRO_ARM_PIN drives all four channels' upstream FET. (V5
@@ -1273,6 +1286,7 @@ struct PyroChRuntime {
     uint32_t    queued_ms      = 0;     // millis when its trigger was met (Queued)
     bool        cont_known     = false; // true after first cont read post-power-on
     bool        cont           = false; // last reading: true = closed (load present)
+    bool        dry_fired      = false; // Done by a sim's dry fire, no pulse given (#2157)
     // #1760, while in ArmSettle: the snapshot recording this channel as
     // started — its ordinal in i2s_snap_queued (0 = not queued yet), and when
     // the sender was first seen to have written it.
@@ -2077,6 +2091,24 @@ static void pyroSafeAll()
     ESP_LOGI(TAG, "[PYRO] All channels safed");
 }
 
+// #2157: takes back the FIRED marks a sim's dry fires left, which pyroSafeAll()
+// keeps with the real ones (#382).  Only from a sim's reset.
+static void pyroClearDryFired(const char* edge)
+{
+    bool cleared[4] = {};
+    portENTER_CRITICAL(&pyro_spinlock);
+    for (int i = 0; i < 4; ++i) {
+        cleared[i] = sim_flight::resetClearsFired(pyro_ch[i].state == PyroChState::Done,
+                                                  pyro_ch[i].dry_fired);
+        if (cleared[i]) pyro_ch[i].state = PyroChState::Idle;
+        pyro_ch[i].dry_fired = false;
+    }
+    portEXIT_CRITICAL(&pyro_spinlock);
+    for (int i = 0; i < 4; ++i) {
+        if (cleared[i]) ESP_LOGI(TAG, "[PYRO] sim %s: CH%d fired mark cleared (dry fire)", edge, i + 1);
+    }
+}
+
 // Give a CONT pad back to plain GPIO input. Defensive: peripheral defaults can
 // re-grab the ESP32-P4 IO MUX between boot and a read. gpio_reset_pin() is
 // safe on an input pad (initPyroPins says why); never call this on a FIRE or ARM
@@ -2179,13 +2211,14 @@ static void pyroPrelaunchContTest(uint32_t /*now_ms*/)
 }
 
 // #1716: the pad continuity reader (pad_cont_policy.h). Every pass; reads the
-// four CONT pins once a second in READY and PRELAUNCH, and a reading replaces
-// the reported one after PadCont::kAgree reads in a row agree on it. Before
-// this, outside a fire the pins were read only at the READY -> PRELAUNCH edge
-// and on the app's Test Continuity, and that one reading stood for the whole
-// pad wait. Runs at loop level, so it reads during ground and servo tests
-// too. Off on a board whose read needs the arm up (V5), after the lockout,
-// and while the arm is up or a channel has left Idle.
+// four CONT pins once a second in READY, PRELAUNCH and LANDED, and a reading
+// replaces the reported one after PadCont::kAgree reads in a row agree on it.
+// Before this, outside a fire the pins were read only at the READY ->
+// PRELAUNCH edge and on the app's Test Continuity, and that one reading stood
+// for the whole pad wait. Runs at loop level, so it reads during ground and
+// servo tests too. It carries on after a test fire and after landing (#2157).
+// Off on a board whose read needs the arm up (V5), and while the arm is up or
+// a channel is Queued, settling or firing.
 static PadCont::Channel pad_cont_ch[4];
 static bool     pad_cont_running = false;   // read on an earlier pass, not paused since
 static uint32_t pad_cont_last_ms = 0;
@@ -2193,16 +2226,15 @@ static uint32_t pad_cont_last_ms = 0;
 static void servicePadContinuity(uint32_t now_ms)
 {
     bool arm_up;
-    bool all_idle = true;
+    bool all_at_rest = true;
     portENTER_CRITICAL(&pyro_spinlock);
     arm_up = pyro_arm_pin_state;
     for (int i = 0; i < 4; ++i) {
-        if (pyro_ch[i].state != PyroChState::Idle) all_idle = false;
+        if (!PadCont::atRest(pyro_ch[i].state)) all_at_rest = false;
     }
     portEXIT_CRITICAL(&pyro_spinlock);
 
-    if (!PadCont::active(rocket_state, config::PYRO_CONT_NEEDS_ARM, post_flight_lockout,
-                         arm_up, all_idle)) {
+    if (!PadCont::active(rocket_state, config::PYRO_CONT_NEEDS_ARM, arm_up, all_at_rest)) {
         if (pad_cont_running) {
             for (int i = 0; i < 4; ++i) PadCont::reset(pad_cont_ch[i]);
             pad_cont_running = false;
@@ -2521,6 +2553,7 @@ static void servicePyroChannels(uint32_t now_ms)
             gpio_set_level((gpio_num_t)PYRO_FIRE_PINS[i], 0);
             ch.state          = PyroChState::Done;
             ch.phase_start_ms = 0;
+            ch.dry_fired      = dry;      // #2157: the sim's reset takes this mark back
             pulse_done[i]     = true;
             PyroSequence::pulseEnded(pyro_bus, now_ms);
         }
@@ -5853,8 +5886,8 @@ static void startRawShadow()
     // overrides below
     RAW_NAV_WHEN(RAW_IS_PX)
 #if defined(TR_BOARD_M2) && TR_BOARD_M2
-    // the Tinker-Beetle V3's: the same with an epoch's rows held to what its
-    // ESP32-S3 has time for, the L1 band's first
+    // the Tinker-Beetle V3's: the same, its epochs' rows held to what its
+    // ESP32-S3 has time for, and two Doppler rules more (ReceiverProfileApply.h)
     gnss_raw::applyBeetlePx100FlightProfile(rx);
 #else
     gnss_raw::applyPx1105rFlightProfile(rx);
@@ -5970,7 +6003,7 @@ static void startRawShadow()
 #ifdef TR_BENCH_RAW_TROPO_RATE
     // bench: the troposphere's rate off each Doppler as the receiver climbs
     // (RawMeasBuilder.h tropo_rate): on (1, the gnss-sdr-dev flight
-    // profile's) or off (0, the image before it)
+    // profile's and the Tinker-Beetle V3's) or off (0, those images before it)
     static_assert(TR_BENCH_RAW_TROPO_RATE == 0 || TR_BENCH_RAW_TROPO_RATE == 1, "TR_BENCH_RAW_TROPO_RATE is 0 or 1");
     rx.rr_tropo_rate = (TR_BENCH_RAW_TROPO_RATE) != 0;
     ESP_LOGW(TAG, "[RAWGNSS] BENCH: the troposphere's rate off the Doppler %s (TR_BENCH_RAW_TROPO_RATE)",
@@ -6504,9 +6537,9 @@ static void startRawShadow()
         return;
     }
 #if TR_RAW_NAV_P4
-    // 6 KB: SBF decoding and a 128-entry store's eviction (512 B of it) on
-    // top of the Beetle's 2 KB peak (the gnss-sdr-dev image's RTCM3
-    // ephemerides into the same store: the same)
+    // 6 KB: SBF decoding and a 128-entry store's eviction (512 B of it, or the
+    // gnss-sdr-dev image's RTCM3 ephemerides into the same store) on top of
+    // the Beetle's 2.4 KB peak; the Beetle's own is 4 KB (config.h)
     if (xTaskCreatePinnedToCore(rawGnssMeasTask, "GNSS meas", config::RAW_MEAS_STACK_B, nullptr,
                                 SensorCorePrio::kRawMeas, &raw_meas_task, config::SENSOR_CORE) != pdPASS)
 #else
@@ -6547,26 +6580,21 @@ static void startRawShadow()
 static inline void triggerBlueLedFlash(uint32_t now_ms)
 {
     if (boot_cue_active != BootCuePolicy::Cue::None) return;   // #1188: the cue owns blue
-    gpio_set_level((gpio_num_t)(config::BLUE_LED_PIN), 1);
-    blue_led_flash_active = true;
-    blue_led_flash_end_ms = now_ms + (uint32_t)config::BLUE_LED_FLASH_MS;
+    blue_led_flasher.start(now_ms, HeartbeatPolicy::flashesFor(rocket_state));
+    gpio_set_level((gpio_num_t)(config::BLUE_LED_PIN), blue_led_flasher.lit() ? 1 : 0);
 }
 
 static inline void serviceBlueLedFlash(uint32_t now_ms)
 {
-    if (!blue_led_flash_active)
+    if (!blue_led_flasher.step(now_ms, config::BLUE_LED_FLASH_MS, config::BLUE_LED_GAP_MS))
     {
         return;
     }
-    if ((int32_t)(now_ms - blue_led_flash_end_ms) >= 0)
+    // A flash armed just before a cue took the pin (the end-of-setup
+    // flash, typically) must not switch the cue's blue off.
+    if (boot_cue_active == BootCuePolicy::Cue::None)
     {
-        // A flash armed just before a cue took the pin (the end-of-setup
-        // flash, typically) must not switch the cue's blue off.
-        if (boot_cue_active == BootCuePolicy::Cue::None)
-        {
-            gpio_set_level((gpio_num_t)(config::BLUE_LED_PIN), 0);
-        }
-        blue_led_flash_active = false;
+        gpio_set_level((gpio_num_t)(config::BLUE_LED_PIN), blue_led_flasher.lit() ? 1 : 0);
     }
 }
 
@@ -6610,7 +6638,7 @@ static void serviceBootCue(uint32_t now_ms)
                 // Hand the pin back in the heartbeat's idle state. A flash it
                 // tried to arm while the cue held the pin was never shown.
                 gpio_set_level((gpio_num_t)(config::BLUE_LED_PIN), 0);
-                blue_led_flash_active = false;
+                blue_led_flasher.stop();
                 break;
         }
         boot_cue_active = cue;
@@ -6657,6 +6685,12 @@ static void magCalSaveNvs(int16_t cx, int16_t cy, int16_t cz, float R_uT, float 
     prefs.end();
 }
 
+// Whether "mag_cal", open in p, holds a calibration this image can use.
+static bool magCalStored(Preferences& p)
+{
+    return p.isKey("ver") && p.getUChar("ver", 0) == MAG_CAL_NVS_SCHEMA_VERSION && p.getBool("done", false);
+}
+
 // Issue #132 — publish a one-shot status frame built from whatever the
 // "mag_cal" NVS namespace currently holds.  Used by MAG_CAL_APPLY (after
 // persisting a pushed cal) and MAG_CAL_READ (pure query) so the app sees
@@ -6670,10 +6704,7 @@ static void publishMagCalStatusFromNVS()
 
     Preferences p;
     p.begin("mag_cal", true);  // read-only
-    const bool has_cal = p.isKey("ver") &&
-                        p.getUChar("ver", 0) == MAG_CAL_NVS_SCHEMA_VERSION &&
-                        p.getBool("done", false);
-    if (has_cal)
+    if (magCalStored(p))
     {
         s.sub_type        = MAG_CAL_SUB_APPLIED;
         s.offset_x        = (int16_t)p.getShort("cx", 0);
@@ -8126,7 +8157,8 @@ static inline void serviceHeartbeat(uint32_t now_ms)
     // triggers.  So after touchdown the airframe went completely dark, and
     // LANDED is terminal (post_flight_lockout re-asserts it every pass), so it
     // stayed dark until a reboot — precisely when someone is out in a field
-    // looking for it.
+    // looking for it.  The state only picks how many flashes a beat has
+    // (#2157, heartbeat_policy.h): two while waiting for launch, never none.
     triggerBlueLedFlash(now_ms);
 }
 
@@ -10671,6 +10703,7 @@ static void setup_fc()
                 spent[i]                  = PyroRestorePolicy::restoredSpent(fired_snap[i]);
                 pyro_ch[i].state          = spent[i] ? PyroChState::Done : PyroChState::Idle;
                 pyro_ch[i].phase_start_ms = 0;
+                pyro_ch[i].dry_fired      = spent[i] && sim_flight_latched;   // bench restore of a sim
             }
             portEXIT_CRITICAL(&pyro_spinlock);
             for (int i = 0; i < 4; ++i) {
@@ -11096,6 +11129,7 @@ static void resetFlightStateForSim(const char* edge)
     // Also resets GNSS state: the sim injects synthetic GNSS (fix=3, sats=12);
     // a stale copy would otherwise immediately re-trip READY -> PRELAUNCH.
     pyroSafeAll();
+    pyroClearDryFired(edge);
     pyro_edge_snapshot_owed = false;   // #1760
     // #1104: whichever edge brought us here, the flight the sim was driving is
     // over.  Drop the dry-fire latch (the START edge re-sets it right after
@@ -11204,7 +11238,7 @@ static void resetFlightStateForSim(const char* edge)
     servo_control.resetPID();   // the sim flew it: see enterInflight
     burnout_detected = false;
     burnout_time_ms = 0;
-    burnout_neg_count = 0;
+    burnout_neg_hold = {};
     // Deployment is a per-flight latch like burnout. Clearing it also puts a
     // dynamic logging rate back to the boost rate for the new flight — without
     // this, a second flight in one boot would log its whole boost at the
@@ -11540,7 +11574,7 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
     servo_control.resetPID();
     burnout_detected = false;
     burnout_time_ms = 0;
-    burnout_neg_count = 0;
+    burnout_neg_hold = {};
     // Deployment is a per-flight latch like burnout. Clearing it also puts a
     // dynamic logging rate back to the boost rate for the new flight — without
     // this, a second flight in one boot would log its whole boost at the
@@ -11588,30 +11622,43 @@ static void enterInflight(uint32_t now_ms, const char* from_state)
         pyro_ch[i].state          = PyroChState::Idle;
         pyro_ch[i].phase_start_ms = 0;
         pyro_ch[i].queued_ms      = 0;
+        pyro_ch[i].dry_fired      = false;
     }
     pyro_bus = {};                     // no pulse yet this flight
     portEXIT_CRITICAL(&pyro_spinlock);
     ESP_LOGI(TAG, "[STATE] %s -> INFLIGHT (ground_p=%.0f)",
                   from_state, (double)ground_pressure_pa);
     // #1102: which detector latched, and what the barometer claimed on that
-    // tick.  An accel-only latch with a HEALTHY barometer means it was fresh
-    // and in range but never saw the climb -- the blocked-static-port
-    // signature.  Apogee then rests on the EKF/GNSS/pitch voters and the main
-    // on the GNSS backstop (#834), so say so where the operator can read it.
+    // tick.  Neither accelerometer path consults the barometer (#2157), so
+    // the blocked-static-port signature is no longer the path: it is a
+    // HEALTHY barometer whose filtered rate is still flat when the accel-only
+    // fallback latches, a quarter second into the thrust.  Apogee then rests
+    // on the IMU and GNSS voters and the main on the GNSS backstop (#834), so
+    // say so where the operator can read it.  The speed path can latch before
+    // a good port's rate has moved, so there the rate is only reported.
     switch (kinematics.launch_path)
     {
-        case TR_KinematicChecks::LaunchPath::BaroClimb:
-            ESP_LOGI(TAG, "[LAUNCH] latched by accel + baro-confirmed climb");
+        case TR_KinematicChecks::LaunchPath::Speed:
+            ESP_LOGI(TAG, "[LAUNCH] latched on speed gained: %.1f m/s by the accelerometer "
+                          "(barometer %s, rate %+.1f m/s)",
+                     (double)kinematics.launch_speed,
+                     kinematics.launch_baro_healthy ? "healthy" : "UNHEALTHY",
+                     (double)kinematics.d_alt_est_);
             break;
         case TR_KinematicChecks::LaunchPath::AccelOnly:
-            if (kinematics.launch_baro_healthy)
-                ESP_LOGW(TAG, "[LAUNCH] latched by the accel-only fallback with a "
-                              "HEALTHY barometer that showed no climb -- suspect a "
-                              "blocked/taped static port (#1102); recovery will run "
-                              "on the baro-independent paths only");
-            else
+            if (!kinematics.launch_baro_healthy)
                 ESP_LOGW(TAG, "[LAUNCH] latched by the accel-only fallback, "
                               "barometer UNHEALTHY (dead or stale, #258)");
+            else if (kinematics.d_alt_est_ > 1.0f)
+                ESP_LOGI(TAG, "[LAUNCH] latched by the accel-only fallback (3 g for 250 ms, "
+                              "%.1f m/s counted); barometer healthy, rate %+.1f m/s",
+                         (double)kinematics.launch_speed, (double)kinematics.d_alt_est_);
+            else
+                ESP_LOGW(TAG, "[LAUNCH] latched by the accel-only fallback with a "
+                              "HEALTHY barometer that showed no climb (rate %+.1f m/s) -- "
+                              "suspect a blocked/taped static port (#1102); recovery will "
+                              "run on the baro-independent paths only",
+                         (double)kinematics.d_alt_est_);
             break;
         case TR_KinematicChecks::LaunchPath::BaroOnly:
             ESP_LOGW(TAG, "[LAUNCH] latched by the baro-only fallback with the IMU "
@@ -11774,6 +11821,16 @@ static void fcOtaHandleFinish()
         sendOtaRelayStatus(OTA_RELAY_VERIFYING, 0,
                            (uint32_t)fc_ota_receiver.bytesWritten());
         TR_OTA_Receiver::Error e = fc_ota_receiver.finish();
+        // What was compared, on every finish: a refusal used to say
+        // sha_mismatch and nothing else (bench 2026-12-31, out computer).
+        {
+            char line[160];
+            fc_ota_receiver.describeVerify(line, sizeof(line));
+            if (e == TR_OTA_Receiver::Error::ShaMismatch || fc_ota_receiver.streamHashDisagreed())
+                ESP_LOGW(TAG, "[OTA] check: %s", line);
+            else
+                ESP_LOGI(TAG, "[OTA] check: %s", line);
+        }
         if (fc_ota_receiver.streamHashDisagreed())
             ESP_LOGW(TAG, "OTA: the hash kept while receiving disagreed; the image read back "
                           "from flash matches, so it is accepted");
@@ -12318,6 +12375,7 @@ static void loop_fc()
         {
             imu_drop_gauge_zeroed = true;
             sensor_collector_hw.resetIsm6QueueDrops();
+            sensor_collector_hw.resetBmp585QueueDrops();
         }
     }
 
@@ -12447,7 +12505,11 @@ static void loop_fc()
     }
     TR_LP_LAP(IMU_DRAIN);
 
-    if (sensor_collector.getBMP585Data(bmp585_data))
+    // Drain ALL pending barometer samples, like the IMU's: each one is logged,
+    // so the recorded rate follows the chip and not this loop. The estimators
+    // take the freshest good one, once a pass, as they did from the single slot
+    // this replaces.
+    while (sensor_collector.getBMP585Data(bmp585_data))
     {
         dbg_bmp_reads++;
         // #260: validate pressure at the source before it drives the altitude /
@@ -12560,6 +12622,10 @@ static void loop_fc()
         dbg_gnss_reads++;
         sensor_converter.convertGNSSData(gnss_data, gnss_latest_si);
         have_gnss_si = true;
+        // The u-blox, the mosaic-G5 and the PX1105R/PX100 send this every
+        // epoch, fix or not: the receiver answers (a sim makes its own)
+        if (!sensor_collector.isSimActive())
+            noteGnssHeard();
         // #1763: new GPS for the apogee and landing votes only with a usable
         // fix (gnss_fix_policy.h), the bar GnssAscentGate admits GNSS on.  Three
         // of the four drivers publish every epoch, fix or not; counted, a
@@ -12625,6 +12691,9 @@ static void loop_fc()
                         sensor_collector.getGNSSRtcmFrame(rtcm_frame, sizeof(rtcm_frame), frame_len, frame_us);
              i++)
         {
+            // The receiver answers: the one word the gnss-sdr-dev board gives
+            // without a fix, since its fix record holds only usable ones
+            noteGnssHeard();
 #if ((defined(TR_GNSS_DRIVER_AUTO) && TR_GNSS_DRIVER_AUTO) || (defined(TR_GNSS_DRIVER_SDR) && TR_GNSS_DRIVER_SDR)) && !(defined(TR_BENCH_SDR_AID) && TR_BENCH_SDR_AID)
             sdrAidNoteBoardFrame(rtcm_frame, frame_len);   // the gnss-sdr-dev board's fix: the attitude's place
 #endif
@@ -13504,14 +13573,14 @@ static void loop_fc()
             {
                 // Gate 3: only init with high-quality GNSS (tight h_acc + low vel)
                 // Issue #216's MAG_CALIBRATION gate now lives one level up.
-                // #557: degraded init — when the GNSS module is absent (dead/
-                // deaf UART) initialize the EKF from baro + IMU only, so attitude
-                // + vertical velocity (hence the velocity/pitch apogee voters and
-                // roll control) still work.  Gated on initGyroN >= 8 (well-averaged
-                // stationary gyro-bias seed, same readiness the normal path needs),
-                // on never having seen a fix (!gnss_started — defers to the normal
-                // path if a real/sim fix ever arrives), and on a short settle so an
-                // injected sim fix wins first.
+                // #557: degraded init — without GNSS (a dead or deaf module, or,
+                // since #1762, one that gives no usable fix) initialize the EKF
+                // from baro + IMU only, so attitude + vertical velocity (hence the
+                // velocity/pitch apogee voters and roll control) still work.  Gated
+                // on initGyroN >= 8 (well-averaged stationary gyro-bias seed, same
+                // readiness the normal path needs), on no usable fix to start on or
+                // wait for, and on a short settle so an injected sim fix wins first
+                // (nav_start::degradedStartDue, below).
                 // #1784 (frame_restart_policy.h): after a frame change on the
                 // pad, the held fix, once it passed gate 3 and is fresh, the
                 // ring has refilled in the new frame and the rocket is at rest
@@ -14883,9 +14952,7 @@ static void loop_fc()
                     mag_cal_prior_cy = 0;
                     mag_cal_prior_cz = 0;
                     prefs.begin("mag_cal", true);  // read-only
-                    if (prefs.isKey("ver")
-                        && prefs.getUChar("ver", 0) == MAG_CAL_NVS_SCHEMA_VERSION
-                        && prefs.getBool("done", false))
+                    if (magCalStored(prefs))
                     {
                         mag_cal_prior_cx = (int16_t)prefs.getShort("cx", 0);
                         mag_cal_prior_cy = (int16_t)prefs.getShort("cy", 0);
@@ -14973,7 +15040,7 @@ static void loop_fc()
                     }
                     kinematics.reset();
                     burnout_detected = false;
-                    burnout_neg_count = 0;
+                    burnout_neg_hold = {};
                     tr::deploymentReset(deployment_state);
                     deployment_detected = false;
                     deployment_time_ms  = 0;
@@ -15176,14 +15243,15 @@ static void loop_fc()
                     ESP_LOGI(TAG, "[MAGCAL] verify_reset: accumulators cleared, timer restarted");
                 }
             }
-            // Issue #132 — app pushes a saved cal from the active rocket profile
-            // back into FC NVS.  Bypasses the sampling / sphere-fit flow entirely
-            // but writes the same NVS keys as MAG_CAL_ACCEPT so the boot-time
-            // load path is identical.  #1138 item 4: refused only where the
+            // Issue #132 — the app pushes the mag cal it has saved for this
+            // board, at every connect.  Stored and applied only where the board
+            // has none (sensor_cal::takesSavedCopy, #2157); then it writes the
+            // same NVS keys as MAG_CAL_ACCEPT, so the boot-time load path is
+            // identical.  #1138 item 4: refused only where the
             // stated hazard actually is — mid-flight or mid-cal, i.e.
             // isCommandLockoutState — plus post-flight.  It used to require
             // READY, which was NOT "same as MAG_CAL_START" (that admits READY,
-            // PRELAUNCH and MAG_CALIBRATION) and refused the profile push in
+            // PRELAUNCH and MAG_CALIBRATION) and refused the app's push in
             // PRELAUNCH, the state a field cal is actually done in.
             else if (out_pending_command == MAG_CAL_APPLY_PENDING)
             {
@@ -15211,18 +15279,22 @@ static void loop_fc()
                         MagCalApplyData ap;
                         memcpy(&ap, cfg_payload, sizeof(ap));
 
+                        prefs.begin("mag_cal", true);  // read-only
+                        const bool take = sensor_cal::takesSavedCopy(magCalStored(prefs));
+                        prefs.end();
+                        if (take)
                         {
                             const bool ok = programMagOffset(ap.cx, ap.cy, ap.cz);
                             ESP_LOGI(TAG, "[MAGCAL] APPLY %s offset (%d,%d,%d) %s",
                                      magCalChipName(), (int)ap.cx, (int)ap.cy, (int)ap.cz, ok ? "OK" : "FAIL");
+                            magCalSaveNvs(ap.cx, ap.cy, ap.cz, ap.R_uT, ap.res_uT);
                         }
 
-                        magCalSaveNvs(ap.cx, ap.cy, ap.cz, ap.R_uT, ap.res_uT);
-
-                        ESP_LOGI(TAG, "[MAGCAL] APPLY+saved: cx=%d cy=%d cz=%d R=%.2fµT res=%.2fµT",
+                        ESP_LOGI(TAG, "[MAGCAL] phone's copy: cx=%d cy=%d cz=%d R=%.2fµT res=%.2fµT %s",
                                  (int)ap.cx, (int)ap.cy, (int)ap.cz,
-                                 (double)ap.R_uT, (double)ap.res_uT);
-
+                                 (double)ap.R_uT, (double)ap.res_uT,
+                                 take ? "taken+saved" : "refused, the board has its own");
+                        // What the board uses, whichever it was
                         publishMagCalStatusFromNVS();
                     }
                     else
@@ -15232,15 +15304,16 @@ static void loop_fc()
                 }
             }
             // Issue #132 — pure NVS query.  No state side-effect; publishes one
-            // status frame so the app can diff against the active profile and
-            // decide push / pull / re-cal.
+            // status frame so the app can offer to save a cal it does not have
+            // for this board.
             else if (out_pending_command == MAG_CAL_READ)
             {
                 ESP_LOGI(TAG, "[MAGCAL] READ -> publish status from NVS");
                 publishMagCalStatusFromNVS();
             }
-            // Issue #132 — app pushes a saved sensor cal (gyro + high-g) back
-            // into NVS and applies it.  Gated to READY like the pad cal.
+            // Issue #132 — the app pushes the sensor cal (gyro + high-g) it has
+            // saved for this board, at every connect.  Stored and applied only
+            // where the board has none (sensor_cal::takesSavedCopy, #2157).
             else if (out_pending_command == SENSOR_CAL_APPLY_PENDING)
             {
                 // #1138 item 4: the stated hazard is "mid-flight or mid-cal",
@@ -15267,34 +15340,44 @@ static void loop_fc()
                         SensorCalApplyData ap;
                         memcpy(&ap, cfg_payload, sizeof(ap));
 
-                        sensor_collector_hw.gyro_cal_x = ap.gyro_x;
-                        sensor_collector_hw.gyro_cal_y = ap.gyro_y;
-                        sensor_collector_hw.gyro_cal_z = ap.gyro_z;
-                        sensor_converter.setHighGBias(ap.hg_x, ap.hg_y, ap.hg_z);
-                        out_status_query_data.hg_bias_x_cmss = encodeHgBiasCmss(ap.hg_x);
-                        out_status_query_data.hg_bias_y_cmss = encodeHgBiasCmss(ap.hg_y);
-                        out_status_query_data.hg_bias_z_cmss = encodeHgBiasCmss(ap.hg_z);
-
+                        // Only what the board has none of its own of (#2157)
                         prefs.begin("cal", false);
-                        // The push of a profile's saved cal: a bias equal to the
-                        // one stored (the app saved the six faces' into the
-                        // profile) keeps what wrote it; any other is a pad
-                        // calibration's.
-                        const bool same_hg = prefs.isKey("hgbx") && prefs.getFloat("hgbx", 0.0f) == ap.hg_x &&
-                                             prefs.getFloat("hgby", 0.0f) == ap.hg_y &&
-                                             prefs.getFloat("hgbz", 0.0f) == ap.hg_z;
-                        prefs.putFloat("hgbx", ap.hg_x);
-                        prefs.putFloat("hgby", ap.hg_y);
-                        prefs.putFloat("hgbz", ap.hg_z);
-                        if (!same_hg) prefs.putUChar("hgsrc", HG_BIAS_SRC_PAD);
-                        prefs.putShort("gx", ap.gyro_x);
-                        prefs.putShort("gy", ap.gyro_y);
-                        prefs.putShort("gz", ap.gyro_z);
+                        const bool take_gyro = sensor_cal::takesSavedCopy(prefs.isKey("gx"));
+                        const bool take_hg   = sensor_cal::takesSavedCopy(prefs.isKey("hgbx"));
+                        if (take_gyro)
+                        {
+                            const int16_t moved[3] = {
+                                (int16_t)(ap.gyro_x - sensor_collector_hw.gyro_cal_x),
+                                (int16_t)(ap.gyro_y - sensor_collector_hw.gyro_cal_y),
+                                (int16_t)(ap.gyro_z - sensor_collector_hw.gyro_cal_z)};
+                            sensor_collector_hw.gyro_cal_x = ap.gyro_x;
+                            sensor_collector_hw.gyro_cal_y = ap.gyro_y;
+                            sensor_collector_hw.gyro_cal_z = ap.gyro_z;
+                            // The filters may be running.  A sim's samples take no offset.
+                            if (!sensor_collector.isSimActive()) gyroOffsetHandOff(moved);
+                            prefs.putShort("gx", ap.gyro_x);
+                            prefs.putShort("gy", ap.gyro_y);
+                            prefs.putShort("gz", ap.gyro_z);
+                        }
+                        if (take_hg)
+                        {
+                            sensor_converter.setHighGBias(ap.hg_x, ap.hg_y, ap.hg_z);
+                            out_status_query_data.hg_bias_x_cmss = encodeHgBiasCmss(ap.hg_x);
+                            out_status_query_data.hg_bias_y_cmss = encodeHgBiasCmss(ap.hg_y);
+                            out_status_query_data.hg_bias_z_cmss = encodeHgBiasCmss(ap.hg_z);
+                            prefs.putFloat("hgbx", ap.hg_x);
+                            prefs.putFloat("hgby", ap.hg_y);
+                            prefs.putFloat("hgbz", ap.hg_z);
+                            prefs.putUChar("hgsrc", HG_BIAS_SRC_PAD);
+                        }
                         prefs.end();
 
-                        ESP_LOGI(TAG, "[SENSORCAL] APPLY+saved: gyro=(%d,%d,%d) hg=(%.3f,%.3f,%.3f)",
+                        ESP_LOGI(TAG, "[SENSORCAL] phone's copy: gyro=(%d,%d,%d) %s, hg=(%.3f,%.3f,%.3f) %s",
                                  (int)ap.gyro_x, (int)ap.gyro_y, (int)ap.gyro_z,
-                                 (double)ap.hg_x, (double)ap.hg_y, (double)ap.hg_z);
+                                 take_gyro ? "taken+saved" : "refused, the board has its own",
+                                 (double)ap.hg_x, (double)ap.hg_y, (double)ap.hg_z,
+                                 take_hg ? "taken+saved" : "refused, the board has its own");
+                        // What the board uses, whichever it was
                         publishSensorCalFromNVS();
                     }
                     else
@@ -16106,7 +16189,13 @@ static void loop_fc()
                         // Mark the channel as Done so telemetry shows fired
                         pyro_ch[idx].state          = PyroChState::Done;
                         pyro_ch[idx].phase_start_ms = 0;
+                        pyro_ch[idx].dry_fired      = false;   // a real pulse, also on a sim's pad
                         portEXIT_CRITICAL(&pyro_spinlock);
+
+                        // #2157: the fire ran inside one loop pass, so the pad
+                        // reader never saw it. A read from before the pulse must
+                        // not pair with the first one after it.
+                        for (int i = 0; i < 4; ++i) PadCont::reset(pad_cont_ch[i]);
 
                         // #263: restore the canonical low-driven safe state (the
                         // old path left the pads in INPUT_OUTPUT after the pulse).
@@ -16210,13 +16299,10 @@ static void loop_fc()
                     //
                     // The config report is re-sent below so it carries what the
                     // rocket actually holds rather than what was just offered.
-                    // Both apps' syncers ADOPT that report (rocket wins) rather
-                    // than re-pushing on a mismatch, so the refused waypoint is
-                    // replaced by the real one in the editor — but note they
-                    // adopt on ATTACH, not on every report, so an operator who
-                    // stays connected sees the correction on the next attach.
-                    // Adopt-not-repush is also why a rejection cannot turn into
-                    // a push loop between app and rocket.
+                    // The apps know this gate's limits and do not send a profile
+                    // it refuses (settings_limits.json); one that gets here
+                    // anyway is written once, not again and again, so a rejection
+                    // cannot turn into a push loop between app and rocket.
                     RollProfileData incoming;
                     memcpy(&incoming, cfg_payload, sizeof(RollProfileData));
                     const RollProfileRc prof_rc = rollProfileRc(incoming);
@@ -16443,7 +16529,7 @@ static void loop_fc()
                     // #435: every applied cmd-65 flight stabilization config supersedes a
                     // Drift-Cast geodetic point (pn_target_e/n were just
                     // overwritten above).  Refresh the echo so the app SEES
-                    // the wipe — e.g. the connect-time profile push asserting
+                    // the wipe — e.g. the app's flight stabilization settings asserting
                     // OVERHEAD over a previously-sent Drift-Cast point.  Bump
                     // tgt_seq ONLY when the echo content actually changed,
                     // so a no-op connect-time push (no cmd-28 point in play)
@@ -16921,7 +17007,7 @@ static void loop_fc()
             // clears — so a frozen IMU re-presents the same accel every tick.
             // For the #258 accel-only launch fallback that is the difference
             // between "250 ms of sustained >3 g" and "ONE sample above 3 g,
-            // then a freeze": launch_count_hi would run to the threshold with no
+            // then a freeze": its 3 g hold would run to the threshold with no
             // further physical stimulus and latch launch_flag.  That path is now
             // load-bearing (it is the only live launch detector with a dead baro,
             // and it promotes straight out of INITIALIZATION), so gate it on the
@@ -16930,7 +17016,7 @@ static void loop_fc()
             // Gate the ARGUMENT, not accel_norm itself: accel_norm also feeds
             // deploymentDetectStep() and the telemetry/log field, which must keep
             // reporting the last known value rather than a synthetic zero.
-            // 0.0f fails the >20 m/s2 test and takes the counter-zeroing branch,
+            // 0.0f fails the >20 m/s2 test and clears the detector's holds,
             // i.e. exactly "no launch evidence from a stale IMU".
             constexpr uint32_t IMU_STALE_TIMEOUT_US = 100000u;  // 0.1 s (~1 kHz IMU)
             const bool ism6_fresh_kc = have_ism6_si &&
@@ -17472,15 +17558,15 @@ static void loop_fc()
             {
                 static constexpr tr::DeploymentConfig kDeployCfg = {
                     config::DEPLOY_SHOCK_MS2,
-                    config::DEPLOY_SHOCK_COUNT,
+                    config::DEPLOY_SHOCK_HOLD_MS,
                     config::DEPLOY_BARO_STEP_M,
                     config::DEPLOY_COINCIDENCE_MS,
                     config::DEPLOY_BALLISTIC_MPS,
                     config::DEPLOY_CANOPY_MPS,
-                    config::DEPLOY_CANOPY_COUNT,
+                    config::DEPLOY_CANOPY_HOLD_MS,
                     config::DEPLOY_LAUNCH_LOCKOUT_MS,
                     config::DEPLOY_COAST_QUIET_MS2,
-                    config::DEPLOY_COAST_QUIET_COUNT,
+                    config::DEPLOY_COAST_QUIET_HOLD_MS,
                 };
                 const uint32_t t_since_launch = now_ms - launch_time_millis;
                 // #1733: before apogee the detector watches only once the
@@ -17497,7 +17583,7 @@ static void loop_fc()
                 // arm it in the coast.
                 const bool apogee_called = kinematics.apogee_flag || pyro_apogee_detected;
                 const bool deploy_watch = tr::deploymentWatching(
-                    deployment_state, kDeployCfg, burnout_detected, apogee_called,
+                    deployment_state, kDeployCfg, t_since_launch, burnout_detected, apogee_called,
                     pyroAnyAscentEnabled(), accel_norm);
                 if (tr::deploymentDetectStep(deployment_state, kDeployCfg,
                                              t_since_launch, accel_norm,
@@ -17554,9 +17640,9 @@ static void loop_fc()
             }
         }
 
-        // #1716: pad continuity, once a second in READY and PRELAUNCH. At
-        // loop level, not in the state machine, so it reads during ground and
-        // servo tests too.
+        // #1716: pad continuity, once a second in READY and PRELAUNCH, and
+        // after landing (#2157). At loop level, not in the state machine, so
+        // it reads during ground and servo tests too.
         servicePadContinuity(now_ms);
 
         TR_LP_LAP(GATES);
@@ -17809,11 +17895,12 @@ static void loop_fc()
                     // the same call #382 makes from READY and #363 makes from an
                     // active ground test, for the same reason.
                     //
-                    // Safe against a false positive on the pad: with the baro dead
-                    // the primary detector cannot fire (it requires baro-confirmed
-                    // climb), so the only way here is the #258 accel-only fallback
-                    // — ~250 ms of UNINTERRUPTED >3 g.  That is a strictly harder
-                    // bar than the escape READY already has.  And entering INFLIGHT
+                    // Safe against a false positive on the pad: the two ways here
+                    // are the detector's own, 10 m/s of speed counted by the
+                    // accelerometer in one push (#2157) or the #258 accel-only
+                    // fallback — ~250 ms of UNINTERRUPTED >3 g.  The barometer is
+                    // in neither, so a dead one changes nothing, and it is the
+                    // same bar READY and PRELAUNCH have.  And entering INFLIGHT
                     // arms nothing by itself: enterInflight() leaves ARM low and
                     // every channel Idle until a trigger fires.
                     ESP_LOGW(TAG, "[STATE] LAUNCH FROM INITIALIZATION — init gates "
@@ -18063,8 +18150,8 @@ static void loop_fc()
                 // disabled.  Hoisted above the servo block (and ahead of the
                 // roll-delay branch, so a non-zero ROLL_CONTROL_DELAY_MS can't
                 // suppress it either).  Body-X accel (forward axis in FRD) goes
-                // negative after motor burnout; the 200 ms lockout + N-sample
-                // hysteresis (#197) reject boost vibration.  Logic is shared
+                // negative after motor burnout; the 200 ms lockout + 50 ms
+                // hold (#197) reject boost vibration.  Logic is shared
                 // with the host unit test via BurnoutDetector.h.
                 const uint32_t t_since_launch_ms = now_ms - launch_time_millis;
 
@@ -18094,10 +18181,10 @@ static void loop_fc()
                                               orient_thrust_check.running(), t_since_launch_ms),
                                           orient_frame_disproved ? orient_burnout_axis : nullptr,
                                           burnout_axial) &&
-                    tr::burnoutDetectStep(burnout_detected, burnout_neg_count,
+                    tr::burnoutDetectStep(burnout_detected, burnout_neg_hold,
                                           burnout_axial,
                                           t_since_launch_ms,
-                                          config::BURNOUT_NEG_HYSTERESIS))
+                                          config::BURNOUT_NEG_HOLD_MS))
                 {
                     burnout_time_ms = now_ms;
                     ESP_LOGI(TAG, "[GUID] Burnout detected at T+%lu ms",
@@ -19049,9 +19136,9 @@ static void loop_fc()
         non_sensor_data.rocket_state = (uint8_t)rocket_state;
         // 4-channel pyro status byte: bit pairs (cont, fired) per channel.
         // CONT bits reflect the last known reading: the pad reader's (once a
-        // second in READY and PRELAUNCH, #1716), a CONT test's, the PRELAUNCH
-        // edge's, or a channel's ArmSettle read mid-fire. Channels never
-        // measured stay 0 — the apps show "not tested" until the first read.
+        // second in READY, PRELAUNCH and LANDED, #1716), a CONT test's, the
+        // PRELAUNCH edge's, or a channel's ArmSettle read mid-fire. Channels
+        // never measured stay 0 — the apps show "not tested" until the first read.
         {
             uint8_t ps = 0;
             static constexpr uint8_t CONT_BITS[4]  = {
@@ -19273,10 +19360,12 @@ static void loop_fc()
 
             // #557: GNSS-absent degraded-flight verdict (distinct from the fix
             // health at SH_GNSS above).  SH_BAD = the FC initialized the EKF on
-            // the baro+IMU-only path because the module failed bring-up; flight stabilization
-            // is off and there is no absolute position.  Rides sensor_health to
-            // the app on BOTH the direct-BLE and LoRa/BS-relay paths so the
-            // degraded banner shows regardless of transport.
+            // the baro+IMU-only path; flight stabilization is off and the filter
+            // has no absolute position.  Rides sensor_health to the app on BOTH
+            // the direct-BLE and LoRa/BS-relay paths so the degraded banner shows
+            // regardless of transport.  SH_BAD whatever the reason, a failed
+            // module or a working one without a fix (#1762): the apps read no
+            // other value.  The reason goes in FC_STATUS_MSG (no_gnss_why).
             sh = shSet(sh, SH_GNSS_ABSENT_SHIFT,
                        gnss_absent_flight ? SH_BAD : SH_NA);
 
@@ -19284,9 +19373,8 @@ static void loop_fc()
             non_sensor_data.sensor_health = sh;
         }
 
-        if ((logic_now_us - last_non_sensor_tx_time_us) >= non_sensor_tx_period_us)
+        if (non_sensor_schedule.due(logic_now_us, non_sensor_tx_period_us))
         {
-            last_non_sensor_tx_time_us = logic_now_us;
             memcpy(non_sensor_data_buffer, &non_sensor_data, SIZE_OF_NON_SENSOR_DATA);
             (void)enqueueI2STx(NON_SENSOR_MSG,
                                non_sensor_data_buffer,
@@ -19372,6 +19460,11 @@ static void loop_fc()
                     fc_status.baro_restarts_ok = (uint16_t)(br.restarts_ok > 0xFFFFu ? 0xFFFFu : br.restarts_ok);
                     fc_status.baro_chip_id     = br.chip_id;
                 }
+                // v7: why the filter is on a start without GNSS, beside the
+                // health word's SH_GNSS_ABSENT, which says only that it is
+                fc_status.no_gnss_why = nav_start::noGnssWhy(
+                    gnss_absent_flight, gnss_absent_mode, sensor_collector_hw.isGnssOnline(),
+                    sensor_collector_hw.gnssWantedThisBoot(), gnss_heard_ms, millis());
                 uint8_t fc_status_buf[sizeof(FcStatusData)];
                 memcpy(fc_status_buf, &fc_status, sizeof(fc_status_buf));
                 (void)enqueueI2STx(FC_STATUS_MSG,
@@ -19640,7 +19733,9 @@ static void loop_fc()
             // Not data loss (the part has no FIFO), but it is the same stall
             // imu_q_drops witnesses from the other side, and it used to be
             // spent as one redundant SPI transaction each.
-            ESP_LOGI(TAG, "[GAP DIAG] gaps>10ms=%lu worst=%lu us | gnss calls=%lu >1ms=%lu >5ms=%lu >10ms=%lu | imu_q_drops=%lu bmp_coalesced=%lu (cumulative)",
+            // bmp_q_drops IS data loss: samples this loop took too long to
+            // collect (cumulative, like imu_q_drops).
+            ESP_LOGI(TAG, "[GAP DIAG] gaps>10ms=%lu worst=%lu us | gnss calls=%lu >1ms=%lu >5ms=%lu >10ms=%lu | imu_q_drops=%lu bmp_coalesced=%lu bmp_q_drops=%lu (cumulative)",
                           (unsigned long)pt.gap_count,
                           (unsigned long)pt.gap_worst_us,
                           (unsigned long)pt.gnss_calls,
@@ -19648,7 +19743,8 @@ static void loop_fc()
                           (unsigned long)pt.gnss_over_5ms,
                           (unsigned long)pt.gnss_over_10ms,
                           (unsigned long)pt.ism6_queue_drops,
-                          (unsigned long)sensor_collector_hw.getBmp585StaleIrqDrops());
+                          (unsigned long)sensor_collector_hw.getBmp585StaleIrqDrops(),
+                          (unsigned long)sensor_collector_hw.getBmp585QueueDrops());
             ESP_LOGI(TAG, "[GAP DIAG] i2s enqueue ok/drop=%lu/%lu tx ok/fail=%lu/%lu last_err=%d q_free=%u",
                           (unsigned long)i2s_tx_enqueue_ok.load(std::memory_order_relaxed),
                           (unsigned long)i2s_tx_enqueue_drop.load(std::memory_order_relaxed),
@@ -19663,16 +19759,23 @@ static void loop_fc()
             i2c_gor_max_us = 0;
             sensor_collector.resetPollTimingSnapshot();
 
-            // Loop timing instrumentation
+            // Loop timing instrumentation. records: the NonSensorData frames the
+            // link took in the last second (config::NON_SENSOR_UPDATE_RATE, or
+            // the loop's own rate where that is lower).
+            static uint32_t lt_records_seen = 0;
+            const uint32_t lt_records = i2s_tx_ns_ok - lt_records_seen;
+            lt_records_seen += lt_records;
             if (lt_ekf_count > 0) {
-                ESP_LOGI(TAG, "[TIMING] ekf: avg=%lu max=%lu us cnt=%lu | loop: cnt=%lu/s",
+                ESP_LOGI(TAG, "[TIMING] ekf: avg=%lu max=%lu us cnt=%lu | loop: cnt=%lu/s records=%lu/s",
                               (unsigned long)(lt_ekf_total_us / lt_ekf_count),
                               (unsigned long)lt_ekf_max_us,
                               (unsigned long)lt_ekf_count,
-                              (unsigned long)lt_loop_count);
+                              (unsigned long)lt_loop_count,
+                              (unsigned long)lt_records);
             } else {
-                ESP_LOGI(TAG, "[TIMING] ekf: not running | loop: cnt=%lu/s",
-                              (unsigned long)lt_loop_count);
+                ESP_LOGI(TAG, "[TIMING] ekf: not running | loop: cnt=%lu/s records=%lu/s",
+                              (unsigned long)lt_loop_count,
+                              (unsigned long)lt_records);
             }
             lt_ekf_total_us = 0;
             lt_ekf_max_us = 0;

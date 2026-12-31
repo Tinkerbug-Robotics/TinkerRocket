@@ -12,7 +12,10 @@
 static constexpr float  LORA_REGION_ANTENNA_GAIN_DBI = 2.15f;
 static constexpr int8_t LORA_REGION_MODULE_MIN_DBM   = -9;
 static constexpr int8_t LORA_REGION_MODULE_MAX_DBM   = 22;
-static constexpr uint8_t LORA_REGION_COUNT           = 22;
+static constexpr uint8_t LORA_REGION_COUNT           = 23;
+
+static constexpr uint8_t LORA_REGION_MAX_FIXED_BANDS = 3;
+static constexpr uint8_t LORA_REGION_MAX_HOP_BANDS   = 2;
 
 struct LoraBandEdge { float lo_mhz; float hi_mhz; };
 
@@ -24,68 +27,72 @@ struct LoraRegionProfile
     float        rendezvous_mhz;       // the channel both ends meet on
     float        rendezvous_bw_khz;
     uint8_t      n_fixed_bands;        // where a fixed channel may sit
-    LoraBandEdge fixed_bands[2];
+    LoraBandEdge fixed_bands[LORA_REGION_MAX_FIXED_BANDS];
     float        grid_start_mhz;       // fixed-channel centres must sit on this grid (0 = any)
     float        grid_step_mhz;
     int8_t       fixed_limit_dbm;      // conducted, rounded down; may be below the module floor
     int8_t       fixed_default_dbm;    // the limit, clamped to the module's range
     uint16_t     duty_permille;        // airtime per hour, per transmitter (0 = no limit)
+    uint16_t     min_bw_khz;           // narrowest bandwidth allowed (0 = any)
     uint16_t     max_bw_khz;
     uint16_t     max_send_ms;          // longest single send (0 = no limit)
     int8_t       lbt_threshold_dbm;    // listen before talk (0 = not required)
     uint8_t      lbt_sense_ms;
     uint8_t      n_hop_bands;          // 0 = no hopping in this region
-    LoraBandEdge hop_bands[2];
+    LoraBandEdge hop_bands[LORA_REGION_MAX_HOP_BANDS];
     uint8_t      hop_min_channels;     // BW <= 250 kHz
     uint8_t      hop_min_channels_wide;// BW > 250 kHz
     int8_t       hop_limit_dbm;
     int8_t       hop_default_dbm;
     bool         verified;             // false: figures not read from the regulator's own text
+    bool         keep_channel;         // both ends save the channel and start on it (LoraKeptChannel.h)
 };
 
 inline constexpr LoraRegionProfile kLoraRegionProfiles[LORA_REGION_COUNT] = {
     // United States: 47 CFR 15.249 (50 mV/m at 3 m, fixed); 15.247 (hopping)
-    {1, "US", "United States", 922.5f, 250.0f, 1, {{902.0f, 928.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, -4, -4, 0, 500, 0, 0, 0, 1, {{902.0f, 928.0f}, {0.0f, 0.0f}}, 50, 25, 30, 22, true},
+    {1, "US", "United States", 922.5f, 250.0f, 1, {{902.0f, 928.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, -4, -4, 0, 0, 500, 0, 0, 0, 1, {{902.0f, 928.0f}, {0.0f, 0.0f}}, 50, 25, 30, 22, true, false},
     // Canada: RSS-210 Annex B.10 (50 mV/m at 3 m, fixed); RSS-247 6.2 (hopping)
-    {2, "CA", "Canada", 922.5f, 250.0f, 1, {{902.0f, 928.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, -4, -4, 0, 500, 0, 0, 0, 1, {{902.0f, 928.0f}, {0.0f, 0.0f}}, 50, 25, 30, 22, true},
+    {2, "CA", "Canada", 922.5f, 250.0f, 1, {{902.0f, 928.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, -4, -4, 0, 0, 500, 0, 0, 0, 1, {{902.0f, 928.0f}, {0.0f, 0.0f}}, 50, 25, 30, 22, true, false},
     // Mexico: IFT-016-2024 (low power, fixed); IFT-008-2015 (hopping)
-    {3, "MX", "Mexico", 922.5f, 250.0f, 1, {{902.0f, 928.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, -52, -9, 0, 500, 0, 0, 0, 1, {{902.0f, 928.0f}, {0.0f, 0.0f}}, 50, 25, 30, 22, true},
+    {3, "MX", "Mexico", 922.5f, 250.0f, 1, {{902.0f, 928.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, -52, -9, 0, 0, 500, 0, 0, 0, 1, {{902.0f, 928.0f}, {0.0f, 0.0f}}, 50, 25, 30, 22, true, false},
     // Brazil: Anatel Ato 14.448/2017: item 20.1 (fixed); 10.2.5 (hopping, 1 W with 35+ channels)
-    {4, "BR", "Brazil", 922.5f, 250.0f, 2, {{902.0f, 907.5f}, {915.0f, 928.0f}}, 0.0f, 0.0f, -4, -4, 0, 500, 0, 0, 0, 2, {{902.0f, 907.5f}, {915.0f, 928.0f}}, 35, 35, 30, 22, true},
+    {4, "BR", "Brazil", 922.5f, 250.0f, 2, {{902.0f, 907.5f}, {915.0f, 928.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, -4, -4, 0, 0, 500, 0, 0, 0, 2, {{902.0f, 907.5f}, {915.0f, 928.0f}}, 35, 35, 30, 22, true, false},
     // Argentina: Res. MM 581/2018 and Res. ENACOM 4653/2019; test norm ENACOM-Q2-63.03 V23.1 5.4.2 (1 W with 50+ hop channels, 0.25 W with 25-49), 5.4.4 (spacing >= 25 kHz and >= the 20 dB bandwidth), 5.4.5 (20 dB bandwidth >= 250 kHz: 25+ channels, 0.4 s per 10 s; below: 50+, 0.4 s per 20 s). Floor of 50 at 250 kHz and below, like the US, until the 20 dB bandwidth is measured
-    {5, "AR", "Argentina", 922.5f, 250.0f, 1, {{915.0f, 928.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, -10, -9, 0, 500, 0, 0, 0, 1, {{915.0f, 928.0f}, {0.0f, 0.0f}}, 50, 25, 23, 22, true},
+    {5, "AR", "Argentina", 922.5f, 250.0f, 1, {{915.0f, 928.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, -10, -9, 0, 0, 500, 0, 0, 0, 1, {{915.0f, 928.0f}, {0.0f, 0.0f}}, 50, 25, 23, 22, true, false},
     // Chile: Subtel Res. Ex. 1.985/2017 j.3 (915-928 MHz, 500 mW EIRP with a sharing technique; no LBT figures, -80 dBm / 5 ms chosen by me)
-    {6, "CL", "Chile", 922.5f, 250.0f, 1, {{913.0f, 928.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 24, 22, 0, 500, 0, -80, 5, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true},
+    {6, "CL", "Chile", 922.5f, 250.0f, 1, {{913.0f, 928.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 24, 22, 0, 0, 500, 0, -80, 5, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true, false},
     // Australia: ACMA LIPD Class Licence 2025, Schedule 1 (915-928 MHz, 1 W EIRP)
-    {7, "AU", "Australia", 922.5f, 250.0f, 1, {{915.0f, 928.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 27, 22, 0, 500, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true},
+    {7, "AU", "Australia", 922.5f, 250.0f, 1, {{915.0f, 928.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 27, 22, 0, 0, 500, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true, false},
     // New Zealand: GURL for Short Range Devices, Notice 2022 (915-928 MHz, 1 W EIRP)
-    {8, "NZ", "New Zealand", 922.5f, 250.0f, 1, {{915.0f, 928.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 27, 22, 0, 500, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true},
+    {8, "NZ", "New Zealand", 922.5f, 250.0f, 1, {{915.0f, 928.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 27, 22, 0, 0, 500, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true, false},
     // European Union: 2006/771/EC as amended, Annex band 54 (869.4-869.65 MHz, 500 mW ERP, 10%)
-    {9, "EU", "European Union", 869.525f, 250.0f, 1, {{869.4f, 869.65f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 26, 22, 100, 250, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true},
+    {9, "EU", "European Union", 869.525f, 250.0f, 1, {{869.4f, 869.65f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 26, 22, 100, 0, 250, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true, false},
     // United Kingdom: UNVERIFIED: the EU figures; Ofcom IR 2030 not read
-    {10, "UK", "United Kingdom", 869.525f, 250.0f, 1, {{869.4f, 869.65f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 26, 22, 100, 250, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, false},
+    {10, "UK", "United Kingdom", 869.525f, 250.0f, 1, {{869.4f, 869.65f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 26, 22, 100, 0, 250, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, false, false},
     // Russia: GKRCh Decision 07-20-03-001 as restated by 21-58-05 and 21-60-04 (868.7-869.2 MHz, 25 mW ERP, no duty cycle; valid until 2027-05-01)
-    {11, "RU", "Russia", 868.95f, 250.0f, 1, {{868.7f, 869.2f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 13, 13, 0, 500, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true},
+    {11, "RU", "Russia", 868.95f, 250.0f, 1, {{868.7f, 869.2f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 13, 13, 0, 0, 500, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true, false},
     // Israel: Wireless Telegraphy Regulations (Certificates of Conformity) 5781-2021, items 45-47 (915-917 MHz, 25 mW ERP, 1%, 200 kHz)
-    {12, "IL", "Israel", 916.0f, 125.0f, 1, {{915.0f, 917.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 13, 13, 10, 125, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true},
+    {12, "IL", "Israel", 916.0f, 125.0f, 1, {{915.0f, 917.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 13, 13, 10, 0, 125, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true, false},
     // South Africa: ICASA Radio Frequency Spectrum Regulations 2015, Annexure B as substituted in 2023 (869.4-869.65 MHz, 500 mW ERP; 10% duty cycle via ERC 70-03 by reference)
-    {13, "ZA", "South Africa", 869.525f, 250.0f, 1, {{869.4f, 869.65f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 26, 22, 100, 250, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true},
+    {13, "ZA", "South Africa", 869.525f, 250.0f, 1, {{869.4f, 869.65f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 26, 22, 100, 0, 250, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true, false},
     // India: G.S.R. 853(E) 2021, Table II (865-868 MHz, 500 mW ERP, 2.5%, 200 kHz)
-    {14, "IN", "India", 866.5f, 125.0f, 1, {{865.0f, 868.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 26, 22, 25, 125, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true},
+    {14, "IN", "India", 866.5f, 125.0f, 1, {{865.0f, 868.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 26, 22, 25, 0, 125, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true, false},
     // China: MIIT Announcement 2019 No. 52 (868.0-868.6 MHz, 5 mW ERP, 1%)
-    {15, "CN", "China", 868.3f, 250.0f, 1, {{868.0f, 868.6f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 6, 6, 10, 500, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true},
+    {15, "CN", "China", 868.3f, 250.0f, 1, {{868.0f, 868.6f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 6, 6, 10, 0, 500, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true, false},
     // Japan: ORE 49-14(7); MIC Notices 42/49 as amended (20 mW, CS -80 dBm, 2 units <200 ms per send, 360 s per hour)
-    {16, "JP", "Japan", 922.5f, 250.0f, 1, {{922.3f, 928.1f}, {0.0f, 0.0f}}, 922.5f, 0.2f, 13, 13, 100, 250, 200, -80, 5, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true},
+    {16, "JP", "Japan", 922.5f, 250.0f, 1, {{922.3f, 928.1f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 922.5f, 0.2f, 13, 13, 100, 0, 250, 200, -80, 5, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true, false},
     // South Korea: MSIT Notice 2026-70, Art. 8(4), USN channels 26-32 (25 mW EIRP; LBT -65 dBm for 5 ms)
-    {17, "KR", "South Korea", 922.5f, 250.0f, 1, {{921.975f, 923.425f}, {0.0f, 0.0f}}, 922.1f, 0.2f, 11, 11, 0, 250, 4000, -65, 5, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true},
+    {17, "KR", "South Korea", 922.5f, 250.0f, 1, {{921.975f, 923.425f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 922.1f, 0.2f, 11, 11, 0, 0, 250, 4000, -65, 5, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true, false},
     // Taiwan: NCC LP0002 5.8.1 (920-925 MHz hopping, 0.5 W outdoors, 10+ channels)
-    {18, "TW", "Taiwan", 922.5f, 250.0f, 1, {{920.0f, 925.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, -4, -4, 0, 500, 0, 0, 0, 1, {{920.0f, 925.0f}, {0.0f, 0.0f}}, 10, 10, 26, 22, true},
+    {18, "TW", "Taiwan", 922.5f, 250.0f, 1, {{920.0f, 925.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, -4, -4, 0, 0, 500, 0, 0, 0, 1, {{920.0f, 925.0f}, {0.0f, 0.0f}}, 10, 10, 26, 22, true, false},
     // Hong Kong: OFCA class licence: 919.5-920.0 MHz at 10 mW ERP (fixed); HKCA 1078 (920-925 MHz, hopping only)
-    {19, "HK", "Hong Kong", 919.75f, 250.0f, 1, {{919.5f, 920.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 10, 10, 0, 250, 0, 0, 0, 1, {{920.0f, 925.0f}, {0.0f, 0.0f}}, 10, 10, 30, 22, true},
+    {19, "HK", "Hong Kong", 919.75f, 250.0f, 1, {{919.5f, 920.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 10, 10, 0, 0, 250, 0, 0, 0, 1, {{920.0f, 925.0f}, {0.0f, 0.0f}}, 10, 10, 30, 22, true, false},
     // Singapore: IMDA TS SRD Rev 3, band 30d (917-925 MHz, 100 mW ERP)
-    {20, "SG", "Singapore", 922.5f, 250.0f, 1, {{917.0f, 925.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 20, 20, 0, 500, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true},
+    {20, "SG", "Singapore", 922.5f, 250.0f, 1, {{917.0f, 925.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 20, 20, 0, 0, 500, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true, false},
     // Malaysia: MCMC Class Assignment No. 2 of 2025 (919-923 MHz, 500 mW EIRP)
-    {21, "MY", "Malaysia", 922.5f, 250.0f, 1, {{919.0f, 923.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 24, 22, 0, 500, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true},
+    {21, "MY", "Malaysia", 922.5f, 250.0f, 1, {{919.0f, 923.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 24, 22, 0, 0, 500, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true, false},
     // Thailand: NBTC 920-925 MHz criteria (2017) and TS 1033-2560 (500 mW EIRP, 10% per hour)
-    {22, "TH", "Thailand", 922.5f, 250.0f, 1, {{920.0f, 925.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 24, 22, 100, 500, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true},
+    {22, "TH", "Thailand", 922.5f, 250.0f, 1, {{920.0f, 925.0f}, {0.0f, 0.0f}, {0.0f, 0.0f}}, 0.0f, 0.0f, 24, 22, 100, 0, 500, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true, false},
+    // IREC: ESRA 2027 IREC Frequency Band Plan REV P1, 3.3.1.1 Mode A and 3.3.2 (SRAD, Pit and COTS GPS ranges; starts on the Pit channel)
+    {23, "IC", "IREC", 912.6f, 500.0f, 3, {{902.0f, 912.0f}, {912.0f, 913.0f}, {913.0f, 925.0f}}, 0.0f, 0.0f, 30, 22, 0, 500, 500, 0, 0, 0, 0, {{0.0f, 0.0f}, {0.0f, 0.0f}}, 0, 0, 0, 0, true, true},
 };

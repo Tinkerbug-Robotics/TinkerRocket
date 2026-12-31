@@ -14,6 +14,9 @@
 import MapKit
 
 final class CachingTileOverlay: MKTileOverlay {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
+
     private let sourceKey: String
     private let cache = OfflineTileCache.shared
 

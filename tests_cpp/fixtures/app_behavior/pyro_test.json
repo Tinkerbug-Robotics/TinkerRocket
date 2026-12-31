@@ -1,0 +1,106 @@
+{
+  "_comment": [
+    "The test of a pyro channel, and its page through a base station (owner, 2026-12-28; docs/design-language.md, Pyro tiles).",
+    "Both apps' tests read it: PyroTestTargetTests.swift and PyroTestTargetTest.kt.",
+    "blocks: why a test cannot run now (`text`, null: it can), and what is said when that stops the fire at zero (`noFire`). Left out:",
+    "connected, on its own link, powered on, heard, READY. `path` is file or silent; `follows` whether the base station still follows",
+    "the rocket the test is for.",
+    "settings: what the test screen says a channel is set to; `set` null: the app does not know.",
+    "rows: a channel on its page through a base station (what is not given is a new channel's, as in pyro_channel.json).",
+    "boards: the line that says which board fires. `followed` is the ID the base station follows, `own` the ID of the board on this link.",
+    "results: what the test screen says after a fire on the rocket's own link, for CH1. `was`: the channel showed FIRED during the",
+    "countdown; `now`: it does after the fire; `before` and `after`: its continuity. `good`: green. All others say to treat it as live.",
+    "relayed: the same through a base station, by the rocket's last word over the radio (`pr`, as in pyro_card.json), null for none; `text`",
+    "null: nothing came of it, and the continuity alone judges (PyroFireVerdict, PyroTestFire.Verdict).",
+    "unknownBoard: whether the test says that the board is not in My Devices. `id`: the hardware ID the base station relays, \"\" for not",
+    "known now and null for not sent; `known`: My Devices has it; `shared`: the board ID looks shared by two boards.",
+    "texts: the words of the button, the pages and the test screen, for CH1 of Big Blue."
+  ],
+  "blocks": [
+    {"name": "on its own link, on the pad", "text": null},
+    {"name": "on its own link, pad-ready", "state": "PRELAUNCH", "text": null},
+    {"name": "through a base station", "relay": true, "text": null},
+    {"name": "the radio does not say whether the flight computer is on", "relay": true, "power": false, "text": null},
+    {"name": "no link", "connected": false, "path": "silent", "text": "Not connected", "noFire": "Not connected — no fire command sent"},
+    {"name": "a file", "path": "file", "text": "The board is sending a file", "noFire": "The board is sending a file — no fire command sent"},
+    {"name": "silence comes before the power, which is as old as the last frame", "path": "silent", "power": false, "text": "No telemetry from the board", "noFire": "No telemetry from the board — no fire command sent"},
+    {"name": "off", "power": false, "text": "The flight computer is off", "noFire": "The flight computer is off — no fire command sent"},
+    {"name": "not heard", "relay": true, "heard": false, "text": "The base station does not hear this rocket now", "noFire": "The base station does not hear this rocket now — no fire command sent"},
+    {"name": "not heard says nothing of the state it had", "relay": true, "heard": false, "state": "LANDED", "text": "The base station does not hear this rocket now"},
+    {"name": "another rocket", "relay": true, "follows": false, "state": "LANDED", "text": "The base station now follows another rocket", "noFire": "The base station now follows another rocket — no fire command sent"},
+    {"name": "two under one ID", "relay": true, "shared": true, "text": "Two boards may be using this board ID — pyro testing is blocked"},
+    {"name": "a pulse", "firing": true, "text": "A channel is firing now", "noFire": "A channel is firing now — no fire command sent"},
+    {"name": "in flight", "state": "INFLIGHT", "text": "The rocket is in flight", "noFire": "The rocket is in flight — no fire command sent"},
+    {"name": "in flight, through a base station", "relay": true, "state": "INFLIGHT", "text": "The rocket is in flight"},
+    {"name": "landed", "state": "LANDED", "text": "The rocket has landed. Restart the flight computer to test.", "noFire": "The rocket has landed — no fire command sent"},
+    {"name": "landed, through a base station", "relay": true, "state": "LANDED", "text": "The rocket has landed. Restart the flight computer to test."},
+    {"name": "a simulated flight has landed", "state": "LANDED", "sim": true, "text": "The simulated flight has landed. Stop the simulation to test.", "noFire": "The simulated flight has landed — no fire command sent"},
+    {"name": "magnetometer calibration", "state": "MAG_CAL", "text": "The magnetometer is being calibrated", "noFire": "The magnetometer is being calibrated — no fire command sent"}
+  ],
+  "settings": [
+    {"set": {"enabled": true, "mode": 0, "value": 1}, "tile": "1.0s after apogee", "line": "Set to 1.0s after apogee"},
+    {"set": {"enabled": true, "mode": 1, "value": 91.44}, "tile": "300ft AGL on descent", "line": "Set to 300ft AGL on descent"},
+    {"set": {"enabled": true, "mode": 1, "value": 91.44}, "units": "metric", "tile": "91m AGL on descent", "line": "Set to 91m AGL on descent"},
+    {"set": {"enabled": false, "mode": 1, "value": 91.44}, "tile": "Disabled", "line": "Disabled. The test fires it anyway."},
+    {"set": null, "tile": "Trigger unknown", "line": "Trigger unknown"}
+  ],
+  "rows": [
+    {"stored": {"enabled": true, "mode": 0, "value": 1}, "rows": [["Enabled", "Yes"], ["Trigger", "Time after apogee"], ["Delay", "1.0 s"]]},
+    {"stored": {"enabled": true, "mode": 1, "value": 91.44}, "rows": [["Enabled", "Yes"], ["Trigger", "Altitude on descent"], ["Altitude AGL", "300 ft"]]},
+    {"stored": {"enabled": true, "mode": 1, "value": 91.44}, "units": "metric", "rows": [["Enabled", "Yes"], ["Trigger", "Altitude on descent"], ["Altitude AGL", "91 m"]]},
+    {"stored": {"enabled": false, "mode": 1, "value": 91.44}, "rows": [["Enabled", "No"]]},
+    {"stored": {"enabled": true, "mode": 2, "value": 1.25}, "rows": [["Enabled", "Yes"], ["Trigger", "Time after launch"], ["Delay", "1.25 s"], ["Max tilt since launch", "60°"], ["Max tilt when it fires", "20°"], ["Min height AGL", "49 ft"], ["Min climb rate", "49 ft/s"]]},
+    {"stored": {"enabled": true, "mode": 3, "value": 2, "until": true}, "units": "metric", "rows": [["Enabled", "Yes"], ["Trigger", "Time after burnout"], ["Min time", "2.00 s"], ["Max tilt since launch", "60°"], ["Max tilt when it fires", "20°"], ["Min height AGL", "15 m"], ["Min climb rate", "15 m/s"], ["Predicted tilt", "10°"], ["Max delay", "10.00 s"]]}
+  ],
+  "boards": [
+    {"own": 1, "text": "Board ID 1"},
+    {"name": "0 is not set", "own": 0, "text": null},
+    {"relay": true, "followed": 2, "own": 0, "text": "Board ID 2"},
+    {"name": "the base station's own ID fires nothing", "relay": true, "followed": null, "own": 7, "text": null}
+  ],
+  "results": [
+    {"was": false, "now": true, "before": "present", "after": "open", "good": true, "text": "CH1 fired and now reads OPEN."},
+    {"name": "a second charge on the same channel", "was": true, "now": true, "before": "present", "after": "open", "good": true, "text": "CH1 fired and now reads OPEN."},
+    {"was": false, "now": true, "before": "present", "after": "present", "text": "CH1 fired but still reads CONT. The charge may not have burned: treat it as live."},
+    {"was": false, "now": true, "before": "untested", "after": "present", "text": "CH1 fired but still reads CONT. The charge may not have burned: treat it as live."},
+    {"was": false, "now": true, "before": "open", "after": "open", "text": "CH1 fired, but it did not read CONT before the fire. The charge may not have been connected: treat it as live."},
+    {"was": false, "now": true, "before": "untested", "after": "open", "text": "CH1 fired, but it did not read CONT before the fire. The charge may not have been connected: treat it as live."},
+    {"was": false, "now": true, "before": "present", "after": "untested", "text": "CH1 fired, but there is no continuity reading after it. Treat the charge as live."},
+    {"was": false, "now": false, "before": "present", "after": "present", "text": "The flight computer did not report CH1 as fired. Treat the charge as live."},
+    {"name": "a lead that came off is no fire", "was": false, "now": false, "before": "present", "after": "open", "text": "The flight computer did not report CH1 as fired. Treat the charge as live."},
+    {"name": "it was restarted meanwhile", "was": true, "now": false, "before": "present", "after": "open", "text": "The flight computer did not report CH1 as fired. Treat the charge as live."},
+    {"name": "FIRED stays until a restart", "was": true, "now": true, "before": "present", "after": "present", "text": "CH1 was already FIRED before this test, so the app cannot tell if it fired again. Treat the charge as live."},
+    {"was": true, "now": true, "before": "open", "after": "open", "text": "CH1 was already FIRED before this test, so the app cannot tell if it fired again. Treat the charge as live."},
+    {"was": true, "now": true, "before": "present", "after": "untested", "text": "CH1 was already FIRED before this test, so the app cannot tell if it fired again. Treat the charge as live."},
+    {"name": "the last frame is no word on it once the link is gone", "was": false, "now": true, "before": "present", "after": "none", "text": "No data from the board, so the app cannot tell if CH1 fired. Treat the charge as live."},
+    {"was": false, "now": false, "before": "present", "after": "none", "text": "No data from the board, so the app cannot tell if CH1 fired. Treat the charge as live."}
+  ],
+  "relayed": [
+    {"name": "older firmware, or nothing heard", "was": false, "pr": null, "before": "present", "after": "open", "text": null},
+    {"name": "the flight computer's word is not current", "was": false, "pr": 33, "before": "present", "after": "open", "text": null},
+    {"was": false, "pr": 17, "before": "present", "after": "open", "good": true, "text": "CH1 fired and now reads OPEN."},
+    {"was": false, "pr": 17, "before": "present", "after": "present", "text": "CH1 fired but still reads CONT. The charge may not have burned: treat it as live."},
+    {"name": "the command did not arrive", "was": false, "pr": 16, "before": "present", "after": "present", "text": "The flight computer did not report CH1 as fired. Treat the charge as live."},
+    {"name": "a lead that came off is no fire", "was": false, "pr": 16, "before": "present", "after": "open", "text": "The flight computer did not report CH1 as fired. Treat the charge as live."},
+    {"name": "another channel's pulse", "was": false, "pr": 18, "before": "present", "after": "present", "text": "The flight computer did not report CH1 as fired. Treat the charge as live."},
+    {"name": "it already showed FIRED", "was": true, "pr": 17, "before": "present", "after": "present", "text": "CH1 was already FIRED before this test, so the app cannot tell if it fired again. Treat the charge as live."},
+    {"name": "the second reading was refused", "was": false, "pr": 17, "before": "present", "after": "none", "text": "CH1 fired, but there is no continuity reading after it. Treat the charge as live."}
+  ],
+  "unknownBoard": [
+    {"name": "one of mine", "id": "a1", "known": true, "said": false},
+    {"name": "somebody else's", "id": "a1", "known": false, "said": true},
+    {"name": "the base station does not know yet", "id": "", "known": false, "said": false},
+    {"name": "an older base station", "id": null, "known": false, "said": false},
+    {"name": "two on one ID: that is said, and blocks the test", "id": "a1", "known": false, "shared": true, "said": false}
+  ],
+  "texts": {
+    "unknownBoard": "This board is not in My Devices on this phone. Check that it is your rocket.",
+    "button": "Test Pyro Channel…",
+    "title": "Test Pyro Channel",
+    "standBack": "Works over the radio: stand back.",
+    "tooLongAgo": "The base station did not hear the rocket in the last 3 s — no fire command sent",
+    "covered": "The app was covered or left, so the countdown stopped — no fire command sent",
+    "toChange": "To change this, connect to the rocket over Bluetooth.",
+    "heading": "Big Blue, CH1"
+  }
+}

@@ -8,7 +8,8 @@
 > retired.
 >
 > The current board is the **V3** (ordered 2026-12-11). Its first power-up:
-> [`first-article-bringup.md`](first-article-bringup.md).
+> [`first-article-bringup.md`](first-article-bringup.md). The design files here are the
+> **V4**, in work since 2026-12-26 (*Status* below).
 
 A reduced-capability flight computer. The design starts from a copy of
 [`rocket-computer/`](../tinker-mantis/) (since renamed `tinker-mantis/`) as it
@@ -111,7 +112,7 @@ added 2026-11-20 and stay unfitted until the patch is tuned on this board) -> th
 Bourns FDP2009N122157H4 diplexer (`FL1`) -> one LNA per band (`U12` AT2659S on L1; `U13` on L5, since
 2026-11-20 a Zhongkewei ATR2652S on the same SOT-23-6 footprint with pin 5, its enable, on `V_LNA`,
 behind a 915 MHz trap, `L14` + `C159` to ground with `C160` across, for the board's own LoRa
-transmitter, which the diplexer's low-band port passes) -> the band SAWs (`FL2` B39162B9621P810, `FL3` TA2471A) -> SkyTraq's L-matches ->
+transmitter, which the diplexer's low-band port passes) -> the band SAWs (`FL2` B39162B9621P810; `FL3` AFII-SW-0074-Q from V4, ABSTS5A2-210M011M on the V3) -> SkyTraq's L-matches ->
 the PX100, with its 26 MHz TCXO (`Y3`), 32.768 kHz crystal (`Y5`), DC/DC parts
 and decoupling, under a two-piece shield: the Leader Tech SMS-202-F frame (`SH1`), reflowed with the back, and its
 snap-on SMS-202-C cover (`SH2`), fitted by hand once AE1's pin is soldered and the front end tuned; it comes off for
@@ -123,12 +124,11 @@ patch is passive, so ANT_BIAS, pin 9, is open), the active-antenna bypass
 resistors, its PPS LED (`R66`/`D7` stay on `PPS`), and every test pad. `TP1` (RSTN)
 and `TP2` (BOOT_SEL) were kept at first; the V3 has neither, and carries `SW4`
 (`PX` on the silk) from BOOT_SEL to ground instead.
-`J9` (2026-11-20) is three pogo landing pads 2.54 mm apart, pad 1 squared: GND, the PX100's TXD and its RXD, so a
-USB-UART bridge can reach the receiver with the shield on. The flight computer (`U32` GPIO40) drives RXD too,
-so since 2026-11-21 it does so through `R149` (1 k): a bridge on pad 3 wins with the flight computer running,
-at 3.3 mA from the bridge while the two disagree. `GNSS_RX` now ends at `R149`; the receiver's side of it is the
-sheet-local net `RXD1` (PX100 pin 18, the pull-up `R20` and pad 3), so on the board `R149` goes between `U32`
-and the pad.
+The V3 carries `J9` (2026-11-20), three pogo landing pads 2.54 mm apart for GND, the PX100's TXD and its RXD,
+so a USB-UART bridge can reach the receiver with the shield on. It also carries `R149` (1 k, 2026-11-21) between
+the flight computer (`U32` GPIO40) and RXD, so a bridge on pad 3 wins with the flight computer running.
+The V4 has neither (2026-12-26; the owner does not need the direct link to the PX100). `GNSS_RX` runs from `U32`
+straight to PX100 pin 18 and the pull-up `R20` again, and the sheet-local net `RXD1` is gone.
 The LC86G's 100 nF and 10 nF (`C38`, `C39`) went with it; `C37` (22 uF) stays
 as the rail's bulk. `GNSS_RX`, `GNSS_TX`, `PPS` and their flight-computer pins
 are unchanged. The unwired PX1105R (`U12`) and GVLB208.A (`AE1`) placeholders
@@ -608,6 +608,9 @@ Three stale items were listed here; **all three are now resolved** (2026-09-03):
 
 ### The revision
 
+**2026-12-26: V4 in work.** The title blocks now read `V4`, so the back silkscreen
+(`Beetle\n${REVISION}`) says V4 for the next order. The V3 stays at its tag.
+
 **2026-12-11: V3 ordered**, as `tinker-beetle-v3.0.0` (*Status* below). It is the only Beetle since the V1:
 no V2 board exists (owner, 2026-12-22).
 
@@ -706,6 +709,82 @@ working plot, never the release — the stale 2026-08-31 archive that used to si
 there is gone.
 
 ## Status
+
+**2026-12-27: V4 in work; `FL3` and `J8` are placed and routed, and the layout is not finished.** The L5 SAW `FL3` changes from the Abracon
+ABSTS5A2-210M011M (1.1 × 0.9 mm, 0.20 × 0.25 mm lands) to the Abracon AFII-SW-0074-Q
+(1.4 × 1.1 × 0.6 mm), on the new footprint `FIL_SAW-5_1.4x1.1mm_Abracon`, drawn to the land pattern
+of the data sheet revised 07-01-25: 0.425 × 0.325 mm lands for pins 1, 3 and 4, 0.25 × 0.525 mm
+for pins 2 and 5. Same pins and nets (1 in, 4 out, 2/3/5 ground), 50 ohm with no matching.
+
+- On the first V3 the L5 path was about 20 dB down. When `FL3` came off, some of its lands were
+  bare: they had never wetted, the likely cause. The new lands print at an area ratio of 0.85 or
+  better through a 0.10 mm foil (the old ones: 0.56).
+- Data sheet figures, new part against old: passband 1166.23-1186.67 MHz against 1164-1189 MHz;
+  loss 1.4 dB typical and 2.2 dB maximum against 1.8 and 2.4 dB; -40 to +105 °C against
+  -20 to +85 °C. Its rejection at the LoRa band is lower: 30 dB minimum (45 dB typical) over
+  100-1080 MHz, against 51 dB minimum over 849-980 MHz. The diplexer and the 915 MHz trap ahead of
+  `U13` are unchanged.
+- **`FL3` is placed and routed** (owner, 2026-12-27): on the back at (73.84, 136.29), with no
+  unconnected item left. ERC and schematic parity are unchanged.
+- **The PX100 pogo pads are gone** (2026-12-26). `J9`, `R149` and the "G", "T", "R" silk beside the pads
+  came off. `GNSS_RX` is one net from `U32` to the PX100 again, over three short F.Cu tracks where
+  `R149` sat. The netlist loses `J9`, `R149` and the net `RXD1` and nothing else (288 parts, 247 nets);
+  the change adds no DRC item. The ground via inside the old pad 1 stays as a stitching via.
+- **`J8` is a right-angle through-hole SMA jack** (2026-12-26): Shenzhen Yiwei SMA.F.RA.TH.PCB
+  (AliExpress item 2251832748605113), in place of the edge-launch CON-SMA-EDGE-S. It has a new symbol
+  (`Custom:SMA-RA-TH-PCB`, same pins 1 and G1-G4), a new footprint (`SMA_Yiwei_SMA-RA-TH-PCB_Horizontal`)
+  and a new 3D model, all drawn from the maker's drawing (rev A, 2024-01-02): four 0.9 mm square legs
+  on a 5.1 mm square with the 0.9 mm center pin in the middle, a 6.0 x 6.0 x 9.5 mm body, the jack's
+  axis 6.5 mm above the board and its end about 11.5 mm from the center pin. The holes are 1.5 mm in
+  2.2 mm pads for the legs and 1.2 mm in a 2.0 mm pad for the pin. The drawing gives no hole sizes:
+  check the first parts against the footprint before an order. The nearest board edge is 3.95 mm in
+  front of the center pin: that leaves the front leg pads 0.3 mm from the edge, which is the Tinker
+  Base's rule (the Beetle's 0.2 mm rule allows 3.85 mm). The footprint does not draw that edge.
+  The board may also run further out under the barrel, which clears it by 3.4 mm. The same drawing covers
+  SMA.M.RA.TH.PCB, which has a pin in place of the socket; the listing calls the two "Female" and
+  "Male", and the board needs "Female".
+- **`J8` is placed and routed, and the board grew for it** (owner, 2026-12-27). It did not drop
+  into the old place: the legs need about 7.6 mm of board behind the edge, and the edge-launch part
+  used about 3.8 mm. The top edge moved out 2.8 mm (y = 101.84 to 99.04) and the sides and the bottom
+  by about 0.1 mm, so the outline is 27.08 x 73.22 mm (V3: 26.83 x 70.35 mm). `J8` sits on the back at
+  (83.85, 103.62), its center pin 4.58 mm behind the top edge. The corner holes `H1` and `H3` moved up
+  2.74 mm to y = 101.42; they stay in line with `H2` and `H4` at x = 72.78 and 94.81. The drawing
+  shows no standoff under the metal body, so a B.Cu track under it has only solder mask between.
+- **The layout is not finished.** DRC (`--severity-all --schematic-parity`) on the 2026-12-27 save
+  reports 40 items, with 0 unconnected and 0 parity issues. Open in the area being re-routed: 4 shorts
+  (the `M_MISO` track on In5.Cu against a GND via at (72.74, 131.21), and `/GNSS/V_LNA` against
+  `Net-(U21-IN1)` on In2.Cu near (75.6, 130.0-131.6), where two tracks also cross), 1 clearance of
+  0.092 mm, 3 `V_MCU_SWTCH` vias joined on one layer only, 2 pairs of GND and `V_MCU_SWTCH` vias with
+  their holes too close near (74.6, 154.3-155.6), and `U12`'s courtyard over those of `C159` and
+  `L12`. The board has 806 vias (V3: 794). ERC is unchanged at 722 warnings.
+- **2026-12-28: five changes agreed in #2157 are in the schematic and on the board.**
+  - `R45` goes from 7.15 k to 10 k, so the V4 also takes a 2S LiFePO4 pack. Calculated, not measured: `U19`
+    turns on at 6.26 V and off at 5.74 V (V3: 6.96 and 6.38 V). The same divider moves the overvoltage
+    cutoff to 10.84 V, on again at 9.93 V (V3: 10.59 and 9.70 V).
+  - `CR4` goes from SMF10A to SMF12A on the same footprint, so a full 3S pack (12.6 V) plugged in by mistake
+    no longer makes it conduct. It clamps at 19.9 V instead of 17 V.
+  - `R152` and `R153` are new: 10 k from GPIO0 to `+3V3` at `U15` and to `V_MCU_SWTCH` at `U32`. The parts
+    list is 290 parts.
+    `R152` sits beside `U15`'s pin. There is no room beside `U32`, so `R153` is at the `SW2` end of that net.
+  - `U6`, `U7`, `U8` and `U10` paste the drain pad through four windows, about 59 % of the drain metal, and have
+    a pin-1 dot. The footprint is shared with the Mantis.
+  - `L11` has its maker's recommended 4.10 mm pads (V3: 3.4 mm; also shared with the Mantis). `V_SCAP` runs
+    straight to `C142`, so its two vias and its In2 track beside `L11` are gone.
+  - The design check has no new items, and one of the three single-layer `V_MCU_SWTCH` vias above now feeds
+    `R153`. The routing errors listed above are still open. ERC is 725 warnings: the three new ones are
+    off-grid pins at `R152` and `R153`.
+  - Check on the first V4: the surge at the battery connector when a full 2S pack is plugged in, and that
+    `CR4` stays cool on 12.6 V from a current-limited supply.
+  - Also check that neither computer resets when USB is unplugged on a nearly flat pack. Charge the hold-up
+    capacitor, set a supply on `J3` just above `U19`'s cutoff (`VBATT` still on), then unplug USB. The
+    calculated margin is only 0.06 V ([`power-budget.md`](power-budget.md)).
+- **`U9` has its own footprint.** The V3 puts this AON7534 on the pads of the 3.3 mm firing
+  FETs, where its source and gate leads overlap by about 0.15 mm of their 0.40 mm. The V4 uses AOS's
+  recommended land (PO-00047 version I), with windowed drain paste and a pin-1 mark. The `PYRO_GND` track and
+  `U9`'s gate via moved to clear it.
+- Not done: the fab notes and block A on the board's Dwgs.User still describe the V3, with `J9`,
+  the edge-launch `J8` and the old outline in them. Re-measure them once the layout is finished; the
+  0.08 mm foil (block B1) was set by the old `FL3` lands alone.
 
 **2026-12-22: no V3 has been powered yet.** The first one follows
 [`first-article-bringup.md`](first-article-bringup.md), which also lists the checks open before a flight.

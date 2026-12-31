@@ -1,0 +1,43 @@
+{
+  "_comment": [
+    "The lines that say two units run different firmware (#2157, T10-S8), consumed by BOTH app test suites:",
+    "  iOS     TinkerRocketAppTests/FirmwareMismatchTests.swift   (FirmwareStamp.mismatchLine, unreadPacketsLine)",
+    "  Android core/session  FirmwareMismatchTest.kt              (FirmwareStamp.mismatchLine, unreadPacketsLine)",
+    "Each suite runs every case through its own platform's code, so changing one platform without the",
+    "other fails that platform's build.",
+    "",
+    "mismatch: the units on the dashboard, the base station first. version is the stamp a unit reported",
+    "  (<commit>[-dirty]<board>[-bench]+<yyyymmdd-hhmm>), null or 'unknown' when it reported none. rocket",
+    "  is set on the two entries of a rocket whose own computers disagree. expect is the line, or null for",
+    "  no line. The line says which unit to update and where; it never prints a commit.",
+    "  A unit is called older only when every stamp has a build time, none is a developer's build (-dirty,",
+    "  -bench), and every build of the newest commit is later than every other build. Otherwise the line",
+    "  names every unit and calls none older: a wrong 'older' sends the reader to update the wrong unit.",
+    "unreadPackets: the Signal card's line for packets of the followed rocket that the base station could",
+    "  not read because the two run different firmware.",
+    "where: the place every line names."
+  ],
+  "where": "Settings › Firmware",
+  "mismatch": [
+    {"name": "every unit on one commit", "units": [{"label": "Base 1", "version": "ee4fe786-v4+20261019-1830"}, {"label": "Booster", "version": "ee4fe786-m3+20261019-1832"}], "expect": null},
+    {"name": "dirty, board and bench suffixes are not a difference", "units": [{"label": "Base 1", "version": "ee4fe786-v9+20261019-1830"}, {"label": "Booster", "version": "ee4fe786-dirty-v9-bench+20261019-1900"}, {"label": "Dart", "version": null}], "expect": null},
+    {"name": "one unit reported", "units": [{"label": "Base 1", "version": "ee4fe786-v4+20261019-1830"}, {"label": "Dart", "version": null}, {"label": "Booster", "version": "unknown"}], "expect": null},
+    {"name": "one rocket on older firmware", "units": [{"label": "Base 1", "version": "ee4fe786-v4+20261019-1830"}, {"label": "Booster", "version": "ee4fe786-m3+20261019-1832"}, {"label": "Dart", "version": "ab12cd34-m3+20261001-0900"}], "expect": "Firmware versions differ: Dart is on an older release than Base 1 and Booster. Update it in Settings › Firmware."},
+    {"name": "the base station on older firmware", "units": [{"label": "Base 1", "version": "ab12cd34-v4+20261001-0900"}, {"label": "Booster", "version": "ee4fe786-m3+20261019-1832"}], "expect": "Firmware versions differ: Base 1 is on an older release than Booster. Update it in Settings › Firmware."},
+    {"name": "two units on one older commit", "units": [{"label": "Base 1", "version": "ab12cd34-v4+20261001-0900"}, {"label": "Booster", "version": "ee4fe786-m3+20261019-1832"}, {"label": "Dart", "version": "ab12cd34-m3+20261001-0905"}], "expect": "Firmware versions differ: Base 1 and Dart are on an older release than Booster. Update them in Settings › Firmware."},
+    {"name": "three commits", "units": [{"label": "Base 1", "version": "ab12cd34-v4+20261001-0900"}, {"label": "Booster", "version": "ee4fe786-m3+20261019-1832"}, {"label": "Dart", "version": "0f0f0f0f-m3+20260915-1200"}, {"label": "Comet", "version": "ee4fe786-m3+20261019-1832"}], "expect": "Firmware versions differ: Base 1 and Dart are on older releases than Booster and Comet. Update them in Settings › Firmware."},
+    {"name": "four units, three older", "units": [{"label": "Base 1", "version": "ab12cd34-v4+20261001-0900"}, {"label": "Booster", "version": "ee4fe786-m3+20261019-1832"}, {"label": "Dart", "version": "ab12cd34-m3+20261001-0905"}, {"label": "Comet", "version": "ab12cd34-m3+20261001-0905"}], "expect": "Firmware versions differ: Base 1, Dart, and Comet are on an older release than Booster. Update them in Settings › Firmware."},
+    {"name": "a stamp with no build time: nobody is called older", "units": [{"label": "Base 1", "version": "ee4fe786"}, {"label": "Booster", "version": "ee4fe786-m3+20261019-1832"}, {"label": "Dart", "version": "ab12cd34-m3+20261001-0900"}], "expect": "Firmware versions differ: Base 1, Booster, and Dart are not on the same release. Update them all in Settings › Firmware."},
+    {"name": "a developer's build: nobody is called older", "units": [{"label": "Base 1", "version": "ee4fe786-v9+20261019-1830"}, {"label": "Booster", "version": "ee4fe786-dirty-v9-bench+20261019-1900"}, {"label": "Pad Rocket", "version": "ab12cd34-v7+20261001-0900"}], "expect": "Firmware versions differ: Base 1, Booster, and Pad Rocket are not on the same release. Update them all in Settings › Firmware."},
+    {"name": "a bench build: nobody is called older", "units": [{"label": "Base 1", "version": "ee4fe786-v4-bench+20261019-1830"}, {"label": "Dart", "version": "ab12cd34-m3+20261001-0900"}], "expect": "Firmware versions differ: Base 1 and Dart are not on the same release. Update them all in Settings › Firmware."},
+    {"name": "build times that overlap: nobody is called older", "units": [{"label": "Base 1", "version": "ee4fe786-v4+20261001-0800"}, {"label": "Booster", "version": "ee4fe786-m3+20261019-1832"}, {"label": "Dart", "version": "ab12cd34-m3+20261010-0900"}], "expect": "Firmware versions differ: Base 1, Booster, and Dart are not on the same release. Update them all in Settings › Firmware."},
+    {"name": "two commits built in the same minute: nobody is called older", "units": [{"label": "Base 1", "version": "ee4fe786-v4+20261019-1830"}, {"label": "Dart", "version": "ab12cd34-m3+20261019-1830"}], "expect": "Firmware versions differ: Base 1 and Dart are not on the same release. Update them all in Settings › Firmware."},
+    {"name": "a rocket's own two computers differ", "units": [{"label": "Base 1", "version": "ee4fe786-v4+20261019-1830"}, {"label": "Dart OC", "version": "ee4fe786-m3+20261019-1832", "rocket": "Dart"}, {"label": "Dart FC", "version": "ab12cd34-m3+20261001-0900", "rocket": "Dart"}], "expect": "Firmware versions differ inside Dart: run its firmware update again in Settings › Firmware."},
+    {"name": "a rocket's own two computers differ, and nothing else is heard", "units": [{"label": "Dart OC", "version": "ee4fe786-m3+20261019-1832", "rocket": "Dart"}, {"label": "Dart FC", "version": "ab12cd34-m3+20261001-0900", "rocket": "Dart"}], "expect": "Firmware versions differ inside Dart: run its firmware update again in Settings › Firmware."},
+    {"name": "a split rocket comes before an older one", "units": [{"label": "Base 1", "version": "ee4fe786-v4+20261019-1830"}, {"label": "Booster", "version": "0f0f0f0f-m3+20260915-1200"}, {"label": "Dart OC", "version": "ee4fe786-m3+20261019-1832", "rocket": "Dart"}, {"label": "Dart FC", "version": "ab12cd34-m3+20261001-0900", "rocket": "Dart"}], "expect": "Firmware versions differ inside Dart: run its firmware update again in Settings › Firmware."}
+  ],
+  "unreadPackets": [
+    {"count": 1, "expect": "The rocket and the base station are on different firmware: 1 packet could not be read. Update both to the same release in Settings › Firmware."},
+    {"count": 12, "expect": "The rocket and the base station are on different firmware: 12 packets could not be read. Update both to the same release in Settings › Firmware."}
+  ]
+}

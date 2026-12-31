@@ -84,6 +84,21 @@ struct KnownDevice: Identifiable, Codable, Equatable {
     var effectiveNetworkID: UInt8 { pendingNetworkID ?? networkID }
     var effectiveRocketID: UInt8 { pendingRocketID ?? rocketID }
 
+    /// Whether it is on another network than `id`. A record that was never read
+    /// (`KnownDeviceStore.keep`) does not say on which one the device is.
+    func isOffNetwork(_ id: UInt8) -> Bool {
+        effectiveNetworkID != id && (effectiveNetworkID > 0 || lastSeen != nil)
+    }
+
+    /// The flight computer's family, from what it last reported. nil when it
+    /// has not been read since those fields existed, and for a base station:
+    /// its firmware carries a board suffix too, which names no rocket's board.
+    var boardFamily: BoardFamily? {
+        guard deviceType == .rocket else { return nil }
+        return BoardFamily.of(fcBoard: fcBoard, ocBoard: ocBoard,
+                              fcFirmware: fcFirmware, ocFirmware: ocFirmware)
+    }
+
     init(unitID: String) {
         self.unitID = unitID
     }
@@ -123,6 +138,9 @@ final class KnownDeviceStore: ObservableObject {
     @Published private(set) var devices: [KnownDevice] = []
 
     private let defaults: UserDefaults
+    /// Whether the registry as stored could be read, or `keep` has made up for
+    /// one that could not.
+    private var wasRead = false
 
     private static let storeKey = "knownDevices.v1"
     private static let legacyKnownIDsKey = "knownDeviceIDs"
@@ -171,6 +189,14 @@ final class KnownDeviceStore: ObservableObject {
             .map(\.effectiveRocketID))
     }
 
+    /// The same boards with their names, for the box a Board ID is typed in.
+    func boardIDs(networkID: UInt8, excluding unitID: String) -> [(id: UInt8, name: String)] {
+        devices.filter {
+            $0.unitID != unitID && $0.deviceType != .baseStation && $0.effectiveNetworkID == networkID
+                && $0.effectiveRocketID > 0
+        }.map { ($0.effectiveRocketID, $0.listName.isEmpty ? $0.unitID : $0.listName) }
+    }
+
     /// Lowest rocket ID from 1 that neither another known rocket on the
     /// network nor `alsoInUse` (the rockets the fleet can hear right now)
     /// holds.
@@ -216,7 +242,8 @@ final class KnownDeviceStore: ObservableObject {
     }
 
     /// Every board record on `rocketID` of `networkID`, by its last REPORTED
-    /// identity: the ones `rocket(networkID:rocketID:name:)` picks among.
+    /// identity: the ones `rocket(networkID:rocketID:…)` picks among when the
+    /// base station names no board.
     func boards(networkID: UInt8, rocketID: UInt8) -> [KnownDevice] {
         guard rocketID > 0 else { return [] }
         return devices.filter {
@@ -224,17 +251,53 @@ final class KnownDeviceStore: ObservableObject {
         }
     }
 
-    /// The registry record for a rocket heard as `rocketID` on `networkID`,
-    /// by its last REPORTED identity (a queued change has not happened yet).
-    /// Two records claiming the pair is the duplicate-ID case: `name` (the
-    /// relayed unit name) picks between them, and with no name to go on the
-    /// answer is nil rather than a guess.
-    func rocket(networkID: UInt8, rocketID: UInt8, name: String? = nil) -> KnownDevice? {
+    /// The registry record for a board a base station relays as `rocketID` on
+    /// `networkID`.
+    ///
+    /// `relayedID` is the base station's word on which board that is
+    /// (`RemoteRocket.relayedUnitID`, the hardware ID from the board's name
+    /// beacon), and it comes first:
+    ///
+    /// - **an ID**: the board with that hardware ID, whatever network, board ID
+    ///   or name My Devices last read from it (a board renumbered from another
+    ///   phone is still that board).  A board My Devices does not have is
+    ///   nobody's here: nil, never the board that happens to be on the ID.
+    /// - **""** (it cannot say right now): the one board on the board ID, by its
+    ///   last REPORTED identity (a queued change has not happened yet); with
+    ///   two, nil.  The name is not asked: after a swap it is still the last
+    ///   board's.
+    /// - **nil** (none sent: a base station or a board from before it): the
+    ///   board ID as above, and with two boards on it `name` (the relayed unit
+    ///   name) picks between them; with no name to go on, nil rather than a
+    ///   guess.
+    ///
+    /// While the board ID looks `shared` by two boards in range, name and
+    /// hardware ID alternate between them about once a second, and what is
+    /// shown by them would flip.  Then neither is asked: the one board on the
+    /// board ID (the other in range is then somebody else's), and with two or
+    /// more, the likely pair, nil.
+    func rocket(networkID: UInt8, rocketID: UInt8, name: String? = nil,
+                relayedID: String? = nil, shared: Bool = false) -> KnownDevice? {
         let matches = boards(networkID: networkID, rocketID: rocketID)
+        if shared { return matches.count == 1 ? matches[0] : nil }
+        if let relayedID, !relayedID.isEmpty {
+            return devices.first { $0.unitID == relayedID && $0.deviceType != .baseStation }
+        }
         if matches.count <= 1 { return matches.first }
-        guard let name, !name.isEmpty else { return nil }
+        guard relayedID == nil, let name, !name.isEmpty else { return nil }
         let named = matches.filter { $0.name == name }
         return named.count == 1 ? named[0] : nil
+    }
+
+    /// What every screen calls the board heard as `boardID` on `networkID`:
+    /// the relayed `name` as it comes, and until there is one the name its
+    /// record has in My Devices, the record its rocket is looked up by.
+    /// `shared`: the frame says two boards are on the ID (the other sign of it,
+    /// a name that alternates, is a name).
+    func heardName(networkID: UInt8, boardID: UInt8, name: String?, relayedID: String? = nil,
+                   shared: Bool = false) -> String {
+        let record = rocket(networkID: networkID, rocketID: boardID, relayedID: relayedID, shared: shared)
+        return BoardText.heardName(name: name ?? "", record: record?.listName, boardID: boardID)
     }
 
     // MARK: - Readback intake
@@ -322,11 +385,30 @@ final class KnownDeviceStore: ObservableObject {
         }
     }
 
+    /// Without the virtual base station, which My Devices keeps like any other.
+    var realDevices: [KnownDevice] { devices.filter { $0.unitID != VirtualRocketDriver.unitID } }
+
     /// Called by the provisioning sheet on Save/Skip so the device stops
     /// re-prompting.  Creates the record if the readback hasn't yet.
     func markProvisioned(_ unitID: String) {
         guard !unitID.isEmpty else { return }
         withRecord(unitID) { $0.provisioned = true }
+    }
+
+    /// A record for each of these flight computers, which are in rockets, when
+    /// no registry could be read. The one that is written next would otherwise
+    /// say of all but the first that connects that they were forgotten
+    /// (`storedUnitIDs`). Only once: a board that has connected since, and is
+    /// not set up, is still asked about.
+    func keep(_ unitIDs: [String]) {
+        guard !wasRead else { return }
+        wasRead = true
+        for unitID in unitIDs {
+            withRecord(unitID) { rec in
+                rec.deviceType = .rocket
+                rec.provisioned = true
+            }
+        }
     }
 
     // MARK: - Edits (push now when connected, queue when offline)
@@ -425,12 +507,34 @@ final class KnownDeviceStore: ObservableObject {
 
     // MARK: - Persistence
 
+    /// nil: none is stored, or it cannot be read.
+    private static func stored(in defaults: UserDefaults) -> [KnownDevice]? {
+        defaults.data(forKey: storeKey)
+            .flatMap { try? JSONDecoder().decode([KnownDevice].self, from: $0) }
+    }
+
     private func load() {
-        guard let data = defaults.data(forKey: Self.storeKey),
-              let decoded = try? JSONDecoder().decode([KnownDevice].self, from: data)
-        else { return }
-        devices = decoded
+        let stored = Self.stored(in: defaults)
+        wasRead = stored != nil
+        devices = stored ?? []
         sortDevices()
+    }
+
+    // For RocketProfileStore, which is loaded without a registry.
+
+    /// What the registry, as stored, says a board is.
+    static func storedFamily(of unitID: String, defaults: UserDefaults = .standard) -> BoardFamily? {
+        stored(in: defaults)?.first { $0.unitID == unitID }?.boardFamily
+    }
+
+    /// The devices the registry, as stored, has a record of: one that is not
+    /// among them was forgotten, or never met. The array from before the
+    /// registry counts, too: it may not be folded in yet. nil: there is no
+    /// registry to read, which says nothing of any device.
+    static func storedUnitIDs(defaults: UserDefaults = .standard) -> Set<String>? {
+        stored(in: defaults).map { devices in
+            Set(devices.map(\.unitID)).union(defaults.stringArray(forKey: legacyKnownIDsKey) ?? [])
+        }
     }
 
     private func persist() {

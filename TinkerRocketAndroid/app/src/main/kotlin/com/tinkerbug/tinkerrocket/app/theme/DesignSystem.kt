@@ -24,18 +24,24 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
+import com.tinkerbug.tinkerrocket.session.PyroReading
 
 /**
  * The TinkerRocket component vocabulary — Compose renderings of the shapes
@@ -72,7 +78,38 @@ fun TrActionButton(
     }
 }
 
-/** iOS scan-style compact button (tighter padding, semantic fill). */
+/** The same half as wide, two across, with the icon above the text: the front page's. */
+@Composable
+fun TrTileButton(text: String, color: Color, icon: ImageVector, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Column(
+        modifier
+            .background(color, RoundedCornerShape(TrShape.radiusButton))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 6.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, contentDescription = null, tint = Color.White)
+        Text(
+            text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/**
+ * The link of the board whose page this is has dropped: what stands there is as
+ * it was, and nothing can be sent, so its buttons are greyed out.
+ */
+val LocalLinkDropped = compositionLocalOf { false }
+
+/** What stands there with such a button in it. */
+@Composable
+fun Modifier.greyedByDrop(): Modifier = if (LocalLinkDropped.current) alpha(0.5f) else this
+
+/**
+ * iOS scan-style compact button (tighter padding, semantic fill).  One that
+ * works without the board's link, such as Copy, says so: [needsLink].
+ */
 @Composable
 fun TrCompactButton(
     text: String,
@@ -80,14 +117,16 @@ fun TrCompactButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    needsLink: Boolean = true,
 ) {
+    val can = enabled && !(needsLink && LocalLinkDropped.current)
     Box(
         modifier
             .background(
-                if (enabled) color else color.copy(alpha = 0.5f),
+                if (can) color else color.copy(alpha = 0.5f),
                 RoundedCornerShape(TrShape.radiusButton),
             )
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = can, onClick = onClick)
             .padding(horizontal = TrSpacing.compactPadH, vertical = TrSpacing.compactPadV),
         contentAlignment = Alignment.Center,
     ) {
@@ -119,52 +158,66 @@ fun TrStatusPill(
 }
 
 /**
- * Renders the four continuity states distinguishably. iOS twin:
+ * A channel's continuity, on a tile and on the channel's page. iOS twin:
  * `PyroContinuityBadge` (PyroTestView.swift).
  *
  * Red is reserved for a MEASURED open circuit; the absence of a reading is
- * grey and says so. Only a real measurement gets a filled dot — an absent
- * reading gets a hollow one, so the two can never be mistaken for each other
- * at a glance. Collapsing these to a Bool is what showed a confident
- * "NO CONT" on a channel that had never been tested (#828).
+ * grey and says so (#828).
  */
 @Composable
 fun TrPyroContinuityBadge(
-    state: PyroContinuity,
+    reading: PyroReading,
     modifier: Modifier = Modifier,
-    dotSize: Dp = 8.dp,
+    /** The default suits the compact tiles; a row beside a body-size label has its own. */
     textStyle: TextStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
 ) {
     val tr = TrTheme.colors
-    val color = when (state) {
-        PyroContinuity.PRESENT -> tr.statusOk
-        PyroContinuity.OPEN -> tr.statusBad
-        PyroContinuity.UNTESTED -> tr.statusIdle
-        // Dimmer than UNTESTED: "the link cannot tell you" is weaker still
-        // than "nobody has measured it yet". iOS separates these the same way,
-        // secondary vs tertiaryLabel.
-        PyroContinuity.NO_DATA -> tr.statusIdle.copy(alpha = 0.6f)
+    val color = when (reading.tone) {
+        PyroReading.Tone.GOOD -> tr.rowOk
+        PyroReading.Tone.BAD -> tr.rowStop
+        PyroReading.Tone.CAUTION -> tr.rowCaution
+        PyroReading.Tone.QUIET -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val label = when (state) {
-        PyroContinuity.PRESENT -> "CONT"
-        PyroContinuity.OPEN -> "NO CONT"
-        PyroContinuity.UNTESTED -> "NOT TESTED"
-        PyroContinuity.NO_DATA -> "NO DATA"
+    ContinuityBadge(reading.text, color, reading.measured, modifier, 8.dp, textStyle)
+}
+
+/** On the test screen: the measurement itself. */
+@Composable
+fun TrPyroContinuityBadge(state: PyroContinuity, dotSize: Dp) {
+    val tr = TrTheme.colors
+    val (text, color) = when (state) {
+        PyroContinuity.PRESENT -> PyroReading.CLOSED to tr.rowOk
+        PyroContinuity.OPEN -> PyroReading.OPEN to tr.rowStop
+        PyroContinuity.UNTESTED -> PyroReading.NOT_READ to tr.statusIdle
+        // Dimmer: the link cannot tell. iOS separates the two the same way.
+        PyroContinuity.NO_DATA -> PyroReading.NOT_READ to tr.statusIdle.copy(alpha = 0.6f)
     }
-    Row(
-        modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        val dot = Modifier.size(dotSize)
-        when (state) {
-            PyroContinuity.PRESENT, PyroContinuity.OPEN ->
-                Box(dot.background(color, CircleShape))
-            else ->
-                Box(dot.border(1.5.dp, color, CircleShape))
-        }
-        Text(label, color = color, style = textStyle)
-    }
+    ContinuityBadge(
+        text, color, measured = state == PyroContinuity.PRESENT || state == PyroContinuity.OPEN, Modifier, dotSize,
+        MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+    )
+}
+
+/**
+ * Only a real measurement gets a filled dot; an absent reading gets a hollow
+ * one, so the two never look alike.
+ */
+@Composable
+private fun ContinuityBadge(
+    text: String,
+    color: Color,
+    measured: Boolean,
+    modifier: Modifier,
+    dotSize: Dp,
+    textStyle: TextStyle,
+) = Row(
+    modifier,
+    verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(4.dp),
+) {
+    val dot = Modifier.size(dotSize)
+    Box(if (measured) dot.background(color, CircleShape) else dot.border(1.5.dp, color, CircleShape))
+    Text(text, color = color, style = textStyle)
 }
 
 /** iOS section card: systemGray6 fill, the standard radius, inner padding. */
@@ -322,7 +375,7 @@ fun TrMenuRow(
     )
 }
 
-/** iOS BLESignalIndicator: four ascending bars, green up to strength. */
+/** iOS BLESignalIndicator: four ascending bars, green up to strength.  Labelled: no words beside it say it. */
 @Composable
 fun TrSignalBars(rssi: Int, modifier: Modifier = Modifier) {
     val bars = when {
@@ -331,7 +384,11 @@ fun TrSignalBars(rssi: Int, modifier: Modifier = Modifier) {
         rssi > -80 -> 2
         else -> 1
     }
-    Row(modifier, horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.Bottom) {
+    Row(
+        modifier.semantics { contentDescription = "Signal $bars of 4" },
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
         repeat(4) { i ->
             Box(
                 Modifier

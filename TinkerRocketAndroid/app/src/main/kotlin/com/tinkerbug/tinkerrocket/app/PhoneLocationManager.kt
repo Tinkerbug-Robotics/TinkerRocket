@@ -13,14 +13,18 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Looper
+import android.view.Display
+import android.view.Surface
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
 import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
+import com.tinkerbug.tinkerrocket.session.PhoneHeight
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -54,6 +58,8 @@ class PhoneLocationManager(private val app: Application) {
         val hAccM: Double? = null,
         /** When the fix was taken, wall clock ms (Location.time); #2031. */
         val timeMs: Long? = null,
+        /** For the height of the rocket over the phone, which must not use [altMslM]. */
+        val height: PhoneHeight? = null,
     )
 
     private val _location = MutableStateFlow<PhoneFix?>(null)
@@ -65,13 +71,20 @@ class PhoneLocationManager(private val app: Application) {
 
     private val fused = LocationServices.getFusedLocationProviderClient(app)
     private val sensors = app.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val displays = app.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
     private var refCount = 0
+    private var isRunning = false
     private var declinationDeg = 0.0
 
     // Throttle state for reportFix().  Lives here rather than at the call
     // site so every caller shares one budget (iOS does the same).
     private var lastFixSentAtMs: Long? = null
     private var lastFixSentFrom: PhoneFix? = null
+
+    /** Google's location service gives them; a test has none, and calls this. */
+    internal fun onFix(fix: PhoneFix) {
+        _location.value = fix
+    }
 
     fun hasPermission(): Boolean =
         ContextCompat.checkSelfPermission(app, Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -97,10 +110,17 @@ class PhoneLocationManager(private val app: Application) {
                 loc.hasAltitude() -> loc.altitude // ellipsoid (geoid caveat)
                 else -> null
             }
-            _location.value = PhoneFix(
-                loc.latitude, loc.longitude, msl,
-                hAccM = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null,
-                timeMs = loc.time.takeIf { it > 0 },
+            onFix(
+                PhoneFix(
+                    loc.latitude, loc.longitude, msl,
+                    hAccM = if (loc.hasAccuracy()) loc.accuracy.toDouble() else null,
+                    timeMs = loc.time.takeIf { it > 0 },
+                    height = if (loc.hasAltitude() && loc.hasVerticalAccuracy()) {
+                        PhoneHeight(loc.altitude, loc.verticalAccuracyMeters.toDouble())
+                    } else {
+                        null
+                    },
+                ),
             )
             declinationDeg = GeomagneticField(
                 loc.latitude.toFloat(), loc.longitude.toFloat(),
@@ -115,7 +135,10 @@ class PhoneLocationManager(private val app: Application) {
         override fun onSensorChanged(event: SensorEvent) {
             SensorManager.getRotationMatrixFromVector(rotation, event.values)
             SensorManager.getOrientation(rotation, orientation)
-            val magnetic = Math.toDegrees(orientation[0].toDouble())
+            // Of the phone's top edge; the arrow is drawn against the top of
+            // the picture, which is another edge on a phone held sideways.
+            val turned = displays.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+            val magnetic = HeadingMath.screenHeading(Math.toDegrees(orientation[0].toDouble()), turned)
             // Math lives in HeadingMath (:core:session) so it is unit-tested —
             // the wrap cases can't be caught by looking at the arrow, since 359°
             // wrong and 1° wrong render identically (Checkpoint A Group 7).
@@ -132,6 +155,7 @@ class PhoneLocationManager(private val app: Application) {
     fun start() {
         if (refCount++ > 0) return
         if (!hasPermission()) return
+        isRunning = true
         val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1000L)
             .setMinUpdateDistanceMeters(5f) // iOS distanceFilter = 5 m
             .build()
@@ -151,6 +175,7 @@ class PhoneLocationManager(private val app: Application) {
 
     fun stop() {
         if (refCount == 0 || --refCount > 0) return
+        isRunning = false
         fused.removeLocationUpdates(locationCallback)
         sensors.unregisterListener(headingListener)
     }
@@ -191,9 +216,9 @@ class PhoneLocationManager(private val app: Application) {
         lastFixSentFrom = null
     }
 
-    /** Re-arm after the user grants permission mid-session. */
+    /** Re-arm after the user grants permission mid-session, here or in Settings. */
     fun restartIfHeld() {
-        if (refCount > 0 && hasPermission()) {
+        if (refCount > 0 && !isRunning && hasPermission()) {
             val held = refCount
             refCount = 0
             start() // arms the providers

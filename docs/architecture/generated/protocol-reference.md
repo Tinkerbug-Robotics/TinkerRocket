@@ -213,12 +213,12 @@ that changes size fails the build rather than corrupting a log silently.
 | `PadContextHg` | 37 |
 | `MagCalStatusData` | 36 |
 | `PadContextAnt` | 33 |
+| `FcStatusData` | 32 |
 | `HeadingFitData` | 32 |
-| `FcStatusData` | 31 |
+| `LoRaSlowData` | 27 |
+| `LoRaSlowData` | 27 |
 | `BaseStationStorageStatsData` | 26 |
 | `GnssCheckData` | 24 |
-| `LoRaSlowData` | 24 |
-| `LoRaSlowData` | 24 |
 | `PyroConfigData` | 24 |
 | `FinStatusData` | 22 |
 | `ISM6HG256Data` | 22 |
@@ -279,7 +279,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 
 ### app to Out Computer
 
-68 commands.
+69 commands.
 
 | Cmd | Constant | Description |
 |-----|----------|-------------|
@@ -323,12 +323,12 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 52 |  |  |
 | 53 |  |  |
 | 54 |  |  |
-| 55 |  | Issue #132 — app pushes a saved cal back into FC NVS as part of the rocket-profile auto-sync on connect.… |
+| 55 |  | Issue #132 — app pushes the cal it has saved for this board back into FC NVS when it connects. 14-byte… |
 | 56 |  | #148 — user-driven verify completion / reset |
 | 57 |  |  |
 | 58 |  | #148 — user-override save (user explicitly accepting a borderline cal where the iOS-side gates are partially… |
-| 61 |  | #132 profile-cal READ + sensor APPLY/READ. Renumbered from 56/57/58 to 61/62/63: the #148 mag-cal verify… |
-| 62 |  | Issue #132 — app pushes a saved sensor cal (gyro + high-g) back into FC NVS as part of the rocket-profile… |
+| 61 |  | #132 saved-cal READ + sensor APPLY/READ. Renumbered from 56/57/58 to 61/62/63: the #148 mag-cal verify… |
+| 62 |  | Issue #132 — app pushes the sensor cal (gyro + high-g) it has saved for this board back into FC NVS when it… |
 | 63 |  | (Renumbered 58 -> 63, see note on the MAG_CAL_READ case above.) |
 | 64 |  | IMU mounting orientation: [setting:1] — IMU_ORIENT_AUTO or a TR_Orientation code (0..23, manual incl. roll… |
 | 65 |  | Full flight stabilization config (FlightStabilizationConfigFrame): relay the whole frame to the FC. A 45-byte… |
@@ -350,6 +350,7 @@ for internal uniqueness by [`tools/check_ble_command_ids.py`](https://github.com
 | 85 | `LORA_CMD_SET_REGION` | LoRa region override: [code], 0 = Automatic. Works with the FC rail off: it is NVS, and the radio takes it… |
 | 86 | `BLE_CMD_SET_PHONE_REGION` | The phone's region from its own location: [code], 0 = none |
 | 87 | `LORA_CMD_SET_PAD_FULL_RATE` | Pad telemetry rate: [full], 1 = Full rate, 0 = Automatic |
+| 88 | `BLE_CMD_SET_BATTERY_TYPE` | What the pack is: [type], 0 = LiPo or Li-ion, 1 = LiFePO4 |
 | 200 |  | Bench-only: arm config-frame drops, see test_cfg_drop_count |
 
 > 8 of these have no comment in the dispatch and so no
@@ -443,6 +444,7 @@ Two bits per sensor at the shifts below, each holding a `SensorHealthState`
 | `LORA_ALT_APOGEE` | `0x04` (4) | bit 2 |
 | `LORA_ALT_LANDED` | `0x08` (8) | bit 3 |
 | `LORA_BEACON_SYNC` | `0xBE` (190) |  |
+| `LORA_BEACON_UID_TAG` | `0x55` (85) |  |
 | `LORA_CAMERA_REC` | `0x80` (128) | bit 7: camera recording |
 | `LORA_CMD_CHANNEL_SET` | `0x0F` (15) | uplink cmd: rendezvous + mask |
 | `LORA_CMD_HEARTBEAT` | `0xFE` (254) |  |
@@ -465,12 +467,18 @@ Two bits per sensor at the shifts below, each holding a `SensorHealthState`
 | `LORA_NOISE_THRESHOLD_DB` | `0x0F` (15) | skip if peak > median + this |
 | `LORA_NUM_SATS_MASK` | `0x3F` (63) |  |
 | `LORA_NVS_SCHEMA_VERSION` | `0x04` (4) |  |
-| `LORA_PROTO_VERSION` | `0x07` (7) |  |
+| `LORA_PROTO_VERSION` | `0x08` (8) | the SLOW frame's |
+| `LORA_PROTO_VERSION_FAST` | `0x07` (7) | the FAST frame's: its layout is v7's |
 | `LORA_PROTO_VERSION_V5` | `0x05` (5) | still read: see v6 above |
 | `LORA_PROTO_VERSION_V6` | `0x06` (6) | still read: no region byte |
+| `LORA_PROTO_VERSION_V7` | `0x07` (7) | still read: no pyro byte |
+| `LORA_PYRO_FAULT_TRIP` | `0x20` (32) | a pyro fault trip since the out computer started |
+| `LORA_PYRO_FC_CURRENT` | `0x10` (16) | the flight computer's word is current (0: bits 0-3 are 0) |
 | `LORA_SIM_BIT` | `0x40` (64) |  |
 | `LORA_SLOT_CYCLE` | `0x06` (6) |  |
+| `LORA_SLOW_LISTENS_MASK` | `0x40` (64) | LoRaSlowData.status bit 6: listening turns |
 | `LORA_SLOW_MOUNT_SHIFT` | `0x02` (2) | LoRaSlowData.status bits 2-3 (#1755) |
+| `LORA_SLOW_NO_GNSS_SHIFT` | `0x04` (4) | LoRaSlowData.status bits 4-5 (FCS_NO_GNSS_WHY_*) |
 | `LORA_SLOW_SLOT` | `0x05` (5) | 0-based index within the cycle |
 | `LORA_STATE_SHIFT` | `0x04` (4) | bits 4-6: rocket state |
 | `LORA_TX_SLOT_COUNT` | `0x03` (3) | slot = (rid - 1) % 3 unless that slot is taken |
@@ -478,6 +486,7 @@ Two bits per sensor at the shifts below, each holding a `SensorHealthState`
 | `LORA_UL_MALFORMED` | `0x10` (16) | bad sync byte or short frame |
 | `LORA_UL_NID_DROP` | `0x04` (4) | wrong network_id |
 | `LORA_UL_NOT_FOR_US` | `0x08` (8) | our network, another rocket_id |
+| `LORA_UL_OWNER_DROP` | `0x20` (32) | our network and rocket_id, without our owner's mark (#2157) |
 | `LORA_UL_SNR_DROP` | `0x02` (2) | under loraMinValidSnrDb for the current SF |
 | `LORA_UPLINK_MSG` | `0xF9` (249) | OC→self: 13-byte LoRaUplinkData, one per uplink decode, straight to the log |
 | `LORA_VEL_APOGEE` | `0x02` (2) | bit 1 |

@@ -57,12 +57,14 @@ struct SavedLanding: Codable, Equatable, Identifiable {
     struct Prediction: Codable, Equatable {
         var latitude: Double
         var longitude: Double
-        /// Uncertainty radius (m), fixed when it was made (#191).
+        /// Uncertainty radius (m), fixed when it was made (#191).  0: a rough
+        /// one, which claims none (`LandingPrediction.isRough`).
         var radiusM: Double
         /// How high the rocket was when it was made (m above the pad).
         var fromAltitudeM: Double
         var madeAt: Date
 
+        var isRough: Bool { radiusM == 0 }
         var coordinate: CLLocationCoordinate2D {
             CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
         }
@@ -80,6 +82,14 @@ struct SavedLanding: Codable, Equatable, Identifiable {
     /// When the rocket first reported LANDED; nil if it never did (the link
     /// dropped first).
     var landedAt: Date?
+    /// The highest altitude and speed the rocket reported during it, as heard
+    /// (T08-S11); nil in an entry saved before the app kept them.
+    var maxAltitudeM: Double? = nil
+    var maxSpeedMps: Double? = nil
+    /// #2210: the flight ID the rocket sent during it, which its own log and
+    /// the base station's log of this flight have too; nil when none was
+    /// heard (a rocket that sends none, or one on a direct link).
+    var flightID: UInt16? = nil
 
     var key: RocketKey { RocketKey(networkID: networkID, rocketID: rocketID) }
 }
@@ -109,8 +119,10 @@ final class LandingLog: ObservableObject {
     /// written (at most once a second), not at the telemetry rate.
     @Published private(set) var landings: [SavedLanding] = []
 
-    /// The rocket's display name, asked when a record opens and again at each
-    /// write (an identity readback can name it after the first frame).
+    /// The name a link gives the rocket (`RocketSubject.givenName`), asked when
+    /// a record opens and again at each write (an identity readback can name it
+    /// after the first frame).  Without one the record is "Rocket <n>": it
+    /// outlives what My Devices has on that Board ID.
     var nameFor: (RocketKey) -> String? = { _ in nil }
 
     private let fileURL: URL?
@@ -171,6 +183,17 @@ final class LandingLog: ObservableObject {
             r.landedAt = now
             urgent = true
         }
+        // The rocket sends its own maxima, and nothing or zero once it is off
+        // or armed again: only a higher one counts.
+        func highest(_ kept: Double?, _ heard: Float?) -> Double? {
+            guard let heard, heard.isFinite, heard > 0 else { return kept }
+            return max(kept ?? Double(heard), Double(heard))
+        }
+        r.maxAltitudeM = highest(r.maxAltitudeM, t.max_alt_m)
+        r.maxSpeedMps = highest(r.maxSpeedMps, t.max_speed_mps)
+        // The rocket takes a new ID only when it gets ready for its next
+        // flight, and by then this record is closed.
+        if let id = t.flight_id { r.flightID = id }
         let frozen = r.landedAt.map { now.timeIntervalSince($0) > Self.landedSettleS } ?? false
         if !frozen, let fix = LastValidRocketFix.fromTelemetry(t, rocketID: key.rocketID, now: now) {
             r.lastPosition = SavedLanding.Position(

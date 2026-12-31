@@ -7,7 +7,7 @@
 	(title_block
 		(title "tinker-beetle: Pyro")
 		(date "2026-09-05")
-		(rev "V3")
+		(rev "V4")
 		(company "TinkerRocket")
 	)
 	(lib_symbols
@@ -8321,7 +8321,7 @@
 				(justify right)
 			)
 		)
-		(property "Footprint" "Footprints:TSON Advance_TOS"
+		(property "Footprint" "Footprints:DFN3x3A_8L_EP1_P_AOS"
 			(at 261.62 92.075 0)
 			(hide yes)
 			(show_name no)

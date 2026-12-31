@@ -20,6 +20,7 @@ dependencies = [
 dev = [
     "pytest>=7.0",
     "pybind11>=2.11",
+    "markupsafe",  # tests/test_id_fits.py: scripts/id_flight.py imports Data_Analysis/flight_report, which needs it
 ]
 
 [tool.setuptools.packages.find]

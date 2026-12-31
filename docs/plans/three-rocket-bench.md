@@ -22,7 +22,8 @@ cluster, and the transmit phase in the 500 ms cycle; per pair, the phase separat
 (under 102 ms = FAST frames overlap on air); and the base station's slot adjusts.
 
 ## 0. Setup (both runs)
-- Every rocket on the base station's network (ID 240), rocket IDs **1, 2, 3**, distinct
+- Every rocket on the base station's network (ID 240), Board IDs **1, 2, 3** (the apps said
+  rocket ID when this was written), distinct
   names. Slot = (ID − 1) % 3, so IDs 1/2/3 get three different slots.
 - Fixed frequency (set it in the app: hopping is the default since 2026-12-10). Base
   station logging on.
@@ -43,17 +44,19 @@ OC share a port name.
 - 10 minutes. Expect: three phase clusters ~167 ms apart, near-zero loss, few adjusts.
 
 ## 4. Slots off, then on again
-- App: base-station settings → transmit slots off. The base station broadcasts a
+- The apps have no switch for the slots (2026-12-28) and turn them on again when they connect.
+  Send command 82 with payload 0 from the bench tool, no phone connected. The base station broadcasts a
   release; the rockets log `[SLOT] release`. 10 minutes: loss returns toward the
-  baseline. Turn slots back on; they re-lock within ~10 s.
+  baseline. Connect a phone to the base station: that turns
+  the slots back on, and they re-lock within ~10 s.
 
 ## 5. Commands per rocket
 - Camera and logging toggled from each rocket's own section change only that rocket.
 - "Follow" on a non-focused rocket moves the base station's focus to it.
 - LoRa pyro continuity test (no e-matches) on the focused rocket.
 
-## 6. Duplicate rocket ID
-- Set two rockets to the same ID. Within a few beacons the app shows the duplicate
+## 6. Duplicate Board ID
+- Set two rockets' boards to the same Board ID. Within a few beacons the app shows the duplicate
   warning on that rocket and refuses the LoRa pyro test. Restore the IDs; the warning
   clears after three agreeing beacons.
 

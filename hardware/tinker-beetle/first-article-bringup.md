@@ -162,18 +162,13 @@ Do not turn the power off until the tool says that it has finished.
    idf.py -B build_m2 -p PORT flash
    ```
    If the tool cannot connect: tap **Power Off**, hold `SW2`, tap **Power On**, release `SW2`, and repeat.
-4. From the same folder, undo the change the build makes to a tracked file.
-
-   ```bash
-   git checkout -- dependencies.lock
-   ```
-5. In the app, tap **Power Off**, wait 5 s, and tap **Power On**.
-6. Capture a boot log, from the top of the repository.
+4. In the app, tap **Power Off**, wait 5 s, and tap **Power On**.
+5. Capture a boot log, from the top of the repository.
 
    ```bash
    python3 tools/bench_capture_boot.py PORT 40 fc_boot.txt
    ```
-7. Check every line in this table.
+6. Check every line in this table.
 
 | Line in the log | It shows |
 |---|---|
@@ -202,12 +197,14 @@ build again.
 ## 6. Provision the board
 
 1. Close the app's connection. The board may refuse a second one.
-2. Tell the out computer that it is an M3. Replace `TR-R` with the board's full name if others are near.
+2. Open a new terminal at the top of the repository. The ESP-IDF terminal lacks `bleak`, the Python package
+   this script needs. If the new one lacks it too, run `python3 -m pip install bleak`.
+3. Tell the out computer that it is an M3. Replace `TR-R` with the board's full name if others are near.
 
    ```bash
    python3 tools/bench_ble_cmd.py --name TR-R --cmd 74 --payload 004d33
    ```
-3. Move `S1` to `O`, capture the boot log again (step 2.8), and look for `#773: out computer board = M3`.
+4. Move `S1` to `O`, capture the boot log again (step 2.8), and look for `#773: out computer board = M3`.
 
 A board that already has a revision refuses the command. Put `01` in place of the leading `00` to overwrite
 it, but only if the stored one is wrong.

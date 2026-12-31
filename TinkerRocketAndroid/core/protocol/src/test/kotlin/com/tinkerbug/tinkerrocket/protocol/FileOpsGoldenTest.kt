@@ -7,8 +7,10 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * file_ops binary frames: 0xAA freq scan, 0xCB sensor cal, 0xD0 pad cal,
@@ -190,6 +192,8 @@ class FileOpsGoldenTest {
         val flags = side["flags"]!!.jsonPrimitive.int
         assertEquals((flags and 0x01) != 0, s.initialized)
         assertEquals((flags and 0x02) != 0, s.autoEvicted)
+        assertEquals((flags and 0x04) != 0, s.blindLaunch)
+        assertEquals((flags and 0x08) != 0, s.hearsLaunch)
         // Derived byte accounting (iOS computed properties).
         val blockBytes = s.blockSizeKb.toLong() * 1024
         assertEquals((s.flightRegionBlocks + s.systemBlocks) * blockBytes, s.totalBytes)
@@ -202,6 +206,19 @@ class FileOpsGoldenTest {
     fun `rocket storage accepts exactly 15 bytes and rejects 14`() {
         assertNotNull(RocketStorageStats.decode(ByteArray(15)))
         assertNull(RocketStorageStats.decode(ByteArray(14)))
+    }
+
+    @Test
+    fun `rocket storage launch flags are their own bits`() {
+        fun decode(flags: Int) = RocketStorageStats.decode(ByteArray(15).also { it[14] = flags.toByte() })!!
+        assertTrue(decode(0x04).blindLaunch)
+        assertFalse(decode(0x04).hearsLaunch)
+        assertTrue(decode(0x08).hearsLaunch)
+        assertFalse(decode(0x08).blindLaunch)
+        // Firmware from before the flag: every bit it knew, and not this one.
+        assertFalse(decode(0x07).hearsLaunch)
+        // It does not wait for the flight log to come up.
+        assertFalse(decode(0x08).initialized)
     }
 
     // --- 0xCD base-station storage ---

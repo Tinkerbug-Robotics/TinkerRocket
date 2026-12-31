@@ -106,6 +106,27 @@ final class FlightAnnouncerDeploymentTests: XCTestCase {
         XCTAssertLessThan(drogue, main, "drogue must be called before main")
     }
 
+    /// A rocket set to have no drogue (Recovery's Drogue switch off): its one
+    /// canopy, out far above the main deploy altitude it keeps but does not
+    /// show, is the main, graded against the main's rate, and there is no
+    /// second canopy to call.
+    func testARocketWithNoDrogueAnnouncesItsOneCanopyAsTheMain() {
+        let noDrogue = RecoveryProfile(drogueMps: profile.drogueMps, mainMps: profile.mainMps,
+                                       mainDeployAglM: profile.mainDeployAglM, hasDrogue: false)
+        let a = makeAnnouncer(recovery: noDrogue)
+        pastApogee(a)
+        var alt = descend(a, rate: 30, from: 1000, seconds: 6)   // ballistic
+        alt = descend(a, rate: 3.5, from: alt, seconds: 8)       // the one chute, at about 800 m
+        XCTAssertTrue(spy.texts.contains("Main out."), "got \(spy.texts)")
+        XCTAssertFalse(spy.texts.contains("Drogue out."), "got \(spy.texts)")
+        XCTAssertTrue(spy.texts.contains { $0.hasPrefix("Good chute, descending") },
+                      "3.5 m/s against the main's 3.7 is nominal: \(spy.texts)")
+
+        spy.spoken.removeAll()
+        descend(a, rate: 3.5, from: alt, seconds: 60)
+        XCTAssertFalse(spy.texts.contains { $0.hasSuffix("out.") }, "got \(spy.texts)")
+    }
+
     func testDeploymentInterruptsButVerdictDoesNot() {
         let a = makeAnnouncer(recovery: profile)
         pastApogee(a)

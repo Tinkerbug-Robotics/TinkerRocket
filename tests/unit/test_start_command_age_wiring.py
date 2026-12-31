@@ -147,4 +147,4 @@ def test_a_message_that_did_not_go_out_is_tried_again():
     assert "uint8_t buf[3] = { 0xD6, refused_start, reason };" in send
     assert "return notify_data(conn_handle_, file_ops_val_handle_, buf, sizeof(buf)) == 0;" in send
     # Without a phone there is nobody to tell, and the next one did not ask.
-    assert "if (!device_connected_) return true;" in send
+    assert "if (!phone_open_) return true;" in send

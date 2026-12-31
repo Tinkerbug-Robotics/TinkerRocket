@@ -137,7 +137,7 @@ from reading the code — see **[docs/architecture/](docs/architecture/README.md
 | [Flight Computer](docs/architecture/flight-computer.md) | ESP32-P4 — two-core task model, the 1 kHz loop, flight states, estimation gates, roll vs flight stabilization, pyro |
 | [Out Computer](docs/architecture/out-computer.md) | ESP32-S3 — the two power states, telemetry ingest, flight log, radios, BLE dispatch |
 | [Base Station](docs/architecture/base-station.md) | ESP32-S3 — link recovery, the multi-rocket tracker, host-tested policy headers |
-| [iOS App](docs/architecture/ios-app.md) | SwiftUI — fleet/roster model, transport, profile sync, offline maps |
+| [iOS App](docs/architecture/ios-app.md) | SwiftUI — fleet/roster model, transport, settings sync, offline maps |
 | [Protocols](docs/architecture/protocols.md) | the four links, why each is shaped that way, and how to add to the wire safely |
 
 Each page ends with a **Gotchas** section carrying the details that have cost bench time.
@@ -297,6 +297,9 @@ Point it at a directory and it processes every flight it finds. A report lands n
 `.bin` unless `--out` says otherwise, and a matching `.csv` or `.json` sidecar is picked up
 automatically when present.
 
+It takes a flight file (`.trflight`) wherever it takes a `.bin`: the one file the apps share a
+flight as, with the rocket's log, its summary and the base station's log of the flight in it.
+
 Both subcommands take a path. Omit it and they scan a default local flight archive
 (`~/Documents/Hobbies/ModelRockets/TestFlights`), which finds nothing on a fresh clone — so
 pass the path explicitly.
@@ -455,7 +458,7 @@ ctest --test-dir tests_cpp/build --output-on-failure
 | Area | Suites |
 |------|--------|
 | Estimation and control | `test_ekf`, `test_pid`, `test_control_mixer`, `test_flight_stabilization`, `test_coordinates`, `test_orientation`, `test_geomag` |
-| Flight events | `test_kinematic_checks`, `test_burnout_detector`, `test_baro_gate_policy` |
+| Flight events | `test_kinematic_checks`, `test_burnout_detector`, `test_pass_hold`, `test_baro_gate_policy` |
 | Wire contract | `test_rocket_computer_types`, `test_lora_roundtrip`, `test_crc16_compat`, `test_uart_link_codec`, `test_ble_chunk_size` |
 | Storage and logging | `test_tr_flightlog_core`, `test_tr_flightlog_wire_format`, `test_nand_bitmap_store`, `test_mram_dirty_policy`, `test_bad_block_scan_policy` |
 | Base-station policies | `test_bs_*` — battery SoC, uplink queue/window/policy, log policy, download policy |
@@ -498,13 +501,13 @@ Fifteen GitHub Actions workflows run automatically, each path-filtered to what i
 | Workflow | What it does |
 |----------|--------------|
 | **cpp-tests.yml** | GoogleTest suites — on changes to `tinkerrocket-idf/components/`, `tinkerrocket-idf/projects/`, `tests_cpp/`, or `tests/integration/`. `projects/` is on the list because three suites include policy headers straight out of `projects/*/main` |
-| **firmware-build.yml** | Full ESP-IDF build of `flight_computer`, `out_computer`, `base_station`, `radio_board` and `pyro_channel_test` — 24 jobs, since the board-flagged projects build once per revision, grouped by line: the product builds (Tinker-Mantis V9 and V10, the V9's [mosaic-only raw-GNSS navigation image](docs/builds/v9-mosaic-rawnav.md), Beetle `M2`, Tinker-Base V4 and the V3 image its release slot carries until V4 has run on hardware, LoRa), the legacy ones (V5/V7/V8 and the V8's auto and mosaic-only images, base station V2) and the bench tool under `projects/bench/` (Docker: `espressif/idf:v6.0.1`) |
+| **firmware-build.yml** | Full ESP-IDF build of `flight_computer`, `out_computer`, `base_station`, `radio_board` and `pyro_channel_test` — 24 jobs, since the board-flagged projects build once per revision, grouped by line: the product builds (Tinker-Mantis V9 and V10, the V9's [mosaic-only raw-GNSS navigation image](docs/builds/v9-mosaic-rawnav.md), Beetle `M2`, Tinker-Base V4 and V5 (its V1 and V2), LoRa), the legacy ones (V5/V7/V8 and the V8's auto and mosaic-only images, base station V2 and V3) and the bench tool under `projects/bench/` (Docker: `espressif/idf:v6.0.1`). Each job then fails if its build changed a file git sees, or if its image is stamped `-dirty` |
 | **sim-tests.yml** | pytest for `tinkerrocket-sim/` and the component sources it binds to |
 | **unit-tests.yml** | pytest for `tests/unit/` and `tests/test_roll_profile_semantics.py` — the Python ports of firmware logic (apogee detector, landing detector, mag-scale auto-select) and the base-station binary log reader, whose field offsets are asserted against the C structs in `RocketComputerTypes.h` |
-| **ios-tests.yml** | XCTest for `TinkerRocketApp/` — on pull requests, and on pushes to `main` only. Mac runners are capped at five jobs at a time, so a PR commit runs the suite once, not once for the push and again for the PR, and a newer commit on a PR cancels its predecessor's run |
+| **ios-tests.yml** | XCTest for `TinkerRocketApp/` — on pull requests, and on pushes to `main` only. Mac runners are capped at five jobs at a time, so a PR commit runs the suite once, not once for the push and again for the PR, and a newer commit on a PR cancels its predecessor's run. After the tests, `tools/check_ios_deinit_guard.py` fails on every class in the built app that can be released but has no `nonisolated deinit {}`, and names it: on iOS 26.2 a hosted test that releases one aborts the whole test process, and the log does not say which class it was |
 | **android-tests.yml** | Pure-JVM JUnit for `TinkerRocketAndroid/` (protocol/session/maps modules) against the same golden-vector corpus the C++ and iOS suites consume, then `tools/check_android_tests_ran.py`: every `@Test` the sources declare must appear in the JUnit XML, per module — JUnit 5 silently skips a Kotlin test whose expression body returns non-Unit, and the suite stays green. Last, `tools/check_android_api_level.py`: no module's compiled classes may call a Java or Android API above minSdk, checked against the SDK's `api-versions.xml`. The `kotlin("jvm")` modules compile against JDK 21 and lint's NewApi check skips them, which is how a call that needs API 33 crashed Android 12 (#1612) |
-| **firmware-release.yml** | Product firmware and a manifest on `fw-v*` tag push — the four product-line images (the Tinker-Mantis V9 pair, the Tinker-Base and the LoRa daughterboard; the Tinker-Mantis V10 and the Beetle V3 are built but not released until each passes bring-up), named for their product. Reads each image's own `esp_app_desc_t` to build the manifest rather than trusting the build matrix, refuses a `flight_computer` image built on the flight stabilization stub, and fails unless all four are present. Manual dry run available, which stops before publishing (#773) |
-| **firmware-release-legacy.yml** | The same, for boards no longer offered, on `fw-legacy-v*` tag push — V7/V8 rocket computers, base station V2. Neither app offers these (both look for `fw-v` tags only); they are for flashing by hand. Published with `--latest=false` |
+| **firmware-release.yml** | Product firmware and a manifest on `fw-v*` tag push — the five product-line images (the Tinker-Mantis V9 pair, the Tinker-Base V1's and V2's, and the LoRa daughterboard; the Tinker-Mantis V10 and the Beetle V3 are built but not released until each passes bring-up), named for their product. Reads each image's own `esp_app_desc_t` to build the manifest rather than trusting the build matrix, refuses a `flight_computer` image built on the flight stabilization stub, and fails unless all five are present. Manual dry run available, which stops before publishing (#773) |
+| **firmware-release-legacy.yml** | The same, for boards no longer offered, on `fw-legacy-v*` tag push — V7/V8 rocket computers, base stations V2 and V3. Neither app offers these (both look for `fw-v` tags only); they are for flashing by hand. Published with `--latest=false` |
 | **android-release.yml** | Signed release APK on `android-v*` tag push — JVM suite, then `assembleDevRelease` (the dev edition, see `docs/app-editions.md`) signed from repo secrets, with an `apksigner` gate that fails if the APK came out debug-signed (see `docs/android-release-signing.md`) |
 | **flight-report-tests.yml** | Flight-report tooling — the Python suite, plus a Node job for the Explore panel, whose choice of what to draw is made in JavaScript and so is tested there |
 | **pages.yml** | Publishes the browser-based analysis tool to GitHub Pages on pushes to `main`. Builds `Data_Analysis/webtool/payload/` rather than shipping it — it is gitignored, and a committed copy would drift from the source the browser actually runs |
@@ -540,7 +543,7 @@ The main sensor frames, with the rate each is produced at:
 | 0xA6 | Power | 14 B | 100 Hz |
 | 0xD1 | IIS2MDC (Mag) | 10 B | 100 Hz |
 | 0xF1 | LoRa Telemetry (fast) | 55 B | 1.67 Hz |
-| 0xF1 | LoRa Telemetry (slow) | 24 B | 0.33 Hz |
+| 0xF1 | LoRa Telemetry (slow) | 27 B | 0.33 Hz, and twice at once after a pyro channel fires |
 | 0xF9 | LoRa Uplink RX | 13 B | per uplink decode |
 | 0x94 | Pyro fault-current trip | 13 B | two per trip (trip + release) |
 | 0x70 | Supply status (PG_RAIL, VBUCK_OK, hold-up cap, the run before a reset) | 42 B | 1 Hz, and on a supply line change |
@@ -601,7 +604,7 @@ Multiple users at the same field are isolated via three layers:
 
 1. **Network ID** -- each user picks a network name on first app launch, hashed to a 1-byte ID. Devices only process packets matching their network.
 2. **LoRa syncword** -- configurable via the app's LoRa settings. Different syncwords prevent radio-level decoding of other users' packets.
-3. **Rocket ID** -- within a network, each rocket has a unique ID (1-254) so the base station can track and route to individual rockets.
+3. **Rocket ID** (**Board ID** in the apps) -- within a network, each flight computer has a unique ID (1-254) so the base station can track and route to individual rockets.
 
 ### LoRa Frame Format
 
@@ -659,7 +662,7 @@ Full detail in the [iOS App architecture page](docs/architecture/ios-app.md).
 
 ### First-Launch Onboarding
 
-On first app launch, the user picks a network name (e.g. "My Backyard", "Skyhawks Club"). This is hashed to a `network_id` and pushed to every device on first connect. When connecting to a new device (unknown `unit_id`), a provisioning sheet lets the user name the device and assign a rocket ID.
+On first app launch, the user picks a network name (e.g. "My Backyard", "Skyhawks Club"). This is hashed to a `network_id` and pushed to every device on first connect. When connecting to a new device (unknown `unit_id`), a setup sheet lets the user name the board, set its Board ID and pick the rocket it flies in.
 
 ### Command Relay
 

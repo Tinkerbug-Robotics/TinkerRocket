@@ -76,9 +76,8 @@ final class DashboardVisibilityTests: XCTestCase {
         XCTAssertEqual(t.data_status, .syncing)
         XCTAssertTrue(DashboardVisibility.showStateBanner(t.data_status,
                                                           isBaseStation: false))
-        XCTAssertEqual(RocketStateView.displayLabel(for: t.state), "INITIALIZATION")
 
-        // ...and the boot line that lives on that banner is the payload.
+        // ...and the boot line is the payload.
         let boot = try XCTUnwrap(t.fcBootProgress)
         XCTAssertEqual(boot.knownStep, .sensors)
     }

@@ -80,7 +80,8 @@
 //                INFLIGHT — entering INFLIGHT arms nothing, while Open hands a
 //                restored apogee to a due channel after apogee_arm_ms — which
 //                is why the 2 g / 50 ms baro-corroborated launch path was NOT
-//                adopted: a brisk lift satisfies it.
+//                adopted: a brisk lift satisfies it.  (#2157 retired that path
+//                from the launch detector too, for the same reason.)
 //   A4 GNSS      5 m/s vertical.  Not producible on the ground at all, but
 //                unavailable for the first ~30 s, so it is a late corroborator
 //                rather than a primary arm.

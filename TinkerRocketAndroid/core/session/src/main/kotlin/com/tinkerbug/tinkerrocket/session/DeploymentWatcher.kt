@@ -62,9 +62,9 @@ public enum class DeploymentKind {
 }
 
 /**
- * The flyer's own numbers for what a good descent looks like, from the active
- * [RocketProfile]. Absent when no profile is selected — the detector still
- * reports deployments, it just cannot grade them.
+ * The flyer's own numbers for what a good descent looks like, from the
+ * rocket's settings. Absent when it is not known which rocket it is — the
+ * detector still reports deployments, it just cannot grade them.
  */
 public data class RecoveryProfile(
     /** Expected descent rate under drogue, m/s. */
@@ -74,16 +74,21 @@ public data class RecoveryProfile(
     /** AGL altitude the main is configured to fire at, metres. */
     val mainDeployAglM: Double,
     /**
-     * Where the flight computer's own main channel fires, metres AGL: the
-     * highest enabled pyro channel set to "altitude on descent". Null when no
+     * Where the flight computer's own main channel fires, metres AGL
+     * ([RocketProfile.pyroMain]). Null when no
      * channel fires on altitude (motor ejection, or one charge at apogee).
      * Unlike [mainDeployAglM], which always holds a value, this says whether
      * there is a main to come at all ([TouchdownPredictor]).
      */
     val pyroMainAglM: Double? = null,
+    /**
+     * Whether the rocket has a drogue ([Rocket.hasDrogue]). With none its one
+     * canopy is the main, wherever it opens.
+     */
+    val hasDrogue: Boolean = true,
 ) {
     public companion object {
-        /** The profile stores recovery figures in feet and fps; this is SI. */
+        /** The settings hold recovery figures in feet and fps; this is SI. */
         private const val M_PER_FT: Double = 0.3048
 
         /** `RocketProfile.pyroNTriggerMode` value for "altitude on descent"
@@ -94,16 +99,8 @@ public data class RecoveryProfile(
             drogueMps = p.drogueRateFps * M_PER_FT,
             mainMps = p.mainRateFps * M_PER_FT,
             mainDeployAglM = p.mainDeployAltAglFt * M_PER_FT,
-            pyroMainAglM = listOf(
-                Triple(p.pyro1Enabled, p.pyro1TriggerMode, p.pyro1TriggerValue),
-                Triple(p.pyro2Enabled, p.pyro2TriggerMode, p.pyro2TriggerValue),
-                Triple(p.pyro3Enabled, p.pyro3TriggerMode, p.pyro3TriggerValue),
-                Triple(p.pyro4Enabled, p.pyro4TriggerMode, p.pyro4TriggerValue),
-            ).filter { (enabled, mode, value) ->
-                // Mode 1 only: an ascent channel (time after launch or
-                // burnout: staging, air start) is never the main.
-                enabled && mode == ALTITUDE_ON_DESCENT_MODE && value > 0f
-            }.maxOfOrNull { it.third.toDouble() },
+            pyroMainAglM = p.pyroMain?.altitudeM,
+            hasDrogue = p.hasDrogue,
         )
     }
 }
@@ -176,8 +173,8 @@ public class DeploymentWatcher {
      * @param altAglM barometric altitude above the pad, metres.
      * @param afterApogee the vehicle is past apogee. Nothing is detected before.
      * @param landed touchdown declared — stops the detector dead.
-     * @param profile the flyer's expected rates, or null when no profile is
-     *        active. Absent only costs the grade, never the deployment call.
+     * @param profile the flyer's expected rates, or null when the rocket is
+     *        not known. Absent only costs the grade, never the deployment call.
      */
     public fun step(
         nowMs: Long,
@@ -244,13 +241,15 @@ public class DeploymentWatcher {
     /**
      * First transition above the configured main altitude is the drogue; at or
      * below it, the main has just fired (or the vehicle is single-deploy and
-     * this is its only canopy). With no profile there is nothing to compare
-     * against and the honest answer is "a chute".
+     * this is its only canopy). A rocket set to have no drogue has the one
+     * canopy, the main, however high it opens. With no profile there is
+     * nothing to compare against and the honest answer is "a chute".
      */
     private fun classify(altM: Double, profile: RecoveryProfile?): DeploymentKind {
         if (phase == Phase.FIRST) return DeploymentKind.MAIN
-        val main = profile?.mainDeployAglM ?: return DeploymentKind.CHUTE
-        return if (altM > main) DeploymentKind.DROGUE else DeploymentKind.MAIN
+        if (profile == null) return DeploymentKind.CHUTE
+        if (!profile.hasDrogue) return DeploymentKind.MAIN
+        return if (altM > profile.mainDeployAglM) DeploymentKind.DROGUE else DeploymentKind.MAIN
     }
 
     private fun openVerdict(kind: DeploymentKind, nowMs: Long, profile: RecoveryProfile?) {

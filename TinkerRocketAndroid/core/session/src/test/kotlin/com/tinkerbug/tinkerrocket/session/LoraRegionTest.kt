@@ -141,9 +141,10 @@ class LoraRegionTest {
         val codes = LoraRegion.pickerCodes
         assertEquals(LoraRegion.NONE, codes.first(), "Automatic first")
         assertEquals(1 + LoraRegionTable.profiles.size, codes.size)
-        assertEquals(22, LoraRegionTable.profiles.size)
+        assertEquals(23, LoraRegionTable.profiles.size)
         assertEquals("Automatic", LoraRegionText.optionName(0))
         assertEquals("United States", LoraRegionText.optionName(1))
+        assertEquals("IREC", LoraRegionText.optionName(23))
     }
 
     @Test
@@ -151,7 +152,8 @@ class LoraRegionTest {
         assertEquals(0, LoraRegion.commandCode(0))
         assertEquals(9, LoraRegion.commandCode(9))
         assertEquals(22, LoraRegion.commandCode(22))
-        assertEquals(0, LoraRegion.commandCode(23))
+        assertEquals(23, LoraRegion.commandCode(23))
+        assertEquals(0, LoraRegion.commandCode(24))
         assertEquals(0, LoraRegion.commandCode(255))
         assertEquals(0, LoraRegion.commandCode(-1))
     }
@@ -166,6 +168,15 @@ class LoraRegionTest {
         assertFalse(ok("EU", 869.55, 250.0), "spills past 869.65")
         assertFalse(ok("EU", 869.525, 500.0), "wider than EU allows")
         assertFalse(ok("EU", 915.0, 250.0))
+
+        // IREC: one 500 kHz channel, whole inside one of its three ranges.
+        for (i in 0..14) assertTrue(ok("IC", 913.4 + 0.8 * i, 500.0), "COTS GPS channel $i")
+        assertTrue(ok("IC", 912.6, 500.0), "the Pit channel")
+        assertTrue(ok("IC", 902.25, 500.0))
+        assertTrue(ok("IC", 911.75, 500.0))
+        for (f in listOf(912.0, 913.0, 925.0, 925.6, 926.8)) assertFalse(ok("IC", f, 500.0), "$f")
+        assertFalse(ok("IC", 918.2, 250.0), "narrower than IREC allows")
+        assertFalse(ok("IC", 918.2, 125.0))
 
         assertTrue(ok("JP", 922.5, 250.0))
         assertTrue(ok("JP", 927.9, 250.0))
@@ -283,12 +294,12 @@ class LoraRegionTest {
 
     @Test
     fun text_rowsAndNotices() {
-        assertEquals("Border area", LoraRegionText.cellText(255))
-        assertEquals("Not in the list", LoraRegionText.cellText(0))
-        assertEquals("Japan", LoraRegionText.cellText(code("JP")))
-        assertEquals("The rocket’s report", LoraRegionText.sourceText(LoraRegion.Source.FIX, baseStation = true))
-        assertEquals("The rocket’s GNSS fix", LoraRegionText.sourceText(LoraRegion.Source.FIX, baseStation = false))
-        assertEquals("Your choice", LoraRegionText.sourceText(LoraRegion.Source.OVERRIDE, baseStation = false))
+        assertEquals("Automatic", LoraRegionText.optionName(0))
+        assertEquals("Japan", LoraRegionText.optionName(code("JP")))
+        assertEquals("Automatic (United States)", LoraRegionText.rowText(0, code("US")))
+        assertEquals("Automatic", LoraRegionText.rowText(null, 0), "no region in use")
+        assertEquals("IREC", LoraRegionText.rowText(code("IC"), code("IC")))
+        assertEquals("Automatic picks the region by location.", LoraRegionText.FOOTER)
         assertEquals(LoraRegion.Source.PHONE, LoraRegion.Source.fromWire(2))
         assertNull(LoraRegion.Source.fromWire(5))
         assertNull(LoraRegion.Source.fromWire(null))
@@ -323,7 +334,7 @@ class LoraRegionTest {
     @Test
     fun text_power() {
         assertEquals(
-            "Rockets and the base station hop at 22 dBm, this radio’s maximum, from every power-on (the United States hopping limit is 30 dBm).",
+            "Rockets and the base station hop at 22 dBm, this radio’s maximum, from every power-on.",
             LoraRegionText.powerStart("United States", hopping = true, startDbm = 22, limitDbm = 30),
         )
         assertEquals(
@@ -339,7 +350,7 @@ class LoraRegionTest {
             LoraRegionText.powerStart("Mexico", hopping = false, startDbm = -9, limitDbm = -52),
         )
         assertEquals(
-            "Every power-on starts at 22 dBm, this radio’s maximum (the Australia one-channel limit is 27 dBm).",
+            "Every power-on starts at 22 dBm, this radio’s maximum.",
             LoraRegionText.powerStart("Australia", hopping = false, startDbm = 22, limitDbm = 27),
         )
         assertEquals(
@@ -388,12 +399,118 @@ class LoraRegionTest {
         )
     }
 
+    /**
+     * The limits the section lists for the region in use (user 2026-12-27: in
+     * place of which fix or phone set the region). iOS twin: testTextLimits.
+     */
+    @Test
+    fun text_limits() {
+        fun lines(id: String, duty: Int? = null): List<String> =
+            LoraRegionText.limits(LoraRegion.profile(code(id))!!, duty).map { "${it.label}: ${it.value}" }
+        // One channel and hopping have a power limit each.
+        assertEquals(
+            listOf(
+                "Band: 902–928 MHz", "Bandwidth: Up to 500 kHz",
+                "Power, One Channel: Up to -4 dBm", "Power, Hopping: Up to 22 dBm",
+            ),
+            lines("US"),
+        )
+        // Hopping needs a narrower bandwidth there (#2021).
+        assertEquals(
+            listOf(
+                "Band: 915–928 MHz",
+                "Bandwidth, One Channel: Up to 500 kHz", "Bandwidth, Hopping: Up to 125 kHz",
+                "Power, One Channel: Up to -10 dBm", "Power, Hopping: Up to 22 dBm",
+            ),
+            lines("AR"),
+        )
+        // Two bands.
+        assertEquals("Band: 902–907.5, 915–928 MHz", lines("BR").first())
+        // One channel in one band, hopping in another.
+        assertEquals(
+            listOf("Band, One Channel: 919.5–920 MHz", "Band, Hopping: 920–925 MHz"),
+            lines("HK").take(2),
+        )
+        // A region that never hops has one line each. An airtime limit.
+        assertEquals(
+            listOf(
+                "Band: 869.4–869.65 MHz", "Bandwidth: Up to 250 kHz",
+                "Power: Up to 22 dBm", "Airtime: Up to 10% of each hour",
+            ),
+            lines("EU"),
+        )
+        // IREC: three ranges, one bandwidth, never hopping.
+        assertEquals(
+            listOf("Band: 902–912, 912–913, 913–925 MHz", "Bandwidth: 500 kHz", "Power: Up to 22 dBm"),
+            lines("IC"),
+        )
+        assertEquals(LoraRegion.HopUnavailable.REGION, LoraRegion.hopUnavailable(profile("IC")))
+        // A channel grid, a longest send, and listening first.
+        assertEquals(
+            listOf(
+                "Band: 922.3–928.1 MHz", "Bandwidth: Up to 250 kHz",
+                "Channels: Every 200 kHz from 922.5 MHz", "Power: Up to 13 dBm",
+                "Airtime: Up to 10% of each hour", "Longest Send: 200 ms",
+                "Listen Before Talk: Required",
+            ),
+            lines("JP"),
+        )
+        assertEquals(listOf("Longest Send: 4 s", "Listen Before Talk: Required"), lines("KR").takeLast(2))
+        // The board's own airtime figure ("lrd") goes before the table's.
+        assertEquals("Airtime: Up to 2.5% of each hour", lines("EU", duty = 25).last())
+        assertEquals("Power: Up to 22 dBm", lines("EU", duty = 0).last(), "a board that applies no airtime limit")
+        assertEquals("Airtime: Up to 10% of each hour", lines("US", duty = 100).last())
+
+        // Every region: a band, a bandwidth and a power, and no line twice.
+        for (p in LoraRegionTable.profiles) {
+            val labels = LoraRegionText.limits(p).map { it.label }
+            assertEquals(labels.toSet().size, labels.size, "${p.id}: $labels")
+            for (start in listOf(LoraRegionText.ROW_BAND, LoraRegionText.ROW_BANDWIDTH, LoraRegionText.ROW_POWER)) {
+                assertTrue(labels.any { it == start || it.startsWith("$start, ") }, "${p.id} has no $start")
+            }
+            // A line for hopping where its figure, as shown, is another.
+            val cap = LoraRegionTable.MODULE_MAX_DBM
+            assertEquals(
+                LoraRegion.hopBandwidthKHz(p) != null && minOf(p.hopLimitDbm, cap) != minOf(p.fixedLimitDbm, cap),
+                "Power, Hopping" in labels, p.id,
+            )
+            // No power above the radio's own maximum (user 2026-12-27).
+            for (row in LoraRegionText.limits(p).filter { it.label.startsWith(LoraRegionText.ROW_POWER) }) {
+                val shown = row.value.removePrefix("Up to ").removeSuffix(" dBm").toIntOrNull()
+                assertTrue(shown != null && shown <= cap, "${p.id}: ${row.value}")
+            }
+        }
+        assertTrue(
+            LoraRegion.profile(code("US"))!!.hopLimitDbm > LoraRegionTable.MODULE_MAX_DBM,
+            "the case this guards: a region that allows more than the radio sends",
+        )
+        assertEquals("1500 ms", LoraRegionText.durationText(1500))
+    }
+
+    /** IREC: the channel a board starts on, and how to go back to the region's own. */
+    @Test
+    fun text_startsOn() {
+        val ic = profile("IC")
+        assertEquals(listOf("IC"), LoraRegionTable.profiles.filter { it.keepsChannel }.map { it.id })
+        assertEquals("912.6 MHz", LoraRegionText.startsOn(ic, null))
+        assertEquals("918.2 MHz", LoraRegionText.startsOn(ic, 918.2))
+        assertEquals(
+            "Connect the base station to change the frequency. Once it hears the rocket there, both start on " +
+                "that channel.",
+            LoraRegionText.startsOnNote(ic, null),
+        )
+        assertEquals(
+            "This board keeps its channel when it is switched off. To go back to 912.6 MHz, pick Automatic, then IREC.",
+            LoraRegionText.startsOnNote(ic, 918.2),
+        )
+    }
+
     /** The feature reports figures and how to stay within them; it makes no regulatory claims. */
     @Test
     fun text_makesNoComplianceClaims() {
         val all = buildList {
             add(LoraRegionText.FOOTER); add(LoraRegionText.TRANSMITTER_OFF)
-            LoraRegion.Source.entries.forEach { add(LoraRegionText.sourceText(it, true)); add(LoraRegionText.sourceText(it, false)) }
+            LoraRegionTable.profiles.forEach { p -> LoraRegionText.limits(p).forEach { add(it.label); add(it.value) } }
             add(LoraRegionText.aboveLimit("X", -52, true)); add(LoraRegionText.aboveLimit("X", 10, true))
             add(LoraRegionText.scanBandNote("250", "X")); add(LoraRegionText.scanNoChoice("X", 869.4, 869.65))
             add(LoraRegionText.PAD_RATE_LABEL); add(LoraRegionText.PAD_RATE_NO_LIMIT)
@@ -428,10 +545,8 @@ class LoraRegionTest {
         assertTrue(jpOffer.isNotEmpty())
         assertTrue(jpOffer.all { LoraRegion.channelAllowed(code("JP"), it.freqMhz, 250f) })
         assertFalse(jpOffer.any { abs(it.freqMhz - 922.6f) < 0.001f })
-        // The recommendation and the resolve come from the same offer.
         val rec = ScanChannelPick.recommended(jp, 250f, code("JP"))
         assertTrue(rec != null && rec in jpOffer)
-        assertEquals(rec, ScanChannelPick.resolve(922.6f, jp, 250f, code("JP")), "an off-grid pick falls back")
     }
 
     @Test
@@ -489,46 +604,38 @@ class LoraRegionTest {
         assertEquals(250, LoraRegion.hopBandwidthKHz(profile("TW")))
         assertEquals(250, LoraRegion.hopBandwidthKHz(profile("HK")))
         assertEquals(null, LoraRegion.hopBandwidthKHz(profile("EU")))
-        assertEquals(125, LoraRegion.hopBandwidthNeeded(profile("AR"), 250.0))
-        assertEquals(null, LoraRegion.hopBandwidthNeeded(profile("AR"), 125.0))
-        assertEquals(250, LoraRegion.hopBandwidthNeeded(profile("TW"), 500.0))
     }
 
     @Test
     fun whyHoppingIsUnavailable() {
-        assertEquals(LoraRegion.HopUnavailable.Region, LoraRegion.hopUnavailable(profile("EU"), 250.0))
-        assertEquals(LoraRegion.HopUnavailable.Bandwidth(125), LoraRegion.hopUnavailable(profile("AR"), 250.0))
-        assertEquals(LoraRegion.HopUnavailable.Modulation, LoraRegion.hopUnavailable(profile("US"), 250.0))
+        // Argentina hops at 125 kHz only, and its boards start at 250.
+        for (id in listOf("EU", "AR", "IC")) {
+            assertEquals(LoraRegion.HopUnavailable.REGION, LoraRegion.hopUnavailable(profile(id)), id)
+        }
+        for (id in listOf("US", "TW")) {
+            assertEquals(LoraRegion.HopUnavailable.SETTING, LoraRegion.hopUnavailable(profile(id)), id)
+        }
+        assertEquals(LoraRegion.HopUnavailable.SETTING, LoraRegion.hopUnavailable(null))
         assertEquals("Frequency hopping isn’t available in European Union.",
-            LoraRegionText.hopUnavailable(LoraRegion.HopUnavailable.Region, "European Union"))
-        assertEquals("Set the bandwidth to 125 kHz to use frequency hopping.",
-            LoraRegionText.hopUnavailable(LoraRegion.HopUnavailable.Bandwidth(125), "Argentina"))
-        assertEquals("Lower the spreading factor to use frequency hopping.",
-            LoraRegionText.hopUnavailable(LoraRegion.HopUnavailable.Modulation, "United States"))
+            LoraRegionText.hopUnavailable(LoraRegion.HopUnavailable.REGION, "European Union"))
+        assertEquals("Switch the base station and the rocket off and on to use frequency hopping.",
+            LoraRegionText.hopUnavailable(LoraRegion.HopUnavailable.SETTING, "United States"))
     }
 
     @Test
-    fun argentinaAtTwoFiftyIsToldTheBandwidth() {
-        assertTrue(LoraRegion.hoppingRaisesLimit(profile("AR"), false, 250.0))
+    fun hoppingIsOnlyAdvisedWhereItHops() {
+        assertFalse(LoraRegion.hoppingRaisesLimit(profile("AR"), false, 250.0))
+        assertTrue(LoraRegion.hoppingRaisesLimit(profile("AR"), false, 125.0))
+        assertTrue(LoraRegion.hoppingRaisesLimit(profile("US"), false, 250.0))
         assertFalse(LoraRegion.hoppingRaisesLimit(profile("EU"), false, 250.0))
-        assertEquals(
-            "The Argentina limit is -10 dBm, below this radio’s lowest setting of -9 dBm. Set the bandwidth " +
-                "to 125 kHz and switch Link Mode to Frequency Hopping to get under it.",
-            LoraRegionText.aboveLimit("Argentina", -10, hopHelps = true, hopBandwidthKHz = 125),
-        )
-        assertEquals(
-            "This is above the Argentina limit of 10 dBm. Lower the power to 10 dBm or less, or set the " +
-                "bandwidth to 125 kHz and switch Link Mode to Frequency Hopping.",
-            LoraRegionText.aboveLimit("Argentina", 10, hopHelps = true, hopBandwidthKHz = 125),
-        )
     }
 
     @Test
     fun heldAndDifferingRegionText() {
         assertEquals("LoRa transmit is off: Japan requires listen before talk, which this board can’t do.",
             LoraRegionText.transmitHeld(1, "Japan"))
-        assertEquals("LoRa transmit is off: frames are too long for Japan. Lower the spreading factor or " +
-            "widen the bandwidth.", LoraRegionText.transmitHeld(2, "Japan"))
+        assertEquals("LoRa transmit is off: frames are too long for Japan. Switch the base station and " +
+            "the rocket off and on.", LoraRegionText.transmitHeld(2, "Japan"))
         assertEquals(null, LoraRegionText.transmitHeld(0, "Japan"))
         assertEquals("A rocket uses Canada. Use one region for the base station and every rocket.",
             LoraRegionText.rocketRegionDiffers("Canada"))

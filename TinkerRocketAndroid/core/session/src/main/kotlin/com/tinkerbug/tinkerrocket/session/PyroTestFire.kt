@@ -1,6 +1,7 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
+import com.tinkerbug.tinkerrocket.protocol.RadioPyroReport
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.pyroContinuityOf
 import kotlinx.coroutines.CoroutineScope
@@ -18,28 +19,23 @@ import kotlinx.coroutines.launch
  * One test fire of one pyro channel (#1650; iOS `PyroTestView`'s state
  * machine, with its video from #1673).
  *
- * FIRE starts a 10 s countdown with SAFE available throughout.  At T-5 the
+ * FIRE starts a 10 s countdown with STOP available throughout: it also stops
+ * when the app is covered or left ([covered]).  At T-5 the
  * [recorder] starts a clip and rocket logging starts if it is off.  At T-0
  * the fire goes out only if
- * every guard still holds, re-checked at that instant:
- * - the command path is ready ([DeviceSession.pyroCommandPathReady]): on a
- *   base-station link, the followed rocket was heard live within 3 s and no
- *   second rocket shares its ID; on a direct link, the rocket is not sending a
- *   file and was heard within 3 s ([PyroPathBlock]), since a fire would wait
- *   there and go off later;
- * - on a base-station link, it still follows the rocket this test was opened
- *   for: the #1052 heal can re-pin the focus to another rocket on the air;
- * - on a direct link, the flight computer's rail is on: the out computer
- *   refuses cmd 36 with it off, since a queued fire would go off at the next
- *   power-on.
+ * every guard still holds, re-checked at that instant
+ * ([DeviceSession.pyroNoFireText]): nothing in [PyroTestBlock], and on a
+ * base-station link the followed rocket heard live within 3 s.  What the rocket
+ * refuses over the radio nothing else would say.
  *
  * Five seconds after the fire, the clip and the logging this test started
  * are stopped, and on a base-station link continuity is tested again.  A
  * fired charge burns the match open, and the LoRa downlink has no fired bit,
  * so continuity going from present to open with the fire is what tells the
- * operator whether it is safe to walk up ([verdictOf]).
+ * operator whether it is safe to walk up ([verdictOf]).  On its own link the
+ * rocket reports the fire itself ([directResult]).
  *
- * The clip, as on iOS: SAFE, a T-0 abort and [close] stop it too, and the
+ * The clip, as on iOS: STOP, a T-0 abort and [close] stop it too, and the
  * part recorded is still saved; [State.video] says what became of this run's
  * clip.  With nothing to record with (no [recorder], no camera, or camera
  * access refused) the run goes on without video.  A clip that fails before
@@ -51,14 +47,19 @@ import kotlinx.coroutines.launch
  */
 public class PyroTestFire(
     private val session: DeviceSession,
-    public val channel: Int,
+    /**
+     * The rocket this test was opened for, and its channel.  The #1052 heal can
+     * re-pin the focus to another rocket on the air: FIRE, the fire itself and
+     * the verdict all ask whether it is still this one.
+     */
+    public val target: PyroTestTarget,
     private val scope: CoroutineScope,
     private val recorder: PyroTestRecorder? = null,
 ) {
     public enum class Phase {
         IDLE,
 
-        /** Counting down to the fire; SAFE aborts. */
+        /** Counting down to the fire; STOP aborts. */
         COUNTDOWN,
 
         /** The fire command went out; waiting before the re-test. */
@@ -86,6 +87,11 @@ public class PyroTestFire(
          * means that the charge fired only if this is [PyroContinuity.PRESENT].
          */
         val continuityAtFire: PyroContinuity = PyroContinuity.NO_DATA,
+        /**
+         * The channel showed FIRED during this run's countdown: it then still
+         * does after the fire, and proves nothing.
+         */
+        val firedBefore: Boolean = false,
         /** Rocket logging is on because this test turned it on. */
         val startedLogging: Boolean = false,
         /** This run's clip. */
@@ -115,9 +121,6 @@ public class PyroTestFire(
         NOT_RECORDED,
     }
 
-    /** Why FIRE is disabled, or null when it is not. */
-    public enum class FireBlock { NOT_CONNECTED, SENDING_FILE, NO_TELEMETRY, RAIL_OFF, ID_SHARED }
-
     /** The stand-back answer after a fire over LoRa. */
     public enum class Verdict {
         /** Continuity is being tested again. */
@@ -145,9 +148,7 @@ public class PyroTestFire(
     private val _state = MutableStateFlow(State())
     public val state: StateFlow<State> = _state.asStateFlow()
 
-    /** Base-station link: the rocket this test is FOR, latched by [open]. */
-    public var latchedTargetRid: Int? = null
-        private set
+    private val channel: Int get() = target.channel
 
     private var ticker: Job? = null
     private var refusalWatch: Job? = null
@@ -156,33 +157,23 @@ public class PyroTestFire(
     private var run = 0
 
     /**
-     * Latch the target and test continuity once, before anything can fire
+     * Test continuity once, before anything can fire
      * (iOS onAppear).  The refusal watch starts here: a cmd-36 refusal that
      * arrives mid-run aborts it.
      */
     public fun open() {
-        latchedTargetRid = session.focusRocketId.value
         refusalWatch?.cancel()
         refusalWatch = scope.launch {
             // drop(1): a refusal from before this screen opened is not ours.
             launch { session.contTestRefusal.drop(1).filterNotNull().collect { onRetestRefusal(it) } }
             session.pyroTestRefusal.drop(1).filterNotNull().collect { onRefusal(it) }
         }
-        session.sendPyroContTest(channel)
+        if (session.reaches(target.boardId)) session.sendPyroContTest(channel)
     }
-
-    /** Why FIRE must stay disabled right now (iOS `canFire`), or null. */
-    public fun fireBlock(): FireBlock? = fireBlockOf(
-        connected = session.isConnected.value,
-        relay = session.isBaseStation,
-        powerPinOn = session.telemetry.value.pwrPinOn,
-        idShared = session.focusedRocketIdShared(),
-        path = session.pyroPathBlock(),
-    )
 
     /** Start the countdown.  Does nothing while blocked or already running. */
     public fun fire() {
-        if (fireBlock() != null) return
+        if (session.pyroTestBlock(target.boardId) != null) return
         val phase = _state.value.phase
         if (phase == Phase.COUNTDOWN || phase == Phase.AFTER_FIRE) return
         // Per run: an old error, fired flag, count or clip must not carry over.
@@ -207,6 +198,17 @@ public class PyroTestFire(
         stopLoggingIfStarted()
         stopRecording()
         _state.update { it.copy(phase = Phase.IDLE, secondsRemaining = COUNTDOWN_S) }
+    }
+
+    /**
+     * Something covers the screen, or the app is left: the clock would run on
+     * behind a lock screen or a call, where nobody can stop it.  After the fire
+     * the window runs to its end.
+     */
+    public fun covered() {
+        if (_state.value.phase != Phase.COUNTDOWN) return
+        safe()
+        _state.update { it.copy(error = PyroTestText.COVERED) }
     }
 
     /** The screen is going away: stop the clock, the clip, and any logging this test started. */
@@ -243,11 +245,38 @@ public class PyroTestFire(
         if (!session.isBaseStation || s.phase != Phase.DONE || !s.fired) return null
         if (retesting) return Verdict.RETESTING
         val liveAndSameRocket = connected && dataStatus == TelemetryData.DataStatus.LIVE &&
-            focusRocketId == latchedTargetRid
+            focusRocketId == target.boardId
         // After a refused re-test the rocket still reports the reading from
         // before the fire, which says nothing about the charge now.
         val after = if (s.retestRefused) PyroContinuity.NO_DATA else continuity
         return verdictOf(liveAndSameRocket, before = s.continuityAtFire, after = after)
+    }
+
+    /**
+     * Whether the rocket on its own link fired the channel, or null when there
+     * is nothing to say: a relay, not done, or nothing was sent.  It follows
+     * the readings: the board measures the channel again by itself.
+     *
+     * @param firedNow whether the channel shows FIRED.
+     */
+    public fun directResult(firedNow: Boolean, continuity: PyroContinuity): PyroDirectResult? {
+        val s = _state.value
+        if (session.isBaseStation || s.phase != Phase.DONE || !s.fired) return null
+        return PyroDirectResult.of(was = s.firedBefore, now = firedNow, before = s.continuityAtFire, after = continuity)
+    }
+
+    /**
+     * Through a base station, what the rocket itself says of the fire
+     * ([PyroDirectResult.relayed]).  Null where it says nothing, or [verdict]
+     * has something to say first; [verdict] then stands.
+     */
+    public fun relayedResult(
+        verdict: Verdict?, report: RadioPyroReport?, continuity: PyroContinuity,
+    ): PyroDirectResult? {
+        if (verdict == null || verdict == Verdict.RETESTING || verdict == Verdict.LINK_LOST) return null
+        val s = _state.value
+        val after = if (s.retestRefused) PyroContinuity.NO_DATA else continuity
+        return PyroDirectResult.relayed(channel, s.firedBefore, report, s.continuityAtFire, after)
     }
 
     /** One second of the run; false ends the clock. */
@@ -256,7 +285,8 @@ public class PyroTestFire(
         return when (s.phase) {
             Phase.COUNTDOWN -> {
                 val left = s.secondsRemaining - 1
-                _state.update { it.copy(secondsRemaining = left) }
+                val shown = channel in PadVerdict.firedChannels(session.telemetry.value, relayed = session.isBaseStation)
+                _state.update { it.copy(secondsRemaining = left, firedBefore = it.firedBefore || shown) }
                 if (left == LOGGING_AT_S) {
                     startLoggingIfOff()
                     startRecording()
@@ -272,7 +302,7 @@ public class PyroTestFire(
                 // Only while the base station still follows the rocket that
                 // fired: a re-test would otherwise arm the other rocket, and
                 // the verdict already says it cannot confirm.
-                if (session.isBaseStation && session.focusRocketId.value == latchedTargetRid) {
+                if (session.isBaseStation && session.reaches(target.boardId)) {
                     session.sendPyroContTest(channel)
                 }
                 _state.update { it.copy(phase = Phase.DONE) }
@@ -284,18 +314,8 @@ public class PyroTestFire(
 
     /** T-0: every guard again, at the instant, then the fire. */
     private fun fireNow(): Boolean {
-        val relay = session.isBaseStation
-        if (!session.pyroCommandPathReady()) {
-            stopShort(pathNotReadyText())
-            return false
-        }
-        if (relay && session.focusRocketId.value != latchedTargetRid) {
-            stopShort("Focused rocket changed — no fire command sent")
-            return false
-        }
-        if (!relay && !session.telemetry.value.pwrPinOn) {
-            safe()
-            _state.update { it.copy(error = "Rocket power is off — no fire command sent") }
+        session.pyroNoFireText(target.boardId)?.let {
+            stopShort(it)
             return false
         }
         val before = lastReading()
@@ -325,14 +345,6 @@ public class PyroTestFire(
         telemetryAgeMs = 0,
     )
 
-    /**
-     * Why no fire went out at T-0 when [DeviceSession.pyroCommandPathReady]
-     * said no.  iOS twin: `PyroTestView.pathNotReadyText`; the same texts.
-     */
-    private fun pathNotReadyText(): String = session.pyroPathBlock()?.noFireText
-        ?: if (session.isBaseStation) "Rocket LoRa link not ready — no fire command sent"
-        else "Link lost before fire — no fire command sent"
-
     private fun stopShort(error: String) {
         ticker = null
         stopLoggingIfStarted()
@@ -343,7 +355,7 @@ public class PyroTestFire(
     /**
      * The out computer refused this channel's fire. The guards catch a rail
      * that is off, but not every reason is one the phone can see first (a pack
-     * too high for the board), so abort through SAFE and say why.
+     * too high for the board), so abort as STOP does and say why.
      *
      * A board that was busy says so late, after the post-fire window: that run
      * is over, but its fire never happened, so it gets the reason too, and an
@@ -425,27 +437,6 @@ public class PyroTestFire(
 
         /** How long after the fire before the re-test. */
         public const val AFTER_FIRE_S: Int = 5
-
-        /**
-         * iOS `canFire`, inverted: why FIRE is disabled, or null.  [path] is
-         * [DeviceSession.pyroPathBlock]; it comes before the rail, which is as
-         * old as the last frame.
-         */
-        public fun fireBlockOf(
-            connected: Boolean,
-            relay: Boolean,
-            powerPinOn: Boolean,
-            idShared: Boolean,
-            path: PyroPathBlock?,
-        ): FireBlock? = when {
-            !connected -> FireBlock.NOT_CONNECTED
-            path == PyroPathBlock.SENDING_FILE -> FireBlock.SENDING_FILE
-            path == PyroPathBlock.NO_TELEMETRY -> FireBlock.NO_TELEMETRY
-            // A base station has no rail signal: the relay never carries it.
-            !relay && !powerPinOn -> FireBlock.RAIL_OFF
-            idShared -> FireBlock.ID_SHARED
-            else -> null
-        }
 
         /**
          * The stand-back verdict (iOS `PyroFireVerdict.of`), from what the

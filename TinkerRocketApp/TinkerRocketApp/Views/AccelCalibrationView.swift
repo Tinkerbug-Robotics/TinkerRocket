@@ -3,7 +3,7 @@
 //  TinkerRocketApp
 //
 //  The low-g accelerometer's six-face calibration (#1629), opened from
-//  Settings → General → Calibration. On a still pad the flight computer finds
+//  Settings → Calibration. On a still pad the flight computer finds
 //  level from gravity, and a small accelerometer offset looks just like a
 //  small tilt; with GNSS correcting the attitude in flight, that false tilt
 //  becomes a heading error in the boost. Turning each board axis straight up
@@ -15,15 +15,15 @@
 //  The save goes out by itself after the sixth face; Save Again resends it.
 //  This view sends what the flow asks for, arms its timeouts and hands it the
 //  0xD1 frames. The offset is a board property that only this screen writes:
-//  it is in no rocket profile and no connect-time sync.
+//  it is none of the rocket's settings and in no connect-time sync.
 //
 //  The same windows carry the high-g's reading (a flight and out computer
 //  that send it): the screen fits it to the low-g (AccelSixFace.solveHighG),
 //  shows its scale, offset, cross-axis, fit and its own gravity fit's
 //  agreement, and saves it after the offset (80, read back with 77). The
 //  pad calibration then keeps the alignment and re-measures only the
-//  high-g's bias; a rocket profile holding this board's sensor cal gets the
-//  new bias, so its connect-time push does not put the old one back.
+//  high-g's bias; the sensor cal the app has saved for this board gets the
+//  new bias, so the phone's copy does not have the old one.
 //
 //  While the board turns, a live line names the face it is on now (from
 //  telemetry's lx/ly/lz turned back through the mounting, BLEDevice
@@ -76,9 +76,9 @@ struct AccelCalibrationView: View {
     /// flight (the post-flight lockout reads LANDED until it restarts), and
     /// measures no face during a sim.
     private var blockedReason: String? {
-        if device.isBaseStation { return "Connect to the rocket itself to calibrate it." }
+        if device.isBaseStation { return "Connect to the board itself to calibrate it." }
         guard device.isConnected, device.telemetry.pwr_pin_on else {
-            return "Connect to the rocket and power it on to calibrate it."
+            return "Connect to the board and power it on to calibrate it."
         }
         if device.telemetry.state == "INITIALIZATION" || device.telemetry.fc_boot_step != nil {
             return "Wait for the flight computer to finish starting."
@@ -87,7 +87,7 @@ struct AccelCalibrationView: View {
         case "INFLIGHT":
             return "Not while the rocket is flying."
         case "LANDED":
-            return "Locked after a flight. Power the rocket off and on to calibrate."
+            return "The rocket has landed. Restart the flight computer to calibrate."
         case "MAG_CAL":
             return "Not while a magnetometer calibration is running."
         default:
@@ -117,15 +117,26 @@ struct AccelCalibrationView: View {
     }
 
     var body: some View {
-        Form {
-            whySection
-            storedSection
-            facesSection
-            if flow.posesOpen { posesSection }
-            if let solution = flow.captures.solution { resultSection(solution) }
-            if let highG = flow.captures.highG { highGSection(highG) }
-            if let b = boardStatus { boardSection(b) }
-            clearSection
+        ScrollViewReader { page in
+            Form {
+                whySection
+                storedSection
+                facesSection
+                if flow.posesOpen { posesSection }
+                if let solution = flow.captures.solution { resultSection(solution) }
+                if let highG = flow.captures.highG { highGSection(highG) }
+                if let b = boardStatus { boardSection(b) }
+                clearSection
+            }
+            // The poses open under the faces, and take the Measure button with
+            // them: bring them on screen, once the form has their rows.
+            .onChange(of: flow.posesOpen) { open in
+                guard open else { return }
+                Task {
+                    try? await Task.sleep(for: .milliseconds(200))
+                    withAnimation { page.scrollTo(Self.overPoses, anchor: .top) }
+                }
+            }
         }
         .navigationTitle("Accelerometer Calibration")
         .navigationBarTitleDisplayMode(.inline)
@@ -280,17 +291,7 @@ struct AccelCalibrationView: View {
         // turns. The measurement still names its face from its own reading.
         let live = self.live
         return Section("Six Faces") {
-            // The Beetle's axes, drawn; any other board's, in a line
-            // (AppFeatures.beetleAxesDiagram).
-            if device.features.beetleAxesDiagram {
-                Image("BeetleBoardAxes")
-                    .resizable().scaledToFit()
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .accessibilityLabel(AccelSixFace.beetleAxesDescription)
-            } else {
-                Text(AccelSixFace.boardAxesText)
-                    .font(.caption).foregroundColor(.secondary)
-            }
+            BoardAxesView(features: device.features)
             Text("Set the board on each face in any order. The board must be still for 3 seconds while it measures each face.")
                 .font(.caption).foregroundColor(.secondary)
             ForEach(Face.allCases) { face in faceRow(face, isLive: live.face == face) }
@@ -312,17 +313,34 @@ struct AccelCalibrationView: View {
                 Button("Start Over") { flow.startOver() }
                     .font(.callout)
                     .disabled(flow.isBusy)
+                    .id(Self.overPoses)
             }
         }
     }
 
-    /// The three optional 45° poses, once the six faces are saved: the live
+    /// The row over the poses, where the page goes when they open: with their
+    /// own first row at the top, the section's title is behind the bar.
+    private static let overPoses = "over the poses"
+
+    /// The pose the board is on its target for, if any.
+    private func livePose(_ live: AccelSixFace.LiveFace) -> AccelSixFace.Pose? {
+        if case .onPose(let r) = live { return r.pose }
+        return nil
+    }
+
+    /// The three optional 45° poses, once the six faces are saved: a picture
+    /// of each (of a Beetle, as the axes picture over the faces is), the live
     /// gauge (each named axis's angle up against the 25° floor, the third
     /// against 10° of level, all green exactly when the measurement would
     /// keep it), a row per pose, and the Measure button.
     private var posesSection: some View {
         let live = self.live
         return Section(AccelSixFace.Pose.sectionTitle) {
+            if device.features.beetleAxesDiagram {
+                PosePictures(captured: Set(flow.captures.poses.keys), live: livePose(live)) { flow.showPlacement($0) }
+                // Under the picture that was tapped; the rows may end off screen.
+                placementRow
+            }
             Text(AccelSixFace.Pose.howText).font(.caption).foregroundColor(.secondary)
             if live.isExact {
                 Label(AccelSixFace.Pose.autoText, systemImage: "info.circle")
@@ -334,11 +352,16 @@ struct AccelCalibrationView: View {
             if let redo = flow.captures.solution?.redoPoseText {
                 Label(redo, systemImage: "info.circle").font(.caption).foregroundColor(.secondary)
             }
-            if let pose = flow.placementPose {
-                Label(pose.placementText, systemImage: "info.circle")
-                    .font(.callout).foregroundColor(.secondary)
-            }
+            if !device.features.beetleAxesDiagram { placementRow }
             measureBlock(live)
+        }
+    }
+
+    /// How to place the board for the pose that was tapped.
+    @ViewBuilder private var placementRow: some View {
+        if let pose = flow.placementPose {
+            Label(pose.placementText, systemImage: "info.circle")
+                .font(.callout).foregroundColor(.secondary)
         }
     }
 
@@ -393,8 +416,7 @@ struct AccelCalibrationView: View {
     /// board.
     private func poseRow(_ pose: AccelSixFace.Pose, live: AccelSixFace.LiveFace) -> some View {
         let capture = flow.captures.poses[pose]
-        var isOn = false
-        if case .onPose(let r) = live, r.pose == pose { isOn = true }
+        let isOn = livePose(live) == pose
         return Button(action: { flow.showPlacement(pose) }) {
             HStack(spacing: 12) {
                 Image(systemName: capture == nil ? "circle" : "checkmark.circle.fill")
@@ -603,14 +625,14 @@ struct AccelCalibrationView: View {
         }
     }
 
-    /// A confirmed high-g save: the active profile's sensor cal (this
-    /// board's) takes the new bias, so the connect-time push keeps it.
+    /// A confirmed high-g save: the board's saved sensor cal takes the new
+    /// bias, so the phone's copy is what the board has.
     private func highGWritten(_ w: AccelCalFlow.HighGWriteReport) {
-        guard w.confirmed, case .save(_, let bias) = w.write, let id = store.activeId,
+        guard w.confirmed, case .save(_, let bias) = w.write,
               let updated = ActiveRocketSyncer.sensorCalAfterHighGSave(
-                profileCal: store.activeProfile?.sensorCal, deviceUnitID: device.unitID, bias: bias)
+                saved: store.calibrations(of: device.unitID).sensor, bias: bias)
         else { return }
-        store.update(id) { $0.sensorCal = updated }
+        store.saveSensorCal(updated, for: device.unitID)
     }
 
     /// A save's or a clear's outcome; with no answer, a way to read it back.
@@ -791,5 +813,83 @@ private struct PoseGauge: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(row.axis) \(row.text)\(row.ok ? "" : ", not yet")")
+    }
+}
+
+/// The three 45° poses side by side, each drawn on the table with its two axes
+/// at 45° (rendered from the Beetle V3's board file, in the colours of the axes
+/// picture). A measured one is ticked, and the one the board is on now is
+/// outlined. A tap shows how to set the board, as on the pose's row. The names
+/// are text, so they grow with the phone's text size.
+struct PosePictures: View {
+    let captured: Set<AccelSixFace.Pose>
+    let live: AccelSixFace.Pose?
+    let onTap: (AccelSixFace.Pose) -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 8) {
+            ForEach(AccelSixFace.Pose.allCases) { pose in
+                Button(action: { onTap(pose) }) { tile(pose) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(pose.name). \(pose.pictureText)")
+                    .accessibilityValue(captured.contains(pose) ? "Measured" : live == pose ? "Now" : "")
+                    .accessibilityHint("Shows how to place the board for this pose")
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func tile(_ pose: AccelSixFace.Pose) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8)
+        return VStack(spacing: 4) {
+            Image(pose.picture)
+                .resizable().scaledToFit()
+                .clipShape(shape)
+                .overlay(shape.stroke(live == pose ? Color.accentColor : Color(.separator),
+                                      lineWidth: live == pose ? 3 : 0.5))
+                // The corner no axis letter is in.
+                .overlay(alignment: .bottomLeading) {
+                    if captured.contains(pose) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .foregroundStyle(.white, .green)
+                            .padding(4)
+                    }
+                }
+            Text(pose.name)
+                .font(.caption.weight(.semibold))
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+    }
+}
+
+private extension AccelSixFace.Pose {
+    /// Its picture in the asset catalog.
+    var picture: String {
+        switch self {
+        case .xy: return "BeetlePoseXY"
+        case .xz: return "BeetlePoseXZ"
+        case .yz: return "BeetlePoseYZ"
+        }
+    }
+}
+
+/// The board's axes: the Beetle's, drawn; any other board's, in a line
+/// (AppFeatures.beetleAxesDiagram). On the six-face screen, and in a board's
+/// settings beside IMU Mounting's nose axis.
+struct BoardAxesView: View {
+    let features: AppFeatures
+
+    var body: some View {
+        if features.beetleAxesDiagram {
+            Image("BeetleBoardAxes")
+                .resizable().scaledToFit()
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .accessibilityLabel(AccelSixFace.beetleAxesDescription)
+        } else {
+            Text(AccelSixFace.boardAxesText)
+                .font(.caption).foregroundColor(.secondary)
+        }
     }
 }

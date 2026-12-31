@@ -574,3 +574,55 @@ TEST(LoRaSlotFollowRandomPhase, ZeroPeriodIsHarmless)
 {
     EXPECT_EQ(lastTxForRandomPhase(1234, 0, 99), 1234u);
 }
+
+// ---- a listening turn (LoraHopSchedule.h) -------------------------------------
+
+TEST(LoRaSlotFollowSkipTurn, FreeRunningTheNextFrameIsTwoPeriodsAfterTheLast)
+{
+    State s;
+    uint32_t last = 10000;
+    ASSERT_TRUE(txDue(s, 10503, last, P));      // the pass that finds the turn due, 3 ms late
+    EXPECT_TRUE(skipTurn(s, 10503, last, P));
+    EXPECT_FALSE(txDue(s, 10999, last, P));
+    EXPECT_TRUE(txDue(s, 11000, last, P));      // on the beat, not 3 ms after it
+}
+
+TEST(LoRaSlotFollowSkipTurn, LockedTheGridStays)
+{
+    State s;
+    recordTx(s, 7, 10000);
+    uint32_t last = 10000;
+    ASSERT_EQ(applyAdjust(s, 7, 40, 10010, last, P).result, AdjustResult::Locked);
+    ASSERT_EQ(s.next_due_ms, 10540u);
+    EXPECT_TRUE(skipTurn(s, 10542, last, P));
+    EXPECT_EQ(s.next_due_ms, 11040u);
+    // An adjust in the turn: the next frame still comes half a period after the
+    // turn began at the earliest, so the base station's command is not cut short.
+    ASSERT_EQ(applyAdjust(s, 7, 140, 10600, last, P).result, AdjustResult::Locked);
+    EXPECT_EQ(s.next_due_ms, 11140u);
+}
+
+TEST(LoRaSlotFollowSkipTurn, AStallThatAteTheTurnSkipsNothing)
+{
+    State s;
+    uint32_t last = 10000;
+    EXPECT_TRUE(skipTurn(s, 10999, last, P));
+    last = 10000;
+    EXPECT_FALSE(skipTurn(s, 11000, last, P));   // the frame after it is due
+    EXPECT_EQ(last, 10000u);
+    EXPECT_TRUE(txDue(s, 11000, last, P));
+
+    recordTx(s, 7, 10000);
+    ASSERT_EQ(applyAdjust(s, 7, 0, 10010, last, P).result, AdjustResult::Locked);
+    EXPECT_FALSE(skipTurn(s, 11000, last, P));
+    EXPECT_EQ(s.next_due_ms, 10500u);
+}
+
+TEST(LoRaSlotFollowSkipTurn, WorksAcrossTheMillisWrap)
+{
+    State s;
+    uint32_t last = 0xFFFFFF00u;
+    EXPECT_TRUE(skipTurn(s, last + P, last, P));
+    EXPECT_FALSE(txDue(s, 0xFFFFFF00u + 2u * P - 1u, last, P));
+    EXPECT_TRUE(txDue(s, 0xFFFFFF00u + 2u * P, last, P));
+}

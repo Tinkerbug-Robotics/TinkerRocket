@@ -23,9 +23,9 @@ enum DeploymentKind {
     case chute
 }
 
-/// The flyer's own numbers for what a good descent looks like, from the active
-/// `RocketProfile`.  Absent when no profile is selected — the detector still
-/// reports deployments, it just cannot grade them.
+/// The flyer's own numbers for what a good descent looks like, from the
+/// rocket's settings.  Absent when it is not known which rocket it is — the
+/// detector still reports deployments, it just cannot grade them.
 struct RecoveryProfile {
     /// Expected descent rate under drogue, m/s.
     let drogueMps: Double
@@ -33,42 +33,34 @@ struct RecoveryProfile {
     let mainMps: Double
     /// AGL altitude the main is configured to fire at, metres.
     let mainDeployAglM: Double
-    /// Where the flight computer's own main channel fires, metres AGL: the
-    /// highest enabled pyro channel set to "altitude on descent".  Nil when no
+    /// Where the flight computer's own main channel fires, metres AGL
+    /// (`RocketProfile.pyroMain`).  Nil when no
     /// channel fires on altitude (motor ejection, or one charge at apogee).
     /// Unlike `mainDeployAglM`, which always holds a value, this says whether
     /// there is a main to come at all (`TouchdownPredictor`).
     let pyroMainAglM: Double?
+    /// Whether the rocket has a drogue (`Rocket.hasDrogue`).  With none its
+    /// one canopy is the main, wherever it opens.
+    let hasDrogue: Bool
 
     /// The profile stores recovery figures in feet and fps; this is SI.
     private static let metresPerFoot = 0.3048
-    /// `RocketProfile.pyroNTriggerMode` value for "altitude on descent"
-    /// (the value is then metres AGL).
-    static let altitudeOnDescentMode: UInt8 = 1
 
     init(drogueMps: Double, mainMps: Double, mainDeployAglM: Double,
-         pyroMainAglM: Double? = nil) {
+         pyroMainAglM: Double? = nil, hasDrogue: Bool = true) {
         self.drogueMps = drogueMps
         self.mainMps = mainMps
         self.mainDeployAglM = mainDeployAglM
         self.pyroMainAglM = pyroMainAglM
+        self.hasDrogue = hasDrogue
     }
 
     init(_ p: RocketProfile) {
-        let channels: [(enabled: Bool, mode: UInt8, value: Float)] = [
-            (p.pyro1Enabled, p.pyro1TriggerMode, p.pyro1TriggerValue),
-            (p.pyro2Enabled, p.pyro2TriggerMode, p.pyro2TriggerValue),
-            (p.pyro3Enabled, p.pyro3TriggerMode, p.pyro3TriggerValue),
-            (p.pyro4Enabled, p.pyro4TriggerMode, p.pyro4TriggerValue),
-        ]
-        let mainAlt = channels
-            .filter { $0.enabled && $0.mode == Self.altitudeOnDescentMode && $0.value > 0 }
-            .map { Double($0.value) }
-            .max()
         self.init(drogueMps: p.drogueRateFps * Self.metresPerFoot,
                   mainMps: p.mainRateFps * Self.metresPerFoot,
                   mainDeployAglM: p.mainDeployAltAglFt * Self.metresPerFoot,
-                  pyroMainAglM: mainAlt)
+                  pyroMainAglM: p.pyroMain?.altitudeM,
+                  hasDrogue: p.hasDrogue)
     }
 }
 
@@ -181,7 +173,7 @@ nonisolated final class DeploymentWatcher {
     ///   - altAglM: barometric altitude above the pad, metres.
     ///   - afterApogee: past apogee.  Nothing is detected before.
     ///   - landed: touchdown declared — stops the detector dead.
-    ///   - profile: expected rates, or nil when no profile is active.  Absent
+    ///   - profile: expected rates, or nil when the rocket is not known.  Absent
     ///     costs the grade, never the deployment call.
     func step(now: Date,
               altitudeRateMps: Float?,
@@ -244,12 +236,14 @@ nonisolated final class DeploymentWatcher {
 
     /// First transition above the configured main altitude is the drogue; at
     /// or below it, the main has just fired (or the vehicle is single-deploy
-    /// and this is its only canopy).  With no profile there is nothing to
-    /// compare against and the honest answer is "a chute".
+    /// and this is its only canopy).  A rocket set to have no drogue has the
+    /// one canopy, the main, however high it opens.  With no profile there is
+    /// nothing to compare against and the honest answer is "a chute".
     private func classify(altM: Double, profile: RecoveryProfile?) -> DeploymentKind {
         if phase == .first { return .main }
-        guard let main = profile?.mainDeployAglM else { return .chute }
-        return altM > main ? .drogue : .main
+        guard let profile else { return .chute }
+        if !profile.hasDrogue { return .main }
+        return altM > profile.mainDeployAglM ? .drogue : .main
     }
 
     // MARK: - Verdict

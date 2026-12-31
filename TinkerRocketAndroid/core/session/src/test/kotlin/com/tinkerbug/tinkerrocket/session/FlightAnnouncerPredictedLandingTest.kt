@@ -109,7 +109,7 @@ class FlightAnnouncerPredictedLandingTest {
         rig.waitUntil(0.9)
         assertTrue(rig.landingCalls.isEmpty(), "not before 1.5 s of silence")
         rig.waitUntil(1.1)
-        assertEquals(listOf("Predicted landing. 111 meters away"), rig.landingCalls)
+        assertEquals(listOf("Predicted landing. 111 meters north of the pad"), rig.landingCalls)
         assertTrue(rig.speech.interrupts.last(), "a landing call interrupts, like the real one")
     }
 

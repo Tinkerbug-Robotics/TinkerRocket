@@ -6,11 +6,12 @@
 > full `base-station`, is now in [`../legacy/`](../legacy/base-station/).
 
 A reduced-feature ground station. **"Mini" means fewer features, not a smaller
-board** — the outline is still base-station's 30.27 × 90.50 mm. Nothing here is
-trying to shrink; it is trying to do less.
+board** — the outline is still base-station's 30.27 × 90.50 mm (the V3 in work is 92.50 mm
+long, for its through-hole antenna jack). Nothing here is trying to shrink; it is trying to do less.
 
-Currently rev **V2**, in work. V1 was ordered on 2026-09-29
-(`tinker-base-v1.0.0`) and built; see *Status*.
+The current board is the **V2**, ordered on 2026-12-11 (`tinker-base-v2.0.0`). The first
+V2 board ran on 2026-12-24. V1 was ordered on 2026-09-29 (`tinker-base-v1.0.0`)
+and built. The design files here are the **V3**, in work since 2026-12-26; see *Status*.
 
 ## What it drops, and what it gains
 
@@ -196,6 +197,104 @@ Two things were deliberately left behind at the fork:
   nothing. See the leftovers note in [`../README.md`](../README.md).
 
 ## Status
+
+**2026-12-27: V3 in work; `J8` is placed and the radio sits left of it.** The title blocks on all
+four sheets and on the PCB say V3, so the silkscreen (`Base Station ${REVISION}`) reads V3 for the
+next order. The V2 stays at its tag. V3 has three changes so far, in work since 2026-12-26: the LoRa
+antenna connector, the top of the board re-laid out around it, and the 32 kHz crystal with its load
+caps gone. The firmware never used that crystal, so the V2 firmware build (`-DTR_BS_BOARD=5`) fits
+it.
+
+- **`J8` is a right-angle through-hole SMA jack**: Shenzhen Yiwei SMA.F.RA.TH.PCB (AliExpress item
+  2251832748605113), in place of the edge-launch CON-SMA-EDGE-S. It is the Beetle V4's `J8`: the
+  symbol `Custom:SMA-RA-TH-PCB` (same pins 1 and G1-G4, so no wire moved) and the footprint
+  `SMA_Yiwei_SMA-RA-TH-PCB_Horizontal`, with four 0.9 mm square legs on a 5.1 mm square around the
+  center pin and a 6.0 x 6.0 x 9.5 mm body. The Beetle's README gives the drawing and the hole sizes.
+  The nearest board edge is 3.95 mm in front of the center pin: that leaves the front leg pads
+  0.3 mm from the edge.
+- **`J8` sits at (63.09, 106.21) on the back, jack pointing off the top edge** (the owner's
+  2026-12-27 placement, moved to the back on 2026-12-28 for the case), and the top edge moved up
+  2.0 mm for it: the outline is 30.27 × 92.50 mm (V2: 30.27 × 90.50 mm). The front leg pads are
+  0.92 mm from the new edge. The jack's body stops 1.4 mm short of `BT2`'s outline, and its barrel
+  axis is 6.5 mm behind the board.
+- **`J8` is soldered on the front, with room round its legs for a hot iron** (2026-12-28). From the
+  edge of the leg pads, the nearest parts are `Q1` pin 4 at 2.7 mm, `L5` at 3.0 mm and the edge of
+  `U16`'s own board at 3.2 mm. `BT2`'s pad N (`B-`) is 2.3 mm from both rear legs; the holder fixes
+  it. The legs stand about 1.9 mm out of the front.
+- **The four mounting holes are a true rectangle**, 24.56 × 87.02 mm, each 2.74 mm from the top or
+  bottom edge: `H1` (50.34, 104.38), `H3` (74.90, 104.38), `H4` (50.34, 191.40) and `H2`
+  (74.90, 191.40). Against the V2, `H1` and `H3` moved up 2.02 mm into the corners, `H3` moved
+  0.07 mm left and `H2` moved down 0.4 mm; `H4` did not move. The hole pattern is no longer the V2's.
+- **The radio `U16` is below and left of the jack**, at (53.95, 117.8), turned so its antenna pad
+  faces the top edge. It moved down 4.0 mm on 2026-12-28, away from `J8`'s legs. The antenna line is
+  12.2 mm of 0.36 mm F.Cu from pad 6 to the center pin, with `L5` on the line 2.2 mm from the pad and
+  ground vias beside it. With `J8` on the back, no part of the line is under the jack's metal body;
+  under the body on B.Cu there is only ground. `C22` and `C20` sit beside the supply pad with two
+  vias to the +3V3 plane, and `R6` is right of the module. Nothing is routed under the module on
+  F.Cu; the owner's stitching puts three ground vias under its top right corner. On B.Cu the link
+  between its two `L_DI02` pads crosses under it and `L_RXEN` runs down its right edge.
+- **The radio's lines to `U3`:** `L_BUSY`, `L_MISO`, `L_MOSI`, `L_CS` and `L_SCK` leave the left
+  pads, run down the board edge on F.Cu (0.4 mm from the edge), turn east below the module and
+  drop to B.Cu at five vias. `L_DI01`, `L_RST` and `L_RXEN` go straight to B.Cu. All eight run down
+  B.Cu side by side (the owner's 2026-12-28 routing). Six rejoin the V2's runs by y = 132; `L_CS`
+  and `L_SCK`, which had their own run further right, rejoin theirs at y = 143 and 145. The GPIO map
+  is the V2's.
+- **The cell protection parts took the radio's old place**, right of the cell's negative tab:
+  `Q1`–`Q3` (turned half a turn as a group, with their tracks and ground vias), `U14`, `C33`,
+  `R55` and `R57`. On 2026-12-28 the FETs moved a further 1.8 mm down and 0.5 mm right, and the
+  `U14` group 1.8 mm down and 0.3 mm left, away from `J8`'s legs. The `B-` pour on F.Cu is redrawn
+  from `BT2`'s pad N to the three FET sources, and `VCC` reaches `R55` on a 0.2 mm F.Cu track up
+  from `S1`.
+- `FID2` moved to (54.4, 105.6); the radio covers its old place. The 27 ground vias that the
+  jack's pads, the new antenna line or the moved parts covered are gone, and the owner re-stitched
+  the ground around the jack, the antenna line and the FETs by hand, and again after the 2026-12-28
+  moves (326 vias on the board).
+- **`Y1`, `C2` and `C4` are gone** (2026-12-27): the 32.768 kHz crystal (ABS07-32.768KHZ-T) and its
+  two 22 pF load caps. The base station firmware runs the RTC on the internal RC oscillator
+  (`CONFIG_RTC_CLK_SRC_INT_RC`) and takes the Bluetooth low-power clock from the 40 MHz crystal `Y2`,
+  and the 2026-09-28 design review listed the three parts as fitted but unused. `U3`'s pins 21 and 22
+  (`XTAL_32K_P`/`XTAL_32K_N`, GPIO15 and GPIO16) are open, with no-connect flags. What goes with the
+  crystal: light sleep with a Bluetooth connection held needs it as the sleep clock, as on the
+  Beetle's out computer. On the board the three footprints and their 13 track segments on F.Cu are
+  removed and the ground pour is refilled; the ground vias around the old crystal stay as stitching.
+- Checks: with `J8` swapped, the netlist is the V2's but for `J8`'s fields (94 parts, 100 nets); ERC is
+  unchanged but for one warning less (`J8`'s old library copy); DRC goes from 30 items to 33, the new
+  ones being `J8`'s 5 unconnected items and 1 dangling track; schematic parity is clean. With `Y1`,
+  `C2` and `C4` out: 91 parts, 100 nets (two of them now the open pins); ERC loses 15 warnings and
+  gains none; DRC goes from 33 items to 28, the five gone being silkscreen overlaps at the removed
+  parts; schematic parity is clean. With `J8` placed and the top re-laid out (2026-12-27): DRC has
+  0 errors and 0 unconnected items, and 20 warnings that were there before the re-layout
+  (17 silkscreen, 2 for text on the back, 1 for the logo's library); schematic parity is clean.
+  With `J8` on the back, its legs cleared and the zones refilled (2026-12-28): the same 20 warnings,
+  0 errors, 0 unconnected items and clean schematic parity.
+- Not done: `FABRICATION-NOTES.md` still describes the V2 and its edge-launch `J8`, and nobody has
+  checked the new placement on a board or against the enclosure.
+
+**2026-12-24: the first V2 board runs** (`44:7B:30:D6:F5:10`), on `base_station` built from main
+`48b9c730` with `-DTR_BS_BOARD=5`. It arrived blank and was flashed over USB.
+
+| Part | Result |
+|---|---|
+| `U3` | ESP32-S3FH4R2 rev v0.2; `flash-id` reads `46 4016` (XMC, 4 MB) |
+| `U23` log flash | JEDEC `C8 4018`, 16 MB. The first boot formats it; the next one mounts it on the first try at 20 MHz. A flight log opened on it by itself, with nothing dropped |
+| `U24` (INA230) and `U5` | The cell reads 4.18 V. With the board running, the charge current tapered from +246 mA to +80 mA as the cell filled |
+| Cell alone | Ran for about 34 s with USB unplugged, and did not restart |
+| `U15` (BLE) | A Mac on the same bench hears it at −55 dBm; the phone app connects and changes its settings |
+| `U16` (LoRa), receiving | From a Tinker-Mantis V10 at close range, on one channel (922.5 MHz, SF8, 250 kHz): over 2,000 packets with no CRC errors, −30 to −47 dBm, SNR 12–14 dB |
+| `U16` (LoRa), sending | A relayed start and stop of the rocket's log: the rocket reported each change |
+| Channel hopping | Started when the rocket reached PRELAUNCH, over 63 of 69 channels. In the first minute: 127 packets received and one lost, just as hopping began |
+| Boot noise scan | Ran, and kept 63 of the 69 channels |
+
+A new board has no LoRa region, so its boot scan waits, and it does not transmit, until the phone
+app or a rocket gives it one.
+
+Not tested yet:
+
+- `+3V3` has not been metered. A wrong `U9` variant would put the cell's voltage on it, and nothing
+  in the log would show that (see `U9` below).
+- Range, and hopping for longer than a minute.
+- The charger's temperature limits (*Open at first article*, above).
+- The BLE antenna match, with a VNA.
 
 **2026-12-11: V2 ordered, as `tinker-base-v2.0.0`.** The board file is the owner's 2026-12-11 save,
 which routes `Net-(Q1-G1)` (the protection IC's `OD` to the three FET gates) on F.Cu, the last open
@@ -574,10 +673,10 @@ PCB caught up with the schematic on 2026-10-30; see *PCB* below.
     V2 rewrite.
   - PCB: the gerbers and the position file are not re-plotted. That waits for
     a V2 order.
-  - Firmware: not run on hardware. The V2 board header (board 5: the 4 MB
-    partition table, and the INA230 at 0x40 with a 20 mΩ shunt on
-    GPIO12/GPIO10) is merged (PR #1825), and so is logging to the external
-    NOR `U23` (PR #1828).
+  - Firmware: the V2 board header (board 5: the 4 MB partition table, and the
+    INA230 at 0x40 with a 20 mΩ shunt on GPIO12/GPIO10) is merged (PR #1825),
+    and so is logging to the external NOR `U23` (PR #1828). Both first ran on
+    hardware on 2026-12-24; see the top of *Status*.
   - `bom.csv` and `FABRICATION-NOTES.md`, which still describe V1.
 
 ### V1
@@ -605,10 +704,12 @@ Layout details worth knowing:
 **Firmware:** `tinkerrocket-idf/projects/base_station` built with
 `-DTR_BS_BOARD=4` — the pin map is `main/board/board_v4.h`, taken from this
 board's netlist: the radio over SPI on the pins in the table above, no I²C, no
-pack charger, the cell on V3's divider. It builds but has not run, because no
-board exists yet; the firmware release keeps shipping the full base station's
-V3 image in the Tinker-Base slot until a first article proves V4. The V3 image
-does not run on this board (it drives a `lora-daughterboard` over UART).
+pack charger, the cell on V3's divider. It has run on the second V1 board since
+2026-11-12 (the first died of a 6.4 V `+3V3`; see `U9` above). Firmware releases
+carry this image as `tinker-base-base_station-V4.bin`, and the V2 board's as
+`tinker-base-base_station-V5.bin`; each board takes only its own. The newest release
+on 2026-12-24, `fw-v0.1.0`, has neither, so flash a Tinker-Base over USB until the
+next one.
 
 Reviewed 2026-08-12: [`prefab-review-2026-08-12.md`](prefab-review-2026-08-12.md).
 Its "Verified correct" section is superseded: the Molex antenna and the

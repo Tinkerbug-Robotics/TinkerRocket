@@ -322,6 +322,56 @@ final class KnownDeviceStoreTests: XCTestCase {
         XCTAssertTrue(reloaded.isProvisioned("a1b2c3d4"))
     }
 
+    /// The registry is gone, or can't be read: the boards that are in rockets
+    /// get a record. Not a board that connects after that: it is still to be
+    /// set up.
+    func testBoardsAreKeptWhenThereIsNoRegistryToRead() throws {
+        for stored in [nil, Data("[{}]".utf8)] {
+            defaults.set(stored, forKey: "knownDevices.v1")
+            let store = makeStore()
+            store.keep(["a1b2c3d4", "bbbb2222"])
+            report(store, unitID: "cccc3333")
+            store.keep(["a1b2c3d4", "bbbb2222", "cccc3333"])
+            for unitID in ["a1b2c3d4", "bbbb2222"] {
+                let kept = try XCTUnwrap(makeStore().device(for: unitID))
+                XCTAssertTrue(kept.provisioned)
+                XCTAssertEqual(kept.deviceType, .rocket)
+                XCTAssertNil(kept.lastSeen)
+            }
+            XCTAssertFalse(store.isProvisioned("cccc3333"))
+        }
+    }
+
+    /// One that is read has the say about which boards there are, an empty one
+    /// too: what is not in it was forgotten.
+    func testNoBoardIsKeptWhenTheRegistryIsRead() {
+        report(makeStore())
+        makeStore().keep(["a1b2c3d4", "bbbb2222"])
+        XCTAssertEqual(makeStore().devices.map(\.unitID), ["a1b2c3d4"])
+        XCTAssertFalse(makeStore().isProvisioned("a1b2c3d4"))
+        makeStore().forget("a1b2c3d4")
+        makeStore().keep(["a1b2c3d4", "bbbb2222"])
+        XCTAssertEqual(makeStore().devices, [])
+    }
+
+    /// A record that was never read has no network ID. A device that has none
+    /// is on another network all the same.
+    func testARecordThatWasNeverReadIsOffNoNetwork() throws {
+        let store = makeStore()
+        store.keep(["a1b2c3d4"])
+        func isOff() throws -> Bool { try XCTUnwrap(store.device(for: "a1b2c3d4")).isOffNetwork(42) }
+        XCTAssertFalse(try isOff())
+        store.setNetworkID(43, for: "a1b2c3d4", pusher: nil)
+        XCTAssertTrue(try isOff(), "queued")
+        store.clearPending(for: "a1b2c3d4")
+        report(store, nid: 0)
+        XCTAssertTrue(try isOff())
+        report(store, nid: 42)
+        XCTAssertFalse(try isOff())
+        report(store, nid: 43)
+        XCTAssertTrue(try isOff())
+    }
+
     // MARK: - Scan-time type recovery (renamed devices lose the TR- prefix)
 
     func testDeviceTypeForAdvertisedName() {

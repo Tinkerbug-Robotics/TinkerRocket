@@ -33,8 +33,12 @@ final class MultiRocketWireTests: XCTestCase {
         XCTAssertNil(FirmwareStamp.mismatchLine(same), "dirty, board and bench suffixes are not a mismatch")
 
         let differ = same + [.init(label: "Pad Rocket", version: "ab12cd34-v7+20261001-0900")]
+        // #2157, T10-S8: which units, and where; no commit. Booster's is a
+        // developer's build, so nobody is called older (FirmwareMismatchTests
+        // has the rest).
         XCTAssertEqual(FirmwareStamp.mismatchLine(differ),
-                       "Firmware differs — ee4fe786: Base 1, Booster · ab12cd34: Pad Rocket")
+                       "Firmware versions differ: Base 1, Booster, and Pad Rocket are not on the same release. "
+                           + "Update them all in Settings › Firmware.")
     }
 
     func testIdentityLine_boardAndFirmware_neverWhenLastSeen() {
@@ -71,16 +75,37 @@ final class MultiRocketWireTests: XCTestCase {
         XCTAssertNil(bs.rocketConfig?.loraTxSlots, "older firmware: unknown, so never sent the command")
     }
 
-    func testSlotCommand_isDesiredStateWithALocalEcho() {
+    /// Always on, with no switch (user 2026-12-28): a base station that reports
+    /// them off is told to turn them on, once per connection.
+    func testABaseStationWithItsSlotsOffIsTurnedOn() {
         let bs = BLEDevice(peripheral: nil, name: "TR-B-Test")
-        bs.parseTelemetryData(#"{"type":"config","lsf":8,"lts":true}"#.data(using: .utf8))
-        var sent: [(UInt8, [UInt8])] = []
-        bs.commandTap = { sent.append(($0, [UInt8]($1))) }
-        bs.sendLoRaTxSlots(false)
-        bs.sendLoRaTxSlots(true)
-        XCTAssertEqual(sent.map { $0.0 }, [82, 82], "BLE_BS_CMD_SET_TX_SLOTS — not 70, which is OTA_BEGIN")
-        XCTAssertEqual(sent.map { $0.1 }, [[0], [1]])
-        XCTAssertEqual(bs.rocketConfig?.loraTxSlots, true)
+        var sent: [[UInt8]] = []
+        bs.commandTap = { if $0 == 82 { sent.append([$0] + $1) } }
+        func report(_ lts: String) {
+            bs.parseTelemetryData(#"{"type":"config","lsf":8\#(lts)}"#.data(using: .utf8))
+        }
+        report("")
+        report(#","lts":true"#)
+        XCTAssertEqual(sent, [], "not to firmware from before them, nor where they are on")
+        report(#","lts":false"#)
+        XCTAssertEqual(sent, [[82, 1]], "BLE_BS_CMD_SET_TX_SLOTS — not 70, which is OTA_BEGIN")
+        report(#","lts":false"#)
+        XCTAssertEqual(sent.count, 1, "once: it did not take it")
+        bs.onDisconnect()
+        report(#","lts":false"#)
+        XCTAssertEqual(sent.count, 2, "and again on the next connection")
+
+        // Its name need not say what it is: its identity does, after its config.
+        let unnamed = BLEDevice(peripheral: nil, name: "Unknown")
+        unnamed.commandTap = { if $0 == 82 { sent.append([$0] + $1) } }
+        unnamed.parseTelemetryData(#"{"type":"config","lsf":8,"lts":false}"#.data(using: .utf8))
+        XCTAssertEqual(sent.count, 2)
+        unnamed.parseTelemetryData(#"{"type":"config_identity","uid":"b5","un":"BS","nid":1,"dt":"B"}"#.data(using: .utf8))
+        XCTAssertEqual(sent.count, 3)
+
+        let rocket = BLEDevice(peripheral: nil, name: "TR-R-Test")
+        rocket.commandTap = { cmd, _ in XCTAssertNotEqual(cmd, 82, "slots are the base station's to run") }
+        rocket.parseTelemetryData(#"{"type":"config","lsf":8,"lts":false}"#.data(using: .utf8))
     }
 
     // MARK: - Demo: three rockets, wired into the fleet
@@ -115,14 +140,22 @@ final class MultiRocketWireTests: XCTestCase {
                 RocketKey(networkID: 7, rocketID: 2),
                 RocketKey(networkID: 7, rocketID: 3)])
         }
-        let pins = MapView.rocketPins(for: fleet.dashboardRockets, fixes: fleet.lastValidRocketFixes,
+        // Hidden from the dashboard, a rocket keeps its pin.
+        fleet.hiddenRocketKeys = [RocketKey(networkID: 7, rocketID: 3)]
+        XCTAssertEqual(fleet.dashboardRockets.count, 2)
+        let pins = MapView.rocketPins(for: fleet.scopedRockets, fixes: fleet.lastValidRocketFixes,
                                       focused: RocketKey(networkID: 7, rocketID: 1)) { _ in nil }
         XCTAssertEqual(pins.map(\.title).sorted(), ["Booster", "Dart", "Pad Rocket"])
         XCTAssertEqual(pins.filter(\.focused).map(\.title), ["Booster"])
 
-        // The virtual base station answers the slot switch like the firmware.
+        // The virtual base station has its slots on, and moves with its
+        // rockets to another channel, like the firmware.
         XCTAssertEqual(bs.rocketConfig?.loraTxSlots, true)
-        bs.sendLoRaTxSlots(false)
-        XCTAssertEqual(bs.rocketConfig?.loraTxSlots, false)
+        bs.sendLoRaHopDisabled(true)
+        XCTAssertTrue(bs.autoApplyFrequency(920.5))
+        XCTAssertEqual(bs.frequencyMove?.failed, false)
+        try await waitUntil("the move") { bs.frequencyMove == nil }
+        XCTAssertEqual(bs.rocketConfig?.loraFreqMHz, 920.5)
+        XCTAssertEqual(bs.rocketConfig?.loraHopDisabled, true, "still a fixed channel")
     }
 }

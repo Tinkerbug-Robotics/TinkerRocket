@@ -6,6 +6,7 @@ import XCTest
 /// its position and once-a-second raw measurements with the 8k rates open
 /// ("Reduced"). The out computer reports the setting as the config frame's
 /// "glog" and moves "irmax" with it, which the rate menu already follows.
+@MainActor
 final class GnssLogSettingTests: XCTestCase {
 
     private func makeRocket() -> BLEDevice {
@@ -77,16 +78,14 @@ final class GnssLogSettingTests: XCTestCase {
         var p = RocketProfile.makeDefault(name: "Goblin")
         var cfg = RocketConfig()
         cfg.gnssLogSetting = RocketProfile.gnssLogReduced
-        let changed = ActiveRocketSyncer.adopt(&p, from: cfg)
-        XCTAssertTrue(changed.contains(ActiveRocketSyncer.groupGnssLog))
+        XCTAssertTrue(BoardRig.read(&p, from: cfg).contains(.gnssLog))
         XCTAssertEqual(p.gnssLogSetting, RocketProfile.gnssLogReduced)
     }
 
-    func testARocketThatDoesNotReportItLeavesTheProfileAlone() {
+    func testARocketThatDoesNotReportItLeavesTheSettingAlone() {
         var p = RocketProfile.makeDefault(name: "Goblin")
         p.gnssLogSetting = RocketProfile.gnssLogReduced
-        let changed = ActiveRocketSyncer.adopt(&p, from: RocketConfig())
-        XCTAssertFalse(changed.contains(ActiveRocketSyncer.groupGnssLog))
+        XCTAssertFalse(BoardRig.read(&p, from: RocketConfig()).contains(.gnssLog))
         XCTAssertEqual(p.gnssLogSetting, RocketProfile.gnssLogReduced)
     }
 
@@ -101,6 +100,15 @@ final class GnssLogSettingTests: XCTestCase {
         XCTAssertEqual(sent.first?.1, Data([1]))
         // The cached readback follows at once, like the other config senders.
         XCTAssertEqual(rocket.rocketConfig?.gnssLogSetting, RocketProfile.gnssLogReduced)
+    }
+
+    /// Firmware without the setting ignores the command. The picker stays
+    /// locked, and its footer goes on asking for an update.
+    func testSendingItUnlocksNothingOnFirmwareWithoutIt() {
+        let rocket = makeRocket()
+        feed(rocket, #"{"type":"config","irate":0,"irmax":3840}"#)
+        rocket.sendGnssLogConfig(RocketProfile.gnssLogReduced)
+        XCTAssertNil(rocket.rocketConfig?.gnssLogSetting)
     }
 
     // MARK: - The caption (user 2026-11-30: the selected setting's IMU limit first, then the two modes)

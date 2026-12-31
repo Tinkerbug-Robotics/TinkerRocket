@@ -8,6 +8,11 @@ import XCTest
 /// `timeScale = 1/200` (5 s → 25 ms), so the cases finish in milliseconds
 /// while exercising the production windows and their relative ordering.
 ///
+/// The windows pass in real time, whatever holds the test up. So the scripted
+/// link answers a begin itself: a test that did it by hand had 25 ms for it,
+/// and one pause of a CI machine was longer. A case that has to act by hand
+/// inside one of the short windows runs at 1/50.
+///
 /// Deliberate divergences from the Kotlin twin, both structural:
 /// - Wire-byte assertions (chunk framing, begin layout) stay Android-side —
 ///   here the seam records ARGUMENTS; the byte encoding lives in BLEDevice
@@ -21,12 +26,21 @@ final class OTASessionFlowTests: XCTestCase {
 
     final class ScriptedLink: OTALink {
         var isConnected = true
+        var isBaseStation = false
         var otaStatus: OTAStatusUpdate?
         var otaMaxChunkSize = 507          // MTU 517 parity with the Kotlin rig
         var firmwareVersion: String
         var fcFirmwareVersion: String
 
-        var beginCalls: [(targetIsFC: Bool, totalSize: UInt32, sha256: Data)] = []
+        /// `cached` is the status the session could still read as it sent the
+        /// begin.
+        var beginCalls: [(targetIsFC: Bool, totalSize: UInt32, sha256: Data,
+                          cached: OTAStatusUpdate?)] = []
+        /// When the first begin was sent, to measure its window from.
+        var beginAt: Date?
+        /// What the device says as soon as a begin reaches it. nil: nothing.
+        var answerToBegin: OTAStatusUpdate? =
+            OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         var chunks: [(offset: UInt32, data: Data, isLast: Bool)] = []
         var finishCount = 0
         var abortCount = 0
@@ -49,7 +63,9 @@ final class OTASessionFlowTests: XCTestCase {
         }
 
         func sendOtaBegin(targetIsFC: Bool, totalSize: UInt32, sha256: Data) {
-            beginCalls.append((targetIsFC, totalSize, sha256))
+            beginCalls.append((targetIsFC, totalSize, sha256, otaStatus))
+            if beginAt == nil { beginAt = Date() }
+            if let answerToBegin { otaStatus = answerToBegin }
         }
         func sendOtaChunk(offset: UInt32, data: Data, isLast: Bool) async throws {
             chunks.append((offset, data, isLast))
@@ -81,9 +97,9 @@ final class OTASessionFlowTests: XCTestCase {
         init(_ link: ScriptedLink?) { self.link = link }
     }
 
-    private func makeSession(_ box: LinkBox) -> OTASession {
+    private func makeSession(_ box: LinkBox, speed: Double = 200) -> OTASession {
         let s = OTASession(linkLookup: { box.link })
-        s.timeScale = 1.0 / 200.0
+        s.timeScale = 1.0 / speed
         return s
     }
 
@@ -120,27 +136,35 @@ final class OTASessionFlowTests: XCTestCase {
     }
 
     private func failureReason(_ s: OTASession.State) -> String? {
-        if case .failed(let reason) = s { return reason }
+        if case .failed(let reason, _) = s { return reason }
         return nil
     }
+
+    /// The unit's own word and the byte counts, under the sentence (#2157, GAP-U7).
+    private func failureDetail(_ s: OTASession.State) -> String? {
+        if case .failed(_, let detail) = s { return detail }
+        return nil
+    }
+
+    private let cancelled = UpdateFailureText.cancelled(.outComputer, whileChecking: false).message
+    /// The unit may have finished first: only its version settles which firmware it runs.
+    private let cancelledWhileChecking = UpdateFailureText.cancelled(.outComputer, whileChecking: true).message
 
     // MARK: - Happy path
 
     func testFullFlow_beginChunksFinishRebootReconnect_verifies() async throws {
         let link = ScriptedLink(firmwareVersion: "v1-old")
         let box = LinkBox(link)
-        let session = makeSession(box)
+        let session = makeSession(box, speed: 50)
         let img = image(1500)
 
         session.start(data: img)
-        try await waitUntil("OTA_BEGIN") { link.beginCalls.count == 1 }
+        try await waitUntil("begin, chunk pump + finish") { link.finishCount == 1 }
+        XCTAssertEqual(link.beginCalls.count, 1)
         XCTAssertEqual(link.beginCalls[0].targetIsFC, false)
         XCTAssertEqual(link.beginCalls[0].totalSize, 1500)
         XCTAssertEqual(link.beginCalls[0].sha256.count, 32)
         XCTAssertEqual(session.preFlashFirmwareVersion, "v1-old")
-
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
-        try await waitUntil("chunk pump + finish") { link.finishCount == 1 }
 
         // 1500 B at 507 B/chunk → offsets 0/507/1014, isLast only on the tail,
         // and the reassembled payloads are the original image in order.
@@ -171,8 +195,9 @@ final class OTASessionFlowTests: XCTestCase {
     /// run ends.
     func testAwaitsRebootReconnect_onlyWhileALocalFlashWaitsForItsReboot() async throws {
         let link = ScriptedLink(firmwareVersion: "v1-old")
+        link.answerToBegin = nil
         let box = LinkBox(link)
-        let session = makeSession(box)
+        let session = makeSession(box, speed: 50)
         XCTAssertFalse(session.awaitsRebootReconnect, "idle")
 
         session.start(data: image(600))
@@ -198,8 +223,6 @@ final class OTASessionFlowTests: XCTestCase {
         let link = ScriptedLink(firmwareVersion: "oc-v1", fcFirmwareVersion: "fc-v1")
         let session = makeSession(LinkBox(link))
         session.start(data: espImage("fc-v2"), targetIsFC: true)
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("finish") { link.finishCount == 1 }
         link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
         try await waitUntil("FC rebooting") { session.state == .rebooting }
@@ -211,10 +234,8 @@ final class OTASessionFlowTests: XCTestCase {
     /// stops at its next attempt.
     func testAwaitsRebootReconnect_closesOnCancel() async throws {
         let link = ScriptedLink(firmwareVersion: "v1-old")
-        let session = makeSession(LinkBox(link))
+        let session = makeSession(LinkBox(link), speed: 50)
         session.start(data: image(600))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("finish") { link.finishCount == 1 }
         link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
         try await waitUntil("rebooting") { session.state == .rebooting }
@@ -235,12 +256,10 @@ final class OTASessionFlowTests: XCTestCase {
     func testAfterAReconnect_aNewlyPickedImageCanBeFlashed() async throws {
         let oldLink = ScriptedLink(firmwareVersion: "oc-v1", fcFirmwareVersion: "fc-v1")
         let box = LinkBox(oldLink)
-        let session = makeSession(box)
+        let session = makeSession(box, speed: 50)
 
         // The OC flash, through the reboot it causes.
         session.start(data: espImage("oc-v2"))
-        try await waitUntil("OC begin") { oldLink.beginCalls.count == 1 }
-        oldLink.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("OC finish") { oldLink.finishCount == 1 }
         oldLink.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
         try await waitUntil("OC rebooting") { session.state == .rebooting }
@@ -255,11 +274,9 @@ final class OTASessionFlowTests: XCTestCase {
         XCTAssertEqual(session.state, .idle)
 
         session.start(data: espImage("fc-v2"), targetIsFC: true)
-        try await waitUntil("FC begin on the new link") { newLink.beginCalls.count == 1 }
-        XCTAssertEqual(newLink.beginCalls[0].targetIsFC, true)
+        try await waitUntil("FC finish on the new link") { newLink.finishCount == 1 }
+        XCTAssertEqual(newLink.beginCalls.map(\.targetIsFC), [true])
         XCTAssertEqual(session.preFlashFirmwareVersion, "fc-v1")
-        newLink.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
-        try await waitUntil("FC finish") { newLink.finishCount == 1 }
         newLink.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
         try await waitUntil("FC rebooting") { session.state == .rebooting }
         // The OC stays up while the FC reboots behind it, and relays its new version.
@@ -277,11 +294,9 @@ final class OTASessionFlowTests: XCTestCase {
     func testRollback_sameVersionBack_reportsRollbackNotSuccess() async throws {
         let link = ScriptedLink(firmwareVersion: "v1-old")
         let box = LinkBox(link)
-        let session = makeSession(box)
+        let session = makeSession(box, speed: 50)
 
         session.start(data: image(600))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("finish") { link.finishCount == 1 }
         link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
         try await waitUntil("rebooting") { session.state == .rebooting }
@@ -308,8 +323,6 @@ final class OTASessionFlowTests: XCTestCase {
 
         // Flash the FC an image carrying exactly the version it already runs.
         session.start(data: espImage(v), targetIsFC: true)
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("finish") { link.finishCount == 1 }
         link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
 
@@ -325,11 +338,9 @@ final class OTASessionFlowTests: XCTestCase {
     func testRealImage_deviceBackOnOldVersion_stillReportsRollback() async throws {
         let link = ScriptedLink(firmwareVersion: "v1-old")
         let box = LinkBox(link)
-        let session = makeSession(box)
+        let session = makeSession(box, speed: 50)
 
         session.start(data: espImage("v2-new"))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("finish") { link.finishCount == 1 }
         link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
         try await waitUntil("rebooting") { session.state == .rebooting }
@@ -359,8 +370,6 @@ final class OTASessionFlowTests: XCTestCase {
         let link = ScriptedLink(firmwareVersion: "oc-v1", fcFirmwareVersion: "unknown")
         let session = makeSession(LinkBox(link))
         session.start(data: espImage("fc-v2"), targetIsFC: true)
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("finish") { link.finishCount == 1 }
         link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
         try await waitUntil("verdict") { Self.isOutcome(session.state) }
@@ -374,8 +383,6 @@ final class OTASessionFlowTests: XCTestCase {
         let link = ScriptedLink(firmwareVersion: "oc-v1", fcFirmwareVersion: "fc-v1")
         let session = makeSession(LinkBox(link))
         session.start(data: espImage("fc-v2"), targetIsFC: true)
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("finish") { link.finishCount == 1 }
         link.fcFirmwareVersion = "unknown"
         link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
@@ -389,8 +396,6 @@ final class OTASessionFlowTests: XCTestCase {
         let link = ScriptedLink(firmwareVersion: "oc-v1", fcFirmwareVersion: "unknown")
         let session = makeSession(LinkBox(link))
         session.start(data: espImage("fc-v2"), targetIsFC: true)
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("finish") { link.finishCount == 1 }
         link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
         try await waitUntil("FC rebooting") { session.state == .rebooting }
@@ -405,14 +410,13 @@ final class OTASessionFlowTests: XCTestCase {
     /// grows with the image: 32 s for this one.
     func testFcBegin_aLargeImageGetsTheLongerWindow() async throws {
         let link = ScriptedLink()
+        link.answerToBegin = nil
         let session = makeSession(LinkBox(link))
         session.start(data: image(3_082_656), targetIsFC: true)
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        let waitStarted = Date()
         try await waitUntil("FC begin timeout") { self.failureReason(session.state) != nil }
         // 32 s is 160 ms scaled; the 20 s floor would have ended it at 100 ms.
-        // A lower bound only, so a slow runner cannot fail it.
-        XCTAssertGreaterThan(Date().timeIntervalSince(waitStarted), 0.15,
+        // A lower bound from the begin itself, so a slow runner cannot fail it.
+        XCTAssertGreaterThan(Date().timeIntervalSince(try XCTUnwrap(link.beginAt)), 0.15,
                              "the 20 s floor must not cut off a 3 MB image's erase")
         let reason = failureReason(session.state) ?? ""
         XCTAssertTrue(reason.contains("within 32s"), "reports the window it waited: \(reason)")
@@ -426,12 +430,13 @@ final class OTASessionFlowTests: XCTestCase {
         let session = makeSession(box)
 
         session.start(data: image(200_000))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
-
         try await waitUntil("pump failure") { self.failureReason(session.state) != nil }
-        let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("bad_offset"), "surfaces the firmware token: \(reason)")
+        // #2157, GAP-U7: a sentence, with the firmware's word under it.
+        XCTAssertEqual(failureReason(session.state),
+                       "The transfer stopped part-way. The out computer keeps the firmware it had. "
+                           + "Keep the phone next to the rocket and try again.")
+        let detail = failureDetail(session.state) ?? ""
+        XCTAssertTrue(detail.hasPrefix("Transfer refused: bad_offset, "), "keeps the firmware token: \(detail)")
         XCTAssertGreaterThanOrEqual(link.abortCount, 1, "abort sent on the failure path")
         XCTAssertLessThan(link.chunks.count, 10, "pump stopped near the rejection")
     }
@@ -457,18 +462,20 @@ final class OTASessionFlowTests: XCTestCase {
         let session = makeSession(LinkBox(link))
 
         session.start(data: image(200_000), targetIsFC: true)
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        XCTAssertTrue(link.beginCalls[0].targetIsFC, "the relay path, not a local OC OTA")
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
-
         try await waitUntil("pump failure") { self.failureReason(session.state) != nil }
+        XCTAssertTrue(link.beginCalls[0].targetIsFC, "the relay path, not a local OC OTA")
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("fc_image_identity_mismatch"),
-                      "the FC's own token, not a generic failure: \(reason)")
-        XCTAssertTrue(reason.contains("220 of 200000 B"),
+        let detail = failureDetail(session.state) ?? ""
+        // #2157, GAP-U7: what the word means, in a sentence.
+        XCTAssertEqual(reason, UpdateFailureText.transferRefused(
+            .flightComputer, err: "fc_image_identity_mismatch", took: 220, total: 200_000).message)
+        XCTAssertTrue(reason.contains("firmware for something else"), reason)
+        XCTAssertTrue(detail.contains("fc_image_identity_mismatch"),
+                      "the FC's own token, not a generic failure: \(detail)")
+        XCTAssertTrue(detail.contains("220 of 200000 B"),
                       "carries how little was accepted — a partial transfer and a "
-                      + "corrupt full one are different faults: \(reason)")
-        XCTAssertFalse(reason.contains("did not finalize"),
+                      + "corrupt full one are different faults: \(detail)")
+        XCTAssertFalse(reason.contains("did not confirm"),
                        "the timeout wording is exactly what #1267 was filed for: \(reason)")
         XCTAssertEqual(link.finishCount, 0, "a refused image never reaches FINISH")
         XCTAssertGreaterThanOrEqual(link.abortCount, 1, "abort sent on the failure path")
@@ -504,9 +511,6 @@ final class OTASessionFlowTests: XCTestCase {
         let session = makeSession(LinkBox(link))
 
         session.start(data: image(1500), targetIsFC: true)
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
-
         try await waitUntil("finish failure") { self.failureReason(session.state) != nil }
         let decidedIn = Date().timeIntervalSince(try XCTUnwrap(link.finishAt))
         let reason = failureReason(session.state) ?? ""
@@ -519,10 +523,12 @@ final class OTASessionFlowTests: XCTestCase {
         XCTAssertLessThan(decidedIn, 0.1,
                           "decided \(decidedIn)s after FINISH — the 300 ms scaled window "
                           + "means awaitFinish waited the refusal out instead of reading it")
-        XCTAssertTrue(reason.contains("fc_image_identity_mismatch"),
-                      "the token survives the late arrival: \(reason)")
-        XCTAssertTrue(reason.contains("220 of 1500 B"), reason)
-        XCTAssertFalse(reason.contains("did not finalize"),
+        let detail = failureDetail(session.state) ?? ""
+        XCTAssertTrue(detail.contains("fc_image_identity_mismatch"),
+                      "the token survives the late arrival: \(detail)")
+        XCTAssertTrue(detail.contains("220 of 1500 B"), detail)
+        XCTAssertTrue(reason.contains("firmware for something else"), reason)
+        XCTAssertFalse(reason.contains("did not confirm"),
                        "burning the 60 s window and then blaming no-progress is "
                        + "the #1425 failure mode: \(reason)")
         XCTAssertGreaterThanOrEqual(link.abortCount, 1, "abort sent on the failure path")
@@ -530,13 +536,14 @@ final class OTASessionFlowTests: XCTestCase {
 
     func testBeginNotAccepted_timesOutWithoutPumping() async throws {
         let link = ScriptedLink()
+        link.answerToBegin = nil
         let session = makeSession(LinkBox(link))
 
         session.start(data: image(600))
         try await waitUntil("begin timeout") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("OTA_BEGIN"), reason)
-        XCTAssertTrue(reason.contains("5s"), "reports the UNSCALED local window: \(reason)")
+        XCTAssertEqual(reason, UpdateFailureText.startNotAnswered(.outComputer, timeoutS: 5).message,
+                       "reports the UNSCALED local window")
         XCTAssertEqual(link.chunks.count, 0, "no chunks before the firmware says ready")
         XCTAssertGreaterThanOrEqual(link.abortCount, 1,
             "a begin the device never answered is aborted, so a session it may have opened is closed (#1049)")
@@ -549,17 +556,61 @@ final class OTASessionFlowTests: XCTestCase {
         // fails fast on that status, so the message must carry the token —
         // the timeout wording would hide the one thing the firmware said.
         let link = ScriptedLink()
+        link.answerToBegin = OTAStatusUpdate(state: .verifyFailed, bytes: 0,
+                                             err: "inflight_refused", fw: nil)
         let session = makeSession(LinkBox(link))
 
         session.start(data: image(600))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .verifyFailed, bytes: 0,
-                                         err: "inflight_refused", fw: nil)
-
         try await waitUntil("begin refusal") { self.failureReason(session.state) != nil }
-        XCTAssertEqual(failureReason(session.state), "Device refused OTA_BEGIN: inflight_refused")
+        // #2157, GAP-U2: in plain words, not the board's own word for it.
+        XCTAssertEqual(failureReason(session.state),
+                       RocketUpdateText.boardRefusal(err: "inflight_refused", isBaseStation: false))
         XCTAssertEqual(link.chunks.count, 0, "no chunks after a refused begin")
         XCTAssertGreaterThanOrEqual(link.abortCount, 1, "every failure exit after OTA_BEGIN aborts (#1049)")
+    }
+
+    /// A word the app has no sentence for is shown as it came: it is for
+    /// whoever built the image.
+    func testBeginRefused_forAnotherReasonKeepsTheBoardsWord() async throws {
+        let link = ScriptedLink()
+        link.answerToBegin = OTAStatusUpdate(state: .verifyFailed, bytes: 0, err: "bad_target", fw: nil)
+        let session = makeSession(LinkBox(link))
+
+        session.start(data: image(600))
+        try await waitUntil("begin refusal") { self.failureReason(session.state) != nil }
+        // #2157, GAP-U7: once "Device refused OTA_BEGIN: bad_target".
+        XCTAssertEqual(failureReason(session.state),
+                       "The out computer did not start the update, and keeps the firmware it had. Try again.")
+        XCTAssertEqual(failureDetail(session.state), "Start refused: bad_target")
+    }
+
+    /// A base station refuses for a rocket it hears, and the sentence says so.
+    func testBeginRefused_byABaseStationNamesTheRocketItHears() async throws {
+        let link = ScriptedLink()
+        link.isBaseStation = true
+        link.answerToBegin = OTAStatusUpdate(state: .verifyFailed, bytes: 0,
+                                             err: "inflight_refused", fw: nil)
+        let session = makeSession(LinkBox(link))
+
+        session.start(data: image(600))
+        try await waitUntil("begin refusal") { self.failureReason(session.state) != nil }
+        let reason = try XCTUnwrap(failureReason(session.state))
+        XCTAssertEqual(reason, RocketUpdateText.boardRefusal(err: "inflight_refused", isBaseStation: true))
+        XCTAssertTrue(reason.hasPrefix("The base station refused the update"), reason)
+    }
+
+    /// The rocket launched during the transfer: the board refuses the finish
+    /// and discards what it took (#1106). The same sentence, not "Verify failed".
+    func testFinishRefusedInFlight_saysSoInPlainWords() async throws {
+        let link = ScriptedLink()
+        link.failAtFinish = true
+        link.failErr = "inflight_refused"
+        let session = makeSession(LinkBox(link))
+
+        session.start(data: image(600))
+        try await waitUntil("finish refusal") { self.failureReason(session.state) != nil }
+        XCTAssertEqual(failureReason(session.state),
+                       RocketUpdateText.boardRefusal(err: "inflight_refused", isBaseStation: false))
     }
 
     // MARK: - #1049: the cached status must not outlive the run
@@ -574,14 +625,15 @@ final class OTASessionFlowTests: XCTestCase {
         let session = makeSession(LinkBox(link))
 
         session.start(data: image(600))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("finish") { link.finishCount == 1 }
         let abortsBefore = link.abortCount
         link.otaStatus = OTAStatusUpdate(state: .verifyFailed, bytes: 600, err: "sha_mismatch", fw: nil)
         try await waitUntil("verify failure") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("sha_mismatch"), reason)
+        // #2157, GAP-U7: a sentence, with the firmware's word under it.
+        XCTAssertEqual(reason, UpdateFailureText.checkFailed(.outComputer, err: "sha_mismatch",
+                                                             took: 600, total: 600).message)
+        XCTAssertEqual(failureDetail(session.state), "Check failed: sha_mismatch, 600 of 600 B taken")
         XCTAssertEqual(link.abortCount, abortsBefore + 1,
                        "a finish-stage failure tells the device the session is over")
 
@@ -589,11 +641,8 @@ final class OTASessionFlowTests: XCTestCase {
         // stale verify_failed is still the last status this session saw.
         session.reset()
         session.start(data: image(600))
-        try await waitUntil("second begin") { link.beginCalls.count == 2 }
-        XCTAssertNil(link.otaStatus, "cache forgotten at OTA_BEGIN")
-        XCTAssertNil(failureReason(session.state), "still waiting, not failed in 0 ms")
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("second finish") { link.finishCount == 2 }
+        XCTAssertNil(link.beginCalls[1].cached, "cache forgotten at OTA_BEGIN")
         XCTAssertEqual(session.state, .verifying, "the second run pumped and finished")
     }
 
@@ -602,19 +651,17 @@ final class OTASessionFlowTests: XCTestCase {
         // flight (#1106) and is retried on the same connection after landing
         // must wait for the new verdict, not replay the old one.
         let link = ScriptedLink()
+        link.answerToBegin = OTAStatusUpdate(state: .verifyFailed, bytes: 0, err: "inflight_refused", fw: nil)
         let session = makeSession(LinkBox(link))
 
         session.start(data: image(600))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .verifyFailed, bytes: 0, err: "inflight_refused", fw: nil)
         try await waitUntil("refusal") { self.failureReason(session.state) != nil }
 
+        link.answerToBegin = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         session.reset()
         session.start(data: image(600))
-        try await waitUntil("second begin") { link.beginCalls.count == 2 }
-        XCTAssertNil(failureReason(session.state), "still waiting, not failed in 0 ms")
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("second finish") { link.finishCount == 1 }
+        XCTAssertNil(link.beginCalls[1].cached, "cache forgotten at OTA_BEGIN")
         XCTAssertEqual(session.state, .verifying)
     }
 
@@ -623,18 +670,14 @@ final class OTASessionFlowTests: XCTestCase {
         let session = makeSession(LinkBox(link))
 
         session.start(data: image(600))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
-        try await waitUntil("verifying") { session.state == .verifying }
-
         try await waitUntil("finish timeout") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("finalize"), reason)
+        XCTAssertTrue(reason.contains("did not confirm the file"), reason)
         // Read the window from the table rather than repeating the number: it
         // has now moved twice (#627 stretched the FC path, #773 the local one),
         // and a literal here fails the build for the wrong reason each time.
         let localFinish = Int(OTATimeouts.seconds(.finish, targetIsFC: false))
-        XCTAssertTrue(reason.contains("\(localFinish)s"),
+        XCTAssertTrue(reason.contains("\(localFinish) s"),
                       "local finish window in the message: \(reason)")
         XCTAssertGreaterThanOrEqual(link.abortCount, 1, "a finish the device never answered is aborted (#1049)")
     }
@@ -663,8 +706,6 @@ final class OTASessionFlowTests: XCTestCase {
         let session = makeSession(LinkBox(link))
 
         session.start(data: image(600))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("verifying") { session.state == .verifying }
 
         var written = 100_000
@@ -689,8 +730,6 @@ final class OTASessionFlowTests: XCTestCase {
         let session = makeSession(LinkBox(link))
 
         session.start(data: image(600))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("verifying") { session.state == .verifying }
 
         for _ in 0..<3 {
@@ -710,8 +749,6 @@ final class OTASessionFlowTests: XCTestCase {
         let session = makeSession(LinkBox(link))
 
         session.start(data: image(600))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("verifying") { session.state == .verifying }
 
         // Sit most of the budget, then prove we are alive.
@@ -736,13 +773,9 @@ final class OTASessionFlowTests: XCTestCase {
         let session = makeSession(LinkBox(link))
 
         session.start(data: image(600))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
-        try await waitUntil("verifying") { session.state == .verifying }
-
         try await waitUntil("finish timeout") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("no progress"),
+        XCTAssertTrue(reason.contains("did not confirm the file"),
                       "says the device never reported: \(reason)")
     }
 
@@ -754,14 +787,12 @@ final class OTASessionFlowTests: XCTestCase {
         let session = makeSession(LinkBox(link))
 
         session.start(data: image(600))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("verifying") { session.state == .verifying }
         link.otaStatus = OTAStatusUpdate(state: .verifying, bytes: 0, err: nil, fw: nil)
 
         try await waitUntil("finish timeout") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("verifying"),
+        XCTAssertTrue(reason.contains("began checking the file and then stopped answering"),
                       "names what the device last said: \(reason)")
     }
 
@@ -770,33 +801,30 @@ final class OTASessionFlowTests: XCTestCase {
         // the 15 s local window expired — the FC finished and ran the new
         // image, but the app had already declared failure.
         let link = ScriptedLink()
-        let session = makeSession(LinkBox(link))
+        let session = makeSession(LinkBox(link), speed: 50)
 
         session.start(data: image(600), targetIsFC: true)
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        XCTAssertEqual(link.beginCalls[0].targetIsFC, true)
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("verifying") { session.state == .verifying }
+        XCTAssertEqual(link.beginCalls[0].targetIsFC, true)
 
-        // Sit past the LOCAL window (15 s → 75 ms scaled, wait 120 ms):
+        // Sit past the LOCAL window (45 s → 900 ms at this speed, wait 1 s):
         // a relayed flash must not be cut off by it.
-        try await Task.sleep(nanoseconds: 120_000_000)
+        try await Task.sleep(nanoseconds: 1_000_000_000)
         XCTAssertEqual(session.state, .verifying,
                        "the local finish window must not cut off a relayed flash")
 
         try await waitUntil("FC finish timeout") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("60s"), "reports the FC window it actually waited: \(reason)")
+        XCTAssertTrue(reason.contains("60 s"), "reports the FC window it actually waited: \(reason)")
+        XCTAssertTrue(reason.hasPrefix("The flight computer "), "and names the computer: \(reason)")
     }
 
     func testNeverReconnects_failsWithPowerCycleHint() async throws {
         let link = ScriptedLink()
         let box = LinkBox(link)
-        let session = makeSession(box)
+        let session = makeSession(box, speed: 50)
 
         session.start(data: image(600))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("finish") { link.finishCount == 1 }
         link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
         try await waitUntil("rebooting") { session.state == .rebooting }
@@ -805,7 +833,8 @@ final class OTASessionFlowTests: XCTestCase {
 
         try await waitUntil("reconnect timeout") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
-        XCTAssertTrue(reason.contains("power-cycling"), reason)
+        // #2157, GAP-U7: the unit took the update; what is left is to find it.
+        XCTAssertEqual(reason, UpdateFailureText.notBack(.outComputer, timeoutS: 60).message)
     }
 
     func testTooSmallImage_rejectedBeforeAnyWrite() async throws {
@@ -816,6 +845,7 @@ final class OTASessionFlowTests: XCTestCase {
         try await waitUntil("size rejection") { self.failureReason(session.state) != nil }
         let reason = failureReason(session.state) ?? ""
         XCTAssertTrue(reason.contains("too small"), reason)
+        XCTAssertEqual(failureDetail(session.state), "32 bytes")
         XCTAssertEqual(link.beginCalls.count, 0, "nothing sent for a bogus file")
         XCTAssertEqual(link.chunks.count, 0)
     }
@@ -825,21 +855,21 @@ final class OTASessionFlowTests: XCTestCase {
         let session = makeSession(LinkBox(link))
 
         session.start(data: image(200_000))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("pump running") { !link.chunks.isEmpty }
 
+        // The scripted link takes chunks at once, so the pump may be done by now.
+        let expected = session.state == .verifying ? cancelledWhileChecking : cancelled
         session.cancel()
         XCTAssertGreaterThanOrEqual(link.abortCount, 1)
-        XCTAssertEqual(failureReason(session.state), "Cancelled")
+        XCTAssertEqual(failureReason(session.state), expected)
     }
 
-    // MARK: - Cancel stays "Cancelled" in every phase
+    // MARK: - Cancel stays "Update cancelled" in every phase
 
     // The Kotlin twin gets these for free: job.cancel() throws a
     // CancellationException out of every delay(), which unwinds runFlow before
     // it can write state. Here the sleep's CancellationError used to land in
-    // the begin/finish catch blocks and overwrite "Cancelled" with the timeout
+    // the begin/finish catch blocks and overwrite the cancel with the timeout
     // wording (sending a second OTA_ABORT since #1203), and a cancel during
     // the reboot phase fell through the reconnect and version waits to a
     // spurious rollback verdict. Each case waits out the scaled window it
@@ -847,15 +877,16 @@ final class OTASessionFlowTests: XCTestCase {
 
     func testCancelDuringBeginWait_staysCancelled() async throws {
         let link = ScriptedLink()
-        let session = makeSession(LinkBox(link))
+        link.answerToBegin = nil
+        let session = makeSession(LinkBox(link), speed: 50)
 
         session.start(data: image(600))
         try await waitUntil("begin") { link.beginCalls.count == 1 }
         session.cancel()
-        XCTAssertEqual(failureReason(session.state), "Cancelled")
+        XCTAssertEqual(failureReason(session.state), cancelled)
 
-        try await Task.sleep(nanoseconds: 80_000_000)   // begin window is 25 ms scaled
-        XCTAssertEqual(failureReason(session.state), "Cancelled",
+        try await Task.sleep(nanoseconds: 160_000_000)  // begin window is 100 ms at this speed
+        XCTAssertEqual(failureReason(session.state), cancelled,
                        "the begin timeout must not overwrite the cancel")
         XCTAssertEqual(link.abortCount, 1, "one abort, from cancel() — not a second from the catch")
         XCTAssertEqual(link.chunks.count, 0)
@@ -866,14 +897,12 @@ final class OTASessionFlowTests: XCTestCase {
         let session = makeSession(LinkBox(link))
 
         session.start(data: image(600))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("verifying") { session.state == .verifying }
         session.cancel()
-        XCTAssertEqual(failureReason(session.state), "Cancelled")
+        XCTAssertEqual(failureReason(session.state), cancelledWhileChecking)
 
-        try await Task.sleep(nanoseconds: 150_000_000)  // finish window is 75 ms scaled
-        XCTAssertEqual(failureReason(session.state), "Cancelled",
+        try await Task.sleep(nanoseconds: scaledLocalFinishNs * 11 / 10)
+        XCTAssertEqual(failureReason(session.state), cancelledWhileChecking,
                        "the finish timeout must not overwrite the cancel")
         XCTAssertEqual(link.abortCount, 1, "one abort, from cancel() — not a second from the catch")
     }
@@ -884,19 +913,17 @@ final class OTASessionFlowTests: XCTestCase {
         // version wait times out on the unchanged firmware, and the flow
         // declared rollbackDetected("v1-old") over the user's own cancel.
         let link = ScriptedLink(firmwareVersion: "v1-old")
-        let session = makeSession(LinkBox(link))
+        let session = makeSession(LinkBox(link), speed: 50)
 
         session.start(data: image(600))
-        try await waitUntil("begin") { link.beginCalls.count == 1 }
-        link.otaStatus = OTAStatusUpdate(state: .ready, bytes: 0, err: nil, fw: nil)
         try await waitUntil("finish") { link.finishCount == 1 }
         link.otaStatus = OTAStatusUpdate(state: .readyToBoot, bytes: 0, err: nil, fw: nil)
         try await waitUntil("rebooting") { session.state == .rebooting }
         session.cancel()
-        XCTAssertEqual(failureReason(session.state), "Cancelled")
+        XCTAssertEqual(failureReason(session.state), cancelledWhileChecking)
 
-        try await Task.sleep(nanoseconds: 450_000_000)  // disconnect+reconnect+fw = 375 ms scaled
-        XCTAssertEqual(failureReason(session.state), "Cancelled",
+        try await Task.sleep(nanoseconds: 450_000_000)  // disconnect+fw = 300 ms at this speed
+        XCTAssertEqual(failureReason(session.state), cancelledWhileChecking,
                        "neither the reconnect timeout nor a rollback verdict may overwrite the cancel: \(session.state)")
         XCTAssertEqual(link.abortCount, 1)
     }

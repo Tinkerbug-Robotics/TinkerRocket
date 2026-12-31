@@ -19,6 +19,8 @@ using String = std::string;     // API-compatible subset used by callers
 
 #include "BleCommandRing.h"      // #517: depth for the command intake
 #include "BleAdvStatus.h"        // the once-a-minute status line
+#include "OwnerGate.h"           // #2157: which phone may command this board
+#include "OwnerTakeBack.h"       // #2157: and what happens when its code is lost
 #include "TR_OTA_Receiver.h"
 #include "TR_OTA_Backend_esp.h"
 
@@ -44,6 +46,14 @@ public:
     struct TelemetryData
     {
         float soc;              // Battery state of charge %
+        // "btp": 0 = soc is a percentage; 1 = a LiFePO4 pack, 2 = the same on a
+        // board that does not start on one, and no "soc" goes out
+        // (BatteryType.h, battery::codeOf()).
+        uint8_t battery_code = 0;
+        // "slp": the run before this one ended with the board switching itself
+        // off to save a nearly empty LiPo (the out computer's
+        // pack_sleep_policy.h). Sent only while true.
+        bool battery_slept = false;
         float current;          // Battery current mA
         // #850: camera / servo high-side-switch load currents, AMPS (not mA —
         // these are load rails, not the battery shunt). NaN when the board has
@@ -83,10 +93,48 @@ public:
         // or no recent report (not emitted), 1 confirmed in the last 30 s,
         // 2 not (the apps hold "Ready to fly" to amber).
         uint8_t mount = 0;
+        // Why the navigation filter started without GNSS (FC_STATUS_MSG v7's
+        // no_gnss_why, an FCS_NO_GNSS_WHY_* code): 0 it did not, or not known;
+        // 1 the receiver does not answer, 2 it answers and gave no usable fix,
+        // 3 left out this boot. "fs" bits 11-12: the reason for bits 22-23 of
+        // sensor_health, which say only that it did.
+        uint8_t no_gnss_why = 0;
+        // #2157: the flight computer was switched on by the board itself, from
+        // a flight that never ended cleanly (the flight token), not by the
+        // user; and a flight taken up again after a restart is in progress, the
+        // one cmd 69 can end. "fs" bits 13 and 14.
+        bool    self_powered = false;
+        bool    restored_flight = false;
         // LoRa region (LoraRegion.h code) the rocket transmits under: the
         // rocket's own on a direct link, the v7 SLOW frame's on a relayed one.
         // 0 = none, or a rocket from before v7 (not emitted).
         uint8_t lora_region = 0;
+        // #2210: the flight ID ("fid"), the number that joins a rocket's log to
+        // a base station's, as the rocket's last v8 SLOW frame said. For the
+        // base station, and not on every frame it relays (bsRelayFlightId).
+        // 0 = not emitted: none to report (no flight log prepared since the
+        // rocket started, a rocket from before it) or not this frame's turn.
+        // A rocket never sets it: on a direct link the file list has each
+        // flight's ("fid" there too), and its frames have no room to spare.
+        uint16_t flight_id = 0;
+        // #2157: which charges a relayed rocket fired, as its last v8 SLOW
+        // frame said, for the base station ("pr"): bits 0-3 CH1 to CH4 fired,
+        // bit 4 the flight computer's word was current, bit 5 a pyro fault
+        // trip since the out computer started (LORA_PYRO_*), bit 8 the frame
+        // that said so was a LANDED one (lora_pyro::kAppLanded). Left out when
+        // the rocket reports none (older firmware, nothing heard since the
+        // launch or a restart), and sent when it is 0: a phone must never read
+        // "not fired" out of a missing key. A direct link has "ps" and "pft".
+        bool     pyro_reported = false;
+        uint16_t pyro_report   = 0;
+        // #2157 (C4): where the rocket last had a usable fix, on a relayed
+        // frame whose own packet has none ("fla", "flo", and its age in
+        // seconds "fag"). Not "lat"/"lon": an app would take those for where
+        // the rocket is now.
+        bool     last_fix_reported = false;
+        double   last_fix_lat      = 0.0;
+        double   last_fix_lon      = 0.0;
+        uint32_t last_fix_age_s    = 0;
         // #1553: the pyro fault-current trip. Trips this boot ("pft"; 0 = none,
         // not emitted), the last trip's peak pack current in amps ("pfa"; NaN
         // = no trip; 40.9 = the INA230 clipped), and the most channels the
@@ -242,6 +290,14 @@ public:
         // alternating, or two seq streams interleaved) — "dup":1 right after
         // "rid", omitted when false. Zero-initialised (`= {}`) everywhere else.
         bool source_dup_rid;
+        // Base station only: which BOARD this rid is, from its name beacon's
+        // unit ID (bs_board_id.h). Tier 1 "rui", right after "rid"/"dup", so
+        // it is on every relayed frame where the name ("run", the tail of
+        // Tier 3) is not. The eight hex digits the board reports as "uid";
+        // "" = not known now (no beacon yet on this contact, or the frame
+        // counter restarted since); nullptr = the key is left out (a rocket
+        // whose beacons carry no ID, and every direct connection).
+        const char* source_unit_id = nullptr;
 
         // Telemetry freshness status (#95).  LIVE = packet just decoded
         // (default).  STALE = BS re-pushing cached data older than
@@ -297,8 +353,30 @@ public:
     // quiesce storage first. ELAPSED, not merely scheduled, so the log ring
     // keeps draining for the whole pre-reboot window.
     bool otaRestartDue() const;
-    // Check if a device is connected
+    // Is a phone connected that may see and command this board? On a board with
+    // an owner that is only so after the phone's proof (OwnerGate.h): one
+    // without the owner's code counts as nobody.
     bool isConnected() const;
+    // The same, for this component's static sender.
+    static bool phoneMayHear() { return s_instance_ != nullptr && s_instance_->phone_open_; }
+
+    // The owner's four bytes behind every command by radio (#2157,
+    // LoraUplinkMark.h): a base station puts them there, a rocket wants to see
+    // them. 0 = none. Any task.
+    uint32_t radioMark() const { return radio_mark_; }
+
+    // Whether a phone may give this board the mark of another owner's network
+    // (command 92). A rocket yes: it obeys the base station whose network it is
+    // on. A base station no, the default: it always sends its own owner's. Call
+    // it before begin().
+    void setTakesRadioMark(bool takes) { takes_radio_mark_ = takes; }
+
+    // The owner code is lost (OwnerTakeBack.h): the battery was reconnected with
+    // the flight computer off, so for two minutes any phone may name a new
+    // owner. Close it when the flight computer is turned on. Loop task, or
+    // before begin().
+    void openTakeBack() { take_back_.open((uint32_t)millis()); }
+    void closeTakeBack() { take_back_.close(); }
 
     // Whether this component should request connection parameters itself on
     // connect (#503). Default true, which is what the base station wants — it has
@@ -451,8 +529,9 @@ public:
     // Tell the app that a simulation, a ground test or a servo test it asked
     // for was not started, on the file-ops characteristic.  Format:
     //   [0][0xD6 marker] [1][the start: 6 simulation / 15 ground test /
-    //   24 servo test] [2][reason: the list of 0xCE; only 4, waited too long,
-    //   is sent (start_command_age_policy.h)]
+    //   24 servo test / 60 frequency scan, from the base station]
+    //   [2][reason: the list of 0xCE; 4, waited too long
+    //   (start_command_age_policy.h), and for a scan 2, a rocket INFLIGHT]
     // Not a 0xCE: the apps before this one take that, with a command they do
     // not know, for a refused test fire.  True when it is out, or when no app
     // is connected to hear it.
@@ -497,6 +576,19 @@ public:
     [[nodiscard]] bool sendFileChunk(uint32_t offset, const uint8_t* data,
                                      size_t len, bool eof, bool abort = false);
 
+    // #2157 E5: a reason to stop WAITING in sendFileChunk. Its budget is up to
+    // 10 s on a slow link, and the out computer has to give a download up the
+    // moment the rocket launches. Asked before each wait (5 ms apart), on the
+    // caller's task; true ends the send, which returns false with the chunk
+    // unsent. A chunk the stack takes at once is never held back by it.
+    // nullptr (the default, and the base station) waits the budget out.
+    using SendStopFn = bool (*)();
+    void setFileSendStop(SendStopFn stop) { file_send_stop_ = stop; }
+
+    // #2157 E5: tell the app that a transfer was given up (EOF|ABORT), in one
+    // attempt that never waits. False when the stack had no room for it.
+    [[nodiscard]] bool trySendFileAbort(uint32_t offset);
+
     // Get the negotiated MTU (after connection established)
     // Returns 0 if not yet negotiated
     uint16_t getNegotiatedMTU() const { return negotiated_mtu_; }
@@ -514,7 +606,7 @@ public:
         // the connect-time config push forever.  "> 23" (the default ATT MTU)
         // means the MTU actually grew, preserving the #224 "wait for MTU
         // before pushing" intent.
-        return device_connected_ && effectiveMtu() > 23 && telem_notify_subscribed_;
+        return phone_open_ && effectiveMtu() > 23 && telem_notify_subscribed_;
     }
 
     // Max data bytes per BLE file chunk. NOT simply "MTU minus headers" — that
@@ -591,6 +683,7 @@ private:
     static constexpr size_t MAX_DEVICE_NAME_LEN = 29;   // BLE adv name limit
     char device_name_[MAX_DEVICE_NAME_LEN + 1];          // mutable, null-terminated
 
+    SendStopFn file_send_stop_ = nullptr;   // #2157 E5
     XferStats xfer_{};        // #524 diagnostic, reset at each download
     uint32_t  xfer_burst_{0}; // current run of zero-wait sends
 
@@ -601,7 +694,11 @@ private:
     // rare enough that taking the host lock for it costs nothing.
     static constexpr uint32_t kRssiSampleEveryChunks = 256;
 
-    volatile bool device_connected_;
+    volatile bool device_connected_;   // the link itself, for this component's own upkeep
+    // The link is up and its phone may see and command the board: what every
+    // sender and isConnected() go by. The same as device_connected_ on a board
+    // without an owner.
+    volatile bool phone_open_ = false;
     volatile uint16_t negotiated_mtu_;
     // #524: LL max TX payload from BLE_GAP_EVENT_DATA_LEN_CHG. 27 is the pre-DLE
     // minimum every link starts at, so it is the safe assumption until the peer
@@ -717,11 +814,11 @@ private:
     bool  ota_relay_active_ = false;  // a target==1 relay session is in progress
 
     // ---- Self-flash veto (#1106) -------------------------------------------
-    // The host's answer to "may this device flash ITS OWN image right now?".
-    // Unset = always permitted. See setOtaPermitCallback().
-    bool (*ota_permit_cb_)(void* ctx) = nullptr;
-    void* ota_permit_ctx_ = nullptr;
-    bool otaSelfFlashPermitted() const;
+    // The host's answer to "why may no image be flashed right now?".
+    // Unset = always permitted. See setOtaVetoCallback().
+    const char* (*ota_veto_cb_)(void* ctx) = nullptr;
+    void* ota_veto_ctx_ = nullptr;
+    const char* otaVeto() const;   // the err token, nullptr = go ahead
 
     void onFileTransferWrite(const uint8_t* data, size_t length);
     void handleOtaBegin(const uint8_t* data, size_t length);
@@ -753,13 +850,15 @@ public:
     // — so the host, the only party that knows the rocket state, registers a
     // veto instead. Consulted before esp_ota_begin() opens the session and
     // again before OTA_FINISH sets the boot partition and arms the reboot. A
-    // false return refuses with ota_status verify_failed / inflight_refused
-    // and changes nothing else (no session flag, no erase, no receiver state).
-    // Unset (base station, bench projects) = always permitted, so devices that
-    // never register flash exactly as before. Invoked on the NimBLE host task:
-    // the callback must only read state its host publishes for cross-task use.
-    // The relayed image (target==1) is not covered — the FC gates that itself.
-    void setOtaPermitCallback(bool (*cb)(void* ctx), void* ctx);
+    // token (inflight_refused, pyro_armed) refuses with ota_status
+    // verify_failed / that token and changes nothing else (no session flag, no
+    // erase, no receiver state); nullptr lets the update go ahead.
+    // Unset (bench projects) = always permitted, so devices that never
+    // register flash exactly as before. Invoked on the NimBLE host task: the
+    // callback must only read state its host publishes for cross-task use.
+    // Asked for a relayed begin (target==1) too (#2157): the FC refuses one in
+    // flight by itself, but not one while its arm line is up.
+    void setOtaVetoCallback(const char* (*cb)(void* ctx), void* ctx);
 
     // ---- NimBLE callbacks (static, forwarded via user-data pointer) --------
     static int  gap_event_cb(struct ble_gap_event* event, void* arg);
@@ -776,6 +875,48 @@ private:
     void onConnParamsUpdated(uint16_t conn_handle, int status);
     void onCommandWrite(const uint8_t* data, size_t length);
 
+    // ---- The owner code (#2157, OwnerGate.h) -------------------------------
+    // The gate is touched on the NimBLE host task only (and by begin(), before
+    // that task runs). Its result for everybody else is phone_open_.
+    //
+    // Naming or removing an owner writes to flash, which is the loop task's
+    // work, like every other setting. So it goes round: the host task checks
+    // the request and leaves it in owner_ask_, loop() writes it down, reads it
+    // back and posts an event, and the host task changes the gate and tells the
+    // phone. The gate therefore never holds an owner that a restart would
+    // forget. One change at a time: the next one builds on the last (command 92
+    // keeps the key), so it has to wait for the hello that ends it.
+    enum class OwnerAsk : uint8_t { None, Set, Remove };
+    struct OwnerChange
+    {
+        OwnerAsk what      = OwnerAsk::None;
+        bool     ok        = false;
+        bool     take_back = false;   // asked for by a phone without the code
+        uint32_t link      = 0;       // link_no_ of the phone that asked
+        tr_owner::Owner owner{};      // Set: what to store, key and mark
+    };
+    tr_owner::Gate    owner_gate_;
+    OwnerChange       owner_ask_{};             // under s_cmd_mux
+    OwnerChange       owner_stored_{};          // loop task's while !busy, then the host task's
+    volatile bool     owner_stored_busy_ = false;
+    volatile uint32_t proof_due_ms_      = 0;   // 0 = no proof awaited
+    volatile uint32_t radio_mark_        = 0;   // owner_gate_.mark(), for every task
+    bool              owner_changing_    = false;   // host task: asked for, not in force yet
+    uint32_t          link_no_           = 0;   // host task: one more for each connection
+    bool              takes_radio_mark_  = false;
+    tr_owner::TakeBackWindow take_back_;
+    bool              take_back_told_    = false;   // loop task: what the host task last heard
+    bool              owner_events_up_   = false;   // begin() got as far as the events
+
+    void loadOwner();
+    void onOwnerCommand(uint8_t cmd, const uint8_t* payload, size_t length);
+    void onOwnerStored();
+    void onTakeBackChanged();
+    void serviceOwner();
+    bool storeOwner(const OwnerChange& change);
+    void sendHello();
+    void dropLink(const char* why);
+
     // Start/restart BLE advertising. Two-phase since #541: FAST (152.5 ms
     // interval) for kFastAdvWindowMs after boot and after every disconnect —
     // the moments a central is actually trying to find us — then the 1000 ms
@@ -783,6 +924,7 @@ private:
     // central's discovery/connect slow (each connect attempt waits for an adv
     // event) and made duty-cycled scanners (macOS) miss the boards outright.
     void startAdvertising();
+    void restartAdvertising();   // host task, nobody connected: what it says has changed
     void armFastAdvWindow();
     static constexpr uint32_t kFastAdvWindowMs = 30000;
     uint32_t fast_adv_until_ms_ = 0;   // 0 = window never armed (slow phase)

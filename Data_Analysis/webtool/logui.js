@@ -388,11 +388,13 @@ async function refreshCount() {
   }
 }
 
-/* The flight's files worth keeping: the log, its sidecar, and base-station
-   logs. A flight's .csv is left out — it is exported from the .bin, nothing
-   reads it, and it is often the largest file dropped. */
+/* The flight's files worth keeping: the flight file as it was dropped (so
+   Download flight files hands the same file back, #2210), or the log, its
+   sidecar, and base-station logs. A flight's .csv is left out — it is exported
+   from the .bin, nothing reads it, and it is often the largest file dropped. */
 function keptFiles(files) {
-  const stems = new Set(files.filter((f) => /\.bin$/i.test(f.name)).map((f) => f.name.replace(/\.bin$/i, "")));
+  const log = /\.(bin|trflight)$/i;
+  const stems = new Set(files.filter((f) => log.test(f.name)).map((f) => f.name.replace(log, "")));
   return files.filter((f) => !(/\.csv$/i.test(f.name) && stems.has(f.name.replace(/\.csv$/i, ""))));
 }
 
@@ -673,7 +675,7 @@ export function setAnalyzer(fn) {
 async function regenerateFlight(e, say = () => {}) {
   if (!analyzer) throw new Error("The analysis engine is not available on this page.");
   if (!canRegenerate(e)) {
-    throw new Error("This flight was saved without its .bin, so its report cannot be made again. "
+    throw new Error("This flight was saved without its log, so its report cannot be made again. "
       + "Analyze the flight's files and save over it instead.");
   }
   const files = [];

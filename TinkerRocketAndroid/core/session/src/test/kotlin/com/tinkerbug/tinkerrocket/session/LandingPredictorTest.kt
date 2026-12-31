@@ -29,7 +29,7 @@ class LandingCastTest {
             WindLayer(500.0, 8.0, 250.0),
             WindLayer(2000.0, 10.0, 250.0),
         ),
-        groundElevFt = 0.0, fetchTime = "", lat = launchLat, lon = launchLon,
+        groundElevFt = 0.0, lat = launchLat, lon = launchLon,
     )
 
     @Test
@@ -41,6 +41,26 @@ class LandingCastTest {
         )
         assertTrue(track.size > 2)
         assertEquals(0.0, track.last().altAglFt, 0.5)
+    }
+
+    /**
+     * A rocket with no drogue has one rate all the way down: its main rate
+     * until a fall is seen, then the rate seen. Its main deploy altitude,
+     * which no screen shows, splits nothing.
+     */
+    @Test
+    fun aRocketWithNoDrogue_fallsAtOneRate() {
+        val noDrogue = profile {
+            it.copy(hasDrogue = false, drogueRateFps = 60.0, mainRateFps = 12.0, mainDeployAltAglFt = 700.0)
+        }
+        fun time(p: RocketProfile, observedMps: Double): Double =
+            LandingCast.simulateDescentForLanding(launchLat, launchLon, 1500.0, observedMps, p, sampleWind()).last().timeS
+        // No fall seen yet (0.5 fps is the least that counts): the main rate from 1500 ft.
+        assertEquals(1500.0 / 12.0, time(noDrogue, 0.0), 1e-6)
+        // 5 m/s seen at 1500 ft, above the main deploy altitude: that rate to the ground.
+        assertEquals(1500.0 / (5 * 3.28084), time(noDrogue, -5.0), 1e-6)
+        // With a drogue the same fall is the drogue's, and the main still opens at 700 ft.
+        assertEquals(800.0 / (5 * 3.28084) + 700.0 / 12.0, time(noDrogue.copy(hasDrogue = true), -5.0), 1e-6)
     }
 
     @Test
@@ -77,7 +97,7 @@ class LandingCastTest {
     @Test
     fun uncertaintyIsFractionOfMeanWindTimesDescentTime() {
         val wind = WindProfile(
-            listOf(WindLayer(0.0, 10.0, 250.0)), 0.0, "", launchLat, launchLon,
+            listOf(WindLayer(0.0, 10.0, 250.0)), 0.0, launchLat, launchLon,
         )
         val track = listOf(
             TrackPoint(launchLat, launchLon, 1000.0, 0.0),
@@ -241,7 +261,7 @@ class LandingCastTest {
     fun flightStabilizationPoint_feasibilityGate() {
         // Strong wind + low apogee → flight stabilization point far off-pad → infeasible.
         val gale = WindProfile(
-            listOf(WindLayer(0.0, 40.0, 250.0)), 0.0, "", launchLat, launchLon,
+            listOf(WindLayer(0.0, 40.0, 250.0)), 0.0, launchLat, launchLon,
         )
         val r = computeFlightStabilizationPoint(
             launchLat, launchLon, launchLat, launchLon,
@@ -254,7 +274,7 @@ class LandingCastTest {
         assertTrue(r.steeringAngleDeg > 25.0)
 
         // Zero wind: flight stabilization point IS the landing point, trivially feasible.
-        val calm = WindProfile(listOf(WindLayer(0.0, 0.0, 0.0)), 0.0, "", launchLat, launchLon)
+        val calm = WindProfile(listOf(WindLayer(0.0, 0.0, 0.0)), 0.0, launchLat, launchLon)
         val r0 = computeFlightStabilizationPoint(
             launchLat, launchLon, launchLat, launchLon,
             apogeeAglFt = 1000.0,

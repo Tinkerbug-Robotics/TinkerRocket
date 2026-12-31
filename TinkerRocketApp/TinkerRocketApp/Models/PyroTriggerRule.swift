@@ -42,7 +42,7 @@ typealias PyroChannelConfig = (enabled: Bool, mode: UInt8, value: Float, maxTilt
 /// - The value must be finite, and the mode 0 to 3.
 ///
 /// A disabled channel is never checked: the rocket never reads its trigger.
-enum PyroTriggerRule {
+nonisolated enum PyroTriggerRule {
     static let maxDelaySeconds: Float = 120
     static let minAltitudeMeters: Float = 30
 
@@ -55,6 +55,8 @@ enum PyroTriggerRule {
     /// The FIRST burnout the flight computer latches; a sustainer's own
     /// burnout does not restart it.
     static let modeTimeAfterBurnout: UInt8 = 3
+    /// What the menu calls them; index = mode.
+    static let modeNames = ["Time after apogee", "Altitude on descent", "Time after launch", "Time after burnout"]
 
     /// Longest delay an ascent channel accepts (firmware
     /// `PYRO_ASCENT_MAX_DELAY_S`).
@@ -287,7 +289,7 @@ enum PyroTriggerRule {
     /// channel's delay is the earliest it can fire (owner 2026-12-06: entered
     /// as a "Min time").
     static func valueLabel(mode: UInt8, untilOn: Bool) -> String {
-        if isAltitude(mode) { return "Altitude" }
+        if isAltitude(mode) { return "Altitude AGL" }
         return isAscent(mode) && untilOn ? "Min time" : "Delay"
     }
 
@@ -417,10 +419,10 @@ enum PyroTriggerRule {
         firstRefused(channels) != nil
     }
 
-    /// The whole-profile push's status when it held the pyro config back.
+    /// The sync state's reason when the pyro config is held back.
     static func notSentText(channel: Int) -> String {
-        "Pyro settings not sent: channel \(channel)'s trigger is outside what the rocket accepts, "
-            + "so it kept its own. Everything else was sent."
+        "Pyro settings not sent: channel \(channel)'s trigger is outside what the rocket accepts. "
+            + "Change it in the rocket's settings."
     }
 
     /// The value a pyro editor would send for its text field, in canonical
@@ -464,17 +466,26 @@ enum PyroTriggerRule {
         return UInt8(whole)
     }
 
-    /// A channel's trigger in a few words, for the dashboard tiles. A
-    /// recovery delay keeps one decimal ("1.0s after apogee"); an ascent delay
-    /// two, as the rocket reads it back ("1.25s after burnout").
+    /// Seconds after apogee: one decimal, and a second when the value has one
+    /// ("1.0", "0.25"). Rounded to one, the question before a move would name
+    /// another delay than the one that is sent.
+    static func delayText(_ value: Float) -> String {
+        let text = String(format: "%.2f", value)
+        return text.hasSuffix("0") ? String(text.dropLast()) : text
+    }
+
+    /// A channel's trigger in a few words, for the dashboard tiles. Time after
+    /// apogee is `delayText`; an ascent delay has two decimals, as the rocket
+    /// reads it back ("1.25s after burnout").
     static func triggerDescription(mode: UInt8, value: Float, unitSystem: UnitSystem) -> String {
         switch mode {
         case modeTimeAfterApogee:
-            return String(format: "%.1fs after apogee", value)
+            return "\(delayText(value))s after apogee"
         case modeAltitudeOnDescent:
             // Stored in meters, shown in the display unit.
             let alt = UnitFormatter.metersToDisplay(Double(value), system: unitSystem)
-            return String(format: "%.0f%@ on descent", alt, UnitFormatter.altitudeUnit(unitSystem))
+            // AGL: every height of a pyro channel is above the pad (docs/glossary.md).
+            return String(format: "%.0f%@ AGL on descent", alt, UnitFormatter.altitudeUnit(unitSystem))
         case modeTimeAfterLaunch:
             return String(format: "%.2fs after launch", value)
         case modeTimeAfterBurnout:

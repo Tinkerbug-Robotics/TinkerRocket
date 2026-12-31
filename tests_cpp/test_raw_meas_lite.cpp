@@ -883,7 +883,7 @@ TEST(RawMeasLite, TheCapHoldsAPickWaitingForItsSolve)
 }
 
 // ---- The troposphere's rate off each Doppler (Config::tropo_rate; the
-// gnss-sdr-dev flight profile's rr_tropo_rate) ----
+// gnss-sdr-dev and Tinker-Beetle V3 flight profiles' rr_tropo_rate) ----
 
 namespace
 {
@@ -934,14 +934,49 @@ TEST(RawMeasTropoRate, TheZenithGradientIsTheModelsSlope)
     }
     EXPECT_NEAR(tropo_zenith_gradient(lat, 50.0), -3.2e-4, 0.3e-4);   // dry -2.7e-4 (2.3 m over ~8 km), wet -0.5e-4
     EXPECT_EQ(tropo_zenith_gradient(lat, 41000.0), 0.0);
-    EXPECT_EQ(tropo_zenith_gradient(lat, -50.0), 0.0);
+    // the whole way down to low ground: a floor at -100 m once made it +0.12
+    // from -110 to -90 m, some 380 times too large and the wrong way
+    for (double h : {-11.0, -50.0, -89.0, -95.0, -100.0, -105.0, -111.0, -430.0, -900.0})
+        EXPECT_EQ(tropo_zenith_gradient(lat, h), 0.0) << "h " << h;
+}
+
+TEST(RawMeasTroposphere, LowGroundsCodesLoseTheSameDelayAsSeaLevels)
+{
+    // a receiver 130 m under the ellipsoid: the full build and the cheaper one
+    // take the slant delays off its codes that they take at 50 m under it
+    const std::vector<RawEpoch> eps = parseEpochs();
+    const EphemerisStore store = storeAll();
+    double r[3], lla[3];
+    receiverAt(0, 0.0, r, lla);
+    const double R = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]), h0 = lla[2];
+    auto delaysAt = [&](double h, bool lite)
+    {
+        double q[3], at[3];
+        for (int k = 0; k < 3; ++k)
+            q[k] = r[k] * (1.0 + (h - h0) / R);
+        ecef_to_geo(q, &at[0], &at[1], &at[2]);
+        EXPECT_NEAR(at[2], h, 0.01);
+        return slantDelays(mosaicLike(lite), eps[1], store, q, at, lite);
+    };
+    for (bool lite : {false, true})
+    {
+        SCOPED_TRACE(lite ? "lite" : "full");
+        const std::vector<double> low = delaysAt(-130.0, lite), under = delaysAt(-50.0, lite);
+        ASSERT_GT(low.size(), 8u);
+        ASSERT_EQ(low.size(), under.size());
+        for (size_t i = 0; i < low.size(); ++i)
+        {
+            EXPECT_GT(low[i], 2.3);
+            EXPECT_NEAR(low[i], under[i], 0.01);
+        }
+    }
 }
 
 TEST(RawMeasTropoRate, OffTheClimbChangesNothing)
 {
-    // the default (every profile but the gnss-sdr-dev image's): a climb rate
-    // given is kept and not used -- the Doppler and the code to the bit, the
-    // full build and the cheaper one alike
+    // the default (every flight profile but the gnss-sdr-dev image's and the
+    // Tinker-Beetle V3's): a climb rate given is kept and not used -- the
+    // Doppler and the code to the bit, the full build and the cheaper one alike
     const std::vector<RawEpoch> eps = parseEpochs();
     const EphemerisStore store = storeAll();
     for (bool lite : {false, true})

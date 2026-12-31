@@ -27,12 +27,15 @@ package com.tinkerbug.tinkerrocket.protocol
 public enum class AppEdition { STORE, DEV }
 
 /** The family a board revision names, from its letter: "M2", "M2 (asserted)", "M3", "V10". */
-public enum class BoardFamily {
+public enum class BoardFamily(
+    /** What the app calls such a board. */
+    public val displayName: String,
+) {
     /** The M family: the Beetle (M2 = Beetle V2, M3 = Beetle V3). */
-    BEETLE,
+    BEETLE("Beetle"),
 
     /** The V family: the Mantis (V10, V11) and the V boards before it (V9). */
-    MANTIS,
+    MANTIS("Mantis"),
     ;
 
     public companion object {
@@ -133,7 +136,23 @@ public data class AppFeatures(val edition: AppEdition, val board: BoardFamily?) 
         }
 
     /**
-     * The six-face screen's picture of the board's axes. It is a picture of
+     * The columns of a flight's CSV that its chart doesn't offer: what fin
+     * control was told to do, and the navigation filter's own counters, which
+     * are for development. [board] is the flight's own (`SavedFlight.boardFamily`),
+     * whatever is connected.
+     */
+    public val hiddenChartColumns: Set<String>
+        get() = if (finControl) emptySet() else setOf(
+            "Roll Command (deg)",
+            "FC Flight Stabilization Enabled",
+            "FC Guidance Enabled",      // before the rename to flight stabilization
+            "EKF Ticks",
+            "EKF Shock Gate Trips",
+        )
+
+    /**
+     * The picture of the board's axes, on the six-face screen and in IMU
+     * Mounting's manual mode (BoardAxes). It is a picture of
      * the Beetle, so it shows where the board is one: always in the store
      * edition, and in the dev edition while a Beetle is connected. Any other
      * board gets the axes in a line of text.
@@ -154,15 +173,34 @@ public data class AppFeatures(val edition: AppEdition, val board: BoardFamily?) 
 
     public companion object {
         /**
+         * What a rocket's settings screen shows, whatever is connected: for a
+         * rocket with boards ([families]) that are all Beetles, what a Beetle
+         * has; else what the edition shows for an unknown board.
+         */
+        public fun ofRocket(edition: AppEdition, families: List<BoardFamily?>): AppFeatures =
+            AppFeatures(edition, families.distinct().singleOrNull()?.takeIf { it == BoardFamily.BEETLE })
+
+        /**
          * Whether to offer a release image in the firmware catalog. The store
          * edition offers rocket images for the Beetle only (plus images built
-         * for every board, which carry no board suffix); base-station images
-         * are all offered, in both editions.
+         * for every board, which carry no board suffix). Neither edition
+         * leaves out a base station's; [FirmwareCatalog.forUnit] picks those
+         * by board.
          */
         public fun offersFirmware(image: FirmwareImage, edition: AppEdition): Boolean {
             if (edition != AppEdition.STORE || image.project == EspImage.PROJECT_BS) return true
             val board = image.board ?: return true
             return BoardFamily.fromRevision(board) == BoardFamily.BEETLE
         }
+
+        /**
+         * Whether this edition looks on GitHub for a newer app and offers it
+         * on the front page ("Update available", `UpdateChecker`). Only the
+         * dev edition does: what GitHub holds is the dev edition's APK, which
+         * a phone with the store edition would install as a second app
+         * without its rockets and flights. Google Play updates the store
+         * edition (#2157 `T10-S4`). No iOS twin: that app has no such check.
+         */
+        public fun offersAppUpdate(edition: AppEdition): Boolean = edition == AppEdition.DEV
     }
 }

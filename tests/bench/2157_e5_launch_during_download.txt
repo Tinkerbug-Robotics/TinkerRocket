@@ -1,0 +1,77 @@
+# #2157 E5 — a launch during a file download still gets its firing consent.
+#
+# NOT RUN YET. Host tests cover the rule (tests_cpp/test_phone_io_launch_watch.cpp)
+# and both out-computer images compile. Nothing below has been seen on a board,
+# and the fix is not verified until checks (1) and (2) have passed.
+#
+# What it is for: a download makes the out computer (OC) drop the flight
+# computer's (FC) stream. Before E5 it therefore missed a launch, OC_ARM_EN
+# stayed low, and every charge spent its one 200 ms pulse on an open switch.
+# Now the OC still reads the FC's state frames, ends the download on a launch and
+# raises OC_ARM_EN.
+#
+# SAFETY: no igniter, charge or motor anywhere near the board. Leave J2 empty or
+# fit 1 ohm / 25 W resistors. Check (1) is a REAL launch to the firmware: it
+# raises the arm line and it can fire channels.
+#
+# Rig:
+#   - Tinker-Beetle V3 on its battery, both computers on the same commit.
+#   - Scope CH1 on OC_ARM_EN (out computer GPIO11), CH2 on FC_ARM (flight
+#     computer GPIO44). Single shot, rising edge on CH1, 3.3 V logic, 2 s on
+#     screen. Leads long enough to lift the board by half a metre.
+#   - OC console captured to a file. Attach USB BEFORE powering the rail:
+#     attaching resets the OC.
+#   - A saved flight of 5 MB or more (a download of over two minutes), and the
+#     app on a phone.
+# On a Tinker-Mantis V10 the same check runs with OC_ARM_EN on GPIO14.
+#
+# ORDER: run (1) with an FC image from BEFORE the E1 fix (launch detection), or
+# expect to need a harder lift afterwards: E1 is about a lift by hand reading as
+# a launch. Power-cycle the rocket between runs, because LANDED is final until
+# then.
+#
+# (0) The fault, once, on the old OC firmware (main b3cd8935b).
+#     PRELAUNCH, start the download, wait 10 s, lift the board briskly.
+#     Expect: CH1 stays LOW for the rest of the download, and the app reports a
+#     launch that was not recorded afterwards. Without this run a pass of (1)
+#     does not show that the rig can see the fault.
+#
+# (1) A real launch during a download, new firmware.
+#     PRELAUNCH, start the download, wait 10 s, lift the board briskly.
+#     PASS when all of these hold, in three runs out of three:
+#       a. The OC says, with N of 100 or less:
+#            #2157: the rocket launched during a file download. The transfer is
+#            over and the FC is heard again (state 3): arm consent HIGH N ms
+#            after its first INFLIGHT frame
+#       b. CH1 goes high once and stays high until the FC reports LANDED. It is
+#          high before any pulse on CH2.
+#       c. The app shows the download as failed within about 3 s and keeps no
+#          partial file.
+#       d. A log of this flight is listed after a power cycle and starts at the
+#          launch. The app shows no "A launch was not recorded".
+#     FAIL on CH1 low at any time between the launch and LANDED, N over 100,
+#     "arm consent LOW" in line a, or an OC reboot.
+#     Record N for each run.
+#
+# (2) A simulated launch during a download: consent must stay LOW.
+#     The start command cannot reach the FC during a download, so start the
+#     simulation FIRST, then the download within its 5 s on the pad.
+#     PASS: the download ends when the simulated flight launches, line a says
+#     "arm consent LOW", the OC says "arm consent stays LOW ... this INFLIGHT is
+#     a simulation", and CH1 never leaves 0 V, also not for a few milliseconds.
+#     If the app says the download was refused, the launch came first: repeat.
+#
+# (3) An ordinary download on the pad is left alone.
+#     PRELAUNCH, board at rest, the whole 5 MB file, on the old and on the new OC
+#     firmware with the same phone at the same distance.
+#     PASS: the file has the listed size and the same SHA-256 both times, the
+#     speed in "Download complete: ... KB/s" is within 10 % of the old one, and
+#     there is no watchdog reset and no "#2157" line. Repeat once after a landing
+#     (state LANDED), which is how most flights are fetched.
+#
+# (4) Lists and deletes. They are too short to launch into by hand. Record how
+#     long a delete of the 5 MB flight holds the pause, from the console times of
+#     the "Delete '...'" line and the "phone-IO pause ended" line: that is how
+#     late consent can be for a launch during one.
+#
+# RESULTS: (date, commits of both computers, N of each run, scope pictures)

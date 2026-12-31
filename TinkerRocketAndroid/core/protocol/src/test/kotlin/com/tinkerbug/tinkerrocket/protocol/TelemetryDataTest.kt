@@ -142,6 +142,23 @@ class TelemetryDataTest {
         assertTrue(decodeOk("""{"rid":2,"dup":3}""").duplicateIdSuspected)
     }
 
+    // ── Which board is on a relayed board ID ("rui") ─────────────────────
+
+    @Test
+    fun `rui keeps an ID, an empty string and an absent key apart`() {
+        assertEquals("a1b2c3d4", decodeOk("""{"rid":1,"rui":"a1b2c3d4","st":"READY"}""").sourceUnitId)
+        // Empty is the base station taking its word back, not an absent key.
+        assertEquals("", decodeOk("""{"rid":1,"rui":"","st":"READY"}""").sourceUnitId)
+        // An older base station or rocket sends no key.
+        assertNull(decodeOk("""{"rid":1,"run":"Atlas","st":"READY"}""").sourceUnitId)
+        // An off-type rui reads as not sent, and must not fail the frame.
+        val bogus = decodeOk("""{"rid":1,"rui":7,"st":"READY"}""")
+        assertNull(bogus.sourceUnitId)
+        assertEquals("READY", bogus.state)
+        assertEquals(1, bogus.sourceRocketId)
+        assertNull(decodeOk("""{"rid":1,"rui":null}""").sourceUnitId)
+    }
+
     // ── Hop-state keys (#150) ─────────────────────────────────────────────
 
     @Test
@@ -226,6 +243,21 @@ class TelemetryDataTest {
         // Swift DataStatus(rawValue: 9) is nil → .live
         assertEquals(TelemetryData.DataStatus.LIVE, decodeOk("""{"ds":9}""").dataStatus)
         assertEquals(TelemetryData.DataStatus.SYNCING, decodeOk("""{"ds":2}""").dataStatus)
+    }
+
+    /** #2210: what a base station relays of the rocket's flight ID; 0 is the rocket's word for none. */
+    @Test
+    fun `the flight ID is a number from 1 to 65535 and else none`() {
+        assertEquals(529, decodeOk("""{"st":"INFLIGHT","fid":529}""").flightId)
+        assertEquals(1, decodeOk("""{"fid":1}""").flightId)
+        assertEquals(65535, decodeOk("""{"fid":65535}""").flightId)
+        // As every whole number of a frame may come (#571).
+        assertEquals(529, decodeOk("""{"fid":"529"}""").flightId)
+        assertEquals(529, decodeOk("""{"fid":529.0}""").flightId)
+        for (none in listOf("0", "-1", "65536", "70000", "5000000000", "null", "\"\"", "\"x\"", "true", "[529]")) {
+            assertNull(decodeOk("""{"st":"INFLIGHT","fid":$none}""").flightId, none)
+        }
+        assertNull(decodeOk("""{"st":"INFLIGHT"}""").flightId, "most frames have none")
     }
 
     @Test
@@ -382,6 +414,64 @@ class TelemetryDataTest {
         assertFalse(decodeHealth(0).gnssAbsentMode)
     }
 
+    // ── Why the navigation filter started without GNSS (fs bits 11-12) ────
+
+    /** GNSS-absent mode as the firmware sends it: BAD at shift 22. */
+    private val absentHealth = 3 shl 22
+
+    private fun decodeWhy(fs: Int, health: Int): TelemetryData = decodeOk("""{"fs":$fs,"h":$health}""")
+
+    /**
+     * The raw "fs" numbers of TR_BLE_To_APP.cpp (code << 11), pinned here apart
+     * from the shift in the code.  The same numbers are in the iOS test and in
+     * tests/unit/test_no_gnss_why_wiring.py.
+     */
+    @Test
+    fun `each no-GNSS reason code decodes`() {
+        assertEquals(TelemetryData.NoGnssReason.NO_ANSWER, decodeWhy(2048, absentHealth).noGnssReason)
+        assertEquals(TelemetryData.NoGnssReason.NO_FIX, decodeWhy(4096, absentHealth).noGnssReason)
+        assertEquals(TelemetryData.NoGnssReason.LEFT_OUT, decodeWhy(6144, absentHealth).noGnssReason)
+        // Beside every flag the firmware sends (bits 0-9), and the apps' own bit 10.
+        assertEquals(TelemetryData.NoGnssReason.NO_FIX, decodeWhy(4096 or 0x3FF, absentHealth).noGnssReason)
+        assertEquals(TelemetryData.NoGnssReason.NO_FIX, decodeWhy(4096 or 0x7FF, absentHealth).noGnssReason)
+        assertNull(decodeWhy(0x7FF, absentHealth).noGnssReason)
+    }
+
+    /**
+     * Older firmware sends the mode and no reason, and the mode itself reads the
+     * same with every reason: an app that shows its banner on it goes on doing so.
+     */
+    @Test
+    fun `the no-GNSS reason is null without a code and the mode stays`() {
+        val older = decodeHealth(absentHealth)      // no "fs" at all
+        assertTrue(older.gnssAbsentMode)
+        assertNull(older.noGnssReason)
+        for (fs in listOf(0, 16, 2048, 4096, 6144)) assertTrue(decodeWhy(fs, absentHealth).gnssAbsentMode, "fs $fs")
+    }
+
+    /** The code means nothing outside the mode (a filter that started on a fix). */
+    @Test
+    fun `the no-GNSS reason is null outside the mode`() {
+        for (fs in listOf(2048, 4096, 6144)) {
+            assertNull(decodeWhy(fs, 0).noGnssReason, "fs $fs")
+            assertNull(decodeWhy(fs, 2 shl 22).noGnssReason, "fs $fs")
+        }
+    }
+
+    /** Bit 10 is the app's own past-apogee latch, and the flags keep their meaning beside a code. */
+    @Test
+    fun `the no-GNSS reason touches no other flag`() {
+        for (fs in listOf(2048, 4096, 6144)) {
+            val t = decodeWhy(fs, absentHealth)
+            assertFalse(t.pastApogee, "fs $fs")
+            assertFalse(
+                t.launchFlag || t.velApo || t.altApo || t.landedFlag || t.pwrPinOn || t.cameraRecording ||
+                    t.loggingActive || t.bsLoggingActive || t.simActive || t.burnoutFlag,
+                "fs $fs",
+            )
+        }
+    }
+
     @Test
     fun `missing h key means no scorecard and unknown readiness`() {
         val t = decodeOk("{}")
@@ -393,7 +483,7 @@ class TelemetryDataTest {
     /**
      * #1766: readiness is judged on the sensors only on the pad (READY,
      * PRELAUNCH, or no state received yet). LANDED says how to re-arm (a
-     * sim's: its Stop; a real flight's: a power-cycle), INFLIGHT is "In
+     * sim's: its Stop; a real flight's: a restart), INFLIGHT is "In
      * flight", and anything else -- a state the firmware could not name
      * included -- is "Do not fly", whatever the sensors say.
      */
@@ -407,7 +497,7 @@ class TelemetryDataTest {
         assertEquals(TelemetryData.FlightReadiness.NOT_READY, at("UNKNOWN").flightReadiness)     // received: not named
         val landed = at("LANDED").flightReadiness
         assertEquals(TelemetryData.FlightReadiness.LANDED, landed)
-        assertTrue(landed.label.startsWith("Do not fly") && landed.label.contains("power-cycle"))
+        assertTrue(landed.label.startsWith("Do not fly") && landed.label.contains("restart"))
         val sim = at("LANDED", fs = 0x100).flightReadiness                                     // NSF_SIM_ACTIVE
         assertEquals(TelemetryData.FlightReadiness.LANDED_SIM, sim)
         assertTrue(sim.label.startsWith("Do not fly") && sim.label.contains("Stop"))
@@ -428,7 +518,7 @@ class TelemetryDataTest {
         val t = decodeHealth(pack(baro = SH.OK, imu = SH.OK, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK))
         assertTrue(t.hasSensorHealth)
         assertEquals(TelemetryData.FlightReadiness.READY, t.flightReadiness)
-        assertEquals(6, t.sensorHealthRows.size)               // 6 core, no pyros
+        assertEquals(7, t.sensorHealthRows.size)               // 6 core + Pyro, none enabled
     }
 
     @Test
@@ -467,7 +557,7 @@ class TelemetryDataTest {
         assertEquals(TelemetryData.FlightReadiness.CAUTION, low.flightReadiness)
         val ok = decodeHealth(pack(baro = SH.OK, imu = SH.OK, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK, storage = SH.OK))
         assertEquals(TelemetryData.FlightReadiness.READY, ok.flightReadiness)
-        assertEquals(7, ok.sensorHealthRows.size)              // 6 core + Storage
+        assertEquals(8, ok.sensorHealthRows.size)              // 6 core + Pyro + Storage
         assertTrue(ok.sensorHealthRows.any { it.name == "Storage" })
         // N/A storage (older firmware / BS frame) is ignored: no row, still green.
         val naStor = decodeHealth(pack(baro = SH.OK, imu = SH.OK, ekf = SH.OK, mag = SH.OK, gnss = SH.OK, batt = SH.OK))
@@ -510,13 +600,13 @@ class TelemetryDataTest {
         3 to "The GNSS board's IMU starts aiding once the board has a fix.",
         4 to "The GNSS board's IMU is getting ready to aid. Keep the rocket still.",
         5 to "The GNSS board doesn't know how it's mounted, so its IMU can't fully aid. Run Accelerometer Calibration in Settings.",
-        6 to "The GNSS board's IMU aids the vertical only until the flight computer's attitude and heading are ready. Check the EKF and Mag dots.",
+        6 to "The GNSS board's IMU aids the vertical only until the flight computer's attitude and heading are ready. Check the Nav and Mag dots.",
         7 to "The GNSS board's IMU aids the vertical only while it checks the flight computer's attitude.",
         8 to "The GNSS board's mounting doesn't match the flight computer's attitude, so its IMU aids the vertical only. If the board moved, rerun Accelerometer Calibration.",
-        9 to "The GNSS board's IMU is off or didn't start, so it won't aid. Power-cycle the rocket; if the dot stays red, check the GNSS board's settings.",
-        10 to "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its at-rest check. Keep the rocket still and power-cycle it; if the dot stays red, check the GNSS board's settings.",
-        11 to "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still and power-cycle it; if the dot stays red, rerun Accelerometer Calibration before flying.",
-        12 to "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red on the pad, power-cycle the rocket.",
+        9 to "The GNSS board's IMU is off or didn't start, so it won't aid. Restart the flight computer; if the dot stays red, check the GNSS board's settings.",
+        10 to "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its at-rest check. Keep the rocket still and restart the flight computer; if the dot stays red, check the GNSS board's settings.",
+        11 to "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still and restart the flight computer; if the dot stays red, rerun Accelerometer Calibration before flying.",
+        12 to "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red on the pad, restart the flight computer.",
     )
 
     @Test
@@ -552,7 +642,7 @@ class TelemetryDataTest {
         for (gi in listOf(null, "0")) {
             val t = decodeHealth(h, gi)
             assertFalse(t.sensorHealthRows.any { it.name == "GNSS IMU" }, "gi ${gi ?: "absent"}")
-            assertEquals(7, t.sensorHealthRows.size)              // 6 core + Storage
+            assertEquals(8, t.sensorHealthRows.size)              // 6 core + Pyro + Storage
         }
         // Without "gw" (older firmware, a base-station link), amber and red
         // say only the colour's own line.
@@ -563,9 +653,8 @@ class TelemetryDataTest {
         )
         for ((gi, state, detail) in expected) {
             val t = decodeHealth(h, gi)
-            // Right after Mag, its advisory sibling.
             assertEquals(
-                listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Storage"),
+                listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "Nav", "GNSS IMU", "IMU", "Baro"),
                 t.sensorHealthRows.map { it.name },
             )
             val row = t.sensorHealthRows.single { it.name == "GNSS IMU" }
@@ -649,7 +738,7 @@ class TelemetryDataTest {
         // Still the only row with a line of its own, in the same place.
         assertTrue(red.sensorHealthRows.filter { it.name != "GNSS IMU" }.all { it.detail == null })
         assertEquals(
-            listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Storage"),
+            listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "Nav", "GNSS IMU", "IMU", "Baro"),
             red.sensorHealthRows.map { it.name },
         )
         // The function itself, by colour, with and without a reason.
@@ -740,23 +829,22 @@ class TelemetryDataTest {
         for (mo in listOf(null, "0")) {
             val t = decodeMount(h, mo)
             assertFalse(t.sensorHealthRows.any { it.name == "Mounting" }, "mo ${mo ?: "absent"}")
-            assertEquals(7, t.sensorHealthRows.size)              // 6 core + Storage
+            assertEquals(8, t.sensorHealthRows.size)              // 6 core + Pyro + Storage
         }
         for ((mo, state, detail) in listOf(
             Triple("1", SH.OK, mountOkDetail),
             Triple("2", SH.DEGRADED, mountDegradedDetail),
         )) {
             val t = decodeMount(h, mo)
-            // After the GNSS board's IMU, before Storage.
             assertEquals(
-                listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "Mounting", "Storage"),
+                listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "Nav", "Mounting", "IMU", "Baro"),
                 t.sensorHealthRows.map { it.name },
             )
             val row = t.sensorHealthRows.single { it.name == "Mounting" }
             assertEquals(state, row.state)
             assertEquals(detail, row.detail)
             assertEquals(
-                listOf("Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Mounting", "Storage"),
+                listOf("Pyro", "Battery", "Storage", "GNSS", "Mag", "Nav", "Mounting", "GNSS IMU", "IMU", "Baro"),
                 decodeMount(h, mo, gi = "1").sensorHealthRows.map { it.name },
             )
         }
@@ -793,12 +881,14 @@ class TelemetryDataTest {
     @Test
     fun `health rows include only configured pyros`() {
         val none = decodeHealth(pack(baro = SH.OK, imu = SH.OK))
-        assertFalse(none.sensorHealthRows.any { it.name.startsWith("Pyro") })
+        // One grey dot for the four of them, first (user, 2026-12-28).
+        assertEquals("Pyro" to SH.NA, none.sensorHealthRows.first().let { it.name to it.state })
+        assertEquals(1 + 6, none.sensorHealthRows.size)
         val two = decodeHealth(pack(baro = SH.OK, imu = SH.OK, p1 = SH.OK, p3 = SH.BAD))
         assertEquals(6 + 2, two.sensorHealthRows.size)
         assertTrue(two.sensorHealthRows.any { it.name == "Pyro 1" })
         assertTrue(two.sensorHealthRows.any { it.name == "Pyro 3" })
-        assertFalse(two.sensorHealthRows.any { it.name == "Pyro 2" })
+        assertFalse(two.sensorHealthRows.any { it.name == "Pyro 2" || it.name == "Pyro" })
     }
 
     // ── MTU trim flag (#282) ──────────────────────────────────────────────
@@ -1245,16 +1335,16 @@ class TelemetryDataTest {
     fun holdup_advisoryOnlyWhenNotCharging() {
         assertNull(decodeOk("""{"scap":0.8,"hu":1}""").holdupAdvisoryText)
         assertEquals(
-            "Hold-up backup not charged — 0.31 V",
+            "Hold-up capacitor not detected",
             decodeOk("""{"scap":0.31,"hu":3}""").holdupAdvisoryText,
         )
         // "hu" as a float: the flexInt tolerance every integer key has.
-        assertEquals("Hold-up backup not charged", decodeOk("""{"hu":3.0}""").holdupAdvisoryText)
+        assertEquals("Hold-up capacitor not detected", decodeOk("""{"hu":3.0}""").holdupAdvisoryText)
         // A sense that exists but does not answer is not silence.
-        assertEquals("Hold-up backup sense — no reading", decodeOk("""{"hu":4}""").holdupAdvisoryText)
+        assertEquals("Hold-up capacitor not detected", decodeOk("""{"hu":4}""").holdupAdvisoryText)
         // #1485: a sense line that jumps faster than a capacitor can move.
         assertEquals(HoldupState.NOT_FITTED, HoldupState.fromCode(5))
-        assertEquals("Hold-up backup capacitor not detected", decodeOk("""{"hu":5}""").holdupAdvisoryText)
+        assertEquals("Hold-up capacitor not detected", decodeOk("""{"hu":5}""").holdupAdvisoryText)
         // An unknown future code is no verdict at all.
         assertNull(HoldupState.fromCode(9))
         assertNull(decodeOk("""{"hu":9}""").holdupAdvisoryText)
@@ -1331,6 +1421,30 @@ class TelemetryDataTest {
         )
         // A zero count is no trip.
         assertNull(decodeOk("""{"pft":0}""").pyroFaultAdvisoryText)
+    }
+
+    /** What a base station last heard of the charges ("pr", #2157). */
+    @Test
+    fun radioPyroReport() {
+        // Nothing heard is not "nothing fired", and 0 is a report.
+        assertNull(decodeOk("""{"soc":85.0}""").radioPyro)
+        val silent = decodeOk("""{"pr":0}""").radioPyro!!
+        assertFalse(silent.isCurrent || silent.faultTrip || silent.isFinal)
+        // Fired bits without the flight computer's word mean nothing; the trip holds.
+        val old = decodeOk("""{"pr":303}""").radioPyro!!
+        assertFalse(old.isCurrent || old.isFinal || (1..4).any(old::fired))
+        assertTrue(old.faultTrip)
+        // As a float: the flexInt tolerance.
+        val landed = decodeOk("""{"pr":281.0}""").radioPyro!!
+        assertEquals(listOf(false, true, false, false, true, false), (0..5).map(landed::fired))
+        assertTrue(landed.isFinal && !landed.faultTrip)
+        assertFalse(decodeOk("""{"pr":25}""").radioPyro!!.isFinal)
+        assertEquals(
+            "Pyro fault-current trip." +
+                " A shorted e-match or harness likely kept that channel from firing. Inspect before flying.",
+            decodeOk("""{"pr":48}""").pyroFaultAdvisoryText,
+        )
+        assertNull(decodeOk("""{"pr":16}""").pyroFaultAdvisoryText)
     }
 
     @Test

@@ -8,7 +8,11 @@
 import Foundation
 
 struct TelemetryData: Codable {
-    var soc: Float?                   // Battery state of charge %
+    var soc: Float?                   // Battery state of charge %, nil for a LiFePO4 pack
+    /// "btp", in place of "soc": the pack is LiFePO4 (`BatteryCode`).
+    var battery_type: Int?
+    /// "slp": the board had switched itself off to save its LiPo.
+    var battery_slept: Bool = false
     var current: Float?               // Battery current mA
     // #850: camera / servo high-side-switch load currents, AMPS (not mA — the
     // battery `current` above is the shunt; these are load rails). nil means
@@ -32,6 +36,11 @@ struct TelemetryData: Codable {
     var pyro_fault_trips: Int?
     var pyro_fault_peak_a: Float?
     var pyro_overlap: Int?
+    /// "pr" (#2157): what a base station last heard this rocket say of its
+    /// charges, see `RadioPyroReport`.  nil: nothing, so nobody may read "not
+    /// fired" out of it.  Never on the rocket's own link, which has "ps".
+    var pyro_radio_report: Int?
+    var radioPyro: RadioPyroReport? { pyro_radio_report.map(RadioPyroReport.init) }
     // #412: the LoRa daughterboard's own firmware version ("mfw") and the out
     // computer's verdict on it ("mst"). Direct link only — a protocol mismatch
     // disables the radio, so the fault cannot announce itself over LoRa.
@@ -107,11 +116,23 @@ struct TelemetryData: Codable {
     var wr_kbs: Float?                // Flash write rate kB/s
     var frames_rx: UInt32 = 0         // Frames received
     var frames_drop: UInt32 = 0       // Frames dropped
+    /// #2210: the flight ID a base station relays from the rocket's SLOW
+    /// frame, on one frame in a few. nil on any other frame, on a direct link,
+    /// and from a rocket that sends none.
+    var flight_id: UInt16?
     var max_alt_m: Float?             // Maximum altitude meters
     var max_speed_mps: Float?         // Maximum speed m/s
     var pressure_alt: Float?          // Barometric pressure altitude meters
     var altitude_rate: Float?         // Vertical rate m/s
     var gnss_alt: Float?              // GNSS altitude meters (from ECEF, base station only)
+
+    /// Where the rocket last had a usable fix, from the base station's memory
+    /// (#2157, `T05-S1`), and how many whole seconds ago that was.  Sent only on
+    /// a relayed frame whose own packet has no usable position.  Never where
+    /// the rocket is now: that is `latitude` and `longitude`.
+    var last_fix_lat: Double?
+    var last_fix_lon: Double?
+    var last_fix_age_s: Int?
 
     // EKF launch-relative ENU velocity (#191).  nil = firmware predates the
     // fields or no FC data — the ascent landing prediction gates on these.
@@ -259,9 +280,58 @@ struct TelemetryData: Codable {
     static let pastApogeeBit = 0x400
     var past_apogee: Bool       { (flight_status_bits & Self.pastApogeeBit) != 0 }
 
+    /// Why the flight computer started its navigation filter without GNSS: its
+    /// FCS_NO_GNSS_WHY_* code (RocketComputerTypes.h), in fs bits 11-12.
+    enum NoGnssReason: Int {
+        /// The receiver does not answer: it failed its bring-up, or it has sent
+        /// nothing for 30 s.  The only one that means a faulty or unplugged module.
+        case noAnswer = 1
+        /// The receiver answers and has given no usable fix.
+        case noFix = 2
+        /// The flight computer left the receiver out of this boot (after a crash
+        /// restart), or its image only logs it.  Says nothing about the module.
+        case leftOut = 3
+
+        /// For the banner and the checklist. A fix can still come once the
+        /// filter has started without one, and in flight it is held out, so of
+        /// `noFix` this says only how it started.
+        var text: String {
+            switch self {
+            case .noAnswer: return "The GNSS module does not answer"
+            case .noFix:    return "There was no GNSS fix in time"
+            case .leftOut:  return "The flight computer started without its GNSS module"
+            }
+        }
+    }
+    /// The reason behind `gnssAbsentMode`, or nil: not in that mode, or the
+    /// rocket does not say (firmware from before it on any board of the link, or
+    /// not known yet).  Nil in that mode is not "the module is fine".  It can
+    /// come later than the mode itself: up to 3 s on a base-station link (the
+    /// LoRa slow frame), a fraction of a second on a direct one.  It can also
+    /// change while the mode lasts, when the receiver goes silent or starts to
+    /// answer.  Android twin: `noGnssReason`.
+    var noGnssReason: NoGnssReason? {
+        gnssAbsentMode ? NoGnssReason(rawValue: (flight_status_bits >> 11) & 0x3) : nil
+    }
+
+    /// The board switched its flight computer on by itself, from a flight that
+    /// never ended cleanly.  A direct link only, like the next (#2157 T03-S8).
+    var selfPowered: Bool { flight_status_bits & 0x2000 != 0 }
+    /// It took a flight up again after a restart, and that flight goes on: the
+    /// one command 69 can end (`RestoredFlight`).
+    var restoredFlight: Bool { flight_status_bits & 0x4000 != 0 }
+
     // Source rocket identity (base station relay only, nil for direct BLE)
     var source_rocket_id: Int?        // rocket_id from LoRa header
     var source_unit_name: String?     // rocket unit name from LoRa beacon
+    /// Base station: which BOARD is on this board ID ("rui"): the hardware ID
+    /// its name beacon carries, as My Devices keys the board. Three cases, read
+    /// by `KnownDeviceStore.rocket(networkID:rocketID:…)`: the ID; "" = the base
+    /// station cannot say right now (no beacon yet on this contact, or the
+    /// board's frame counter restarted since); nil = the key was not sent (a
+    /// base station or a board from before it), and the board ID and the name
+    /// are all there is.
+    var source_unit_id: String?
     /// Base station: two rockets appear to share this rocket ID ("dup", 1 =
     /// suspected; omitted when clear). Any nonzero value counts — it gates
     /// pyro commands, so an unexpected value fails toward blocking.
@@ -352,9 +422,11 @@ struct TelemetryData: Codable {
     var storageHealth: SensorHealth { shState(20) }   // #281/#278: flight-log NAND — BAD = full/failing, won't record
     // #557: GNSS-absent degraded flight (shift 22) — DISTINCT from gnssHealth
     // (fix health, shift 8).  .bad = the FC initialized the EKF on the baro+IMU
-    // path because the module failed bring-up (dead/deaf UART), so there is no
-    // absolute position and flight stabilization is off.  Rides sensor_health, so it reaches
-    // the app on both the direct-BLE and base-station-relay paths.
+    // path, so there is no absolute position and flight stabilization is off.
+    // It does not say why: the module failed bring-up (dead/deaf UART), or, since
+    // #1762, a working one gave no usable fix within 2 minutes of the start.
+    // Never call it a missing module (user, 2026-12-28).  Rides sensor_health, so
+    // it reaches the app on both the direct-BLE and base-station-relay paths.
     var gnssAbsentMode: Bool { shState(22) == .bad }
 
     // The GNSS board's own IMU ("gi"): whether that board's tracking loops are
@@ -411,25 +483,25 @@ struct TelemetryData: Codable {
             + " Run Accelerometer Calibration in Settings.",
         // NO_ATT: the vertical only; no valid attitude sent to the board within 1 s.
         6: "The GNSS board's IMU aids the vertical only until the flight computer's attitude"
-            + " and heading are ready. Check the EKF and Mag dots.",
+            + " and heading are ready. Check the Nav and Mag dots.",
         // MATCHING: the vertical only; attitude sent, mounting whole, not agreed yet.
         7: "The GNSS board's IMU aids the vertical only while it checks the flight computer's attitude.",
         // DISAGREE: the vertical only; the attitude disagrees through the mounting.
         8: "The GNSS board's mounting doesn't match the flight computer's attitude, so its IMU"
             + " aids the vertical only. If the board moved, rerun Accelerometer Calibration.",
         // IMU_OFF (red): its IMU off or never started.
-        9: "The GNSS board's IMU is off or didn't start, so it won't aid. Power-cycle the rocket;"
+        9: "The GNSS board's IMU is off or didn't start, so it won't aid. Restart the flight computer;"
             + " if the dot stays red, check the GNSS board's settings.",
         // WATCH_ONLY (amber its first 10 s, then red): its IMU watched only.
         10: "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its"
-            + " at-rest check. Keep the rocket still and power-cycle it; if the dot stays red,"
+            + " at-rest check. Keep the rocket still and restart the flight computer; if the dot stays red,"
             + " check the GNSS board's settings.",
         // PAD_CHECK (red): refused by its at-rest (pad) check.
         11: "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still"
-            + " and power-cycle it; if the dot stays red, rerun Accelerometer Calibration before flying.",
+            + " and restart the flight computer; if the dot stays red, rerun Accelerometer Calibration before flying.",
         // DROPPED (red): given, then dropped (samples stopped, a gap, attitude lapsed).
         12: "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red"
-            + " on the pad, power-cycle the rocket.",
+            + " on the pad, restart the flight computer.",
     ]
     /// The line under the health dots while the GNSS IMU dot is amber or red,
     /// else nil: the dot's hint, word for word.  Android twin:
@@ -480,7 +552,7 @@ struct TelemetryData: Codable {
     /// The one quiet advisory line, or nil when there is nothing to say: a
     /// cap that never charged speaks, and so does a sense that exists but
     /// does not answer — a dead ADC must not be silence either.  Charging and
-    /// charged stay quiet.  Android twin: `holdupAdvisoryText(Int?, Float?)`.
+    /// charged stay quiet.  Android twin: `holdupAdvisoryText(Int?)`.
     // #412: the out computer's verdict on the LoRa daughterboard ("mst").
     // Absent entirely on boards with no daughterboard, so nil means "not
     // applicable", never "fine".
@@ -501,17 +573,12 @@ struct TelemetryData: Codable {
 
     var holdupAdvisoryText: String? {
         switch holdupState {
-        case .notCharging:
-            if let v = scap_voltage {
-                return String(format: "Hold-up backup not charged — %.2f V", v)
-            }
-            return "Hold-up backup not charged"
-        case .noReading:
-            return "Hold-up backup sense — no reading"
-        case .notFitted:
-            // #1485: the sense line jumps faster than a capacitor can move —
-            // no cap, or an open joint. It used to read "charged".
-            return "Hold-up backup capacitor not detected"
+        case .notCharging, .noReading, .notFitted:
+            // One line for all three (user, 2026-12-30): what it means for the
+            // flight and what to do is the same.  Not fitted (#1485): the
+            // sense line jumps faster than a capacitor can move, so there is
+            // none, or an open joint.
+            return "Hold-up capacitor not detected"
         default:
             return nil
         }
@@ -530,16 +597,37 @@ struct TelemetryData: Codable {
         return "Battery voltage too high. Use a 2S pack."
     }
     var batteryHighAdvisoryText: String? {
-        Self.batteryHighAdvisoryText(battery: battHealth, volts: voltage, state: state)
+        // LiFePO4 on a board that does not start on one is BAD at any voltage:
+        // only from 8.8 V can it be the refusal as well.
+        if batteryCode == .lifepo4Unfit, (voltage ?? 0) < 8.8 { return nil }
+        return Self.batteryHighAdvisoryText(battery: battHealth, volts: voltage, state: state)
+    }
+
+    /// What this frame says of the pack's type.
+    var batteryCode: BatteryCode { battery_type.flatMap(BatteryCode.init(rawValue:)) ?? .percent }
+
+    /// Neither a percentage nor, for a LiFePO4 pack, a voltage to judge it by.
+    var chargeUnknown: Bool { batteryCode == .percent ? soc == nil : voltage == nil }
+
+    /// What the color of the battery does not say, or cannot while the flight
+    /// computer is off. `family`: the board's, where it is known. nil: nothing
+    /// to add.
+    func batteryAdvisoryText(family: BoardFamily?) -> String? {
+        let now = batteryHighAdvisoryText
+            ?? BatteryText.advisory(code: batteryCode, volts: voltage, health: battHealth, state: state,
+                                    flightComputerOff: !pwr_pin_on, family: family)
+        guard battery_slept else { return now }
+        return [BatteryText.slept, now].compactMap { $0 }.joined(separator: " ")
     }
 
     /// #1553: the out computer dropped arm consent for 250 ms because the
     /// pack went over 30 A with consent up — a shorted e-match or harness
     /// mid-pulse.  Not quiet: the channel that tripped it likely did not
     /// fire, and nothing else on the phone says why.  nil = no trip this
-    /// boot.  Android twin: `pyroFaultAdvisoryText(Int?, Float?)`.
+    /// boot.  Over the radio only that there was one is known, not how many or
+    /// the current (#2157).  Android twin: `pyroFaultAdvisoryText(Int?, Float?)`.
     var pyroFaultAdvisoryText: String? {
-        guard let n = pyro_fault_trips, n > 0 else { return nil }
+        guard let n = pyro_fault_trips ?? (radioPyro?.faultTrip == true ? 1 : nil), n > 0 else { return nil }
         var head = n == 1 ? "Pyro fault-current trip" : "Pyro fault-current trip ×\(n)"
         if let a = pyro_fault_peak_a {
             // 40.9 is the INA230's ceiling, not a measurement.
@@ -587,35 +675,37 @@ struct TelemetryData: Codable {
     var hasSensorHealth: Bool { sensor_health != 0 }
 
     // Rows for the pre-launch health card.  Core sensors always shown; a pyro
-    // channel appears only when configured for the flight (state != .na).
+    // channel appears only when configured for the flight (state != .na), and
+    // one grey "Pyro" stands for none of them (user, 2026-12-28).
     // `detail` is an optional plain-language line (VoiceOver hint).
     struct SensorHealthRow: Identifiable {
         let name: String; let state: SensorHealth; var detail: String? = nil
         var id: String { name }
     }
+    /// What is most often wrong comes first; the IMU and the barometer almost
+    /// never are, so they are last (user, 2026-12-28). `PadVerdict` gives its
+    /// reasons in the same order.
     var sensorHealthRows: [SensorHealthRow] {
-        var rows = [
-            SensorHealthRow(name: "Baro",    state: baroHealth),
-            SensorHealthRow(name: "IMU",     state: imuHealth),
-            SensorHealthRow(name: "EKF",     state: ekfHealth),
-            SensorHealthRow(name: "GNSS",    state: gnssHealth),
-            SensorHealthRow(name: "Battery", state: battHealth),
-            SensorHealthRow(name: "Mag",     state: magHealth),
-        ]
-        if gnssImuHealth != .na {   // "gi": absent from older firmware / a v5 rocket or BS
-            rows.append(SensorHealthRow(name: "GNSS IMU", state: gnssImuHealth,
-                                        detail: Self.gnssImuHealthDetail(gnssImuHealth, why: gnss_imu_why)))
+        var rows = (1...4).filter { pyroHealth(channel: $0) != .na }
+            .map { SensorHealthRow(name: "Pyro \($0)", state: pyroHealth(channel: $0)) }
+        if rows.isEmpty { rows.append(SensorHealthRow(name: "Pyro", state: .na)) }
+        rows.append(SensorHealthRow(name: "Battery", state: battHealth))
+        if storageHealth != .na {   // OC-reported only; absent on older firmware / BS self-frames
+            rows.append(SensorHealthRow(name: "Storage", state: storageHealth))
         }
+        rows += [SensorHealthRow(name: "GNSS", state: gnssHealth),
+                 SensorHealthRow(name: "Mag",  state: magHealth),
+                 SensorHealthRow(name: "Nav",  state: ekfHealth)]
         if mountHealth != .na {     // "mo": absent on a manual code, off the pad, or from older firmware / BS
             rows.append(SensorHealthRow(name: "Mounting", state: mountHealth,
                                         detail: Self.mountHealthDetail(mountHealth)))
         }
-        if storageHealth != .na {   // OC-reported only; absent on older firmware / BS self-frames
-            rows.append(SensorHealthRow(name: "Storage", state: storageHealth))
+        if gnssImuHealth != .na {   // "gi": absent from older firmware / a v5 rocket or BS
+            rows.append(SensorHealthRow(name: "GNSS IMU", state: gnssImuHealth,
+                                        detail: Self.gnssImuHealthDetail(gnssImuHealth, why: gnss_imu_why)))
         }
-        for ch in 1...4 where pyroHealth(channel: ch) != .na {
-            rows.append(SensorHealthRow(name: "Pyro \(ch)", state: pyroHealth(channel: ch)))
-        }
+        rows += [SensorHealthRow(name: "IMU",  state: imuHealth),
+                 SensorHealthRow(name: "Baro", state: baroHealth)]
         return rows
     }
 
@@ -639,13 +729,15 @@ struct TelemetryData: Codable {
     // said "Ready to fly". INFLIGHT reads "In flight" (grey, no alarm); any
     // other state, a state the firmware could not name ("UNKNOWN" received)
     // included, reads "Do not fly". No state received yet: the sensors alone.
-    enum FlightReadiness { case unknown, ready, caution, notReady, landed, landedSim, inFlight
+    enum FlightReadiness { case unknown, ready, caution, checkBatteryType, notReady, landed, landedSim, inFlight
         var label: String {
             switch self { case .unknown:   return "Waiting for telemetry…"
                           case .ready:     return "Ready to fly"
                           case .caution:   return "Not ready — check sensors"
+                          // LiFePO4 is set, and the pack's voltage is too high for one.
+                          case .checkBatteryType: return "Not ready: check battery type"
                           case .notReady:  return "Do not fly"
-                          case .landed:    return "Do not fly — LANDED: power-cycle to re-arm"
+                          case .landed:    return "Do not fly — LANDED: restart the flight computer to re-arm"
                           case .landedSim: return "Do not fly — the sim's LANDED: press Stop on the SIM banner to re-arm"
                           case .inFlight:  return "In flight" }
         }
@@ -666,8 +758,12 @@ struct TelemetryData: Codable {
         if storageHealth != .na { mustBeOK.append(storageHealth) }   // #281/#278: low/full space gates green
         if mountHealth != .na { mustBeOK.append(mountHealth) }       // #1755: amber at worst (not in hardFault)
         for ch in 1...4 where pyroHealth(channel: ch) != .na { mustBeOK.append(pyroHealth(channel: ch)) }
-        return mustBeOK.allSatisfy { $0 == .ok } ? .ready : .caution
+        if mustBeOK.allSatisfy({ $0 == .ok }) { return .ready }
+        return isNotItsBatteryType ? .checkBatteryType : .caution
     }
+
+    /// LiFePO4 is set, and the pack's voltage is too high for one.
+    var isNotItsBatteryType: Bool { battHealth == .degraded && lifepo4Charge == BatteryText.checkType }
 
     // ── FC boot progress ──────────────────────────────────────────────────
     // The FC spends ~10 s in setup_fc() before its state machine runs, and it
@@ -677,7 +773,7 @@ struct TelemetryData: Codable {
     // rendered as the same bare INIT.  The FC now reports each step as it
     // STARTS (FC_BOOT_STATUS_MSG), and the OC forwards it ONLY while the FC is
     // still booting — so the absence of "bs" is itself information: the FC has
-    // not spoken at all this session (see RocketStateView).
+    // not spoken at all this session (see BootProgressLine).
     var fc_boot_step: Int?          // "bs": FcBootStep now starting (raw wire value)
     var fc_boot_ms: Int?            // "bt": ms since FC reset, saturating at 65535
     var fc_boot_degraded: Int = 0   // "bd": FCB_DEG_* bits; key omitted on a normal boot
@@ -815,6 +911,8 @@ struct TelemetryData: Codable {
     // Short JSON keys → Swift property names (saves ~150 bytes in BLE payload)
     enum CodingKeys: String, CodingKey {
         case soc
+        case battery_type = "btp"      // #2157
+        case battery_slept = "slp"     // #2157
         case current = "cur"
         case cam_current = "ccur"      // #850
         case servo_current = "scur"    // #850
@@ -823,6 +921,7 @@ struct TelemetryData: Codable {
         case pyro_fault_trips = "pft"  // #1553
         case pyro_fault_peak_a = "pfa" // #1553
         case pyro_overlap = "pfo"      // #1553
+        case pyro_radio_report = "pr"  // #2157, a base station's
         case modem_fw = "mfw"          // #412
         case modem_state = "mst"       // #412
         case voltage = "vol"
@@ -837,11 +936,15 @@ struct TelemetryData: Codable {
         case wr_kbs = "wrk"
         case frames_rx = "frx"
         case frames_drop = "fdr"
+        case flight_id = "fid"
         case max_alt_m = "malt"
         case max_speed_mps = "mspd"
         case pressure_alt = "palt"
         case altitude_rate = "arate"
         case gnss_alt = "galt"
+        case last_fix_lat = "fla"
+        case last_fix_lon = "flo"
+        case last_fix_age_s = "fag"
         case vel_e = "ve"      // #191 EKF ENU velocity
         case vel_n = "vn"
         case vel_u = "vu"
@@ -881,6 +984,7 @@ struct TelemetryData: Codable {
         case lora_region = "lrg"      // the rocket's LoRa region code; BS link: every 3 s
         case source_rocket_id = "rid"
         case source_unit_name = "run"
+        case source_unit_id = "rui"
         case duplicate_id = "dup"      // three rockets, one base station
         case data_status = "ds"        // #95
         case data_age_ms = "age"       // #95
@@ -900,15 +1004,25 @@ struct TelemetryData: Codable {
         // and the catch discards the WHOLE telemetry frame. Mirrors the defensive
         // config decode. Float fields already accept int JSON, so only the ints
         // below need this.
+        // Int(_:) traps on a number it cannot hold: such a one is none.
+        func whole(_ d: Double) -> Int? { d.isFinite && abs(d) < 1e15 ? Int(d) : nil }
         func flexInt(_ key: CodingKeys) -> Int? {
             if let i = try? c.decodeIfPresent(Int.self, forKey: key) { return i }
-            if let d = try? c.decodeIfPresent(Double.self, forKey: key) { return Int(d) }
+            if let d = try? c.decodeIfPresent(Double.self, forKey: key) { return whole(d) }
             if let s = try? c.decodeIfPresent(String.self, forKey: key) {
-                return Int(s) ?? Double(s).map { Int($0) }
+                return Int(s) ?? Double(s).flatMap(whole)
             }
             return nil
         }
         soc = try c.decodeIfPresent(Float.self, forKey: .soc)
+        battery_type = flexInt(.battery_type)
+        battery_slept = flexInt(.battery_slept) == 1
+        // As a base station from before the setting relays it.
+        let relayed = BatteryCode.ofSoc(soc)
+        if relayed != .percent {
+            soc = nil
+            battery_type = relayed.rawValue
+        }
         current = try c.decodeIfPresent(Float.self, forKey: .current)
         // #850: decodeIfPresent, so an absent key stays nil ("no monitor
         // fitted") rather than becoming 0 ("measured zero amps").
@@ -921,6 +1035,7 @@ struct TelemetryData: Codable {
         pyro_fault_trips = flexInt(.pyro_fault_trips)
         pyro_fault_peak_a = try c.decodeIfPresent(Float.self, forKey: .pyro_fault_peak_a)
         pyro_overlap = flexInt(.pyro_overlap)
+        pyro_radio_report = flexInt(.pyro_radio_report)              // absent stays nil, and 0 is a report
         // #412: absent stays nil ("no daughterboard on this board"), never 0.
         // flexInt for the same reason every integer key uses it (#571): one
         // field emitted as a float would otherwise throw and lose the frame.
@@ -949,11 +1064,15 @@ struct TelemetryData: Codable {
         wr_kbs = try c.decodeIfPresent(Float.self, forKey: .wr_kbs)
         frames_rx = UInt32(clamping: flexInt(.frames_rx) ?? 0)      // #571
         frames_drop = UInt32(clamping: flexInt(.frames_drop) ?? 0)  // #571
+        flight_id = flexInt(.flight_id).flatMap { (1...65535).contains($0) ? UInt16($0) : nil }
         max_alt_m = try c.decodeIfPresent(Float.self, forKey: .max_alt_m)
         max_speed_mps = try c.decodeIfPresent(Float.self, forKey: .max_speed_mps)
         pressure_alt = try c.decodeIfPresent(Float.self, forKey: .pressure_alt)
         altitude_rate = try c.decodeIfPresent(Float.self, forKey: .altitude_rate)
         gnss_alt = try c.decodeIfPresent(Float.self, forKey: .gnss_alt)
+        last_fix_lat = try c.decodeIfPresent(Double.self, forKey: .last_fix_lat)
+        last_fix_lon = try c.decodeIfPresent(Double.self, forKey: .last_fix_lon)
+        last_fix_age_s = flexInt(.last_fix_age_s)
         vel_e = try c.decodeIfPresent(Float.self, forKey: .vel_e)
         vel_n = try c.decodeIfPresent(Float.self, forKey: .vel_n)
         vel_u = try c.decodeIfPresent(Float.self, forKey: .vel_u)
@@ -996,6 +1115,9 @@ struct TelemetryData: Codable {
         lora_region = flexInt(.lora_region)                          // absent stays nil: none reported
         source_rocket_id = flexInt(.source_rocket_id)                // #571: rid is the demux key
         source_unit_name = try c.decodeIfPresent(String.self, forKey: .source_unit_name)
+        // Not a string (no firmware sends that): read as not sent, never at
+        // the cost of the frame.
+        source_unit_id = (try? c.decodeIfPresent(String.self, forKey: .source_unit_id)) ?? nil
         duplicate_id = flexInt(.duplicate_id)
         // #95: missing "ds" → .live (older firmware doesn't emit it)
         let dsRaw = flexInt(.data_status) ?? 0                       // #571
@@ -1030,7 +1152,12 @@ struct TelemetryData: Codable {
             // IEEE way to drop the sign.
             return String(format: "%.1f%%", min(100, max(0, soc)) + 0)
         }
-        return "N/A"
+        return lifepo4Charge ?? "—"
+    }
+
+    /// The Charge reading of a LiFePO4 pack, which has no percentage.
+    private var lifepo4Charge: String? {
+        BatteryText.charge(code: batteryCode, volts: voltage, health: battHealth)
     }
 
     /// #850: format a high-side-switch load current for display.
@@ -1054,51 +1181,16 @@ struct TelemetryData: Codable {
     var camCurrentDisplay: String { Self.railAmpsDisplay(cam_current) }
     var servoCurrentDisplay: String { Self.railAmpsDisplay(servo_current) }
 
-    var voltageDisplay: String {
-        if let voltage = voltage {
-            return String(format: "%.2f V", voltage)
-        }
-        return "N/A"
-    }
-
     var currentDisplay: String {
         if let current = current {
             return String(format: "%.0f mA", current)
         }
-        return "N/A"
+        return "—"
     }
 
     var coordinatesDisplay: String {
         if let lat = latitude, let lon = longitude {
             return String(format: "%.6f, %.6f", lat, lon)
-        }
-        return "N/A"
-    }
-
-    var maxAltDisplay: String {
-        if let max_alt_m = max_alt_m {
-            return UnitFormatter.altitude(Double(max_alt_m))
-        }
-        return "N/A"
-    }
-
-    var maxSpeedDisplay: String {
-        if let max_speed_mps = max_speed_mps {
-            return UnitFormatter.speed(Double(max_speed_mps))
-        }
-        return "N/A"
-    }
-
-    var pressureAltDisplay: String {
-        if let alt = pressure_alt {
-            return UnitFormatter.altitude(Double(alt))
-        }
-        return "N/A"
-    }
-
-    var altitudeRateDisplay: String {
-        if let rate = altitude_rate {
-            return UnitFormatter.speed(Double(rate))
         }
         return "N/A"
     }
@@ -1196,21 +1288,14 @@ struct TelemetryData: Codable {
         if let soc = bs_soc {
             return String(format: "%.1f%%", min(100, max(0, soc)) + 0)
         }
-        return "N/A"
-    }
-
-    var bsVoltageDisplay: String {
-        if let voltage = bs_voltage {
-            return String(format: "%.2f V", voltage)
-        }
-        return "N/A"
+        return "—"
     }
 
     var bsCurrentDisplay: String {
         if let current = bs_current {
             return String(format: "%.0f mA", current)
         }
-        return "N/A"
+        return "—"
     }
 
     /// Whether the rocket itself is currently writing its onboard flight
@@ -1223,7 +1308,7 @@ struct TelemetryData: Codable {
     /// Only suppress the indicator during the post-flight drain window
     /// (state == LANDED).  Trust the flag in every other state — manual
     /// pre-flight bench-test logging from READY/PRELAUNCH is a real
-    /// scenario and the button label needs to flip to "Stop Logging"
+    /// scenario and the button label needs to flip to "Stop Rocket Log"
     /// when it succeeds (#137 originally over-gated this to INFLIGHT only).
     /// A stuck-true that survives the user resetting to READY is a genuine
     /// anomaly; surfacing it is more useful than hiding it.

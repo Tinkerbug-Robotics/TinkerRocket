@@ -41,7 +41,7 @@ class FlightSourceTest {
             (Json.parseToJsonElement(text) as JsonObject).keys.toList(),
         )
         assertEquals(full, FlightSummary.sourceFromJson(text))
-        assertEquals(912.0, FlightSummary.fromJson(text)?.maxAltitudeM, "headline unaffected")
+        assertEquals(912.0, FlightFigures.fromJson(text)?.maxAltitudeM, "headline unaffected")
     }
 
     @Test
@@ -55,7 +55,7 @@ class FlightSourceTest {
         val text = """{ "max_altitude_m" : 311.0, "settings" : { "fw_git_sha" : "abc" } }"""
         assertNull(FlightSummary.sourceFromJson(text))
         assertNull(FlightSummary.boardFromJson(text))
-        assertEquals(311.0, FlightSummary.fromJson(text)?.maxAltitudeM)
+        assertEquals(311.0, FlightFigures.fromJson(text)?.maxAltitudeM)
     }
 
     @Test
@@ -84,6 +84,7 @@ class FlightSourceTest {
         assertEquals(
             FlightSource(
                 unitId = "9e8a1b2c", unitName = "Twenty-char unitname", rocketId = 2,
+                networkId = 7,   // #2210: the network it was on is in the same record
                 ocBoard = "M1", ocFw = "41b2ab92-m1+20261022-1126",
             ),
             summary.source,

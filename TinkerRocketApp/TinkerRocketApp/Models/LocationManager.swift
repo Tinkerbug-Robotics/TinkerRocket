@@ -11,11 +11,33 @@ import CoreLocation
 import Combine
 
 class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
 
     @Published var userLocation: CLLocationCoordinate2D?
     @Published var userAltitude: Double?  // Phone GPS altitude in meters (MSL)
+    /// For the height of the rocket over the phone, which must not use
+    /// `userAltitude`: the rocket's height is not above sea level.
+    @Published var userHeight: PhoneHeight?
     @Published var userAccuracy: Double?  // Horizontal accuracy in meters; nil when invalid
     @Published var heading: Double = 0    // True north compass heading in degrees
+
+    /// What the user said when the phone asked about location.
+    enum Access {
+        case notAsked, denied, allowed
+
+        init(_ status: CLAuthorizationStatus) {
+            switch status {
+            case .authorizedWhenInUse, .authorizedAlways: self = .allowed
+            case .notDetermined: self = .notAsked
+            default: self = .denied
+            }
+        }
+    }
+
+    @Published private(set) var access: Access = .notAsked
+    /// `access` is a test's, not the phone's.
+    private let isAccessGiven: Bool
 
     private let manager = CLLocationManager()
     private var isRunning = false
@@ -34,19 +56,30 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// repositioning the base station should reach the log promptly.
     private let fixForceDistance: CLLocationDistance = 25
 
-    override init() {
+    override convenience init() { self.init(access: nil) }
+
+    /// `access` is a seam for tests: the phone's own answer can't be set there.
+    init(access: Access?) {
+        isAccessGiven = access != nil
         super.init()
+        self.access = access ?? Access(manager.authorizationStatus)
         manager.delegate = self
         manager.desiredAccuracy = kCLLocationAccuracyBest
         manager.distanceFilter = 5       // Update every 5 m
         manager.headingFilter = 2        // Update every 2° (was 1°, reduced to halve heading-driven redraws)
-        manager.requestWhenInUseAuthorization()
+        // Nor is the phone asked here, as the app opens (`ask`).
         // Don't start updates until explicitly requested.
         // Previously started in init(), which caused continuous
         // @Published heading/location updates (and full DashboardView
         // re-renders) even when the data wasn't being used — a major
         // source of steady memory growth.
     }
+
+    /// The phone asks about location, unless it did before. After a tap that
+    /// needs it: the first Scan (a base station with no region yet does not
+    /// transmit, and gets its region from the phone), a map or a drift page, or
+    /// the line under the signal bars.
+    func ask() { manager.requestWhenInUseAuthorization() }
 
     /// Start GPS + compass updates.  Call when the data is actually needed
     /// (e.g. connected to a base station that shows direction to rocket).
@@ -107,10 +140,6 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
 
     // MARK: - Phone region -> device (cmd 86)
 
-    /// The last region code sent to each device, so a location update that
-    /// stays in the same region sends nothing.
-    private var regionSent: [ObjectIdentifier: UInt8] = [:]
-
     /// Look the current fix up in the region grid compiled into the app and
     /// send the code to `device` as cmd 86 when it differs from the last one
     /// sent there. The lookup runs on the phone; only the one-byte code
@@ -119,17 +148,15 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     func reportRegion(to device: BLEDevice) {
         // A board that is not connected forgets the region (cmd 86 is not
         // saved): its next connection gets it again.
-        if !device.isConnected { regionSent[ObjectIdentifier(device)] = nil }
+        if !device.isConnected { device.phoneRegionSent = nil }
         guard let coord = userLocation, CLLocationCoordinate2DIsValid(coord),
               Self.regionFixUsable(accuracyM: userAccuracy,
                                    ageS: userFixTime.map { Date().timeIntervalSince($0) }) else { return }
         let cell = LoraRegion.lookup(lat: coord.latitude, lon: coord.longitude)
-        if device.phoneRegionCell != cell { device.phoneRegionCell = cell }
         guard device.isConnected else { return }
         let code = cell == LoraRegion.border ? LoraRegion.none : cell
-        let key = ObjectIdentifier(device)
-        if regionSent[key] == code { return }
-        regionSent[key] = code
+        if device.phoneRegionSent == code { return }
+        device.phoneRegionSent = code
         device.sendPhoneRegion(code)
     }
 
@@ -150,7 +177,7 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// Send the region again on the next report: called on (re)connect, when
     /// the device has forgotten it (cmd 86 is not saved).
     func forgetRegionReport(for device: BLEDevice) {
-        regionSent[ObjectIdentifier(device)] = nil
+        device.phoneRegionSent = nil
     }
 
     /// One fix without starting continuous updates, for a rocket connected
@@ -176,12 +203,13 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
                 // #1087: negative vertical accuracy means the ALTITUDE is
                 // invalid, exactly as the horizontal branch below treats
                 // horizontalAccuracy. Without the else the last good altitude
-                // stayed published: cmd 47 kept sending it and the recovery
-                // arrow kept showing "N Up/Down" long after the fix degraded.
+                // stayed published, and cmd 47 kept sending it.
                 // Android rebuilds its PhoneFix per callback, so it has always
                 // yielded null here.
                 userAltitude = nil
             }
+            userHeight = loc.verticalAccuracy > 0
+                ? PhoneHeight(aboveEllipsoidM: loc.ellipsoidalAltitude, accuracyM: loc.verticalAccuracy) : nil
             // Negative means the fix is invalid, per CLLocation — publish nil
             // rather than a negative "accuracy" that would log as garbage.
             userAccuracy = loc.horizontalAccuracy >= 0 ? loc.horizontalAccuracy : nil
@@ -192,9 +220,16 @@ class LocationManager: NSObject, ObservableObject, CLLocationManagerDelegate {
     /// #2026: location allowed after the screen opened: take one fix now, so
     /// the phone's region goes out without reopening the screen.
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if !isAccessGiven { access = Access(manager.authorizationStatus) }
         switch manager.authorizationStatus {
         case .authorizedWhenInUse, .authorizedAlways:
-            if !isRunning { manager.requestLocation() }
+            if isRunning {
+                // Begun before it was allowed.
+                manager.startUpdatingLocation()
+                manager.startUpdatingHeading()
+            } else {
+                manager.requestLocation()
+            }
         default:
             break
         }

@@ -10,10 +10,12 @@
 // queue (ISM6_QUEUE_DEPTH 512), which drops the oldest samples.
 //
 // So while a detector is part way through its run
-// (TR_KinematicChecks::launchCounting(): the accel count above 2 g, or the
-// baro-only climb count), the FC starts no poll. The primary path latches a
-// median 60 ms after ignition (31 logged boosts, TR_KinematicChecks.cpp), so
-// a hold is short. A hold that runs past kMaxHoldMs with no launch polls
+// (TR_KinematicChecks::launchCounting(): a push the accelerometer is counting
+// speed over, from its first sample above 2 g, or the baro-only climb count),
+// the FC starts no poll. The primary path latches a median 162 ms and at most
+// 394 ms after that first sample (50 logged boosts, TR_KinematicChecks.cpp,
+// #2157), and the longest hold over those boosts is 435 ms, so a hold is
+// short. A hold that runs past kMaxHoldMs with no launch polls
 // again: a counter that sticks (an accelerometer reading over 2 g at rest, or
 // a test mode that stops calling kinematicChecks with a count running) must
 // not cut the app off for the rest of the pad wait. A poll the hold skips

@@ -63,25 +63,20 @@ target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error -Wno-format)
 # Captured at CMake configure time; reconfigure (touch this file or clean
 # build) to refresh.  git describe is unusable here (repo has no tags), so
 # use the raw short SHA plus a dirty flag for uncommitted tracked changes.
-execute_process(
-    COMMAND git -C ${CMAKE_CURRENT_LIST_DIR} rev-parse --short HEAD
-    OUTPUT_VARIABLE FW_GIT_SHA
-    OUTPUT_STRIP_TRAILING_WHITESPACE
-    ERROR_QUIET)
-if(NOT FW_GIT_SHA)
-    set(FW_GIT_SHA "unknown")
-endif()
-execute_process(
-    COMMAND git -C ${CMAKE_CURRENT_LIST_DIR} diff --quiet HEAD --
-    RESULT_VARIABLE FW_GIT_DIFF_RC)
-if(FW_GIT_DIFF_RC EQUAL 1)
-    set(FW_GIT_DIRTY 1)
-else()
-    set(FW_GIT_DIRTY 0)
+#
+# Both come from the project's top-level CMakeLists.txt, which asks git once,
+# before project(), for the image's version stamp. Do not ask git again here:
+# this file runs after the component manager, which may have written to the
+# checkout by then, and a second answer is how a clean image came to log
+# fw_dirty (see the version stamp there).
+if(NOT DEFINED TR_FW_GIT_SHA OR NOT DEFINED TR_FW_GIT_DIRTY)
+    message(FATAL_ERROR
+        "flight_computer: TR_FW_GIT_SHA and TR_FW_GIT_DIRTY are not set. The project's "
+        "top-level CMakeLists.txt sets both beside the version stamp, before project().")
 endif()
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
-    FW_GIT_SHA="${FW_GIT_SHA}"
-    FW_GIT_DIRTY=${FW_GIT_DIRTY})
+    FW_GIT_SHA="${TR_FW_GIT_SHA}"
+    FW_GIT_DIRTY=${TR_FW_GIT_DIRTY})
 
 # Board revision selection (#411). Exactly one flag, and it is MANDATORY:
 #

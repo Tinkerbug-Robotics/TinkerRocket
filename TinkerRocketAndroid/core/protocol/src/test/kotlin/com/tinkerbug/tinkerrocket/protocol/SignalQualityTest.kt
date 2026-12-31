@@ -36,26 +36,6 @@ class SignalQualityTest {
         assertEquals(0f, SignalQuality.loraFill(null), 0f)
     }
 
-    // ---- GNSS: > 15 best, >= 11 good, >= 6 fair, else bad ----
-
-    @Test
-    fun `gnss bands match iOS at every edge`() {
-        assertEquals(SignalQuality.BEST, SignalQuality.forSatCount(16))
-        // 15 is good, not best — `>` at the top edge, unlike the two below it.
-        assertEquals(SignalQuality.GOOD, SignalQuality.forSatCount(15))
-        assertEquals(SignalQuality.GOOD, SignalQuality.forSatCount(11))
-        assertEquals(SignalQuality.FAIR, SignalQuality.forSatCount(10))
-        assertEquals(SignalQuality.FAIR, SignalQuality.forSatCount(6))
-        assertEquals(SignalQuality.BAD, SignalQuality.forSatCount(5))
-        assertEquals(SignalQuality.BAD, SignalQuality.forSatCount(0))
-    }
-
-    @Test
-    fun `zero satellites is a real reading, never unknown`() {
-        // No null overload exists on purpose: the frame always carries a count.
-        assertEquals(SignalQuality.BAD, SignalQuality.forSatCount(0))
-    }
-
     // ---- BLE: > -50 good, > -65 fair, > -80 weak, else bad ----
 
     @Test
@@ -92,7 +72,7 @@ class SignalQualityTest {
     }
 
     @Test
-    fun `a full bar always means a good link, on every metric`() {
+    fun `a full bar always means a good link, on both links`() {
         // Guards the pairing rather than either half: fill and colour are
         // computed separately, so nothing else stops them drifting apart into
         // a full bar rendered red.
@@ -104,11 +84,6 @@ class SignalQualityTest {
         for (rssi in -100..-30) {
             if (SignalQuality.bleFill(rssi) >= 1f) {
                 assertEquals(SignalQuality.GOOD, SignalQuality.forBleRssi(rssi))
-            }
-        }
-        for (sats in 0..40) {
-            if (SignalQuality.satFill(sats) >= 1f) {
-                assertEquals(SignalQuality.BEST, SignalQuality.forSatCount(sats))
             }
         }
     }

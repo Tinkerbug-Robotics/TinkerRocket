@@ -29,7 +29,7 @@ struct ColumnPickerView: View {
                                     }
                                 } label: {
                                     HStack {
-                                        Text(shortLabel(for: column))
+                                        Text(ChartReading.name(column))
                                             .foregroundColor(.primary)
                                         Spacer()
                                         if selectedColumns.contains(column) {
@@ -59,14 +59,5 @@ struct ColumnPickerView: View {
                 }
             }
         }
-    }
-
-    /// Strip the unit suffix for cleaner display
-    /// e.g. "Low-G Acceleration X (m/s2)" -> "Low-G Acceleration X"
-    private func shortLabel(for column: String) -> String {
-        if let range = column.range(of: " (", options: .backwards) {
-            return String(column[..<range.lowerBound])
-        }
-        return column
     }
 }

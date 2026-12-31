@@ -131,7 +131,10 @@ nonisolated class SensorConverter {
     func convertPOWER(_ raw: POWERData) -> POWERDataSI {
         let voltage = (Double(raw.voltage_raw) / 65535.0) * 10.0
         let current = (Double(raw.current_raw) / 32767.0) * 10000.0
-        let soc = (Double(raw.soc_raw) * 150.0 / 32767.0) - 25.0
+        // A LiFePO4 pack is logged as -1 or -2, which no percentage reaches
+        // (BatteryType.h): the same -100 and -101 as on the radio.
+        let soc = raw.soc_raw < 0 ? -99.0 + Double(raw.soc_raw)
+            : (Double(raw.soc_raw) * 150.0 / 32767.0) - 25.0
 
         return POWERDataSI(
             time_us: raw.time_us,

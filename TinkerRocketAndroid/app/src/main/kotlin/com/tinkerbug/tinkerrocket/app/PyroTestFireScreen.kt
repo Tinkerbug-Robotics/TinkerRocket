@@ -2,6 +2,9 @@ package com.tinkerbug.tinkerrocket.app
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,18 +13,24 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,32 +51,33 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.tinkerbug.tinkerrocket.app.theme.TrPyroContinuityBadge
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.protocol.PyroContinuity
 import com.tinkerbug.tinkerrocket.session.DeviceSession
-import com.tinkerbug.tinkerrocket.session.PyroPathBlock
+import com.tinkerbug.tinkerrocket.session.HapticTap
+import com.tinkerbug.tinkerrocket.session.PyroDirectResult
+import com.tinkerbug.tinkerrocket.session.PyroTestBlock
 import com.tinkerbug.tinkerrocket.session.PyroTestFire
-import com.tinkerbug.tinkerrocket.session.PyroTestFire.FireBlock
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Phase
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Verdict
 import com.tinkerbug.tinkerrocket.session.PyroTestFire.Video
-import com.tinkerbug.tinkerrocket.session.pyroPathBlockFlow
+import com.tinkerbug.tinkerrocket.session.PyroTestTarget
+import com.tinkerbug.tinkerrocket.session.PyroTestText
+import com.tinkerbug.tinkerrocket.session.pyroTestBlockFlow
 import kotlinx.coroutines.delay
-
-/** The dashboard tool route that opens the test fire for [channel]. */
-internal fun pyroTestTool(channel: Int): String = "pyrotest:$channel"
-
-/** The channel a [pyroTestTool] route names, or null for any other route. */
-internal fun pyroTestChannel(tool: String?): Int? =
-    tool?.takeIf { it.startsWith("pyrotest:") }?.removePrefix("pyrotest:")?.toIntOrNull()?.takeIf { it in 1..4 }
 
 /**
  * Test-fire one pyro channel (#1650; iOS `PyroTestView`, with its video
@@ -80,16 +90,19 @@ internal fun pyroTestChannel(tool: String?): Int? =
  * ([CameraXPyroRecorder]).  Camera access is asked for when the screen
  * opens; without it the test runs with no video.  Leaving the screen
  * (close, back, or the top bar) stops the countdown, the clip, and any
- * logging the test started.
+ * logging the test started.  Anything over it stops the countdown, too.
+ * A turned phone does neither: the screen stays, laid out anew
+ * ([PyroTestLayout]).
  */
 @Composable
-internal fun PyroTestFireScreen(session: DeviceSession, channel: Int, onClose: () -> Unit) {
+internal fun PyroTestFireScreen(session: DeviceSession, target: PyroTestTarget, onClose: () -> Unit) {
+    val channel = target.channel
     val tr = TrTheme.colors
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val camera = remember(session, channel) { CameraXPyroRecorder(context.applicationContext, channel) }
-    val test = remember(session, channel) { PyroTestFire(session, channel, scope, camera) }
+    val test = remember(session, target) { PyroTestFire(session, target, scope, camera) }
     LaunchedEffect(test) { test.open() }
     // The test stops its clip first, then the camera goes.
     DisposableEffect(test) {
@@ -99,6 +112,34 @@ internal fun PyroTestFireScreen(session: DeviceSession, channel: Int, onClose: (
         }
     }
     BackHandler { onClose() }
+    // The lock screen, a call and another app pause the activity.  The
+    // notification shade does not, it only takes the window's focus.
+    DisposableEffect(lifecycleOwner, test) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) test.covered() }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val inFront = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(inFront, test) { if (!inFront) test.covered() }
+    // The clip is written the way up that the picture is on the screen.  The
+    // camera asks that once, as it is bound, and a turned phone no longer
+    // binds it anew.  A display listener, as turning the phone right over
+    // changes nothing else.
+    val view = LocalView.current
+    DisposableEffect(camera, view) {
+        val displays = context.getSystemService(DisplayManager::class.java)
+        fun tell() {
+            view.display?.rotation?.let(camera::pictureIs)
+        }
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) = tell()
+        }
+        tell()
+        displays.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        onDispose { displays.unregisterDisplayListener(listener) }
+    }
 
     var cameraAllowed by remember {
         mutableStateOf(
@@ -132,7 +173,10 @@ internal fun PyroTestFireScreen(session: DeviceSession, channel: Int, onClose: (
         else -> cameraMode?.let { if (it.slowMotion) "Video: ${it.fps} fps slow motion" else "Video: ${it.fps} fps" }
     }
 
-    val state by test.state.collectAsState()
+    // Read here, where the verdict and the result are worked out: both go by
+    // the run's state as well as by the readings, and where it is only drawn
+    // ([PyroTestLayout]) a new state would leave them as they were.
+    val state = test.state.collectAsState().value
     val connected by session.isConnected.collectAsState()
     val telemetry by session.telemetry.collectAsState()
     val continuity by remember(session, channel) { session.pyroContinuityFlow(channel) }
@@ -151,13 +195,13 @@ internal fun PyroTestFireScreen(session: DeviceSession, channel: Int, onClose: (
     val relay = session.isBaseStation
     val focus by session.focusRocketId.collectAsState()
     val dataStatus by session.effectiveDataStatus.collectAsState()
-    val path by remember(session) { session.pyroPathBlockFlow() }
-        .collectAsState(initial = session.pyroPathBlock())
-    // The shared-ID check reads the relayed roster, which moves with the frames.
-    val block = PyroTestFire.fireBlockOf(
-        connected, relay, telemetry.pwrPinOn, session.focusedRocketIdShared(), path,
-    )
+    val block by remember(session, target) { session.pyroTestBlockFlow(target.boardId) }
+        .collectAsState(initial = session.pyroTestBlock(target.boardId))
+    val identity by session.identity.collectAsState()
     val verdict = test.verdict(testing, connected, dataStatus, focus, continuity)
+    val direct = test.directResult(telemetry.pyroFired(channel), continuity)
+        ?: test.relayedResult(verdict, telemetry.radioPyro, continuity)
+    val unknownBoard by remember(session) { session.followsUnknownBoardFlow() }.collectAsState(initial = false)
 
     Box(
         Modifier
@@ -175,54 +219,136 @@ internal fun PyroTestFireScreen(session: DeviceSession, channel: Int, onClose: (
             )
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
         }
-        Column(Modifier.fillMaxSize().padding(16.dp)) {
-            // Top bar: channel, path, continuity, close.
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "Pyro CH $channel",
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                if (relay) {
-                    // This test goes base station → LoRa → rocket: no
-                    // Bluetooth range to the rocket is needed.
-                    Text(
-                        "VIA LoRa",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .background(tr.accent, RoundedCornerShape(4.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                    )
+        PyroTestLayout(
+            // Rocket and channel, what it is set to, path, continuity, close.
+            heading = {
+                Row(Modifier.fillMaxWidth()) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            target.heading, color = Color.White,
+                            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                        )
+                        PyroTestText.board(relay, followed = target.boardId, own = identity.rocketId)?.let {
+                            Text(it, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        if (unknownBoard && focus == target.boardId) {
+                            Text(
+                                PyroTestText.UNKNOWN_BOARD, color = tr.statusWarn,
+                                style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                        Text(target.setting, color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (relay) {
+                                // This test goes base station → LoRa → rocket: no
+                                // Bluetooth range to the rocket is needed.
+                                Text(
+                                    "VIA LoRa",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .background(tr.accent, RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                            if (testing) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    CircularProgressIndicator(Modifier.size(12.dp), color = Color.White, strokeWidth = 1.5.dp)
+                                    Text("TESTING", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                }
+                            } else {
+                                // Of the rocket the test is for, not of one followed since.
+                                TrPyroContinuityBadge(
+                                    state = if (session.reaches(target.boardId)) continuity else PyroContinuity.NO_DATA,
+                                    dotSize = 10.dp,
+                                )
+                            }
+                        }
+                    }
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.Filled.Close, "Close", tint = Color.White.copy(alpha = 0.8f))
+                    }
                 }
-                if (testing) {
-                    CircularProgressIndicator(Modifier.size(12.dp), color = Color.White, strokeWidth = 1.5.dp)
-                    Text("TESTING", color = Color.White, style = MaterialTheme.typography.labelMedium)
-                } else {
-                    TrPyroContinuityBadge(state = continuity, dotSize = 10.dp)
-                }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = onClose) {
-                    Icon(Icons.Filled.Close, "Close", tint = Color.White.copy(alpha = 0.8f))
-                }
-            }
+            },
+            display = { CenterDisplay(state, channel, direct, relay, verdict, cameraNote) },
+            controls = { below -> BottomControls(test, state, block, below) },
+        )
+    }
+}
 
-            Spacer(Modifier.weight(1f))
-            CenterDisplay(state, relay, verdict, cameraNote)
-            Spacer(Modifier.weight(1f))
-            BottomControls(test, state, block)
+/**
+ * The three parts of the test, with FIRE and STOP whole on every screen
+ * (#2157 GAP-E4).  The button is given its room first, and what does not fit
+ * with it scrolls.  On a low screen, a turned phone or half of a split screen,
+ * it stands at the side: under the rest it was squeezed to a strip there.
+ *
+ * [controls] takes the room to leave under the button.
+ */
+@Composable
+private fun PyroTestLayout(
+    heading: @Composable () -> Unit,
+    display: @Composable () -> Unit,
+    controls: @Composable (below: Dp) -> Unit,
+) = BoxWithConstraints(Modifier.fillMaxSize().padding(16.dp)) {
+    val beside = Arrangement.spacedBy(16.dp)
+    when {
+        maxHeight >= LOW_SCREEN -> Column {
+            Scrolling(Modifier.weight(1f)) {
+                heading()
+                Spacer(Modifier.weight(1f))
+                display()
+                Spacer(Modifier.weight(1f))
+            }
+            controls(30.dp)
+        }
+        // Wide enough for the countdown to have a third of its own.
+        maxWidth >= WIDE_SCREEN -> Row(horizontalArrangement = beside) {
+            Scrolling(Modifier.weight(1f)) { heading() }
+            Scrolling(Modifier.weight(1f)) { Centered { display() } }
+            Scrolling(Modifier.width(200.dp)) { Centered { controls(0.dp) } }
+        }
+        else -> Row(horizontalArrangement = beside) {
+            Scrolling(Modifier.weight(1f)) {
+                heading()
+                Centered { display() }
+            }
+            Scrolling(Modifier.width(156.dp)) { Centered { controls(0.dp) } }
         }
     }
 }
 
+/** Under this height the button stands beside the rest: a phone on its side has about 300 dp. */
+private val LOW_SCREEN = 400.dp
+private val WIDE_SCREEN = 560.dp
+
+/** As tall as its place at least, so that its parts can be spread over it, and scrolling when they are taller. */
 @Composable
-private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Verdict?, cameraNote: String?) {
+private fun Scrolling(modifier: Modifier, content: @Composable ColumnScope.() -> Unit) = BoxWithConstraints(modifier) {
+    Column(
+        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).heightIn(min = maxHeight),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        content = content,
+    )
+}
+
+/** In the middle of the room that is left in a [Scrolling]. */
+@Composable
+private fun ColumnScope.Centered(content: @Composable () -> Unit) {
+    Spacer(Modifier.weight(1f))
+    content()
+    Spacer(Modifier.weight(1f))
+}
+
+@Composable
+private fun CenterDisplay(
+    state: PyroTestFire.State, channel: Int, direct: PyroDirectResult?, relay: Boolean, verdict: Verdict?, cameraNote: String?,
+) {
     val tr = TrTheme.colors
     Column(
         Modifier.fillMaxWidth(),
@@ -232,7 +358,7 @@ private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Ve
         when (state.phase) {
             Phase.IDLE -> {
                 state.error?.let { ErrorLine(it) }
-                // After SAFE: what became of the part recorded.
+                // After STOP: what became of the part recorded.
                 VideoLine(state)
                 if (state.video == Video.NONE) {
                     cameraNote?.let {
@@ -297,13 +423,15 @@ private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Ve
                     fontWeight = FontWeight.Bold,
                 )
                 state.error?.let { ErrorLine(it) }
-                VideoLine(state)
-                // The stand-back answer, LoRa path only: an operator on a
-                // direct link is in Bluetooth range and re-tests from
-                // Settings. Green needs positive evidence: present before the
-                // fire, open after it. Everything else says to treat the
-                // charge as live.
-                if (relay && state.fired) {
+                // The rocket's own word whether it fired, on either link.
+                direct?.let {
+                    VerdictLine(it.text(channel), if (it == PyroDirectResult.FIRED) tr.statusOk else tr.statusWarn)
+                }
+                // The stand-back answer, LoRa path only. Green needs positive
+                // evidence: present before the fire, open after it. Everything
+                // else says to treat the charge as live. Where the rocket says
+                // itself that it fired, the line above has both.
+                if (relay && state.fired && direct == null) {
                     when (verdict) {
                         Verdict.RETESTING -> Row(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -339,6 +467,7 @@ private fun CenterDisplay(state: PyroTestFire.State, relay: Boolean, verdict: Ve
                         null -> Unit
                     }
                 }
+                VideoLine(state)
             }
         }
     }
@@ -409,10 +538,11 @@ private fun VerdictLine(text: String, color: Color, bold: Boolean = true) {
 }
 
 @Composable
-private fun BottomControls(test: PyroTestFire, state: PyroTestFire.State, block: FireBlock?) {
+private fun BottomControls(test: PyroTestFire, state: PyroTestFire.State, block: PyroTestBlock?, below: Dp) {
     val tr = TrTheme.colors
+    val vibrate = rememberHaptics()
     Column(
-        Modifier.fillMaxWidth().padding(bottom = 30.dp),
+        Modifier.fillMaxWidth().padding(bottom = below),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -423,41 +553,20 @@ private fun BottomControls(test: PyroTestFire, state: PyroTestFire.State, block:
                     "FIRE",
                     if (canFire) tr.statusBad else tr.statusIdle,
                     enabled = canFire,
-                    onClick = { test.fire() },
+                    onClick = { vibrate(HapticTap.FIRE); test.fire() },
                 )
-                when (block) {
-                    FireBlock.SENDING_FILE, FireBlock.NO_TELEMETRY -> Text(
-                        if (block == FireBlock.SENDING_FILE) PyroPathBlock.SENDING_FILE.text
-                        else PyroPathBlock.NO_TELEMETRY.text,
-                        color = tr.statusWarn,
+                if (block != null) {
+                    Text(
+                        block.text,
+                        color = if (block == PyroTestBlock.SHARED_ID) tr.statusBad else tr.statusWarn,
                         style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
                     )
-                    FireBlock.RAIL_OFF -> Text(
-                        "Rocket power is off",
-                        color = tr.statusWarn,
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    FireBlock.ID_SHARED -> Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(Icons.Filled.Warning, null, tint = tr.statusBad)
-                        Text(
-                            "Two rockets may be using this rocket ID — pyro testing is blocked",
-                            color = tr.statusBad,
-                            style = MaterialTheme.typography.titleMedium,
-                            textAlign = TextAlign.Center,
-                        )
-                    }
-                    FireBlock.NOT_CONNECTED -> Text(
-                        "Not connected",
-                        color = tr.statusWarn,
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    null -> Unit
                 }
             }
-            Phase.COUNTDOWN -> BigRoundButton("SAFE", tr.statusOk, enabled = true, onClick = { test.safe() })
+            Phase.COUNTDOWN -> BigRoundButton(
+                "STOP", tr.statusOk, enabled = true, onClick = { vibrate(HapticTap.STOP_FIRE); test.safe() },
+            )
             Phase.AFTER_FIRE -> Text(
                 "Waiting for the charge…",
                 color = Color.White.copy(alpha = 0.7f),

@@ -218,6 +218,23 @@ target_include_directories(test_roll_tuning_bounds PRIVATE
 target_link_libraries(test_roll_tuning_bounds GTest::gtest_main)
 gtest_discover_tests(test_roll_tuning_bounds)
 
+# ---------- test_settings_limits ----------
+# The apps' copy of what the flight computer refuses
+# (fixtures/app_behavior/settings_limits.json), asked of the firmware's own
+# checks. config.h needs a board; the limits are the same for every one.
+add_executable(test_settings_limits test_settings_limits.cpp)
+target_include_directories(test_settings_limits PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/flight_computer/main
+)
+target_compile_definitions(test_settings_limits PRIVATE
+    TR_BOARD_V5=1
+    TR_SETTINGS_LIMITS_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/app_behavior/settings_limits.json"
+)
+target_link_libraries(test_settings_limits GTest::gtest_main)
+gtest_discover_tests(test_settings_limits)
+
 # ---------- test_rocket_computer_types ----------
 add_executable(test_rocket_computer_types test_rocket_computer_types.cpp)
 target_include_directories(test_rocket_computer_types PRIVATE
@@ -571,6 +588,25 @@ target_compile_definitions(test_sensor_data_converter PRIVATE TR_BOARD_V9=1)
 target_link_libraries(test_sensor_data_converter GTest::gtest_main)
 gtest_discover_tests(test_sensor_data_converter)
 
+# ---------- test_battery_type (#2157) ----------
+# How a 2S pack is judged per battery type, against the table both apps are
+# tested with, and the charge field through the flight log and the radio.
+add_executable(test_battery_type test_battery_type.cpp
+    ${LIB_DIR}/TR_Sensor_Data_Converter/TR_Sensor_Data_Converter.cpp
+    ${LIB_DIR}/TR_Orientation/TR_Orientation.cpp
+)
+target_include_directories(test_battery_type PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_Sensor_Data_Converter
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/TR_Orientation
+)
+target_compile_definitions(test_battery_type PRIVATE
+    TR_BATTERY_TYPES_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/app_behavior/battery_types.json"
+)
+target_link_libraries(test_battery_type GTest::gtest_main)
+gtest_discover_tests(test_battery_type)
+
 # ---------- test_mag_frame_<BOARD> (#1589, #1590) ----------
 # Each board's magnetometer, chip counts to board frame through the real
 # converter at that board's MAG_ROT_Z_DEG_*, against the measured matrix.
@@ -862,6 +898,17 @@ target_include_directories(test_lora_rendezvous_policy PRIVATE
 target_link_libraries(test_lora_rendezvous_policy GTest::gtest_main)
 gtest_discover_tests(test_lora_rendezvous_policy)
 
+# ---------- test_lora_kept_channel ----------
+# IREC: the assigned channel is saved on both ends and survives power-off, and
+# the base station's silence recovery next to it. Header-only.
+add_executable(test_lora_kept_channel test_lora_kept_channel.cpp)
+target_include_directories(test_lora_kept_channel PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_lora_kept_channel GTest::gtest_main)
+gtest_discover_tests(test_lora_kept_channel)
+
 # ---------- test_lora_modulation_policy (#1128) ----------
 # The LLCC68's SF-window-follows-bandwidth rule, which is what makes the order
 # of reconfigure()'s rollback part of its correctness. Header-only.
@@ -1002,17 +1049,34 @@ gtest_discover_tests(test_nand_bitmap_store
     PROPERTIES ENVIRONMENT "TR_TEST_NAND_GEOMETRY=gd1g"
     TEST_SUFFIX ".gd1g")
 
+# ---------- test_tr_sha256 (2026-12-31) ----------
+# TR_Sha256, the SHA-256 the update's image check runs in software: the
+# published vectors, and agreement with a second implementation (the
+# mbedtls/sha256.h shim over host_shim/sha256_impl.c) across lengths and chunk
+# splits.
+add_executable(test_tr_sha256
+    test_tr_sha256.cpp
+    ${LIB_DIR}/TR_OTA/TR_Sha256.cpp
+    ${SHIM_DIR}/sha256_impl.c
+)
+target_include_directories(test_tr_sha256 PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_OTA/include
+)
+target_link_libraries(test_tr_sha256 GTest::gtest_main)
+gtest_discover_tests(test_tr_sha256)
+
 # ---------- test_tr_ota (#8 phase 2) ----------
 # Host coverage for TR_OTA_Receiver: state machine, offset/size validation,
 # SHA-256 verification, callback fan-out. Real esp_ota_* is replaced with
-# FakeOTABackend (tests_cpp/fakes/) and PSA Crypto (psa/crypto.h, used since the
-# 6.0 migration) is replaced with the portable SHA-256 shim in host_shim/
-# (psa_crypto_impl.c over sha256_impl.c).
+# FakeOTABackend (tests_cpp/fakes/). The receiver hashes with its own
+# TR_Sha256; the tests' expected hashes come from the portable SHA-256 shim in
+# host_shim/ (sha256_impl.c), a second implementation.
 add_executable(test_tr_ota
     test_tr_ota.cpp
     ${LIB_DIR}/TR_OTA/TR_OTA_Receiver.cpp
+    ${LIB_DIR}/TR_OTA/TR_Sha256.cpp
     ${SHIM_DIR}/sha256_impl.c
-    ${SHIM_DIR}/psa_crypto_impl.c
 )
 target_include_directories(test_tr_ota PRIVATE
     ${SHIM_DIR}
@@ -1034,8 +1098,8 @@ add_executable(test_tr_ota_backend_esp
     test_tr_ota_backend_esp.cpp
     ${LIB_DIR}/TR_OTA/TR_OTA_Backend_esp.cpp
     ${LIB_DIR}/TR_OTA/TR_OTA_Receiver.cpp
+    ${LIB_DIR}/TR_OTA/TR_Sha256.cpp
     ${SHIM_DIR}/sha256_impl.c
-    ${SHIM_DIR}/psa_crypto_impl.c
 )
 target_include_directories(test_tr_ota_backend_esp PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/fakes/esp_ota_host
@@ -1171,6 +1235,20 @@ target_include_directories(test_bs_name_cache PRIVATE
 target_link_libraries(test_bs_name_cache GTest::gtest_main)
 gtest_discover_tests(test_bs_name_cache)
 
+# ---------- test_bs_board_id ----------
+# Host-side test for which board a rocket number is: the unit ID a name beacon
+# carries, what the base station relays as "rui" after each beacon and each
+# frame-counter restart, and what the duplicate check compares. bs_board_id.h
+# is pure.
+add_executable(test_bs_board_id test_bs_board_id.cpp)
+target_include_directories(test_bs_board_id PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+    ${LIB_DIR}/TR_RocketComputerTypes   # loraClassifySeqGap, RocketState
+)
+target_link_libraries(test_bs_board_id GTest::gtest_main)
+gtest_discover_tests(test_bs_board_id)
+
 # ---------- test_bs_collision_watch ----------
 # Host-side test for the base station's collision watchdog (three-rocket
 # support): a steady stream of CRC failures (two rockets on one grid point)
@@ -1219,6 +1297,18 @@ target_include_directories(test_bs_region_follow PRIVATE
 target_link_libraries(test_bs_region_follow GTest::gtest_main)
 gtest_discover_tests(test_bs_region_follow)
 
+# ---------- test_bs_region_sweep ----------
+# How a base station with a region picked by hand looks for its rocket
+# (bs_region_sweep.h, pure): one channel at a time, reported, not followed.
+add_executable(test_bs_region_sweep test_bs_region_sweep.cpp)
+target_include_directories(test_bs_region_sweep PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_bs_region_sweep GTest::gtest_main)
+gtest_discover_tests(test_bs_region_sweep)
+
 # ---------- test_bs_hop_follow ----------
 # Several-rocket hopping, the base station's half (decided 2026-12-10): one
 # hop-follow state per rocket and the receive scheduler that retunes to each
@@ -1228,6 +1318,7 @@ add_executable(test_bs_hop_follow test_bs_hop_follow.cpp)
 target_include_directories(test_bs_hop_follow PRIVATE
     ${SHIM_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
     ${LIB_DIR}/TR_RocketComputerTypes
 )
 target_link_libraries(test_bs_hop_follow GTest::gtest_main)
@@ -1323,6 +1414,63 @@ target_include_directories(test_ble_adv_status PRIVATE
 )
 target_link_libraries(test_ble_adv_status GTest::gtest_main)
 gtest_discover_tests(test_ble_adv_status)
+
+# ---------- test_owner_gate ----------
+# #2157: a board with an owner answers only a phone that has the owner's code.
+# OwnerGate.h is pure and takes its SHA-256 as a parameter; OwnerHash.h is the
+# one the firmware uses, over the PSA shim here. The bytes are checked against
+# the fixture both apps read.
+add_executable(test_owner_gate
+    test_owner_gate.cpp
+    ${SHIM_DIR}/sha256_impl.c
+    ${SHIM_DIR}/psa_crypto_impl.c
+)
+target_include_directories(test_owner_gate PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_BLE_To_APP
+)
+target_compile_definitions(test_owner_gate PRIVATE
+    TR_OWNER_CODE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ble_wire_format/owner_code_v1.json"
+)
+target_link_libraries(test_owner_gate GTest::gtest_main)
+gtest_discover_tests(test_owner_gate)
+
+# ---------- test_lora_uplink_mark ----------
+# #2157: the owner's mark behind a command sent by radio, from the base
+# station's queue to the rocket's check.
+add_executable(test_lora_uplink_mark test_lora_uplink_mark.cpp)
+target_include_directories(test_lora_uplink_mark PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+)
+target_compile_definitions(test_lora_uplink_mark PRIVATE
+    TR_OWNER_CODE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/ble_wire_format/owner_code_v1.json"
+)
+target_link_libraries(test_lora_uplink_mark GTest::gtest_main)
+gtest_discover_tests(test_lora_uplink_mark)
+
+# ---------- test_lora_pyro_report ----------
+# #2157: which charges fired, over the radio: the rocket's byte and how long the
+# base station keeps it.
+add_executable(test_lora_pyro_report test_lora_pyro_report.cpp)
+target_include_directories(test_lora_pyro_report PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_lora_pyro_report GTest::gtest_main)
+gtest_discover_tests(test_lora_pyro_report)
+
+# ---------- test_fired_first_policy ----------
+# #2157: a charge that just fired does not wait for the SLOW frame's turn.
+add_executable(test_fired_first_policy test_fired_first_policy.cpp)
+target_include_directories(test_fired_first_policy PRIVATE
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_fired_first_policy GTest::gtest_main)
+gtest_discover_tests(test_fired_first_policy)
 
 # ---------- test_ble_download_chunk ----------
 # #1160 / #1155 item 2: a log frame larger than the chunk capacity used to be
@@ -1475,6 +1623,13 @@ target_include_directories(test_burnout_detector PRIVATE
 target_link_libraries(test_burnout_detector GTest::gtest_main)
 gtest_discover_tests(test_burnout_detector)
 
+# ---------- test_pass_hold ----------
+# The hold timer those checks share: components/TR_KinematicChecks/PassHold.h.
+add_executable(test_pass_hold test_pass_hold.cpp)
+target_include_directories(test_pass_hold PRIVATE ${LIB_DIR}/TR_KinematicChecks)
+target_link_libraries(test_pass_hold GTest::gtest_main)
+gtest_discover_tests(test_pass_hold)
+
 # ---------- test_deployment_detector ----------
 # Recovery-deployment detector shared with the firmware via
 # components/TR_KinematicChecks/DeploymentDetector.h — the test exercises the
@@ -1557,6 +1712,21 @@ target_include_directories(test_blind_window_policy PRIVATE
 )
 target_link_libraries(test_blind_window_policy GTest::gtest_main)
 gtest_discover_tests(test_blind_window_policy)
+
+# ---------- test_phone_io_launch_watch ----------
+# #2157 E5: a launch during a phone transfer (out_computer/main/
+# phone_io_launch_watch.h, pure). The DMA callback drops the FC's stream for the
+# length of a download; the tap it keeps on the dropped buffers, and the rule
+# that ends the transfer on INFLIGHT, against the real frame layout and CRC.
+add_executable(test_phone_io_launch_watch test_phone_io_launch_watch.cpp)
+target_include_directories(test_phone_io_launch_watch PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/components/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/components/TR_I2C_Interface
+)
+target_link_libraries(test_phone_io_launch_watch GTest::gtest_main)
+gtest_discover_tests(test_phone_io_launch_watch)
 
 # ---------- test_gnss_framing ----------
 # GNSS bring-up baud detection used to accept ANY byte, so a 9600 stream sampled
@@ -1896,6 +2066,19 @@ target_include_directories(test_boot_cue_policy PRIVATE
 target_link_libraries(test_boot_cue_policy GTest::gtest_main)
 gtest_discover_tests(test_boot_cue_policy)
 
+# ---------- test_heartbeat_policy (#2157) ----------
+# FC blue heartbeat light: two flashes a beat while waiting for launch, one in
+# every other state. Pure header in the FC project, with config.h's timing.
+add_executable(test_heartbeat_policy test_heartbeat_policy.cpp)
+target_compile_definitions(test_heartbeat_policy PRIVATE TR_BOARD_M2=1 TR_GNSS_DRIVER_PX1105R=1)
+target_include_directories(test_heartbeat_policy PRIVATE
+    ${SHIM_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/flight_computer/main
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+target_link_libraries(test_heartbeat_policy GTest::gtest_main)
+gtest_discover_tests(test_heartbeat_policy)
+
 # ---------- test_runcam_probe_policy (CENJARS 2026-11-01) ----------
 # The RunCam readiness probe without waiting on the camera: the CRC, the reply
 # parser fed in pieces, the per-pass decision and a silent camera's cadence.
@@ -2027,6 +2210,26 @@ target_include_directories(test_inflight_refusal_policy PRIVATE
 target_link_libraries(test_inflight_refusal_policy GTest::gtest_main)
 gtest_discover_tests(test_inflight_refusal_policy)
 
+# ---------- test_ota_veto_policy (#2157) ----------
+# When the OC refuses an update of either computer: in flight, and while the
+# pyro arm line is up. Pure header in the OC project.
+add_executable(test_ota_veto_policy test_ota_veto_policy.cpp)
+target_include_directories(test_ota_veto_policy PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_ota_veto_policy GTest::gtest_main)
+gtest_discover_tests(test_ota_veto_policy)
+
+# ---------- test_bs_last_fix (#2157) ----------
+# The last usable position the base station keeps for a phone that connects
+# later. Pure header in the base station project.
+add_executable(test_bs_last_fix test_bs_last_fix.cpp)
+target_include_directories(test_bs_last_fix PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+)
+target_link_libraries(test_bs_last_fix GTest::gtest_main)
+gtest_discover_tests(test_bs_last_fix)
+
 # ---------- test_restore_radio_defer_policy ----------
 # #1715: on a restore boot the OC brings its LoRa radio up after the FC is
 # heard, so the radio's probe cannot hold arm consent low.
@@ -2065,6 +2268,28 @@ target_include_directories(test_pack_overvoltage_policy PRIVATE
 )
 target_link_libraries(test_pack_overvoltage_policy GTest::gtest_main)
 gtest_discover_tests(test_pack_overvoltage_policy)
+
+# ---------- test_pack_sleep_policy (#2157) ----------
+# When the out computer switches itself off to save a LiPo that nobody uses, on
+# a board whose own pack switch opens too late for one. Load-bearing rows: never
+# with the flight computer on, a flight not over, a phone or USB. Pure header in
+# the OC project.
+add_executable(test_pack_sleep_policy test_pack_sleep_policy.cpp)
+target_include_directories(test_pack_sleep_policy PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_pack_sleep_policy GTest::gtest_main)
+gtest_discover_tests(test_pack_sleep_policy)
+
+# ---------- test_battery_return_policy (#2157) ----------
+# The battery taken off and put back with the flight computer off: what lets a
+# new owner take the board back when the owner code is lost.
+add_executable(test_battery_return_policy test_battery_return_policy.cpp)
+target_include_directories(test_battery_return_policy PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/out_computer/main
+)
+target_link_libraries(test_battery_return_policy GTest::gtest_main)
+gtest_discover_tests(test_battery_return_policy)
 
 # ---------- test_power_off_policy (2026-12-22) ----------
 # The order of a commanded power-off and the pads driven low after it, against
@@ -2166,18 +2391,34 @@ target_link_libraries(test_pyro_sequence_policy pyro_timing_fc GTest::gtest_main
 gtest_discover_tests(test_pyro_sequence_policy)
 
 # ---------- test_pad_cont_policy (#1716) ----------
-# Pad continuity: the FC reads the four pins once a second in READY and
-# PRELAUNCH, never on V5 (its read raises the arm), after the post-flight
-# lockout, or with the arm up or a channel out of Idle. A change stands after
-# two reads in a row agree, so one spike never flips a channel, and the
-# one-shot reads (the PRELAUNCH edge, Test Continuity) still land at once.
+# Pad continuity: the FC reads the four pins once a second in READY, PRELAUNCH
+# and LANDED, never on V5 (its read raises the arm), or with the arm up or a
+# channel Queued, settling or firing. A fired channel does not stop it (#2157).
+# A change stands after two reads in a row agree, so one spike never flips a
+# channel, and the one-shot reads (the PRELAUNCH edge, Test Continuity) still
+# land at once.
 add_executable(test_pad_cont_policy test_pad_cont_policy.cpp)
 target_include_directories(test_pad_cont_policy PRIVATE
     ${LIB_DIR}/TR_RocketComputerTypes
-    ${LIB_DIR}/../projects/flight_computer/main   # pad_cont_policy.h only
+    ${LIB_DIR}/../projects/flight_computer/main   # pad_cont_policy.h, pyro_sequence_policy.h
 )
 target_link_libraries(test_pad_cont_policy GTest::gtest_main)
 gtest_discover_tests(test_pad_cont_policy)
+
+# ---------- test_record_schedule ----------
+# When the flight loop's 500 Hz record is due: a period after the last was due,
+# not after it was sent, so a loop near the record's own rate sends one a pass.
+# At most the setting's rate, and a stall is not made up in a burst.
+add_executable(test_record_schedule test_record_schedule.cpp)
+target_include_directories(test_record_schedule PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${LIB_DIR}/../projects/flight_computer/main   # record_schedule.h, config.h
+)
+target_compile_definitions(test_record_schedule PRIVATE TR_BOARD_M2=1 TR_GNSS_DRIVER_PX1105R=1)   # config.h wants a board
+target_link_libraries(test_record_schedule GTest::gtest_main)
+gtest_discover_tests(test_record_schedule)
 
 # ---------- test_oc_poll_hold (#1730) ----------
 # The FC starts no Out Computer poll while a launch detector is counting, so no
@@ -3994,3 +4235,54 @@ target_include_directories(test_lora_image_cal_policy PRIVATE
 )
 target_link_libraries(test_lora_image_cal_policy GTest::gtest_main)
 gtest_discover_tests(test_lora_image_cal_policy)
+
+# ---------- test_lora_tx_current_limit (#2157) ----------
+# The transmitter's current limit after begin(), a second begin(), every power
+# through reconfigure(), a rollback, hopping, a scan. The real TR_LoRa_Comms.cpp
+# over the real vendored RadioLib (only the files LLCC68 needs), on a chip model
+# behind stubs of the ESP-IDF pin and SPI headers: fakes/llcc68_host/. RadioLib
+# is third-party code we do not patch, so its warnings are off here as in
+# components/RadioLib/CMakeLists.txt.
+file(GLOB RADIOLIB_LLCC68_SOURCES
+    ${LIB_DIR}/RadioLib/src/*.cpp
+    ${LIB_DIR}/RadioLib/src/modules/SX126x/*.cpp
+    ${LIB_DIR}/RadioLib/src/modules/LLCC68/*.cpp
+    ${LIB_DIR}/RadioLib/src/protocols/PhysicalLayer/*.cpp
+    ${LIB_DIR}/RadioLib/src/utils/*.cpp
+)
+add_library(radiolib_llcc68_host STATIC ${RADIOLIB_LLCC68_SOURCES})
+target_include_directories(radiolib_llcc68_host PUBLIC ${LIB_DIR}/RadioLib/src)
+target_compile_options(radiolib_llcc68_host PRIVATE -w)
+add_executable(test_lora_tx_current_limit test_lora_tx_current_limit.cpp
+    ${LIB_DIR}/TR_LoRa_Comms/TR_LoRa_Comms.cpp
+)
+target_include_directories(test_lora_tx_current_limit PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/fakes/llcc68_host
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_LoRa_Comms
+    ${LIB_DIR}/TR_RocketComputerTypes
+)
+# EspHal.h overrides RadioLib's SPI hooks without saying so; GCC on the device
+# does not mind, clang on a Mac does.
+target_compile_options(test_lora_tx_current_limit PRIVATE -Wno-inconsistent-missing-override)
+target_link_libraries(test_lora_tx_current_limit radiolib_llcc68_host GTest::gtest_main)
+gtest_discover_tests(test_lora_tx_current_limit)
+
+# ---------- test_lora_low_data_rate ----------
+# Which settings use LoRa's low data rate mode (LoraLowDataRate.h): what the
+# chip is told after begin(), every reconfigure(), a rollback and a refusal, and
+# that the airtime the hopping rules count is RadioLib's own for that setting.
+# The same real driver and chip model as above.
+add_executable(test_lora_low_data_rate test_lora_low_data_rate.cpp
+    ${LIB_DIR}/TR_LoRa_Comms/TR_LoRa_Comms.cpp
+)
+target_include_directories(test_lora_low_data_rate PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/fakes/llcc68_host
+    ${SHIM_DIR}
+    ${LIB_DIR}/TR_LoRa_Comms
+    ${LIB_DIR}/TR_RocketComputerTypes
+    ${CMAKE_CURRENT_SOURCE_DIR}/../tinkerrocket-idf/projects/base_station/main
+)
+target_compile_options(test_lora_low_data_rate PRIVATE -Wno-inconsistent-missing-override)
+target_link_libraries(test_lora_low_data_rate radiolib_llcc68_host GTest::gtest_main)
+gtest_discover_tests(test_lora_low_data_rate)

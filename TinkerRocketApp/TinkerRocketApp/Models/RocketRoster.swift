@@ -45,7 +45,7 @@ enum RocketFreshness: Equatable {
     static let lostAfter: TimeInterval = 60.0
 
     /// Compact age for operator-facing labels: seconds under a minute, then
-    /// whole minutes.  Shared so the section header, the stale advisory line
+    /// whole minutes.  Shared so the pinned row, the Details page
     /// and the held go/no-go all phrase the same age identically — three
     /// different renderings of "how old is this" on one screen is how an
     /// operator ends up trusting the freshest-sounding one.
@@ -57,9 +57,12 @@ enum RocketFreshness: Equatable {
         return age < 60 ? "\(Int(age)) s" : "\(Int(age) / 60) min"
     }
 
-    /// How much to fade a card stack fed by this stream.  Matches the
-    /// focused dashboard's own 0.5 (DashboardView's `staleOpacity`) so a
-    /// rocket does not change appearance when it gains or loses focus.
+    var isLost: Bool {
+        if case .lost = self { return true }
+        return false
+    }
+
+    /// How much to fade the values fed by this stream.
     var cardOpacity: Double {
         switch self {
         case .live, .paced: return 1.0
@@ -76,6 +79,14 @@ enum RocketFreshness: Equatable {
         case .live, .paced:       return nil
         case .stale(let age):     return age
         case .lost(let seen):     return seen.map { now.timeIntervalSince($0) } ?? .infinity
+        }
+    }
+
+    /// The same once the link has dropped: never live, no next frame is due.
+    func withoutLink(lastSeen: Date?, now: Date) -> RocketFreshness {
+        switch self {
+        case .live, .paced:  return .stale(age: lastSeen.map { max(0, now.timeIntervalSince($0)) } ?? 0)
+        case .stale, .lost:  return self
         }
     }
 
@@ -121,9 +132,16 @@ struct RocketSubject: Identifiable {
     }
 
     let id: Identity
+    /// What the screens call it (`KnownDeviceStore.heardName`).
     let name: String
     let direct: BLEDevice?
     let relays: [RelayPath]
+    /// Its own link, which dropped by itself, while nothing newer was heard of
+    /// it (`LostLink`). Never beside `direct`.
+    var lost: BLEDevice?
+
+    /// The name one of its links gives it, or nil until one does.
+    var givenName: String? { RocketRoster.givenName(direct: direct ?? lost, relays: relays) }
 
     var key: RocketKey? {
         if case .known(let k) = id { return k }
@@ -137,7 +155,7 @@ struct RocketSubject: Identifiable {
     /// otherwise the most recently heard relay.
     var telemetry: TelemetryData? {
         if let d = direct, d.isConnected { return d.telemetry }
-        return freshestRelay?.remote.telemetry
+        return lost?.telemetry ?? freshestRelay?.remote.telemetry
     }
 
     var freshestRelay: RelayPath? {
@@ -150,11 +168,15 @@ struct RocketSubject: Identifiable {
         if let d = direct, d.isConnected, let t = d.lastTelemetryAt {
             candidates.append(t)
         }
+        if let t = lost?.lastTelemetryAt { candidates.append(t) }
         return candidates.max()
     }
 
     func freshness(now: Date = Date()) -> RocketFreshness {
-        RocketFreshness.from(lastSeen: lastSeen, now: now, padGapMs: padGapMs)
+        let freshness = RocketFreshness.from(lastSeen: lastSeen, now: now, padGapMs: padGapMs)
+        // The link its newest frame came over is gone: old from the first second.
+        guard lost != nil || (direct == nil && freshestRelay?.baseStation.droppedAt != nil) else { return freshness }
+        return freshness.withoutLink(lastSeen: lastSeen, now: now)
     }
 
     /// The spacing this rocket keeps between frames right now, ms: 0 over a
@@ -172,7 +194,9 @@ struct RocketSubject: Identifiable {
     /// relay that heard it most recently.
     func commandLink(foregroundBSID: UUID? = nil) -> RocketCommandLink? {
         if let d = direct, d.isConnected { return .direct(d) }
-        guard !relays.isEmpty else { return nil }
+        // Not through a base station whose link dropped.
+        let relays = relays.filter { $0.baseStation.droppedAt == nil }
+        let freshestRelay = relays.max { $0.remote.lastSeen < $1.remote.lastSeen }
         // Only honour the foreground preference when one is actually set —
         // a bare `id == foregroundBSID` would match nil == nil and pick an
         // arbitrary relay instead of the freshest.
@@ -194,12 +218,18 @@ enum RocketRoster {
     /// Keys are derived from the LIVE networkID on each device, so an
     /// entry migrates from (0, rid) to (nid, rid) when the identity
     /// readback lands — the roster never splits one rocket in two.
-    static func build(devices: [BLEDevice]) -> [RocketSubject] {
+    ///
+    /// `knownDevices`: My Devices, for the name of a board that no link has
+    /// given one yet.
+    ///
+    /// `lost`: the boards whose link dropped, with what they said last.
+    static func build(devices: [BLEDevice], lost: [LostLink] = [],
+                      knownDevices: KnownDeviceStore) -> [RocketSubject] {
         var direct: [RocketKey: BLEDevice] = [:]
         var identifying: [(UUID, BLEDevice)] = []
         var relays: [RocketKey: [RelayPath]] = [:]
 
-        for device in devices where device.isConnected {
+        for device in devices.filter(\.isConnected) + lost.map(\.device).filter(\.isBaseStation) {
             switch device.deviceType {
             case .rocket, .unknown:
                 // .unknown still gets a provisional row: the link exists and
@@ -223,18 +253,45 @@ enum RocketRoster {
             }
         }
 
+        // A dropped rocket, until something newer is heard of it. After Power
+        // Off that takes a frame from after the drop: the last one before the
+        // board restarted can come over the radio.
+        var dropped: [RocketKey: BLEDevice] = [:]
+        var droppedIdentifying: [(UUID, BLEDevice)] = []
+        for link in lost where !link.device.isBaseStation {
+            let device = link.device
+            guard device.deviceType == .rocket, device.rocketID > 0 else {
+                droppedIdentifying.append((link.id, device))
+                continue
+            }
+            let key = RocketKey(networkID: device.networkID, rocketID: device.rocketID)
+            let since = link.poweringOff ? link.droppedAt : device.lastTelemetryAt ?? link.droppedAt
+            if direct[key] == nil, relays[key]?.contains(where: { $0.remote.lastSeen > since }) != true {
+                dropped[key] = device
+            }
+        }
+
         var subjects: [RocketSubject] = []
-        let knownKeys = Set(direct.keys).union(relays.keys)
+        let knownKeys = Set(direct.keys).union(relays.keys).union(dropped.keys)
         for key in knownKeys.sorted(by: {
             ($0.networkID, $0.rocketID) < ($1.networkID, $1.rocketID)
         }) {
             let dev = direct[key]
             let paths = relays[key] ?? []
-            let name = resolveName(key: key, direct: dev, relays: paths)
+            let name = knownDevices.heardName(networkID: key.networkID, boardID: key.rocketID,
+                                              name: givenName(direct: dev ?? dropped[key], relays: paths),
+                                              relayedID: paths.max { $0.remote.lastSeen < $1.remote.lastSeen }?
+                                                  .remote.relayedUnitID,
+                                              shared: paths.contains { $0.remote.telemetry.duplicateIDSuspected })
             subjects.append(RocketSubject(id: .known(key),
                                           name: name,
                                           direct: dev,
-                                          relays: paths))
+                                          relays: paths,
+                                          lost: dropped[key]))
+        }
+        for (id, device) in droppedIdentifying {
+            subjects.append(RocketSubject(id: .identifying(id), name: device.displayName, direct: nil, relays: [],
+                                          lost: device))
         }
         for (pid, device) in identifying {
             subjects.append(RocketSubject(id: .identifying(pid),
@@ -245,13 +302,10 @@ enum RocketRoster {
         return subjects
     }
 
-    private static func resolveName(key: RocketKey,
-                                    direct: BLEDevice?,
-                                    relays: [RelayPath]) -> String {
-        if let d = direct, !d.displayName.isEmpty { return d.displayName }
-        if let named = relays.first(where: { !$0.remote.unitName.isEmpty }) {
-            return named.remote.unitName
-        }
-        return "Rocket \(key.rocketID)"
+    /// A direct link's own name for a rocket, else the one its board sends over
+    /// the radio.
+    static func givenName(direct: BLEDevice?, relays: [RelayPath]) -> String? {
+        if let direct, !direct.displayName.isEmpty { return direct.displayName }
+        return relays.first { !$0.remote.unitName.isEmpty }?.remote.unitName
     }
 }

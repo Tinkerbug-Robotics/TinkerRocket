@@ -1,0 +1,80 @@
+{
+ "_comment": [
+  "The checklist's starter steps and add menu, the words of a held step, the line on a main set above the",
+  "expected apogee, and when a calibration was made, consumed by BOTH app test suites:",
+  "  iOS     TinkerRocketAppTests/ChecklistCasesTests.swift",
+  "  Android core/session  ChecklistCasesTest.kt             (sim: app, SimulationScreenTest.kt)",
+  "Changing one platform's rule or words without the other's fails that platform's build.",
+  "What \"Ready to fly\" makes of the verdict is in pinned_rows.json (readyToFly), tried on every row there.",
+  "",
+  "starter: the steps the \"Use the Starter List\" button puts on an empty checklist, in order, [kind, title]",
+  "(the user's, 2026-12-30). An auto step has its own title. menu: what stands in the Step Menu before the",
+  "button is used; steps: the checklist after it, by title; menuAfter: the Step Menu after it.",
+  "addable: the auto steps an add menu offers, with a camera port on the board and without.",
+  "held: at: when the step was seen good; note: why the app cannot look now, null on a flown list.",
+  "aboveApogee: channels CH1 to CH4 as the board has them (mode 1 fires on altitude on the way down; value",
+  "in meters); apogeeFt: the rocket's expected apogee; editor: under the height on each channel's page;",
+  "checklist: the line on the checklist. null: no line.",
+  "magNote: rocket: the one it was made in, null once deleted; current: the one the board is in, where that",
+  "is another. gyroNote: calibrated: the board's word; state: its last pad calibration since it started.",
+  "sim: why the simulation cannot start off the pad; steers: the board has fins to move."
+ ],
+ "starter": [
+  ["heading", "At the table"],
+  ["manual", "Charges wired, battery unplugged"],
+  ["manual", "Parachutes packed"],
+  ["manual", "Battery charged and plugged in"],
+  ["heading", "On the pad"],
+  ["connected", "Board powered on & connected"],
+  ["settingsSynced", "Board settings confirmed"],
+  ["loraRegion", "LoRa region set"],
+  ["pyroContinuity", "Pyro continuity good"],
+  ["loggingActive", "Flight log ready"],
+  ["readyToFly", "Ready to fly"],
+  ["manual", "Motor igniter in, last"]
+ ],
+ "starterOver": [
+  {"name": "nothing in the Step Menu", "menu": [], "steps": ["At the table", "Charges wired, battery unplugged", "Parachutes packed", "Battery charged and plugged in", "On the pad", "Board powered on & connected", "Board settings confirmed", "LoRa region set", "Pyro continuity good", "Flight log ready", "Ready to fly", "Motor igniter in, last"], "menuAfter": ["At the table", "Charges wired, battery unplugged", "Parachutes packed", "Battery charged and plugged in", "On the pad", "Board powered on & connected", "Board settings confirmed", "LoRa region set", "Pyro continuity good", "Flight log ready", "Ready to fly", "Motor igniter in, last"]},
+  {"name": "an auto step under a name of its own and a hand step that is there", "menu": [["connected", "Link up"], ["manual", "Wadding in"], ["manual", "Parachutes packed"]], "steps": ["At the table", "Charges wired, battery unplugged", "Parachutes packed", "Battery charged and plugged in", "On the pad", "Link up", "Board settings confirmed", "LoRa region set", "Pyro continuity good", "Flight log ready", "Ready to fly", "Motor igniter in, last"], "menuAfter": ["Link up", "Wadding in", "Parachutes packed", "At the table", "Charges wired, battery unplugged", "Battery charged and plugged in", "On the pad", "Board settings confirmed", "LoRa region set", "Pyro continuity good", "Flight log ready", "Ready to fly", "Motor igniter in, last"]},
+  {"name": "the words of a hand step do not make an auto step", "menu": [["manual", "Ready to fly"], ["manual", "At the table"]], "steps": ["At the table", "Charges wired, battery unplugged", "Parachutes packed", "Battery charged and plugged in", "On the pad", "Board powered on & connected", "Board settings confirmed", "LoRa region set", "Pyro continuity good", "Flight log ready", "Ready to fly", "Motor igniter in, last"], "menuAfter": ["Ready to fly", "At the table", "At the table", "Charges wired, battery unplugged", "Parachutes packed", "Battery charged and plugged in", "On the pad", "Board powered on & connected", "Board settings confirmed", "LoRa region set", "Pyro continuity good", "Flight log ready", "Ready to fly", "Motor igniter in, last"]}
+ ],
+ "addable": {
+  "camera": ["connected", "settingsSynced", "gnssFix", "loraRegion", "cameraRecording", "loggingActive", "pyroContinuity", "readyToFly"],
+  "noCamera": ["connected", "settingsSynced", "gnssFix", "loraRegion", "loggingActive", "pyroContinuity", "readyToFly"]
+ },
+ "held": [
+  {"at": "10:42 AM", "note": "No telemetry received yet", "text": "Held, verified 10:42 AM · No telemetry received yet"},
+  {"at": "Dec 19, 10:42 AM", "note": null, "text": "Verified Dec 19, 10:42 AM"}
+ ],
+ "aboveApogee": [
+  {"name": "a main in the wrong unit", "channels": [{"enabled": true, "mode": 0, "value": 0}, {"enabled": true, "mode": 1, "value": 1219.2}, {"enabled": false, "mode": 0, "value": 0}, {"enabled": false, "mode": 0, "value": 0}], "apogeeFt": 3000, "units": "imperial", "editor": [null, "Above this rocket’s expected apogee (3000 ft), so it would fire at apogee. The expected apogee is on the rocket’s page, under Recovery.", null, null], "checklist": "CH2 is set above the expected apogee (3000 ft), so it would fire at apogee. The expected apogee is on the rocket’s page, under Recovery."},
+  {"name": "the same in meters", "channels": [{"enabled": true, "mode": 0, "value": 0}, {"enabled": true, "mode": 1, "value": 1219.2}, {"enabled": false, "mode": 0, "value": 0}, {"enabled": false, "mode": 0, "value": 0}], "apogeeFt": 3000, "units": "metric", "editor": [null, "Above this rocket’s expected apogee (914 m), so it would fire at apogee. The expected apogee is on the rocket’s page, under Recovery.", null, null], "checklist": "CH2 is set above the expected apogee (914 m), so it would fire at apogee. The expected apogee is on the rocket’s page, under Recovery."},
+  {"name": "main and backup main", "channels": [{"enabled": true, "mode": 0, "value": 0}, {"enabled": true, "mode": 0, "value": 1}, {"enabled": true, "mode": 1, "value": 200}, {"enabled": true, "mode": 1, "value": 183}], "apogeeFt": 500, "units": "imperial", "editor": [null, null, "Above this rocket’s expected apogee (500 ft), so it would fire at apogee. The expected apogee is on the rocket’s page, under Recovery.", "Above this rocket’s expected apogee (500 ft), so it would fire at apogee. The expected apogee is on the rocket’s page, under Recovery."], "checklist": "CH3 and CH4 are set above the expected apogee (500 ft), so they would fire at apogee. The expected apogee is on the rocket’s page, under Recovery."},
+  {"name": "three of them", "channels": [{"enabled": true, "mode": 1, "value": 300}, {"enabled": true, "mode": 1, "value": 301}, {"enabled": false, "mode": 0, "value": 0}, {"enabled": true, "mode": 1, "value": 302}], "apogeeFt": 900, "units": "imperial", "editor": ["Above this rocket’s expected apogee (900 ft), so it would fire at apogee. The expected apogee is on the rocket’s page, under Recovery.", "Above this rocket’s expected apogee (900 ft), so it would fire at apogee. The expected apogee is on the rocket’s page, under Recovery.", null, "Above this rocket’s expected apogee (900 ft), so it would fire at apogee. The expected apogee is on the rocket’s page, under Recovery."], "checklist": "CH1, CH2 and CH4 are set above the expected apogee (900 ft), so they would fire at apogee. The expected apogee is on the rocket’s page, under Recovery."},
+  {"name": "a main where it belongs", "channels": [{"enabled": true, "mode": 0, "value": 0}, {"enabled": true, "mode": 1, "value": 150}, {"enabled": false, "mode": 0, "value": 0}, {"enabled": false, "mode": 0, "value": 0}], "apogeeFt": 3000, "units": "imperial", "editor": [null, null, null, null], "checklist": null},
+  {"name": "at the expected apogee, typed in feet", "channels": [{"enabled": false, "mode": 0, "value": 0}, {"enabled": true, "mode": 1, "value": 304.8}, {"enabled": false, "mode": 0, "value": 0}, {"enabled": false, "mode": 0, "value": 0}], "apogeeFt": 1000, "units": "imperial", "editor": [null, null, null, null], "checklist": null},
+  {"name": "a channel that is off fires nowhere", "channels": [{"enabled": false, "mode": 0, "value": 0}, {"enabled": false, "mode": 1, "value": 2000}, {"enabled": false, "mode": 0, "value": 0}, {"enabled": false, "mode": 0, "value": 0}], "apogeeFt": 1000, "units": "imperial", "editor": [null, null, null, null], "checklist": null},
+  {"name": "seconds are no height", "channels": [{"enabled": true, "mode": 0, "value": 2000}, {"enabled": true, "mode": 2, "value": 2000}, {"enabled": true, "mode": 3, "value": 2000}, {"enabled": false, "mode": 0, "value": 0}], "apogeeFt": 1000, "units": "imperial", "editor": [null, null, null, null], "checklist": null},
+  {"name": "no pyro channel is no warning", "channels": [{"enabled": false, "mode": 0, "value": 0}, {"enabled": false, "mode": 0, "value": 0}, {"enabled": false, "mode": 0, "value": 0}, {"enabled": false, "mode": 0, "value": 0}], "apogeeFt": 3000, "units": "imperial", "editor": [null, null, null, null], "checklist": null},
+  {"name": "a rocket that is not known", "channels": [{"enabled": true, "mode": 1, "value": 2000}, {"enabled": false, "mode": 0, "value": 0}, {"enabled": false, "mode": 0, "value": 0}, {"enabled": false, "mode": 0, "value": 0}], "apogeeFt": null, "units": "imperial", "editor": [null, null, null, null], "checklist": null}
+ ],
+ "magNote": [
+  {"date": "Dec 19, 2026", "rocket": "Atlas", "current": null, "text": "Made Dec 19, 2026, in Atlas."},
+  {"date": "Dec 19, 2026", "rocket": "Atlas", "current": "Comet", "text": "Made Dec 19, 2026, in Atlas. Calibrate it again in Comet."},
+  {"date": "Dec 19, 2026", "rocket": null, "current": "Comet", "text": "Made Dec 19, 2026, in another rocket. Calibrate it again in Comet."}
+ ],
+ "gyroNote": [
+  {"calibrated": true, "state": "done", "text": "Made this power-up."},
+  {"calibrated": true, "state": "idle", "text": "Made at an earlier power-up."},
+  {"calibrated": true, "state": "running", "text": null},
+  {"calibrated": true, "state": "rejected", "text": null},
+  {"calibrated": true, "state": "refused", "text": null},
+  {"calibrated": true, "state": null, "text": null},
+  {"calibrated": false, "state": "done", "text": null},
+  {"calibrated": null, "state": "idle", "text": null}
+ ],
+ "sim": [
+  {"steers": true, "text": "The rocket must be ON PAD: a simulation moves the fins and resets the flight."},
+  {"steers": false, "text": "The rocket must be ON PAD: a simulation resets the flight."}
+ ]
+}

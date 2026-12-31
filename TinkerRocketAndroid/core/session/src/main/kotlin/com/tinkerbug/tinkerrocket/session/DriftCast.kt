@@ -28,9 +28,12 @@ public data class WindLayer(
 public data class WindProfile(
     val layers: List<WindLayer>,
     val groundElevFt: Double,
-    val fetchTime: String,
     val lat: Double,
     val lon: Double,
+    /** The forecast hour. */
+    val hourMs: Long? = null,
+    /** When the phone got the forecast. */
+    val fetchedAtMs: Long? = null,
 ) {
     /** Interpolate wind speed (kts) + direction (deg) at an AGL altitude. */
     public fun interpolate(altAglFt: Double): Pair<Double, Double> {
@@ -368,7 +371,7 @@ public fun predictLanding(
 /**
  * The forward prediction with the forecast winds at the pad for the launch
  * hour (UTC).  Blocking (the wind fetch): call off the main thread.
- * [fetchWinds] is the seam the tests use; production asks Open-Meteo.
+ * [fetchWinds] is [WindForecasts.winds]; tests give their own.
  */
 public fun predictLanding(
     launchLat: Double,
@@ -378,7 +381,7 @@ public fun predictLanding(
     mainRateFps: Double,
     mainDeployAglFt: Double,
     launchTimeUtcMs: Long,
-    fetchWinds: (lat: Double, lon: Double, timeMs: Long) -> WindFetchResult = ::fetchOpenMeteoWindsResult,
+    fetchWinds: (lat: Double, lon: Double, timeMs: Long) -> WindFetchResult,
 ): LandingForecast = when (val w = fetchWinds(launchLat, launchLon, launchTimeUtcMs)) {
     is WindFetchResult.Failed -> LandingForecast.Failed(w.message)
     is WindFetchResult.Fetched ->
@@ -411,9 +414,18 @@ public data class LandingPrediction(
     val computedAtMs: Long,
     /** When the underlying telemetry sample arrived — staleness = now − this. */
     val sampleAtMs: Long,
-    /** Uncertainty radius (m), FIXED at compute time (#191 item 2). */
+    /** Uncertainty radius (m), FIXED at compute time (#191 item 2). 0 when [isRough]: it claims none. */
     val uncertaintyMeters: Double,
-)
+    /** False: made without winds, straight down from where it was. */
+    val hasWinds: Boolean = true,
+) {
+    /**
+     * Made without the rocket's settings, from the measured descent rate
+     * alone. A main that opens later moves the landing by more than any radius
+     * would say.
+     */
+    val isRough: Boolean get() = uncertaintyMeters == 0.0
+}
 
 public object LandingCast {
 
@@ -446,27 +458,42 @@ public object LandingCast {
      * Descent-branch wrapper: drop from the current altitude with the
      * observed fall rate overriding the profile rate for the matching
      * layer (drogue above main-deploy alt, main below) — issue #156 spec.
+     * A rocket with no drogue ([RocketProfile.hasDrogue] off) has one rate all
+     * the way down: the observed one when there is one, else its main rate.
+     * Its main deploy altitude, which no screen shows, splits nothing.
+     * With no settings ([profile] null) the observed rate is all there is, so it
+     * holds all the way down; without one the track is empty.
      */
     public fun simulateDescentForLanding(
         startLat: Double,
         startLon: Double,
         currentAltAglFt: Double,
         observedVerticalRateMps: Double,
-        profile: RocketProfile,
+        profile: RocketProfile?,
         wind: WindProfile?,
     ): List<TrackPoint> {
         val windToUse = wind ?: WindProfile(
             layers = listOf(WindLayer(0.0, 0.0, 0.0)),
-            groundElevFt = 0.0, fetchTime = "", lat = startLat, lon = startLon,
+            groundElevFt = 0.0, lat = startLat, lon = startLon,
         )
 
-        var drogueRate = profile.drogueRateFps
-        var mainRate = profile.mainRateFps
-        val mainAlt = profile.mainDeployAltAglFt
-
         val fallRateFps = -observedVerticalRateMps * 3.28084
-        if (fallRateFps > 0.5) {
-            if (currentAltAglFt > mainAlt) drogueRate = fallRateFps else mainRate = fallRateFps
+        val observed = fallRateFps > 0.5
+        if (profile == null && !observed) return emptyList()
+
+        var drogueRate = profile?.rateAboveMainFps ?: fallRateFps
+        var mainRate = profile?.mainRateFps ?: fallRateFps
+        val mainAlt = profile?.mainDeployAltAglFt ?: 0.0
+
+        if (profile != null && observed) {
+            if (!profile.hasDrogue) {
+                drogueRate = fallRateFps
+                mainRate = fallRateFps
+            } else if (currentAltAglFt > mainAlt) {
+                drogueRate = fallRateFps
+            } else {
+                mainRate = fallRateFps
+            }
         }
 
         return DriftCast.simulateDescent(

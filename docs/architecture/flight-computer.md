@@ -113,8 +113,10 @@ are held to 12 rows, the L1 band's first and the L5 band's where those leave roo
 S3 is estimated to take about twice the P4's time over a row
 (`ReceiverProfileApply.h` `applyBeetlePx100FlightProfile`). That profile also has a
 rule the V9's and V10 board's PX1105R image does not: the L1 band's Dopplers alone decide
-whether an epoch's are averaged in pairs. On all three, an L5-band cell the receiver flags as
-slipped gives no Doppler and no code that epoch (`applyPx1105rFlightProfile`).
+whether an epoch's are averaged in pairs. It also corrects each Doppler for the troposphere's
+delay shrinking as the rocket climbs. The gnss-sdr-dev image does this too; the V9's and V10
+board's PX1105R image does not. On the Beetle V3, the V9 and the V10 with this receiver, an
+L5-band cell the receiver flags as slipped gives no Doppler and no code that epoch (`applyPx1105rFlightProfile`).
 
 The IMU task reads the chip's FIFO where the board header turns that on
 (`ISM6_FIFO_CAPTURE`: the Tinker-Beetle and V9/V10; #1485), a burst at a time on the FIFO-threshold
@@ -223,6 +225,14 @@ the state machine on every pass, so no command and no re-triggered launch detect
 start a second flight without a reboot (#317). The simulator's Stop command is the one
 deliberate re-arm, and it counts only when a sim flight was started this boot; a Stop
 that reaches a real flight's `LANDED` is ignored (#1113).
+
+**A sim's reset takes back the FIRED marks its dry fires left (#2157).** A sim steps its
+channels through to Done with the FIRE pin held low, and safing keeps Done so that `LANDED`
+can say what deployed (#382). The marks used to outlive the Stop, so on the pad a live
+charge read as fired until the next launch or a restart. Each channel now records whether
+its Done came from a dry fire, and the sim's reset (a Stop, the give-up, or the next Start)
+clears those and no others (`sim_flight::resetClearsFired`): a mark from a ground test
+stays, and a flown-out sim keeps its marks in `LANDED` until the Stop.
 
 **A sim given up after launch ends the OC's log of it (#1780).** When a sim's landing
 hold gives up (90 s with the FC not in `LANDED`, #971), the FC treats it as a Stop and
@@ -397,6 +407,22 @@ GpsInsEKF, a 15-state error-state EKF, fuses IMU, barometer, magnetometer, and G
 converted from the sensor library's FLU convention (X forward, Y left, Z up) to the
 filter's FRD (X forward, Y right, Z down) on the way in.
 
+**Either filter can start without GNSS, and the telemetry says why.** With no usable fix,
+the filter starts from the IMU and the barometer at a pad-relative 0 N 0 E, with GNSS held
+out and flight stabilization off (`nav_start_policy.h`): at once for a receiver that failed its
+bring-up, and since #1762 also for one that answers, 2 minutes after boot in `READY` or at
+once in `PRELAUNCH`. A usable fix that comes later on the pad starts it over. The health
+word's `SH_GNSS_ABSENT` is `SH_BAD` for every such start, because the apps in use read no
+other value of it. Which start it was travels beside it as one of four codes
+(`FCS_NO_GNSS_WHY_*`, `nav_start::noGnssWhy`): 0 none, or not known; 1 the receiver does not
+answer (it failed its bring-up, or has sent nothing for 30 s); 2 it answers with no usable
+fix; 3 it was left out of this boot, or this image only logs it. The code goes to the Out
+Computer in `FC_STATUS_MSG` v7, over LoRa in bits 4-5 of the slow frame's status byte, and
+to the apps in bits 11-12 of the Bluetooth key `fs`. Bit 10 of `fs` is never sent: both
+apps keep their own past-apogee latch there. The code has no key of its own because a frame
+without a fix can be 2 bytes short of trimming. Bits 13 and 14 say that the board switched
+itself on ([protocols.md](protocols.md)).
+
 These gates are worth knowing:
 
 - **The GNSS vertical is held out of the filter from launch until it qualifies**
@@ -424,6 +450,11 @@ These gates are worth knowing:
   fused and GNSS is admitted at once. Once judged stuck it also has **no apogee vote** for
   the rest of the flight (#1764): its flat reading never passes, and with the IMU's voters
   out it held the vote at one of two. Until admission GNSS also has **no apogee vote**.
+  Nor do GNSS or the pitch test before there is **evidence of flight** (#2157): the
+  barometer above 15 m for a quarter second, or the IMU's own estimate above 15 m and
+  climbing faster than 10 m/s. Neither test asks for any height of its own, so a launch
+  call on the ground followed by a nose-down hold and a lowering was a quorum; the
+  velocity test and the barometer's have always asked for 15 m.
   The state rides the flight snapshot (`gnss_admission`), so the log shows when and why
   the GNSS vertical came back.
 - **GNSS acceptance** requires a 3D fix, a minimum satellite count, a horizontal-accuracy
@@ -690,6 +721,25 @@ before that tick. Every seed carries the offsets its bias is in terms of, so a f
 started from an older seed takes the change and one started from a newer seed does not
 take it twice. The covariances stand.
 
+**A phone's saved copy never replaces the board's own calibration (#2157).** The apps used to
+push the sensor cal they have saved for a board at every connect (BLE 62). Since `T09-S3` they
+read first (BLE 63), take what the board has as their copy, and send theirs only to a board that
+answers that it has none ([Boards and Rockets](../plans/rockets-and-devices.md)); an older app
+still pushes, so the FC has the rule as well. The FC used to store and
+apply it whatever it held. A phone saves a calibration only when one is run or accepted in the
+app, so its copy misses the one the board makes by itself in PRELAUNCH: a reconnect at the
+rail put the old offsets back, with no second window that boot, and without telling the
+filters. Now the FC takes the gyro offsets only when it has none stored, and the high-g bias
+likewise (`sensor_cal::takesSavedCopy`), as after an erase. A copy only ever came from the
+board, so it is never newer. Gyro offsets that are taken go through `gyroOffsetHandOff`, but
+not in a sim, whose samples take no offset. Either way the FC answers with what it uses. To
+replace a bad calibration, run the app's Gyro Calibration again.
+
+The magnetometer's hard-iron calibration comes the same way (BLE 55, read with 61), and the same
+rule holds: taken only when the board has none in the format this image reads. The board never runs
+that one by itself, so the older copy there is a second phone's: it used to replace, at
+connect, the one the board got from the first. To replace a bad one, run the mag cal again.
+
 ## Pyro
 
 Four independent channels, each with a configurable trigger mode and value, continuity
@@ -711,23 +761,36 @@ repeats do not run it either. After a boot the first four answers are treated th
 
 ### Pad continuity, once a second (#1716)
 
-`servicePadContinuity()` reads the four continuity pins once a second in `READY` and
-`PRELAUNCH` (`pad_cont_policy.h`). A reading replaces the reported one only after two reads
-in a row agree on it, so a change shows within 1 to 2 s and one spike on a pin cannot flip a
-channel. Before this, outside a fire the FC read the pins only at the `READY → PRELAUNCH`
-edge and on the app's Test Continuity, and reported that one reading for the whole pad wait:
+`servicePadContinuity()` reads the four continuity pins once a second in `READY`,
+`PRELAUNCH` and `LANDED` (`pad_cont_policy.h`). A reading replaces the reported one only after
+two reads in a row agree on it, so a change shows within 1 to 2 s and one spike on a pin cannot
+flip a channel. Before this, outside a fire the FC read the pins only at the `READY → PRELAUNCH`
+edge and on the app's continuity command (35), and reported that one reading for the whole pad wait:
 a lead pulled out on the rail kept showing continuity, and an e-match connected after the
-GNSS fix showed open until someone tapped Test Continuity. Both one-shot reads still land at
+GNSS fix showed open until someone asked for a reading. Both one-shot reads still land at
 once, and the reader carries on from what they found.
 
 - It runs at loop level, so it reads during ground and servo tests too.
 - It is a bare pin read with the arm down: on every board but V5 the divider runs from the
   FC's own supply (#264). V5 reads continuity only with the arm up, so it keeps the
-  `PRELAUNCH` read and Test Continuity and has no reader.
-- It does not read after the post-flight lockout, or while the arm is up or a channel has
-  left Idle (a channel mid-pulse reads open either way). In flight the `ArmSettle` read
-  refreshes a channel as it fires.
-- Each time it starts it gives the four pads back to plain GPIO input, as Test Continuity
+  `PRELAUNCH` read and command 35 and has no reader. The apps send 35 only when a channel's
+  test screen opens and after its fire: the Test Continuity button is gone (2026-12-28).
+- It does not read while the arm is up or a channel is Queued, settling or firing (a channel
+  mid-pulse reads open either way). In flight the `ArmSettle` read refreshes a channel as it
+  fires.
+- **A fired channel does not stop it (#2157).** A ground test leaves its channel Done until the
+  next launch or a restart, and a simulated flight leaves every channel it stepped through
+  Done until its Stop. One Done channel used to stop the reads of all four, so a lead pulled
+  out after a ground test kept showing continuity. Now the fired channel reads open once its e-match has
+  burned, and closed when a new one goes in. An enabled channel that was test-fired therefore
+  turns the pad verdict to "Do not fly" until it has a new e-match. A test fire ends by
+  clearing the reads counted so far: one from before the pulse never pairs with one after it.
+- **It reads after landing too (#2157),** so a charge that did not fire can be told from one
+  that is gone. The post-flight lockout (#317) holds the arm down, and a bare read never raises
+  it. Closed after a fire is not proof that the charge is live: a burned e-match can short.
+  After a normal flight the enabled channels whose e-matches burned open read red in the apps'
+  Sensor Health, where they used to keep the reading from the flight.
+- Each time it starts it gives the four pads back to plain GPIO input, as command 35
   does before its read, and it logs each change (`[PYRO] Pad CONT chN: continuity -> open`).
 - On USB power alone every channel still reads as continuity: that comes from the hardware.
 
@@ -890,10 +953,11 @@ I2C reads with 100 ms timeouts, and its handler then writes NVS: about 0.3 s at 
 (from the code's timeouts; not measured). A pass like that at ignition delays the pass
 that confirms launch by as much, and past 133 ms at 3,840 Hz it overflows the IMU queue,
 which drops the oldest samples. So while a launch detector is part way through its run
-(`TR_KinematicChecks::launchCounting()`: the accel count above 2 g, or the baro-only
-climb count) the loop starts no poll (`oc_poll_hold.h`). On the 2026-05-17 boost that
-hold runs from ignition to the latch, under 250 ms. A hold that reaches 1 s with no
-launch polls again, so a counter that sticks never cuts the app off on the pad, and a
+(`TR_KinematicChecks::launchCounting()`: a push the accelerometer is counting speed
+over, which begins on the first sample above 2 g, or the baro-only climb count) the loop
+starts no poll (`oc_poll_hold.h`). On the 2026-05-17 boost that hold runs from ignition
+to the latch, about 150 ms; the longest over the 50 logged boosts is 435 ms (#2157). A
+hold that reaches 1 s with no launch polls again, so a counter that sticks never cuts the app off on the pad, and a
 held command costs nothing because the Out Computer repeats a command for a number of
 polls. A slow pass that started just before ignition is not helped. Any command pass
 that holds the loop more than 10 ms is logged on the console with its command, which is
@@ -917,7 +981,10 @@ and only then enables drive, so the pad goes from high-Z straight to driving low
 **The barometric ground reference only follows slowly in `PRELAUNCH`, and it has to.**
 Through `INITIALIZATION` and `READY` it is re-seeded from every steady sample. If it kept
 doing that, the pressure ratio would stay near 1.0, computed altitude would stay near
-zero, and the launch detector's baro-confirmed climb could never see the boost. But
+zero, and the launch detector's barometer-only path (its last resort with a dead IMU,
+#1108) could never see the boost. With a working IMU launch is called on the speed the
+accelerometer counts, 10 m/s gained in one push, and the barometer is not consulted
+(#2157). But
 frozen at `PRELAUNCH` entry, as it used to be, an hour on the pad flew the weather's
 drift as an altitude error: 1.5 hPa is about 12 m on the main's height (#1732). So in
 `PRELAUNCH` it is a first-order follower with a 60 s time constant
@@ -1094,7 +1161,7 @@ trap as the other firmwares: editing the defaults file does nothing while a stal
   ranges and links, regenerated from the source banners
 - [Out Computer](out-computer.md) — where this board's telemetry goes
 - [Base Station](base-station.md) — where it goes after that
-- [iOS App](ios-app.md) — where the profile this board flies comes from
+- [iOS App](ios-app.md) — where the settings this board flies come from
 - Components: `TR_Sensor_Collector`, `TR_GpsInsEKF`, `TR_KinematicChecks`, `TR_PID`,
   `TR_ControlMixer`, `TR_FlightStabilization`, `TR_ServoControl_ledc_mult`, `TR_Orientation`
 - [Protocols](protocols.md) — the I2S and I2C links this board drives

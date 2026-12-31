@@ -4,6 +4,12 @@ on:
   push:
     paths:
       - 'tinkerrocket-sim/**'
+      # test_id_fits imports scripts/id_flight.py, which reads logs with
+      # Data_Analysis/'s parser and flight_report package.
+      - 'Data_Analysis/**'
+      # test_vehicle_profile and test_gtv_blue_scenario load the 67 mm
+      # testbed's profile and OpenRocket model from here.
+      - 'vehicles/**'
       - 'tinkerrocket-idf/components/TR_GpsInsEKF/**'
       - 'tinkerrocket-idf/components/TR_PID/**'
       - 'tinkerrocket-idf/components/TR_ControlMixer/**'
@@ -17,6 +23,12 @@ on:
   pull_request:
     paths:
       - 'tinkerrocket-sim/**'
+      # test_id_fits imports scripts/id_flight.py, which reads logs with
+      # Data_Analysis/'s parser and flight_report package.
+      - 'Data_Analysis/**'
+      # test_vehicle_profile and test_gtv_blue_scenario load the 67 mm
+      # testbed's profile and OpenRocket model from here.
+      - 'vehicles/**'
       - 'tinkerrocket-idf/components/**'
       - 'tests_cpp/host_shim/**'
       - '.github/workflows/sim-tests.yml'

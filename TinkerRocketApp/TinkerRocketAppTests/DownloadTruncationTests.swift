@@ -44,7 +44,11 @@ final class DownloadTruncationTests: XCTestCase {
         for f in frames { d.handleFileChunkForTesting(f) }
         if stall { d.completeDownloadFromStallForTesting() }
         XCTAssertTrue(called, "the completion handler must always be invoked")
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        // The warning reaches the device at the main queue's next turn. Wait
+        // for the turn, not for a time: when the machine stalls, 50 ms by the
+        // clock were over before the queue had run, and the warning read empty
+        // (CI, 2026-12-30). A test method runs on the main thread.
+        MainActor.assumeIsolated { settleMainQueue() }
         return (result, d)
     }
 

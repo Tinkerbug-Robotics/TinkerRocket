@@ -3,14 +3,18 @@ package com.tinkerbug.tinkerrocket.app
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -23,8 +27,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -34,18 +41,28 @@ import com.tinkerbug.tinkerrocket.app.theme.TrMapPlate
 import com.tinkerbug.tinkerrocket.app.theme.TrSpacing
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
 import com.tinkerbug.tinkerrocket.maps.TileProxyServer
+import com.tinkerbug.tinkerrocket.maps.MapLayer
+import com.tinkerbug.tinkerrocket.maps.OfflineRegion
 import com.tinkerbug.tinkerrocket.maps.TileSource
+import com.tinkerbug.tinkerrocket.session.AgeGrade
 import com.tinkerbug.tinkerrocket.session.DeviceSession
+import com.tinkerbug.tinkerrocket.session.DriftPredictionText
 import com.tinkerbug.tinkerrocket.session.LandingPredictor
 import com.tinkerbug.tinkerrocket.session.LandingPrediction
 import com.tinkerbug.tinkerrocket.session.LandingSnapshotSource
+import com.tinkerbug.tinkerrocket.session.LastValidRocketFix
+import com.tinkerbug.tinkerrocket.session.PinnedRow
 import com.tinkerbug.tinkerrocket.session.RocketKey
 import com.tinkerbug.tinkerrocket.session.RocketMapPin
+import com.tinkerbug.tinkerrocket.session.RocketPlateText
 import com.tinkerbug.tinkerrocket.session.SavedLanding
+import com.tinkerbug.tinkerrocket.session.UnitSystem
 import kotlinx.coroutines.delay
 import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraUpdate
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
@@ -66,6 +83,7 @@ import org.maplibre.android.style.layers.PropertyFactory.lineWidth
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.Geometry
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 import org.maplibre.geojson.Polygon
@@ -94,6 +112,9 @@ import java.util.Locale
 fun MapScreen(
     proxy: TileProxyServer,
     session: DeviceSession?,
+    /** What it shows, kept by the caller while another page covers the map ([rememberMapLayer]). */
+    layer: MapLayer,
+    units: UnitSystem,
     predictor: LandingPredictor? = null,
     phoneLocation: PhoneLocationManager? = null,
     /** True when the build carries a Map Tiles API key (AppContainer). */
@@ -114,6 +135,7 @@ fun MapScreen(
     val tr = com.tinkerbug.tinkerrocket.app.theme.TrTheme.colors
     // Phone dot runs with the map (ref-counted manager).
     if (phoneLocation != null) {
+        AskForLocation(phoneLocation)
         androidx.compose.runtime.DisposableEffect(Unit) {
             phoneLocation.start()
             onDispose { phoneLocation.stop() }
@@ -156,7 +178,7 @@ fun MapScreen(
     // online-only options.  One state, not a source + an openFreeMap flag:
     // the picker is a list of five, and a flag beside an enum can express
     // combinations that aren't on it.
-    var basemap by remember { mutableStateOf(Basemap.USGS_IMAGERY_TOPO) }
+    val basemap = layer.basemap(googleAvailable)
     var googleAttribution by remember { mutableStateOf<String?>(null) }
     var follow by remember { mutableStateOf(true) }
 
@@ -293,69 +315,43 @@ fun MapScreen(
         // text layer would need a glyph server, which offline fields lack.
         mapRef?.let { map -> RocketPinLabels(map, pins, cameraTick) }
 
-        // Prediction staleness badge (top-left): color-graded so a frozen
-        // prediction can't read as live; ticks once a second.
-        prediction?.let { p ->
-            var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-            LaunchedEffect(p) {
-                while (true) {
-                    nowMs = System.currentTimeMillis()
-                    delay(1000)
+        // Under each other, clear of the controls at the top right.
+        MapPlates(Modifier.align(Alignment.TopStart).padding(TrSpacing.rowSpacing).padding(end = 52.dp)) {
+            // Prediction staleness badge (top-left): color-graded so a frozen
+            // prediction can't read as live; ticks once a second.
+            prediction?.let { p ->
+                var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+                LaunchedEffect(p) {
+                    while (true) {
+                        nowMs = System.currentTimeMillis()
+                        delay(1000)
+                    }
+                }
+                val ageS = max(0L, (nowMs - p.sampleAtMs) / 1000)
+                val color = if (p.snapshotSource == LandingSnapshotSource.LATCHED) tr.statusWarn
+                else ageColor(ageS * 1000, session?.focusedPadGapMs ?: 0)
+                TrMapPlate {
+                    Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+                        Text(
+                            "⚑ " + DriftPredictionText.title(p.uncertaintyMeters, units),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = color,
+                        )
+                        DriftPredictionText.lines(
+                            ageS, landed = p.snapshotSource == LandingSnapshotSource.LATCHED,
+                            rough = p.isRough, winds = p.hasWinds,
+                        ).forEach { Text(it, style = MaterialTheme.typography.labelSmall) }
+                    }
                 }
             }
-            val ageS = max(0L, (nowMs - p.sampleAtMs) / 1000)
-            val color = when {
-                p.snapshotSource == LandingSnapshotSource.LATCHED -> tr.statusWarn
-                ageS < 5 -> tr.statusOk
-                ageS < 30 -> tr.statusMarginal
-                else -> tr.statusBad
-            }
-            TrMapPlate(Modifier.align(Alignment.TopStart).padding(TrSpacing.rowSpacing)) {
-                Text(
-                    String.format(Locale.ROOT, "⚑ landing ±%.0f m · T+%ds ago", p.uncertaintyMeters, ageS),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = color,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                )
-            }
-        }
 
-        // #1068: the marker's own facts. iOS's pin opens a callout reading
-        // "N sats • Ns ago"; Android's marker is a bare 9 px circle with no
-        // callout, click listener or text layer, so a marker frozen on a fix
-        // from four minutes ago looked exactly like a live one — on the screen
-        // used to walk to a rocket. Rendered as a plate under the prediction
-        // badge rather than a MapLibre SymbolLayer (which needs a sprite and a
-        // font stack for one line of text); deliberate divergence, recorded in
-        // the ledger: the same facts, always visible instead of on a tap.
-        fix?.let { f ->
-            var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-            LaunchedEffect(f) {
-                while (true) {
-                    nowMs = System.currentTimeMillis()
-                    delay(1000)
-                }
-            }
-            val ageS = max(0L, (nowMs - f.fixEpochMillis) / 1000)
-            TrMapPlate(
-                Modifier
-                    .align(Alignment.TopStart)
-                    .padding(
-                        start = TrSpacing.rowSpacing,
-                        top = if (prediction != null) TrSpacing.rowSpacing * 3 else TrSpacing.rowSpacing,
-                    ),
-            ) {
-                Text(
-                    "⌖ ${f.numSats} sats · ${formatFixAge(ageS)} ago",
-                    style = MaterialTheme.typography.labelMedium,
-                    // Same staleness grading the prediction badge uses, so a
-                    // stale marker cannot read as live.
-                    color = when {
-                        ageS < 5 -> tr.statusOk
-                        ageS < 30 -> tr.statusMarginal
-                        else -> tr.statusBad
-                    },
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+            // #1068: the marker's own facts, always visible: a marker frozen on a
+            // fix from four minutes ago must not look like a live one on the
+            // screen used to walk to a rocket.
+            fix?.let { f ->
+                RocketPlate(
+                    pins.firstOrNull { it.focused }?.title, f, phoneFix?.let { it.lat to it.lon }, units,
+                    padGapMs = { session?.focusedPadGapMs ?: 0 },
                 )
             }
         }
@@ -376,7 +372,7 @@ fun MapScreen(
             BasemapMenuButton(
                 selected = basemap,
                 options = Basemap.options(googleAvailable),
-                onSelect = { basemap = it },
+                onSelect = { layer.pick(it.key) },
                 onManageOffline = onManageOffline,
             )
             // Only while follow is broken — recentering while already
@@ -454,6 +450,18 @@ fun MapScreen(
         map.moveCamera(CameraUpdateFactory.newLatLngZoom(target, 15.0))
         initialCentered = true
     }
+    // Offline with no fix at all: the saved area, until there is one.
+    val savedArea by layer.area.collectAsState()
+    LaunchedEffect(mapRef, savedArea) {
+        val map = mapRef ?: return@LaunchedEffect
+        val area = savedArea ?: return@LaunchedEffect
+        if (!initialCentered && follow) map.moveCamera(area.camera())
+    }
+}
+
+/** The whole of a saved area, for a map that opens on it. */
+internal fun OfflineRegion.camera(): CameraUpdate = spec.bbox.let { b ->
+    CameraUpdateFactory.newLatLngBounds(LatLngBounds.from(b.latMax, b.lonMax, b.latMin, b.lonMin), 0)
 }
 
 /** Live Google copyright via the proxy's memoized /meta route. */
@@ -555,21 +563,33 @@ private fun installPredictionLayers(style: Style, prediction: LandingPrediction?
 }
 
 private fun updatePredictionSources(style: Style, prediction: LandingPrediction?) {
-    val p = prediction ?: return
-    style.getSourceAs<GeoJsonSource>(PRED_PIN_SOURCE)
-        ?.setGeoJson(Feature.fromGeometry(Point.fromLngLat(p.landingLon, p.landingLat)))
-    if (p.descentTrack.size >= 2) {
-        style.getSourceAs<GeoJsonSource>(PRED_TRACK_SOURCE)?.setGeoJson(
-            Feature.fromGeometry(
-                LineString.fromLngLats(p.descentTrack.map { Point.fromLngLat(it.lon, it.lat) }),
-            ),
-        )
-    }
-    if (p.uncertaintyMeters > 0) {
-        style.getSourceAs<GeoJsonSource>(PRED_UNCERT_SOURCE)?.setGeoJson(
-            Feature.fromGeometry(uncertaintyPolygon(p.landingLat, p.landingLon, p.uncertaintyMeters)),
-        )
-    }
+    val shapes = predictionShapes(prediction)
+    style.getSourceAs<GeoJsonSource>(PRED_PIN_SOURCE)?.setGeoJson(shapes.pin)
+    style.getSourceAs<GeoJsonSource>(PRED_TRACK_SOURCE)?.setGeoJson(shapes.track)
+    style.getSourceAs<GeoJsonSource>(PRED_UNCERT_SOURCE)?.setGeoJson(shapes.circle)
+}
+
+/** What the three prediction layers draw. */
+internal class PredictionShapes(val pin: FeatureCollection, val track: FeatureCollection, val circle: FeatureCollection)
+
+/**
+ * The shapes of [p]. One it does not have is empty, not left out: a source
+ * keeps what it was last given, so the pin of the rocket followed before, or
+ * the circle of a prediction that had one, would stay on the map.
+ */
+internal fun predictionShapes(p: LandingPrediction?): PredictionShapes {
+    fun one(g: Geometry?) = FeatureCollection.fromFeatures(listOfNotNull(g?.let { Feature.fromGeometry(it) }))
+    return PredictionShapes(
+        pin = one(p?.let { Point.fromLngLat(it.landingLon, it.landingLat) }),
+        track = one(
+            p?.descentTrack?.takeIf { it.size >= 2 }
+                ?.let { track -> LineString.fromLngLats(track.map { Point.fromLngLat(it.lon, it.lat) }) },
+        ),
+        circle = one(
+            p?.takeIf { it.uncertaintyMeters > 0 }
+                ?.let { uncertaintyPolygon(it.landingLat, it.landingLon, it.uncertaintyMeters) },
+        ),
+    )
 }
 
 /** Small-angle circle polygon, fine for the ≤km radii the model produces. */
@@ -668,6 +688,76 @@ private fun installPhoneDot(style: Style, fix: PhoneLocationManager.PhoneFix?, c
 }
 
 /**
+ * The plates at the top left, under each other. Their text stops growing at 1.35
+ * times the normal size: larger, the two cover the rocket in the middle of the map.
+ */
+@Composable
+internal fun MapPlates(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val density = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(density.density, minOf(density.fontScale, 1.35f))) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
+    }
+}
+
+/** [AgeGrade] in the theme's colors, for both plates. */
+@Composable
+private fun ageColor(ageMs: Long, padGapMs: Long): Color = when (AgeGrade.of(ageMs, padGapMs)) {
+    AgeGrade.FRESH -> TrTheme.colors.statusOk
+    AgeGrade.AGING -> TrTheme.colors.statusMarginal
+    AgeGrade.OLD -> TrTheme.colors.statusBad
+}
+
+/**
+ * The followed rocket's last fix in words, to walk to and to read out over the
+ * radio (#2157 `T06-S7`). A tap copies or shares the position.
+ */
+@Composable
+internal fun RocketPlate(
+    name: String?,
+    fix: LastValidRocketFix,
+    phone: Pair<Double, Double>?,
+    units: UnitSystem,
+    /** The spacing the rocket keeps between frames right now; read again on every tick. */
+    padGapMs: () -> Long = { 0 },
+) {
+    var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(fix) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+    var open by remember { mutableStateOf(false) }
+    val position = RocketPlateText.position(fix)
+    val actions = positionActions()
+    val ageMs = max(0L, nowMs - fix.fixEpochMillis)
+    TrMapPlate(onClick = { open = true }) {
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+            if (!name.isNullOrEmpty()) {
+                Text(name, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            }
+            Text(
+                "⌖ " + RocketPlateText.lastFix(ageMs, fix.numSats),
+                style = MaterialTheme.typography.labelMedium,
+                // The prediction badge's grading: a stale marker cannot read as live.
+                color = ageColor(ageMs, padGapMs()),
+            )
+            if (phone != null) {
+                Text(
+                    RocketPlateText.away(PinnedRow.Away.between(phone, fix), units),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+            Text(position, style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("Copy position") }, onClick = { open = false; actions.copy(position) })
+            DropdownMenuItem(text = { Text("Share position") }, onClick = { open = false; actions.share(position) })
+        }
+    }
+}
+
+/**
  * #1068: iOS's `formatAge` — bare seconds under a minute, M:SS above. Avoids
  * the "0:05" noise of a longer formatter on fresh fixes, where seconds are the
  * only thing that matters.
@@ -676,9 +766,9 @@ private fun formatFixAge(seconds: Long): String =
     if (seconds < 60) "${seconds}s" else String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
 
 /**
- * #1676: the pins for [fleet]'s dashboard rockets (the same list its sections
- * show: scoped to the foreground base station, minus hidden ones), the one
- * [session] follows highlighted (iOS `MapView.rocketPins(now:)`).
+ * #1676: the pins for [fleet]'s dashboard rockets, the one [session]
+ * follows highlighted (iOS `MapView.rocketPins(now:)`).  A hidden one too: Hide
+ * takes a row away, and the pin is how the rocket is found.
  */
 @Composable
 fun rememberRocketMapPins(
@@ -686,10 +776,18 @@ fun rememberRocketMapPins(
     session: DeviceSession?,
 ): List<RocketMapPin> {
     val devices by fleet.devices.collectAsState()
-    val roster by remember(devices) { com.tinkerbug.tinkerrocket.session.FleetDashboard.rosterFlow(devices.values) }
-        .collectAsState(initial = com.tinkerbug.tinkerrocket.session.RocketRoster.build(devices.values))
+    // A board that dropped keeps its pin, as it keeps its row.
+    val lost by fleet.lostLinks.collectAsState()
+    val roster by remember(devices, lost) {
+        com.tinkerbug.tinkerrocket.session.FleetDashboard.rosterFlow(devices.values, fleet.knownDevices, lost)
+    }.collectAsState(
+        initial = remember(devices, lost) {
+            com.tinkerbug.tinkerrocket.session.RocketRoster.build(
+                devices.values, fleet.knownDevices.devices.value, lost,
+            )
+        },
+    )
     val foregroundId by fleet.foregroundBSID.collectAsState()
-    val hidden by fleet.hiddenRocketKeys.collectAsState()
     val fixes by fleet.lastValidRocketFixes.collectAsState()
     val identity by (
         session?.identity
@@ -697,14 +795,14 @@ fun rememberRocketMapPins(
         ).collectAsState()
     val focus by (session?.focusRocketId ?: kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)).collectAsState()
     val dash = com.tinkerbug.tinkerrocket.session.FleetDashboard
-    val foreground = dash.foregroundBaseStation(devices.values, foregroundId)
-    val displayed = dash.displayed(dash.scoped(roster, foreground), hidden)
+    val heldId by fleet.heldId.collectAsState()
+    val station = dash.shownBaseStation(devices.values, foregroundId, lost, heldId)
     val focused = session?.let {
         com.tinkerbug.tinkerrocket.session.RocketMapPins.focusedKey(
             it.isBaseStation, identity.networkId, identity.rocketId, focus,
         )
     }
-    return com.tinkerbug.tinkerrocket.session.RocketMapPins.build(displayed, fixes, focused)
+    return com.tinkerbug.tinkerrocket.session.RocketMapPins.build(dash.scoped(roster, station), fixes, focused)
 }
 
 /**

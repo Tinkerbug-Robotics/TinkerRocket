@@ -84,6 +84,7 @@ class CommandsGoldenTest {
         "cmd80_hgcal_49.bin",
         "cmd81_antenna_7.bin",
         "cmd83_sdralign_2.bin",
+        "cmd88_battery_1.bin",
     )
 
     @Test
@@ -515,6 +516,12 @@ class CommandsGoldenTest {
     }
 
     @Test
+    fun `cmd88 battery type`() {
+        val s = side("cmd88_battery_1.bin")
+        assertMatchesFixture("cmd88_battery_1.bin", Commands.batteryType(s.i("type")))
+    }
+
+    @Test
     fun `cmd83 the gnss-sdr-dev board's IMU mounting`() {
         val s = side("cmd83_sdralign_2.bin")
         assertEquals(83, s.i("cmd"))
@@ -692,7 +699,6 @@ class CommandsGoldenTest {
         assertEquals(listOf(82, 1), Commands.loraTxSlots(true).map { it.toInt() })
         assertEquals(listOf(82, 0), Commands.loraTxSlots(false).map { it.toInt() })
         assertEquals(listOf(22, 0), Commands.gainScheduleEnable(false).map { it.toInt() })
-        assertEquals(listOf(32, 1), Commands.flightStabilizationEnable(true).map { it.toInt() })
         assertEquals(listOf(35, 2), Commands.pyroContTest(2).map { it.toInt() })
         assertEquals(listOf(36, 3), Commands.pyroFire(3).map { it.toInt() })
         assertEquals(listOf(46, 1), Commands.bsLogging(true).map { it.toInt() })

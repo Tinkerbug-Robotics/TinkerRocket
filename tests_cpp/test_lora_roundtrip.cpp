@@ -576,7 +576,11 @@ TEST_F(LoRaRoundtripTest, HeaderCarriesVersionAndTypeInBothFrames) {
     LoRaFastData f{}; conv.packLoRaFast(in, f);
     LoRaSlowData s{}; conv.packLoRaSlow(in, s);
 
-    EXPECT_EQ(loraFrameVersion(f.hdr.ver_type), LORA_PROTO_VERSION);
+    // v8 grew the SLOW frame alone: FAST stays v7's, so that a base station
+    // from before v8 keeps the position.
+    EXPECT_EQ(f.hdr.ver_type, 0x70u);
+    EXPECT_EQ(s.hdr.ver_type, 0x81u);
+    EXPECT_EQ(loraFrameVersion(f.hdr.ver_type), LORA_PROTO_VERSION_FAST);
     EXPECT_EQ(loraFrameType(f.hdr.ver_type),    LORA_FRAME_FAST);
     EXPECT_EQ(loraFrameVersion(s.hdr.ver_type), LORA_PROTO_VERSION);
     EXPECT_EQ(loraFrameType(s.hdr.ver_type),    LORA_FRAME_SLOW);
@@ -679,7 +683,7 @@ TEST_F(LoRaRoundtripTest, GnssImuRidesTheSlowFrameStatus) {
 
 /// #1755: an AUTO mounting's pad confirmation rides the same status byte, bits
 /// 2-3, beside the GNSS IMU's bits 0-1: every pair of states round-trips, each
-/// without disturbing the other, and the spare bits 4-7 go out 0.
+/// without disturbing the other, and the bits above them go out 0.
 TEST_F(LoRaRoundtripTest, MountRidesTheSlowFrameStatusBesideTheGnssImu) {
     for (uint8_t gi : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{3}}) {
         for (uint8_t mo : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{3}}) {
@@ -700,7 +704,7 @@ TEST_F(LoRaRoundtripTest, MountRidesTheSlowFrameStatusBesideTheGnssImu) {
     in.mount = 0xFF;   // never more than its two bits, and never into the gnss_imu's
     LoRaSlowData s{}; conv.packLoRaSlow(in, s);
     EXPECT_EQ(s.status, 0x0Cu);
-    // a status byte with every bit set reads 3 and 3: the spare bits are not read
+    // a status byte with every bit set reads 3 and 3: neither takes a neighbour's bit
     s.status = 0xFF;
     LoRaDataSI acc{};
     conv.unpackLoRaSlow(s, acc);
@@ -710,6 +714,89 @@ TEST_F(LoRaRoundtripTest, MountRidesTheSlowFrameStatusBesideTheGnssImu) {
     LoRaFastData f{}; conv.packLoRaFast(in, f);
     conv.unpackLoRaFast(f, acc);
     EXPECT_EQ(acc.mount, 3u);
+}
+
+/// Why the navigation filter started without GNSS rides the same byte, bits 4-5:
+/// every code round-trips beside every pair of the other two, each without
+/// disturbing the others, and bits 6-7 go out 0.
+TEST_F(LoRaRoundtripTest, NoGnssWhyRidesTheSlowFrameStatusBesideTheOthers) {
+    for (uint8_t why : {uint8_t{FCS_NO_GNSS_WHY_NONE}, uint8_t{FCS_NO_GNSS_WHY_NO_ANSWER},
+                        uint8_t{FCS_NO_GNSS_WHY_NO_FIX}, uint8_t{FCS_NO_GNSS_WHY_LEFT_OUT}}) {
+        for (uint8_t gi : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{3}}) {
+            for (uint8_t mo : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{3}}) {
+                LoRaDataSI in = makeNominal();
+                in.gnss_imu = gi;
+                in.mount = mo;
+                in.no_gnss_why = why;
+                uint8_t bytes[SIZE_OF_LORA_SLOW] = {};
+                conv.packLoRaSlowBytes(in, bytes);
+                EXPECT_EQ(bytes[offsetof(LoRaSlowData, status)], (uint8_t)(gi | (mo << 2) | (why << 4)));
+                LoRaDataSI out{};
+                conv.unpackLoRaSlowBytes(bytes, out);
+                EXPECT_EQ(out.gnss_imu, gi);
+                EXPECT_EQ(out.mount, mo);
+                EXPECT_EQ(out.no_gnss_why, why);
+            }
+        }
+    }
+    LoRaDataSI in = makeNominal();
+    in.gnss_imu = 0;
+    in.mount = 0;
+    in.no_gnss_why = 0xFF;   // never more than its two bits, and never into the spare ones
+    LoRaSlowData s{}; conv.packLoRaSlow(in, s);
+    EXPECT_EQ(s.status, 0x30u);
+    s.status = 0xC0;         // the bits above are not read into it
+    LoRaDataSI acc{};
+    acc.no_gnss_why = 1;
+    conv.unpackLoRaSlow(s, acc);
+    EXPECT_EQ(acc.no_gnss_why, 0u);
+    // and the fast frame, which carries the health word, neither carries nor clears it
+    acc.no_gnss_why = 2;
+    LoRaFastData f{}; conv.packLoRaFast(in, f);
+    conv.unpackLoRaFast(f, acc);
+    EXPECT_EQ(acc.no_gnss_why, 2u);
+}
+
+/// That the rocket takes listening turns rides bit 6, beside the others; a
+/// rocket from before it sends 0, which clears what the accumulator held.
+TEST_F(LoRaRoundtripTest, ListenTurnsRideTheSlowFrameStatusBesideTheOthers) {
+    LoRaDataSI in = makeNominal();
+    in.gnss_imu = 1;
+    in.mount = 2;
+    in.no_gnss_why = 2;
+    in.listen_turns = true;
+    LoRaSlowData s{}; conv.packLoRaSlow(in, s);
+    EXPECT_EQ(s.status, 0x69u);
+    LoRaDataSI out{};
+    conv.unpackLoRaSlow(s, out);
+    EXPECT_TRUE(out.listen_turns);
+    EXPECT_EQ(out.gnss_imu, 1u);
+    EXPECT_EQ(out.mount, 2u);
+    EXPECT_EQ(out.no_gnss_why, 2u);
+    // The fast frame neither carries nor clears it.
+    LoRaFastData f{}; conv.packLoRaFast(in, f);
+    conv.unpackLoRaFast(f, out);
+    EXPECT_TRUE(out.listen_turns);
+    in.listen_turns = false;
+    conv.packLoRaSlow(in, s);
+    EXPECT_EQ(s.status, 0x29u);
+    conv.unpackLoRaSlow(s, out);
+    EXPECT_FALSE(out.listen_turns);
+}
+
+/// A rocket from before it sends bits 4-5 as 0: no reason, whatever the
+/// accumulator held, with the bits it does send as before.
+TEST_F(LoRaRoundtripTest, ARocketFromBeforeTheNoGnssBitsSaysNoReason) {
+    LoRaDataSI in = makeNominal();
+    uint8_t bytes[SIZE_OF_LORA_SLOW] = {};
+    conv.packLoRaSlowBytes(in, bytes);
+    bytes[offsetof(LoRaSlowData, status)] = 0x09;   // its status byte: gnss_imu 1, mount 2
+    LoRaDataSI out{};
+    out.no_gnss_why = 2;
+    conv.unpackLoRaSlowBytes(bytes, out);
+    EXPECT_EQ(out.gnss_imu, 1u);
+    EXPECT_EQ(out.mount, 2u);
+    EXPECT_EQ(out.no_gnss_why, 0u);
 }
 
 /// A v6 rocket from before #1755 sends bits 2-3 as 0: N/A, never a false OK or
@@ -745,6 +832,7 @@ TEST_F(LoRaRoundtripTest, AV5SlowFrameReadsAsV6WithoutTheBoard) {
     conv.unpackLoRaSlowBytes(v6, a);
     b.gnss_imu = 2;   // whatever the accumulator held: a v5 frame says no board
     b.mount = 2;      //   and no mounting state
+    b.no_gnss_why = 2;   //   and no reason
     conv.unpackLoRaSlowV5Bytes(v5, b);
     EXPECT_FLOAT_EQ(b.max_alt, a.max_alt);
     EXPECT_FLOAT_EQ(b.voltage, a.voltage);
@@ -753,9 +841,102 @@ TEST_F(LoRaRoundtripTest, AV5SlowFrameReadsAsV6WithoutTheBoard) {
     EXPECT_EQ(a.gnss_imu, 1u);
     EXPECT_EQ(b.gnss_imu, 0u);
     EXPECT_EQ(b.mount, 0u);
+    EXPECT_EQ(b.no_gnss_why, 0u);
 }
 
-/// v7: the LoRa region rides the SLOW frame's last byte; a v6 rocket's frame
+/// v8 (#2157): which charges fired rides the SLOW frame's byte 24, as it is.
+/// A v7 rocket's frame (no such byte) reads as 0, whatever the accumulator held,
+/// and everything it does send reads as before.
+TEST_F(LoRaRoundtripTest, PyroRidesTheV8SlowFrame) {
+    for (int p = 0; p < 256; ++p) {
+        LoRaDataSI in = makeNominal();
+        in.pyro = (uint8_t)p;
+        in.region = 9;
+        in.gnss_imu = 1;
+        uint8_t v8[SIZE_OF_LORA_SLOW] = {};
+        conv.packLoRaSlowBytes(in, v8);
+        EXPECT_EQ(v8[24], p);
+        LoRaDataSI a{};
+        conv.unpackLoRaSlowBytes(v8, a);
+        EXPECT_EQ(a.pyro, p);
+        EXPECT_EQ(a.region, 9u);
+
+        uint8_t v7[SIZE_OF_LORA_SLOW_V7] = {};
+        memcpy(v7, v8, sizeof v7);
+        v7[offsetof(LoRaFrameHeader, ver_type)] = loraVerType(LORA_PROTO_VERSION_V7, LORA_FRAME_SLOW);
+        LoRaDataSI b{};
+        b.pyro = 0x1F;
+        conv.unpackLoRaSlowV7Bytes(v7, b);
+        EXPECT_EQ(b.pyro, 0u);
+        EXPECT_EQ(b.region, 9u);
+        EXPECT_EQ(b.gnss_imu, 1u);
+        EXPECT_FLOAT_EQ(b.max_alt, a.max_alt);
+    }
+}
+
+/// The FAST frame carries no pyro byte and leaves the accumulator's alone.
+TEST_F(LoRaRoundtripTest, TheFastFrameLeavesPyroAlone) {
+    LoRaDataSI in = makeNominal();
+    LoRaDataSI acc{};
+    acc.pyro = 0x13;
+    LoRaFastData f{}; conv.packLoRaFast(in, f);
+    conv.unpackLoRaFast(f, acc);
+    EXPECT_EQ(acc.pyro, 0x13u);
+}
+
+/// v8 (#2210): the flight ID rides the SLOW frame's last two bytes, low byte
+/// first, as it is. Every older rocket's frame reads as 0, no flight ID,
+/// whatever the accumulator held, and what it does send reads as before.
+TEST_F(LoRaRoundtripTest, FlightIdRidesTheV8SlowFrame) {
+    for (uint32_t id : {0u, 1u, 2u, 255u, 256u, 0x1234u, 65534u, 65535u}) {
+        LoRaDataSI in = makeNominal();
+        in.flight_id = (uint16_t)id;
+        in.pyro = 0x21;
+        in.region = 9;
+        uint8_t v8[SIZE_OF_LORA_SLOW] = {};
+        conv.packLoRaSlowBytes(in, v8);
+        EXPECT_EQ(v8[25], id & 0xFFu) << id;
+        EXPECT_EQ(v8[26], id >> 8) << id;
+        EXPECT_EQ(v8[24], 0x21u) << id;
+        EXPECT_EQ(v8[offsetof(LoRaFrameHeader, ver_type)], loraVerType(LORA_PROTO_VERSION, LORA_FRAME_SLOW));
+        LoRaDataSI a{};
+        a.flight_id = 777;
+        conv.unpackLoRaSlowBytes(v8, a);
+        EXPECT_EQ(a.flight_id, id) << id;
+        EXPECT_EQ(a.pyro, 0x21u);
+        EXPECT_EQ(a.region, 9u);
+
+        // The same frame as a v7, a v6 and a v5 rocket would have sent it.
+        LoRaDataSI b{};
+        b.flight_id = 777;
+        conv.unpackLoRaSlowV7Bytes(v8, b);
+        EXPECT_EQ(b.flight_id, 0u) << id;
+        EXPECT_EQ(b.region, 9u);
+        EXPECT_FLOAT_EQ(b.max_alt, a.max_alt);
+        LoRaDataSI c{};
+        c.flight_id = 777;
+        conv.unpackLoRaSlowV6Bytes(v8, c);
+        EXPECT_EQ(c.flight_id, 0u) << id;
+        LoRaDataSI d{};
+        d.flight_id = 777;
+        conv.unpackLoRaSlowV5Bytes(v8, d);
+        EXPECT_EQ(d.flight_id, 0u) << id;
+    }
+}
+
+/// The FAST frame carries no flight ID and leaves the accumulator's alone: a
+/// base station relays the one from the rocket's last SLOW frame.
+TEST_F(LoRaRoundtripTest, TheFastFrameLeavesTheFlightIdAlone) {
+    LoRaDataSI in = makeNominal();
+    in.flight_id = 9;
+    LoRaDataSI acc{};
+    acc.flight_id = 4321;
+    LoRaFastData f{}; conv.packLoRaFast(in, f);
+    conv.unpackLoRaFast(f, acc);
+    EXPECT_EQ(acc.flight_id, 4321u);
+}
+
+/// v7: the LoRa region rides the SLOW frame's byte 23; a v6 rocket's frame
 /// (no such byte) reads as no region, whatever the accumulator held.
 TEST_F(LoRaRoundtripTest, RegionRidesTheV7SlowFrame) {
     LoRaDataSI in = makeNominal();

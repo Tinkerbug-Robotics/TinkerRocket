@@ -20,6 +20,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import java.io.File
 import java.util.Random
 import kotlin.math.abs
 import kotlin.math.cos
@@ -39,7 +40,7 @@ import kotlin.test.assertTrue
  * (RocketComputerTypes.h, HG_CAL_*): the fit (the cases
  * tests/unit/test_accel_cal_six_face.py pins on the reference script and iOS
  * HighGCalTests.swift on the app), its words, the save and clear on the wire
- * through a session, and the rocket profile's bias after a save.  The frames'
+ * through a session, and the board's saved bias after a save.  The frames'
  * decode and command 80's bytes are pinned against the goldens in
  * :core:protocol (FileOpsDispatchGoldenTest, CommandsGoldenTest).
  */
@@ -678,27 +679,51 @@ class HighGCalTest {
         assertEquals("High-g alignment saved and read back", AccelCalReadout.hgWrite(again).text)
     }
 
-    // ── The rocket profile ───────────────────────────────────────────────
+    // ── The board's saved calibration ────────────────────────────────────
 
     @Test
-    fun aConfirmedSaveGivesThisBoardsProfileTheNewBias() {
-        val cal = SensorCalData(
-            gyroX = 3, gyroY = -2, gyroZ = 1, hgX = -0.65f, hgY = -0.57f, hgZ = 0.91f,
-            calibratedOnUnitID = "AA:BB", calibratedAtMs = 0,
-        )
-        val updated = assertNotNull(
-            ActiveRocketSyncer.sensorCalAfterHighGSave(cal, "AA:BB", listOf(-0.6512f, 1.48f, -0.3127f)),
-        )
-        assertEquals(-0.6512f, updated.hgX)
-        assertEquals(1.48f, updated.hgY)
-        assertEquals(-0.3127f, updated.hgZ)
-        assertEquals(3, updated.gyroX, "the gyro's offsets stay the pad calibration's")
-        assertEquals(cal.calibratedAtMs, updated.calibratedAtMs)
-        assertEquals("AA:BB", updated.calibratedOnUnitID)
-        // another board's cal is never pushed, and no cal stays none
-        assertNull(ActiveRocketSyncer.sensorCalAfterHighGSave(cal, "CC:DD", listOf(0f, 0f, 0f)))
-        assertNull(ActiveRocketSyncer.sensorCalAfterHighGSave(null, "AA:BB", listOf(0f, 0f, 0f)))
-        // nor before the board's id is in
-        assertNull(ActiveRocketSyncer.sensorCalAfterHighGSave(cal.copy(calibratedOnUnitID = ""), "", listOf(0f, 0f, 0f)))
+    fun aConfirmedSaveGivesThisBoardsSavedCalTheNewBias() = runTest {
+        val dir = File.createTempFile("high-g", "").let { f -> f.delete(); File(f.path).apply { mkdirs() } }
+        try {
+            val store = RocketProfileStore(dir, MemProfileStorage())
+            val cal = SensorCalData(
+                gyroX = 3, gyroY = -2, gyroZ = 1, hgX = -0.65f, hgY = -0.57f, hgZ = 0.91f,
+                calibratedOnUnitID = "AA:BB", calibratedAtMs = 1_700_000_000_000,
+            )
+            store.saveSensorCal("AA:BB", cal)
+            store.saveSensorCal("CC:DD", cal)
+            val other = assertNotNull(store.calibrationsOf("CC:DD").sensor)
+            val syncer = ActiveRocketSyncer(backgroundScope)
+            syncer.attach(
+                DeviceSession(
+                    scope = backgroundScope, transport = FakeFirmware(backgroundScope),
+                    connectedDeviceName = "TR-R-Atlas", clock = { currentTime },
+                ),
+                store,
+            )
+            syncer.adoptHighGBias("AA:BB", listOf(-0.6512f, 1.48f, -0.3127f))
+            runCurrent()
+
+            val updated = assertNotNull(store.calibrationsOf("AA:BB").sensor)
+            assertEquals(-0.6512f, updated.hgX)
+            assertEquals(1.48f, updated.hgY)
+            assertEquals(-0.3127f, updated.hgZ)
+            assertEquals(
+                listOf(3, -2, 1), listOf(updated.gyroX, updated.gyroY, updated.gyroZ),
+                "the gyro's offsets stay the pad calibration's",
+            )
+            assertEquals(cal.calibratedAtMs, updated.calibratedAtMs)
+            assertEquals("AA:BB", updated.calibratedOnUnitID)
+            // Another board's cal stays its own, and no cal stays none.
+            assertEquals(other, store.calibrationsOf("CC:DD").sensor)
+            syncer.adoptHighGBias("EE:FF", listOf(0f, 0f, 0f))
+            // Nor before the board's id is in.
+            syncer.adoptHighGBias("", listOf(0f, 0f, 0f))
+            runCurrent()
+            assertNull(store.calibrationsOf("EE:FF").sensor)
+            assertEquals(setOf("AA:BB", "CC:DD"), store.boards.value.keys)
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

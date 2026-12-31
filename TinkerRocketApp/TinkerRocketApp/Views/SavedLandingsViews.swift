@@ -47,7 +47,7 @@ enum SavedLandingMapContent {
                 out.append(SavedLandingPin(
                     id: "\(l.id.uuidString)-predicted", coordinate: p.coordinate,
                     title: "\(l.rocketName) Predicted Landing",
-                    subtitle: "±\(UnitFormatter.distance(p.radiusM, system: system)), "
+                    subtitle: (p.isRough ? "Rough" : "±\(UnitFormatter.distance(p.radiusM, system: system))") + ", "
                         + "predicted from \(UnitFormatter.altitude(p.fromAltitudeM, system: system)) up",
                     predicted: true))
             }
@@ -73,6 +73,37 @@ enum SavedLandingMapContent {
         return l.prediction?.coordinate ?? l.lastPosition?.coordinate
     }
 
+    /// A place to go to or to pass on, and which one it is.
+    struct Place: Equatable, Identifiable {
+        /// "Last Heard", "Predicted Landing" or "Rough Predicted Landing".
+        let title: String
+        let coordinate: CLLocationCoordinate2D
+        let position: String
+        /// What Share sends: who, which, from when and where. A helper must see
+        /// that it is a guess, or how old it is.
+        let shared: String
+
+        var id: String { title }
+
+        static func == (a: Place, b: Place) -> Bool { a.shared == b.shared && a.position == b.position }
+    }
+
+    /// Where to walk first, then the other one if there are two.
+    static func places(_ l: SavedLanding, date: Date.FormatStyle = .dateTime) -> [Place] {
+        func place(_ title: String, _ words: String, _ at: CLLocationCoordinate2D, _ time: Date) -> Place {
+            let position = RocketPlateText.position(at)
+            let when = time.formatted(date.month(.abbreviated).day().hour().minute())
+            return Place(title: title, coordinate: at, position: position,
+                         shared: "\(l.rocketName), \(words) \(when): \(position)")
+        }
+        let heard = l.lastPosition.map { place("Last Heard", "last heard", $0.coordinate, $0.heardAt) }
+        let predicted = l.prediction.map {
+            place($0.isRough ? "Rough Predicted Landing" : "Predicted Landing",
+                  $0.isRough ? "rough predicted landing as of" : "predicted landing as of", $0.coordinate, $0.madeAt)
+        }
+        return (l.landedAt != nil ? [heard, predicted] : [predicted, heard]).compactMap { $0 }
+    }
+
     /// "Launched Dec 6, 2:14 PM", plus "· Landed" when it reported LANDED.
     static func launchLine(_ l: SavedLanding) -> String {
         let when = l.launchedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute())
@@ -91,6 +122,11 @@ enum SavedLandingMapContent {
             s += " · \(UnitFormatter.distance(d, system: system)) from you"
         }
         return s
+    }
+
+    /// "Apogee 3694 ft · Max Speed 1480 ft/s, heard live".
+    static func peakLine(_ l: SavedLanding, system: UnitSystem) -> String? {
+        SavedFlightText.heardLive(maxAltitudeM: l.maxAltitudeM, maxSpeedMps: l.maxSpeedMps, system: system)
     }
 
     static func heardText(_ p: SavedLanding.Position, landed: Bool, system: UnitSystem) -> String {
@@ -143,10 +179,13 @@ struct SavedLandingsPanel: View {
                         VStack(spacing: 0) {
                             ForEach(landings) { l in
                                 Divider()
-                                Button { onSelect(l) } label: {
-                                    row(l, now: context.date)
+                                HStack(spacing: 0) {
+                                    Button { onSelect(l) } label: {
+                                        row(l, now: context.date)
+                                    }
+                                    .buttonStyle(.plain)
+                                    LandingPlacesMenu(landing: l)
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                     }
@@ -169,14 +208,58 @@ struct SavedLandingsPanel: View {
                 Text(SavedLandingMapContent.heardLine(l, now: now, from: userLocation, system: system))
                     .font(.caption)
                     .foregroundColor(.secondary)
+                if let peaks = SavedLandingMapContent.peakLine(l, system: system) {
+                    Text(peaks)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                if let place = SavedLandingMapContent.places(l).first {
+                    Text(place.position).font(.system(.caption, design: .monospaced))
+                }
             }
             Spacer()
             Image(systemName: "scope")
                 .foregroundColor(.secondary)
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, 16)
+        .padding(.trailing, SavedLandingMapContent.places(l).isEmpty ? 16 : 0)
         .padding(.vertical, 8)
         .contentShape(Rectangle())
+    }
+}
+
+/// What can be done with a saved landing's coordinates. Copy is first: with no
+/// signal another map app may open on a blank map.
+struct LandingPlacesMenu: View {
+    let landing: SavedLanding
+
+    var body: some View {
+        let places = SavedLandingMapContent.places(landing)
+        if !places.isEmpty {
+            Menu {
+                ForEach(places) { place in
+                    Section(place.title) {
+                        Button { UIPasteboard.general.string = place.position } label: {
+                            Label("Copy Position", systemImage: "doc.on.doc")
+                        }
+                        ShareLink(item: place.shared) { Label("Share Position", systemImage: "square.and.arrow.up") }
+                        Button { open(place) } label: { Label("Open in Maps", systemImage: "map") }
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .padding(.trailing, 6)
+            .accessibilityLabel("Position of \(landing.rocketName)")
+        }
+    }
+
+    private func open(_ place: SavedLandingMapContent.Place) {
+        let item = MKMapItem(placemark: MKPlacemark(coordinate: place.coordinate))
+        item.name = "\(landing.rocketName), \(place.title)"
+        item.openInMaps()
     }
 }
 
@@ -250,7 +333,7 @@ struct SavedLandingsMapView: View {
     @ObservedObject var locationManager: LocationManager
     @AppStorage("unitSystem") private var unitSystem: UnitSystem = .imperial
 
-    @State private var tileSource: TileSource = .appleHybrid
+    @StateObject private var layer = MapLayer()
     @State private var region = MKCoordinateRegion(
         center: CLLocationCoordinate2D(latitude: 39.8283, longitude: -98.5795),
         span: MKCoordinateSpan(latitudeDelta: 30, longitudeDelta: 30))
@@ -264,7 +347,7 @@ struct SavedLandingsMapView: View {
         VStack(spacing: 0) {
             ZStack(alignment: .topTrailing) {
                 RocketMapView(
-                    tileSource: $tileSource,
+                    tileSource: layer.selection,
                     rocketCoordinate: nil,
                     rocketPins: [],
                     savedLandingPins: shown
@@ -279,12 +362,12 @@ struct SavedLandingsMapView: View {
                     .padding(.top, 12)
                     .frame(maxWidth: .infinity, alignment: .top)
 
-                MapSourcePlate(tileSource: tileSource)
+                MapSourcePlate(tileSource: layer.source)
                     .padding(.leading, 12)
                     .padding(.bottom, 12)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
 
-                MapSourceMenu(tileSource: $tileSource, showOfflineMaps: $showOfflineMaps)
+                MapSourceMenu(tileSource: layer.selection, showOfflineMaps: $showOfflineMaps)
                     .padding(.trailing, 12)
                     .padding(.top, 12)
             }
@@ -300,6 +383,7 @@ struct SavedLandingsMapView: View {
         .navigationBarTitleDisplayMode(.inline)
         .brandedToolbar()
         .onAppear {
+            locationManager.ask()
             if let newest = landingLog.landings.first {
                 center(on: newest)
             } else {
@@ -309,6 +393,11 @@ struct SavedLandingsMapView: View {
         .onReceive(locationManager.$userLocation) { _ in
             if landingLog.landings.isEmpty { centerOnPhone() }
         }
+        // Offline, nothing saved and no fix: the saved area.
+        .onReceive(layer.$area) { area in
+            guard let area, !centered else { return }
+            region = area.mapRegion
+        }
         .sheet(isPresented: $showOfflineMaps) {
             OfflineMapsView(suggestedCenter: region.center)
         }
@@ -317,6 +406,7 @@ struct SavedLandingsMapView: View {
     private func center(on l: SavedLanding) {
         guard let target = SavedLandingMapContent.walkTarget(l) else { return }
         centered = true
+        layer.isAbout(target)
         region = MKCoordinateRegion(
             center: target, span: MKCoordinateSpan(latitudeDelta: 0.005, longitudeDelta: 0.005))
     }
@@ -324,6 +414,7 @@ struct SavedLandingsMapView: View {
     private func centerOnPhone() {
         guard !centered, let c = locationManager.userLocation, CLLocationCoordinate2DIsValid(c) else { return }
         centered = true
+        layer.isAbout(c)
         region = MKCoordinateRegion(
             center: c, span: MKCoordinateSpan(latitudeDelta: 0.01, longitudeDelta: 0.01))
     }

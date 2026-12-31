@@ -144,7 +144,9 @@ public class SensorConverter {
     public fun convertPOWER(raw: PowerData): PowerDataSi {
         val voltage = (raw.voltageRaw.toDouble() / 65535.0) * 10.0
         val current = (raw.currentRaw.toDouble() / 32767.0) * 10000.0
-        val soc = (raw.socRaw.toDouble() * 150.0 / 32767.0) - 25.0
+        // A LiFePO4 pack is logged as -1 or -2, which no percentage reaches
+        // (BatteryType.h): the same -100 and -101 as on the radio.
+        val soc = if (raw.socRaw < 0) -99.0 + raw.socRaw else (raw.socRaw.toDouble() * 150.0 / 32767.0) - 25.0
 
         return PowerDataSi(
             timeUs = raw.timeUs,

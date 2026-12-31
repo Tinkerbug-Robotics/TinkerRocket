@@ -136,9 +136,10 @@ public object LoraRegion {
         if (p == null) return false
         if (!(bwKHz > 0.0 && freqMHz > 0.0 && bwKHz.isFinite() && freqMHz.isFinite())) return false
         if (bwKHz > p.maxBwKHz + 0.5) return false
+        if (bwKHz < p.minBwKHz - 0.5) return false // IREC: 500 kHz only
         val half = bwKHz / 2000.0
         var inside = false
-        for (band in p.fixedBands.take(2)) {
+        for (band in p.fixedBands) {
             val lo = band.loMHz + half
             val hi = band.hiMHz - half
             if (lo > hi + EDGE_SLACK_MHZ) continue
@@ -169,12 +170,12 @@ public object LoraRegion {
     /**
      * Would switching to Frequency Hopping raise the limit? Only for a region
      * with a hopping profile, from Fixed Channel, where the hop figure is higher.
+     * With [bwKHz], only if it hops at that bandwidth (#2021): the app cannot
+     * set another.
      */
     public fun hoppingRaisesLimit(p: LoraRegionProfile, hopping: Boolean, bwKHz: Double? = null): Boolean {
         if (hopping || p.hopBands.isEmpty() || p.hopLimitDbm <= p.fixedLimitDbm) return false
-        if (bwKHz == null) return true
-        // #2021: only if some bandwidth hops there; [hopBandwidthNeeded] names it.
-        return hopsAt(p, bwKHz) || hopBandwidthKHz(p) != null
+        return bwKHz == null || hopsAt(p, bwKHz)
     }
 
     /**
@@ -232,28 +233,20 @@ public object LoraRegion {
         listOf(500, 250, 125).firstOrNull { hopsAt(p, it.toDouble()) }
 
     /**
-     * The bandwidth to set before hopping can start (Argentina at 250 kHz:
-     * 125), or null when hopping works at [bwKHz] or nowhere in the region.
+     * Why a board reports hopping unavailable ("lhdw" 0).  The app cannot set
+     * the spreading factor or the bandwidth, and every start brings the region's
+     * own back: so it is that, or a restart helps.
      */
-    public fun hopBandwidthNeeded(p: LoraRegionProfile, bwKHz: Double): Int? =
-        if (hopsAt(p, bwKHz)) null else hopBandwidthKHz(p)
+    public enum class HopUnavailable {
+        /** It does not hop as the boards start there (Argentina: at 125 kHz only). */
+        REGION,
 
-    /** Why a board reports hopping unavailable ("lhdw" 0). */
-    public sealed interface HopUnavailable {
-        public data object Region : HopUnavailable
-        public data class Bandwidth(val kHz: Int) : HopUnavailable
-        public data object Modulation : HopUnavailable
+        /** The bench tools left another spreading factor or bandwidth. */
+        SETTING,
     }
 
-    public fun hopUnavailable(p: LoraRegionProfile?, bwKHz: Double?): HopUnavailable {
-        if (p == null) return HopUnavailable.Modulation
-        if (p.hopBands.isEmpty()) return HopUnavailable.Region
-        if (bwKHz == null) return HopUnavailable.Modulation
-        if (!hopsAt(p, bwKHz)) {
-            return hopBandwidthKHz(p)?.let { HopUnavailable.Bandwidth(it) } ?: HopUnavailable.Region
-        }
-        return HopUnavailable.Modulation
-    }
+    public fun hopUnavailable(p: LoraRegionProfile?): HopUnavailable =
+        if (p == null || hopsAt(p, p.rendezvousBwKHz)) HopUnavailable.SETTING else HopUnavailable.REGION
 
     /**
      * Is a power pick above the limit? While the pick is the power the device
@@ -291,6 +284,15 @@ public object LoraRegion {
     }
 
     /**
+     * How many fixed channels lie side by side in the region's bands at a
+     * bandwidth; 0 at one that the region does not allow.
+     */
+    public fun fixedChannelRoom(p: LoraRegionProfile, bwKHz: Double): Int {
+        if (!(bwKHz > 0.0) || bwKHz > p.maxBwKHz + 0.5 || bwKHz < p.minBwKHz - 0.5) return 0
+        return p.fixedBands.sumOf { ((it.hiMHz - it.loMHz + EDGE_SLACK_MHZ) / (bwKHz / 1000)).toInt() }
+    }
+
+    /**
      * The byte cmd 85 (override; 0 = Automatic) and cmd 86 (the phone's
      * region) carry. A code the table doesn't know goes as 0.
      */
@@ -320,41 +322,121 @@ public object LoraRegionOverride {
  */
 public object LoraRegionText {
 
-    public const val SECTION_TITLE: String = "LoRa Region"
     public const val PICKER_LABEL: String = "Region"
+    public const val LIMITS_TITLE: String = "Limits"
     public const val AUTOMATIC: String = "Automatic"
 
-    public const val ROW_IN_USE: String = "In use"
-    public const val ROW_SET_BY: String = "Set by"
-    public const val ROW_ROCKET_FIX: String = "Rocket’s GNSS fix"
-    public const val ROW_ROCKET_REPORTS: String = "Rocket reports"
-    public const val ROW_THIS_PHONE: String = "This phone"
-    public const val ROW_AIRTIME: String = "Airtime"
-
-    public const val NONE_IN_USE: String = "None"
-    public const val NO_FIX_YET: String = "No fix yet"
-    public const val NO_LOCATION: String = "No location"
-    public const val BORDER_AREA: String = "Border area"
-    public const val NOT_IN_LIST: String = "Not in the list"
+    public const val ROW_AIRTIME: String = "Airtime Used"
 
     public fun optionName(code: Int): String =
         if (code == LoraRegion.NONE) AUTOMATIC else (LoraRegion.name(code) ?: "Region $code")
 
-    /** What a looked-up cell reads as: a region's name, a border area, or a place outside the list. */
-    public fun cellText(code: Int): String =
-        if (code == LoraRegion.BORDER) BORDER_AREA else (LoraRegion.name(code) ?: NOT_IN_LIST)
-
-    public fun sourceText(source: LoraRegion.Source, baseStation: Boolean): String = when (source) {
-        LoraRegion.Source.NONE -> "Nothing yet"
-        LoraRegion.Source.SAVED -> "Last region this board used"
-        LoraRegion.Source.PHONE -> "This phone’s location"
-        LoraRegion.Source.FIX -> if (baseStation) "The rocket’s report" else "The rocket’s GNSS fix"
-        LoraRegion.Source.OVERRIDE -> "Your choice"
+    /**
+     * Beside "Region" on the Settings page: the pick, and with Automatic what
+     * that came to.
+     */
+    public fun rowText(picked: Int?, inUse: Int): String {
+        val pick = optionName(picked ?: LoraRegion.NONE)
+        val name = LoraRegion.name(inUse)
+        return if ((picked ?: LoraRegion.NONE) == LoraRegion.NONE && name != null) "$pick ($name)" else pick
     }
 
-    public const val FOOTER: String =
-        "Automatic uses the rocket’s GNSS fix, or this phone’s location until the rocket has a fix. " +
-            "The region sets the channel and the power limit."
+    // The limits of the region in use (user 2026-12-27: listed in place of
+    // which fix or phone set the region).
+    public const val ROW_BAND: String = "Band"
+    public const val ROW_BANDWIDTH: String = "Bandwidth"
+    public const val ROW_CHANNELS: String = "Channels"
+    public const val ROW_POWER: String = "Power"
+    public const val ROW_AIRTIME_LIMIT: String = "Airtime"
+    public const val ROW_LONGEST_SEND: String = "Longest Send"
+    public const val ROW_LISTEN_FIRST: String = "Listen Before Talk"
+    public const val ONE_CHANNEL: String = "One Channel"
+    public const val HOPPING: String = "Hopping"
+    public const val REQUIRED: String = "Required"
+
+    /** One line of a region's limits: what is limited, and to what. */
+    public data class Limit(val label: String, val value: String)
+
+    /**
+     * What the region limits, in the order the section lists it: the band,
+     * the bandwidth and the power always, the rest only where the region has
+     * such a limit. Where the figure for hopping differs from the one for a
+     * single channel there is a line for each ("Power, One Channel", "Power,
+     * Hopping"); a region that never hops ([LoraRegion.hopBandwidthKHz]) has
+     * the one line. The figures are the table's, the ones the boards run by,
+     * except the power: a region may allow more than the radio can send
+     * ([LoraRegionTable.MODULE_MAX_DBM]), and the row never shows more than
+     * that (user, 2026-12-27).
+     * [dutyPermille] is the board's own airtime figure ("lrd") where it
+     * reports one. iOS `LoraRegionText.limits`: same words.
+     */
+    public fun limits(p: LoraRegionProfile, dutyPermille: Int? = null): List<Limit> {
+        val hopBw = LoraRegion.hopBandwidthKHz(p)
+        val rows = mutableListOf<Limit>()
+        fun add(label: String, one: String, hop: String?) {
+            if (hop != null && hop != one) {
+                rows += Limit("$label, $ONE_CHANNEL", one)
+                rows += Limit("$label, $HOPPING", hop)
+            } else {
+                rows += Limit(label, one)
+            }
+        }
+        add(ROW_BAND, bandsText(p.fixedBands), hopBw?.let { bandsText(p.hopBands) })
+        // IREC allows one bandwidth only: "500 kHz", not "Up to 500 kHz".
+        add(
+            ROW_BANDWIDTH,
+            if (p.minBwKHz >= p.maxBwKHz) "${p.maxBwKHz} kHz" else "Up to ${p.maxBwKHz} kHz",
+            hopBw?.let { "Up to $it kHz" },
+        )
+        if (p.gridStepMHz > 0) {
+            val stepKHz = Math.round(p.gridStepMHz * 1000).toInt()
+            rows += Limit(ROW_CHANNELS, "Every $stepKHz kHz from ${mhz(p.gridStartMHz)} MHz")
+        }
+        fun power(limitDbm: Int) = "Up to ${minOf(limitDbm, LoraRegionTable.MODULE_MAX_DBM)} dBm"
+        add(ROW_POWER, power(p.fixedLimitDbm), hopBw?.let { power(p.hopLimitDbm) })
+        val duty = dutyPermille ?: p.dutyPermille
+        if (duty > 0) rows += Limit(ROW_AIRTIME_LIMIT, "Up to ${percentText(duty)} of each hour")
+        if (p.maxSendMs > 0) rows += Limit(ROW_LONGEST_SEND, durationText(p.maxSendMs))
+        if (p.lbtSenseMs > 0) rows += Limit(ROW_LISTEN_FIRST, REQUIRED)
+        return rows
+    }
+
+    /** "902–928 MHz"; two bands: "902–907.5, 915–928 MHz". */
+    public fun bandsText(bands: List<LoraBandEdge>): String =
+        bands.joinToString(", ") { "${mhz(it.loMHz)}–${mhz(it.hiMHz)}" } + " MHz"
+
+    /** "200 ms", "4 s". */
+    public fun durationText(ms: Int): String =
+        if (ms >= 1000 && ms % 1000 == 0) "${ms / 1000} s" else "$ms ms"
+
+    /** IREC: the channel this board starts on, the saved one or the region's own. */
+    public const val ROW_STARTS_ON: String = "Starts On"
+    public fun startsOn(p: LoraRegionProfile, keptMHz: Double?): String = "${mhz(keptMHz ?: p.rendezvousMHz)} MHz"
+    public fun startsOnNote(p: LoraRegionProfile, keptMHz: Double?): String =
+        if (keptMHz == null) {
+            "Connect the base station to change the frequency. Once it hears the rocket there, both start on " +
+                "that channel."
+        } else {
+            "This board keeps its channel when it is switched off. " +
+                "To go back to ${mhz(p.rendezvousMHz)} MHz, pick Automatic, then ${p.name}."
+        }
+
+    public const val FOOTER: String = "Automatic picks the region by location."
+
+    // The rows beside the region's on the Settings page, Radio Link (user
+    // 2026-12-28).
+    public const val ROW_LINK_MODE: String = "Link Mode"
+    public const val MODE_FIXED: String = "Fixed Channel"
+    public const val MODE_HOPPING: String = "Frequency Hopping"
+    public const val ROW_FREQUENCY: String = "Frequency"
+    /** In place of a frequency while the link hops. */
+    public const val FREQUENCY_HOPPING: String = "Hopping"
+    /**
+     * IREC, under "Starts On" with the base station connected: both boards
+     * keep the channel.
+     */
+    public const val STARTS_ON_BOTH: String =
+        "The base station and the rocket start on the last frequency they used together."
 
     /** lrg == 0: the device keeps its transmitter off. */
     public const val TRANSMITTER_OFF: String =
@@ -369,34 +451,28 @@ public object LoraRegionText {
         regionName: String,
         limitDbm: Int,
         hopHelps: Boolean,
-        hopBandwidthKHz: Int? = null,
     ): String {
-        // #2021: where hopping needs another bandwidth first, say so.
-        val hop = hopBandwidthKHz?.let { "set the bandwidth to $it kHz and switch Link Mode to Frequency Hopping" }
-            ?: "switch Link Mode to Frequency Hopping"
         if (limitDbm < LoraRegionTable.MODULE_MIN_DBM) {
             val lead = "The $regionName limit is $limitDbm dBm, below this radio’s lowest setting of " +
                 "${LoraRegionTable.MODULE_MIN_DBM} dBm."
-            return if (hopHelps) "$lead ${hop.replaceFirstChar { it.uppercase() }} to get under it." else lead
+            return if (hopHelps) "$lead Switch Link Mode to Frequency Hopping to get under it." else lead
         }
         val lead = "This is above the $regionName limit of $limitDbm dBm. Lower the power to $limitDbm dBm or less"
-        return if (hopHelps) "$lead, or $hop." else "$lead."
+        return if (hopHelps) "$lead, or switch Link Mode to Frequency Hopping." else "$lead."
     }
 
     /** The Link Mode footer when a board reports hopping unavailable (#2024). */
     public fun hopUnavailable(why: LoraRegion.HopUnavailable, regionName: String?): String = when (why) {
-        LoraRegion.HopUnavailable.Region ->
+        LoraRegion.HopUnavailable.REGION ->
             "Frequency hopping isn’t available in ${regionName ?: "this region"}."
-        is LoraRegion.HopUnavailable.Bandwidth ->
-            "Set the bandwidth to ${why.kHz} kHz to use frequency hopping."
-        LoraRegion.HopUnavailable.Modulation ->
-            "Lower the spreading factor to use frequency hopping."
+        LoraRegion.HopUnavailable.SETTING ->
+            "Switch the base station and the rocket off and on to use frequency hopping."
     }
 
     /** "lrh": the region in force, but the board sends nothing (#2030). */
     public fun transmitHeld(why: Int, regionName: String): String? = when (why) {
         1 -> "LoRa transmit is off: $regionName requires listen before talk, which this board can’t do."
-        2 -> "LoRa transmit is off: frames are too long for $regionName. Lower the spreading factor or widen the bandwidth."
+        2 -> "LoRa transmit is off: frames are too long for $regionName. Switch the base station and the rocket off and on."
         else -> null
     }
 
@@ -407,9 +483,6 @@ public object LoraRegionText {
     public fun rocketRegionDiffers(rocketRegionName: String): String =
         "A rocket uses $rocketRegionName. Use one region for the base station and every rocket."
 
-    /** "In use" for a region code from newer firmware (#2035). */
-    public const val NEWER_REGION: String = "Unknown (update the app)"
-
     // Transmit power (decided 2026-12-11: the boards run at the most the
     // region allows for the link mode; the user may set more, and the app
     // warns). iOS `LoraRegionText`: the same words.
@@ -417,11 +490,13 @@ public object LoraRegionText {
     /**
      * Where the power starts for the link mode on screen. [startDbm] is
      * [LoraRegion.startDbm], [limitDbm] the region's limit for that mode.
+     * Where the region allows more than the radio can send, its figure is not
+     * shown (user, 2026-12-27): the radio's maximum is the limit there.
      */
     public fun powerStart(regionName: String, hopping: Boolean, startDbm: Int, limitDbm: Int): String {
         if (hopping) {
             if (startDbm < limitDbm) {
-                return "Rockets and the base station hop at $startDbm dBm, this radio\u2019s maximum, from every power-on (the $regionName hopping limit is $limitDbm dBm)."
+                return "Rockets and the base station hop at $startDbm dBm, this radio\u2019s maximum, from every power-on."
             }
             if (startDbm > limitDbm) {
                 return "Rockets and the base station hop at $startDbm dBm, this radio\u2019s lowest setting, from every power-on."
@@ -429,7 +504,7 @@ public object LoraRegionText {
             return "Rockets and the base station hop at $startDbm dBm, the $regionName hopping limit, from every power-on."
         }
         if (startDbm < limitDbm) {
-            return "Every power-on starts at $startDbm dBm, this radio\u2019s maximum (the $regionName one-channel limit is $limitDbm dBm)."
+            return "Every power-on starts at $startDbm dBm, this radio\u2019s maximum."
         }
         if (startDbm > limitDbm) {
             return "Every power-on starts at $startDbm dBm, this radio\u2019s lowest setting."
@@ -511,7 +586,7 @@ public object LoraRegionText {
         "No channel in this scan fits the $regionName bands at the current bandwidth. " +
             "Scan ${mhz(loMHz)}–${mhz(hiMHz)} MHz."
 
-    private fun mhz(v: Double): String =
+    internal fun mhz(v: Double): String =
         if (v == Math.rint(v)) String.format(Locale.ROOT, "%.0f", v)
         else v.toBigDecimal().stripTrailingZeros().toPlainString()
 }

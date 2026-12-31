@@ -4125,3 +4125,243 @@ TEST(BlockStateBitmap, FindRoomiestFreeLeavesTheRoomAloneWhenNothingFits) {
     EXPECT_EQ(start, 5u);
 }
 
+
+// ================================================================
+// #2210: the flight ID a rocket sends over the radio
+// ================================================================
+// One number for a flight's log on the rocket and its frames in a base
+// station's log, so the two can be put together. It comes from the index's
+// save count, which the chip keeps: nothing new is stored for it.
+
+TEST(TRFlightLogRadioId, MapsTheSaveCountOntoOneTo65535) {
+    using tr_flightlog::radioFlightIdFor;
+    EXPECT_EQ(tr_flightlog::RADIO_FLIGHT_ID_NONE, 0u);
+    EXPECT_EQ(radioFlightIdFor(0), 0u);          // no save: no flight
+    EXPECT_EQ(radioFlightIdFor(1), 1u);
+    EXPECT_EQ(radioFlightIdFor(2), 2u);
+    EXPECT_EQ(radioFlightIdFor(65535), 65535u);
+    EXPECT_EQ(radioFlightIdFor(65536), 1u);      // round again, never 0
+    EXPECT_EQ(radioFlightIdFor(131070), 65535u);
+    EXPECT_EQ(radioFlightIdFor(131071), 1u);
+    EXPECT_EQ(radioFlightIdFor(0xFFFFFFFFu), 0xFFFFFFFEu % 65535u + 1u);
+    for (uint32_t n = 1; n < 200000; n += 7) EXPECT_NE(radioFlightIdFor(n), 0u) << n;
+}
+
+TEST(TRFlightLogRadioId, NoneUntilAFlightIsPreparedThenItStays) {
+    FakeNandBackend nand;
+    MemoryBitmapStore store;
+    TR_FlightLog fl;
+    EXPECT_EQ(fl.radioFlightId(), 0u);           // before begin()
+    ASSERT_EQ(fl.begin(nand, TR_FlightLog::Config{}, &store), Status::Ok);
+    EXPECT_EQ(fl.radioFlightId(), 0u);           // nothing prepared yet
+
+    uint32_t id = 0;
+    ASSERT_EQ(fl.prepareFlight(id), Status::Ok);
+    EXPECT_EQ(fl.radioFlightId(), 1u);           // a fresh chip's first flight
+    ASSERT_EQ(fl.finalizeFlight("flight_001.bin", 1234), Status::Ok);
+    // After the landing the rocket goes on sending it, until the next flight.
+    EXPECT_EQ(fl.radioFlightId(), 1u);
+
+    auto* e = fl.index().findByFilename("flight_001.bin");
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(e->radio_flight_id, 1u);           // listed with the flight's file
+
+    ASSERT_EQ(fl.prepareFlight(id), Status::Ok);
+    EXPECT_EQ(fl.radioFlightId(), 2u);
+    ASSERT_EQ(fl.finalizeFlight("flight_002.bin", 99), Status::Ok);
+    EXPECT_EQ(fl.index().findByFilename("flight_002.bin")->radio_flight_id, 2u);
+    EXPECT_EQ(fl.index().findByFilename("flight_001.bin")->radio_flight_id, 1u);
+}
+
+TEST(TRFlightLogRadioId, DeletingFlightsDoesNotBringAnIdBack) {
+    // The index's own flight_id restarts once the newest flights are deleted
+    // (highest stored + 1). The radio's must not: a base station's log still
+    // holds the old one.
+    FakeNandBackend nand;
+    MemoryBitmapStore store;
+    TR_FlightLog fl;
+    ASSERT_EQ(fl.begin(nand, TR_FlightLog::Config{}, &store), Status::Ok);
+    uint32_t id = 0;
+    std::vector<uint16_t> sent;
+    for (int i = 0; i < 3; ++i) {
+        char name[28];
+        std::snprintf(name, sizeof(name), "flight_%03d.bin", i + 1);
+        ASSERT_EQ(fl.prepareFlight(id), Status::Ok);
+        sent.push_back(fl.radioFlightId());
+        ASSERT_EQ(fl.finalizeFlight(name, 100), Status::Ok);
+    }
+    EXPECT_EQ(sent, (std::vector<uint16_t>{1, 2, 3}));
+
+    ASSERT_EQ(fl.deleteFlight("flight_003.bin"), Status::Ok);
+    ASSERT_EQ(fl.deleteFlight("flight_002.bin"), Status::Ok);
+    ASSERT_EQ(fl.deleteFlight("flight_001.bin"), Status::Ok);
+    EXPECT_EQ(fl.index().size(), 0u);
+
+    ASSERT_EQ(fl.prepareFlight(id), Status::Ok);
+    EXPECT_EQ(id, 1u);                           // the index's number starts over
+    EXPECT_EQ(fl.radioFlightId(), 7u);           // the radio's does not: 3 flights + 3 deletes
+    for (uint16_t old : sent) EXPECT_NE(fl.radioFlightId(), old);
+    ASSERT_EQ(fl.finalizeFlight("flight_001.bin", 100), Status::Ok);
+    EXPECT_EQ(fl.index().findByFilename("flight_001.bin")->radio_flight_id, 7u);
+}
+
+TEST(TRFlightLogRadioId, CarriesOnAfterARestart) {
+    FakeNandBackend nand;
+    MemoryBitmapStore store;
+    {
+        TR_FlightLog fl;
+        ASSERT_EQ(fl.begin(nand, TR_FlightLog::Config{}, &store), Status::Ok);
+        uint32_t id = 0;
+        ASSERT_EQ(fl.prepareFlight(id), Status::Ok);
+        ASSERT_EQ(fl.finalizeFlight("flight_001.bin", 100), Status::Ok);
+        ASSERT_EQ(fl.renameFlight("flight_001.bin", "flight_20261230_101500.bin"), Status::Ok);
+        EXPECT_EQ(fl.index().at(0).radio_flight_id, 1u);   // a rename keeps it
+    }
+    TR_FlightLog fl2;
+    ASSERT_EQ(fl2.begin(nand, TR_FlightLog::Config{}, &store), Status::Ok);
+    EXPECT_EQ(fl2.radioFlightId(), 0u);          // a board that has prepared nothing yet
+    ASSERT_EQ(fl2.index().size(), 1u);
+    EXPECT_EQ(fl2.index().at(0).radio_flight_id, 1u);      // read back from the chip
+    uint32_t id = 0;
+    ASSERT_EQ(fl2.prepareFlight(id), Status::Ok);
+    EXPECT_EQ(fl2.radioFlightId(), 3u);          // past the flight and its rename
+}
+
+TEST(TRFlightLogRadioId, APrepareThatStoresNothingUsesNoId) {
+    // Armed and switched off before any launch, with nothing logged: the
+    // empty range is freed at the next start and the index is not saved, so
+    // the next flight has the ID that one would have had.
+    FakeNandBackend nand;
+    MemoryBitmapStore store;
+    {
+        TR_FlightLog fl;
+        ASSERT_EQ(fl.begin(nand, TR_FlightLog::Config{}, &store), Status::Ok);
+        uint32_t id = 0;
+        ASSERT_EQ(fl.prepareFlight(id), Status::Ok);
+        EXPECT_EQ(fl.radioFlightId(), 1u);
+    }
+    TR_FlightLog fl2;
+    ASSERT_EQ(fl2.begin(nand, TR_FlightLog::Config{}, &store), Status::Ok);
+    EXPECT_EQ(fl2.index().size(), 0u);
+    uint32_t id = 0;
+    ASSERT_EQ(fl2.prepareFlight(id), Status::Ok);
+    EXPECT_EQ(fl2.radioFlightId(), 1u);
+}
+
+TEST(TRFlightLogRadioId, AFlightPutBackAfterAPowerLossListsNoneAndTheNextIsNew) {
+    // The ID a flight sent was in RAM alone. Its log has it (every SLOW frame
+    // the rocket sent is in the log), the index entry made for it does not.
+    FakeNandBackend nand;
+    MemoryBitmapStore store;
+    {
+        TR_FlightLog fl;
+        ASSERT_EQ(fl.begin(nand, TR_FlightLog::Config{}, &store), Status::Ok);
+        uint32_t id = 0;
+        ASSERT_EQ(fl.prepareFlight(id), Status::Ok);
+        EXPECT_EQ(fl.radioFlightId(), 1u);
+        uint8_t payload[64] = {0};
+        for (int i = 0; i < 10; ++i) ASSERT_EQ(fl.writeFrame(payload, sizeof(payload)), Status::Ok);
+        // power lost: no finalizeFlight()
+    }
+    TR_FlightLog fl2;
+    ASSERT_EQ(fl2.begin(nand, TR_FlightLog::Config{}, &store), Status::Ok);
+    ASSERT_EQ(fl2.index().size(), 1u);
+    EXPECT_NE(std::strstr(fl2.index().at(0).filename, "recovered"), nullptr);
+    EXPECT_EQ(fl2.index().at(0).radio_flight_id, 0u);
+    // Putting it back saved the index, so the flight after it has a new ID.
+    uint32_t id = 0;
+    ASSERT_EQ(fl2.prepareFlight(id), Status::Ok);
+    EXPECT_EQ(fl2.radioFlightId(), 2u);
+}
+
+TEST(TRFlightLogRadioId, AFlightRestoredBeforeTheScanKeepsItsId) {
+    // The out computer puts the scan off (defer_recovery) and a flight restored
+    // in the air prepares its second log at once. If that comes first, the
+    // index has not been saved since the first log's prepare, and both logs of
+    // the one flight carry one ID. If the scan comes first it is the test
+    // above. Either way a base station's log holds every ID the rocket sent.
+    FakeNandBackend nand;
+    MemoryBitmapStore store;
+    {
+        TR_FlightLog fl;
+        ASSERT_EQ(fl.begin(nand, TR_FlightLog::Config{}, &store), Status::Ok);
+        uint32_t id = 0;
+        ASSERT_EQ(fl.prepareFlight(id), Status::Ok);
+        EXPECT_EQ(fl.radioFlightId(), 1u);
+        uint8_t payload[64] = {0};
+        for (int i = 0; i < 10; ++i) ASSERT_EQ(fl.writeFrame(payload, sizeof(payload)), Status::Ok);
+    }
+    TR_FlightLog fl2;
+    TR_FlightLog::Config cfg;
+    cfg.defer_recovery = true;
+    ASSERT_EQ(fl2.begin(nand, cfg, &store), Status::Ok);
+    ASSERT_TRUE(fl2.recoveryDeferred());
+    uint32_t id = 0;
+    ASSERT_EQ(fl2.prepareFlight(id), Status::Ok);
+    EXPECT_EQ(fl2.radioFlightId(), 1u);
+    ASSERT_EQ(fl2.runDeferredRecovery(), Status::Ok);
+    EXPECT_EQ(fl2.radioFlightId(), 1u);          // the scan's save does not change what was sent
+    ASSERT_EQ(fl2.finalizeFlight("flight_002.bin", 100), Status::Ok);
+    EXPECT_EQ(fl2.index().findByFilename("flight_002.bin")->radio_flight_id, 1u);
+    // And the flight after that is past both saves.
+    ASSERT_EQ(fl2.prepareFlight(id), Status::Ok);
+    EXPECT_EQ(fl2.radioFlightId(), 3u);
+}
+
+TEST(TRFlightLogRadioId, FlightsEvictedForRoomAreCountedBeforeTheIdIsTaken) {
+    // #315: a prepare may delete the oldest flights first, and each delete
+    // saves the index. The ID is the save AFTER those: the one that will
+    // store this flight.
+    FakeNandBackend nand;
+    MemoryBitmapStore store;
+    TR_FlightLog fl;
+    TR_FlightLog::Config cfg;
+    cfg.flight_region_end = static_cast<uint16_t>(cfg.flight_region_start + 2 * cfg.prealloc_blocks);
+    cfg.auto_evict_oldest = true;
+    ASSERT_EQ(fl.begin(nand, cfg, &store), Status::Ok);
+    const uint32_t per_block = NAND_PAGES_PER_BLK * (NAND_PAGE_SIZE - sizeof(PageHeader));
+    uint32_t id = 0;
+    for (int i = 0; i < 2; ++i) {
+        char name[28];
+        std::snprintf(name, sizeof(name), "flight_%03d.bin", i + 1);
+        ASSERT_EQ(fl.prepareFlight(id), Status::Ok);
+        // Keep the whole range, so the region is full after two.
+        ASSERT_EQ(fl.finalizeFlight(name, cfg.prealloc_blocks * per_block), Status::Ok);
+    }
+    const uint32_t saves_before = fl.index().sequence();
+    ASSERT_EQ(fl.prepareFlight(id), Status::Ok);
+    ASSERT_GT(fl.autoEvictedCount(), 0u);
+    ASSERT_GT(fl.index().sequence(), saves_before);
+    EXPECT_EQ(fl.radioFlightId(), tr_flightlog::radioFlightIdFor(fl.index().sequence() + 1));
+    ASSERT_EQ(fl.finalizeFlight("flight_003.bin", 100), Status::Ok);
+    EXPECT_EQ(fl.index().findByFilename("flight_003.bin")->radio_flight_id, fl.radioFlightId());
+    // No flight still stored has the same one.
+    for (size_t i = 0; i < fl.index().size(); ++i) {
+        if (std::strcmp(fl.index().at(i).filename, "flight_003.bin") == 0) continue;
+        EXPECT_NE(fl.index().at(i).radio_flight_id, fl.radioFlightId()) << fl.index().at(i).filename;
+    }
+}
+
+TEST(TRFlightLogRadioId, AFlightWrittenFromRecoveredDataHasNone) {
+    // The OC's MRAM ring after a dirty start: the bytes belong to an earlier
+    // session, and its prepare runs before anything is on the radio.
+    FakeNandBackend nand;
+    MemoryBitmapStore store;
+    TR_FlightLog fl;
+    ASSERT_EQ(fl.begin(nand, TR_FlightLog::Config{}, &store), Status::Ok);
+    uint32_t id = 0;
+    ASSERT_EQ(fl.prepareFlight(id), Status::Ok);
+    ASSERT_EQ(fl.radioFlightId(), 1u);
+    fl.clearRadioFlightId();
+    EXPECT_EQ(fl.radioFlightId(), 0u);
+    ASSERT_EQ(fl.finalizeFlight("flight_mramrec_1.bin", 512), Status::Ok);
+    EXPECT_EQ(fl.index().findByFilename("flight_mramrec_1.bin")->radio_flight_id, 0u);
+    EXPECT_EQ(fl.radioFlightId(), 0u);           // and none on the radio after it
+
+    // The flight that is then logged has a number of its own, not the one
+    // that prepare took.
+    ASSERT_EQ(fl.prepareFlight(id), Status::Ok);
+    EXPECT_EQ(fl.radioFlightId(), 2u);
+    ASSERT_EQ(fl.finalizeFlight("flight_002.bin", 99), Status::Ok);
+    EXPECT_EQ(fl.index().findByFilename("flight_002.bin")->radio_flight_id, 2u);
+}

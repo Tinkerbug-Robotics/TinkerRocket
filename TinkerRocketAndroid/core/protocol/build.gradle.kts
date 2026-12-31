@@ -35,4 +35,10 @@ tasks.test {
     inputs.dir(fixturesDir)
         .withPropertyName("wireFixtures")
         .withPathSensitivity(PathSensitivity.RELATIVE)
+    // The numbers of the example flights (#2157, T08-S8), which the iOS suite
+    // reads too, and the flights they are of.
+    val appBehaviorDir = rootProject.projectDir.parentFile.resolve("tests_cpp/fixtures/app_behavior")
+    systemProperty("tr.appBehaviorFixtures", appBehaviorDir.absolutePath)
+    inputs.dir(appBehaviorDir).withPropertyName("appBehaviorFixtures")
+    inputs.dir(rootProject.projectDir.parentFile.resolve("examples/flights")).withPropertyName("exampleFlights")
 }

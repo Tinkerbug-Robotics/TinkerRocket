@@ -19,6 +19,8 @@ import Foundation
 /// seam — ledger-documented divergence).
 @MainActor
 final class VirtualRocketDriver {
+    // The swiftlang/swift#87316 workaround, see BLEFleet.
+    nonisolated deinit {}
 
     let device: BLEDevice
     private var task: Task<Void, Never>?
@@ -27,9 +29,14 @@ final class VirtualRocketDriver {
     /// The virtual base station's transmit-slot setting, echoed in its
     /// config readback like a real one.
     private var txSlots = true
+    /// And its link, for the same readback: moved by cmd 10, and by cmd 17.
+    private var freqMHz: Float = 915.0
+    private var powerDbm = 17
+    private var hopDisabled = false
 
     /// Stands in for the CBPeripheral identifier the fleet keys a link on.
     static let peripheralID = UUID(uuidString: "5649525A-0000-4000-8000-000000000001")!
+    static let unitID = "virtual1"
 
     /// Test hook: scales every sleep so the whole flight runs in tens of
     /// milliseconds under XCTest (same pattern as OTASession.timeScale).
@@ -54,6 +61,18 @@ final class VirtualRocketDriver {
                 self.txSlots = payload[payload.startIndex] != 0
                 self.feed(self.configJSON)
             }
+            if cmd == 17, payload.count == 1 { self.hopDisabled = payload[payload.startIndex] != 0 }
+            // The rocket follows, so the new channel is reported once both are on it.
+            if cmd == 10, payload.count == 11 {
+                let bytes = [UInt8](payload)
+                Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(1.5e9 * (self?.timeScale ?? 1)))
+                    guard let self, self.device.isConnected else { return }
+                    self.freqMHz = bytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 0, as: Float.self) }
+                    self.powerDbm = Int(Int8(bitPattern: bytes[10]))
+                    self.feed(self.configJSON)
+                }
+            }
         }
     }
 
@@ -65,8 +84,8 @@ final class VirtualRocketDriver {
         {"type":"config","sb1":0,"shz":333,"smn":1000,"smx":2000,\
         "kp":0.08,"ki":0.005,"kd":0.003,"pmn":-10.0,"pmx":10.0,\
         "sen":true,"gs":true,"ac":false,"rdly":0,"rmspd":0.0,"rcap":60.0,"kpang":2.0,\
-        "iwind":40.0,"ge":false,"camt":2,"irate":1920,"lf":915.0,"lsf":8,\
-        "lbw":250.0,"lcr":5,"lpw":17,"lhd":false,"lhdw":400,"ltxd":false,\
+        "iwind":40.0,"ge":false,"camt":2,"irate":1920,"lf":\(freqMHz),"lsf":8,\
+        "lbw":250.0,"lcr":5,"lpw":\(powerDbm),"lhd":\(hopDisabled),"lhdw":400,"ltxd":false,\
         "lts":\(txSlots)}
         """
     }
@@ -83,7 +102,7 @@ final class VirtualRocketDriver {
         feed(configJSON)
         // Identity through the same demux a real readback uses.
         feed("""
-            {"type":"config_identity","uid":"virtual1","un":"Virtual Base Station",\
+            {"type":"config_identity","uid":"\(Self.unitID)","un":"Virtual Base Station",\
             "nid":7,"dt":"B","fw":"demo+sim"}
             """)
         task = Task { [weak self] in await self?.run() }
@@ -180,7 +199,7 @@ final class VirtualRocketDriver {
         case ..<38:   rate = -25
         default:      rate = 0
         }
-        // ~73 m of easterly drift under canopy → "Landed. 75 meters away".
+        // ~73 m of easterly drift under canopy → "Landed. 75 meters east of the pad".
         let lon = -118.2015 + 0.00005 * (max(22, min(t, 38)) - 22)
         return String(
             format: """

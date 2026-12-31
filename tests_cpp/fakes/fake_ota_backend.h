@@ -39,6 +39,14 @@ public:
     long   corrupt_read_at = -1;    // >= 0: that byte reads back flipped (a bad flash write)
     int    read_back_calls = 0;
 
+    // ---- a write that stores other bytes than it was handed ----
+    // >= 0: that byte of the image reaches flash flipped. With a caller that
+    // hands over an image flipped at the same byte, the flash ends up holding
+    // the right image while the bytes that were hashed on the way in were
+    // wrong: the bench case of 2026-12-20 and 2026-12-31, where a refused
+    // slot read back byte-for-byte correct.
+    long   flip_on_write_at = -1;
+
     int begin(size_t image_size) override
     {
         ++begin_calls;
@@ -57,6 +65,11 @@ public:
         if (fail_write_after_n && bytes_written + len > write_fail_threshold) return -100;
         if (!active) return -1;
         bytes.insert(bytes.end(), data, data + len);
+        if (flip_on_write_at >= 0 && (size_t)flip_on_write_at >= bytes_written &&
+            (size_t)flip_on_write_at < bytes_written + len)
+        {
+            bytes[(size_t)flip_on_write_at] ^= 0xFF;
+        }
         bytes_written += len;
         return 0;
     }

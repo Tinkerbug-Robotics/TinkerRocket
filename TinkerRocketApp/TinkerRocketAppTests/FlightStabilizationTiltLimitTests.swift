@@ -5,17 +5,8 @@ import XCTest
 /// computer latches flight stabilization off for the rest of the flight, before and after
 /// burnout.  Once compile-time constants, now cmd 65's tail (offsets 45/49)
 /// and read back in their own config_tilt frame.
+@MainActor
 final class FlightStabilizationTiltLimitTests: XCTestCase {
-
-    private var tempDir: URL!
-    private var defaults: UserDefaults!
-
-    override func setUp() {
-        super.setUp()
-        tempDir = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defaults = UserDefaults(suiteName: "flight-stabilization-tilt-tests-\(UUID().uuidString)")
-    }
 
     private func makeRocket() -> BLEDevice {
         let d = BLEDevice(peripheral: nil, name: "TR-R-Test")
@@ -25,14 +16,6 @@ final class FlightStabilizationTiltLimitTests: XCTestCase {
 
     private func feed(_ rocket: BLEDevice, _ json: String) {
         rocket.parseTelemetryData(json.data(using: .utf8))
-    }
-
-    private func settleMainQueue(_ turns: Int = 5) {
-        for _ in 0..<turns {
-            let exp = expectation(description: "main-queue turn")
-            DispatchQueue.main.async { exp.fulfill() }
-            wait(for: [exp], timeout: 1)
-        }
     }
 
     // The readback frames, matching RocketProfile's defaults.
@@ -161,29 +144,27 @@ final class FlightStabilizationTiltLimitTests: XCTestCase {
 
     // MARK: - Connect burst, end to end
 
-    /// The out computer sends config_tilt between config_guid and config_roll,
-    /// so the extras re-adopt (which waits on config_roll) takes it.
+    /// A board that is owed nothing, in a rocket with limits of its own,
+    /// connects. The out computer sends config_tilt between config_guid and
+    /// config_roll.
     private func connect(sendTilt: String?) -> RocketProfile? {
-        let syncer = ActiveRocketSyncer()
-        let store = RocketProfileStore(directory: tempDir, defaults: defaults)
-        let mine = store.add(name: "GTV")
-        store.update(mine.id) {
-            $0.lastUsedUnitID = "boardA"
+        let rig = BoardRig(unitID: "boardA")
+        rig.rocket("GTV", own: Set(ConfigGroup.allCases), delivered: true) {
+            $0.pnNavGain = 9
             $0.pnTiltLimitBoostDeg = 10; $0.pnTiltLimitCoastDeg = 30
         }
-        store.setActive(mine.id)
-
-        let rocket = makeRocket()
-        syncer.attach(device: rocket, store: store)
-        feed(rocket, Self.configFrame)
-        feed(rocket, Self.identityFrame)
-        settleMainQueue()
-        feed(rocket, Self.servoFrame)
-        feed(rocket, Self.guidFrame)
-        if let sendTilt { feed(rocket, sendTilt) }
-        feed(rocket, Self.rollFrame)
-        settleMainQueue()
-        return store.activeProfile
+        rig.connect()
+        rig.power(.on)
+        rig.feed(Self.configFrame)
+        rig.report("config_pyro")
+        rig.feed(Self.identityFrame)
+        rig.feed(Self.servoFrame)
+        rig.feed(Self.guidFrame)
+        if let sendTilt { rig.feed(sendTilt) }
+        rig.feed(Self.rollFrame)
+        XCTAssertEqual(rig.syncer.syncState, .synced)
+        XCTAssertEqual(rig.settings.pnNavGain, 5, "the rest of the group is read")
+        return rig.store.activeProfile
     }
 
     func testTheRocketsLimitsAreAdoptedOnConnect() {
@@ -192,7 +173,7 @@ final class FlightStabilizationTiltLimitTests: XCTestCase {
         XCTAssertEqual(p?.pnTiltLimitCoastDeg, 32.5)
     }
 
-    func testOlderFirmwareLeavesTheProfilesLimitsAlone() {
+    func testOlderFirmwareLeavesTheRocketsLimitsAlone() {
         let p = connect(sendTilt: nil)
         XCTAssertEqual(p?.pnTiltLimitBoostDeg, 10)
         XCTAssertEqual(p?.pnTiltLimitCoastDeg, 30)

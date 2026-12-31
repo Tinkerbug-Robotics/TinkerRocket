@@ -33,16 +33,6 @@ enum ScanChannelPick {
     /// whole kHz, so neighbouring samples never merge.
     static let sameChannelToleranceMHz: Double = 0.001
 
-    /// Converts dBm into a "noise margin" that grows as a channel gets
-    /// quieter: margin = referenceDbm − rssi. −40 dBm is stronger than any
-    /// real traffic in free air, so the margin stays ≥ 0 in practice.
-    static let referenceDbm: Int = -40
-
-    /// At or above this margin a channel counts as comfortable (rssi ≤ −110 dBm).
-    static let quietMarginDb: Int = 70
-
-    static func marginDb(_ rssiDbm: Int) -> Int { referenceDbm - rssiDbm }
-
     // MARK: - Which channels are on offer
 
     /// Centre frequencies whose whole bandwidth stays inside the band:
@@ -90,21 +80,6 @@ enum ScanChannelPick {
         quietest(choices(samples, bwKHz: bwKHz, region: region))
     }
 
-    /// What the screen acts on: the user's pick while it is still on offer,
-    /// otherwise the recommendation. A pick that a new scan or a bandwidth
-    /// change has taken off the list falls back rather than going stale.
-    static func resolve(pickMHz: Float?,
-                        samples: [FrequencyScanSample],
-                        bwKHz: Float,
-                        region: UInt8 = 0) -> FrequencyScanSample? {
-        let offer = choices(samples, bwKHz: bwKHz, region: region)
-        if let pick = pickMHz,
-           let hit = offer.first(where: { sameChannel($0.freqMHz, pick) }) {
-            return hit
-        }
-        return quietest(offer)
-    }
-
     /// The channel on offer nearest a frequency, for a tap on the chart.
     static func nearest(toMHz mhz: Double, in offer: [FrequencyScanSample]) -> FrequencyScanSample? {
         offer.min { abs(Double($0.freqMHz) - mhz) < abs(Double($1.freqMHz) - mhz) }
@@ -133,33 +108,27 @@ enum ScanChannelPick {
         return String(format: "%.2f", d)
     }
 
-    /// One line per channel in the list: "915.00 MHz · 82 dB · Recommended".
-    static func rowText(freqMHz: Float, rssiDbm: Int,
-                        isRecommended: Bool, isCurrent: Bool) -> String {
-        var parts = ["\(mhzText(freqMHz)) MHz", "\(marginDb(rssiDbm)) dB"]
-        if isRecommended { parts.append("Recommended") }
-        if isCurrent { parts.append("Current") }
-        return parts.joined(separator: " \u{00B7} ")
+    /// One line per channel in the list: "911.50 MHz, Quietest".
+    static func rowText(freqMHz: Float, isQuietest: Bool, isNow: Bool, isNoisy: Bool) -> String {
+        var parts = ["\(mhzText(freqMHz)) MHz"]
+        if isQuietest { parts.append("Quietest") }
+        if isNow { parts.append("Now") }
+        if isNoisy { parts.append("Noisy") }
+        return parts.joined(separator: ", ")
     }
 
-    static func applyLabel(_ freqMHz: Float) -> String {
-        "Apply \(mhzText(freqMHz)) MHz to Rocket + Base"
-    }
+    static func changeLabel(_ freqMHz: Float) -> String { "Change to \(mhzText(freqMHz)) MHz" }
 
-    static let confirmTitle = "Switch frequency?"
+    static func confirmTitle(_ freqMHz: Float) -> String { changeLabel(freqMHz) + "?" }
 
-    static func confirmMessage(_ freqMHz: Float) -> String {
-        "The rocket and base station switch to \(mhzText(freqMHz)) MHz. Both roll back if the rocket doesn't join."
-    }
+    static let confirmMessage =
+        "The rocket and base station change together. Both go back if the rocket doesn't follow."
 
     static func applyingText(_ freqMHz: Float) -> String {
         "Applying \(mhzText(freqMHz)) MHz…"
     }
 
     static let alreadyOnChannel = "The link is already on this channel."
-
-    static let applyHelp =
-        "Moves every tracked rocket and the base station to this channel. Rolls back if a rocket doesn't follow."
 
     static func bandNote(bwKHz: Float, region: UInt8 = 0) -> String {
         if let p = LoraRegion.profile(region) {
@@ -175,6 +144,66 @@ enum ScanChannelPick {
     static func noChoice(region: UInt8) -> String {
         guard let p = LoraRegion.profile(region), let span = LoraRegion.fixedSpan(p) else { return noChoice }
         return LoraRegionText.scanNoChoice(regionName: p.name, loMHz: span.lo, hiMHz: span.hi)
+    }
+
+    // MARK: - A typed frequency (the base station's settings, user 2026-12-28)
+
+    /// "918.2", or "918,2" where the keyboard has a comma. To whole kHz, as
+    /// the boards report it. nil: not a frequency.
+    static func parseMHz(_ text: String) -> Float? {
+        let plain = text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
+        guard let v = Double(plain), v.isFinite, v > 0, v < 10_000 else { return nil }
+        return Float((v * 1000).rounded() / 1000)
+    }
+
+    /// Where a channel's centre may be: each band of the region less half the
+    /// bandwidth on either side, to the whole kHz inside it. Empty where the
+    /// bandwidth is not allowed.
+    static func centerRanges(bwKHz: Float, region: UInt8) -> [ClosedRange<Double>] {
+        func inside(_ lo: Double, _ hi: Double) -> ClosedRange<Double>? {
+            let first = (lo * 1000 - 0.001).rounded(.up) / 1000, last = (hi * 1000 + 0.001).rounded(.down) / 1000
+            return first <= last ? first...last : nil
+        }
+        guard let p = LoraRegion.profile(region) else {
+            return centerRange(bwKHz: bwKHz).flatMap { inside($0.lowerBound, $0.upperBound) }.map { [$0] } ?? []
+        }
+        let bw = Double(bwKHz)
+        guard bw.isFinite, bw > 0, bw <= Double(p.maxBwKHz) + 0.5, bw >= Double(p.minBwKHz) - 0.5 else { return [] }
+        return p.fixedBands.compactMap { inside($0.loMHz + bw / 2000, $0.hiMHz - bw / 2000) }
+    }
+
+    /// Under the field: "Frequencies for IREC at 500 kHz: 902.25–911.75, … MHz."
+    static func entryNote(bwKHz: Float, region: UInt8) -> String {
+        let p = LoraRegion.profile(region)
+        let place = p.map { "for \($0.name) " } ?? ""
+        let ranges = centerRanges(bwKHz: bwKHz, region: region)
+        guard !ranges.isEmpty else { return "No frequency \(place)fits at \(bwText(bwKHz)) kHz." }
+        let list = ranges.map { "\(LoraRegionText.mhz($0.lowerBound))\u{2013}\(LoraRegionText.mhz($0.upperBound))" }
+        var text = "Frequencies \(place)at \(bwText(bwKHz)) kHz: \(list.joined(separator: ", ")) MHz"
+        if let p, p.gridStepMHz > 0 {
+            text += ", every \(Int((p.gridStepMHz * 1000).rounded())) kHz from \(LoraRegionText.mhz(p.gridStartMHz)) MHz"
+        }
+        return text + "."
+    }
+
+    /// Why the typed frequency can't be used; nil: it can.
+    static func entryProblem(_ text: String, bwKHz: Float, region: UInt8, currentMHz: Float?) -> String? {
+        guard let f = parseMHz(text) else { return "Enter a frequency in MHz, such as 915.5." }
+        if sameChannel(f, currentMHz) { return alreadyOnChannel }
+        if fitsBand(freqMHz: f, bwKHz: bwKHz, region: region) { return nil }
+        return "\(mhzText(f)) MHz can\u{2019}t be used \(LoraRegion.profile(region).map { "in \($0.name)" } ?? "here")."
+    }
+
+    static func switchLabel(_ freqMHz: Float) -> String { "Switch to \(mhzText(freqMHz)) MHz" }
+
+    static let switchHelp =
+        "The rocket and base station switch together. Both go back if the rocket doesn\u{2019}t follow."
+
+    /// The base station's transaction ended without the move, or it never
+    /// started one. `currentMHz` is what it reports it is on.
+    static func notSwitched(currentMHz: Float?) -> String {
+        let still = currentMHz.map { "still on \(mhzText($0)) MHz" } ?? "the frequency is the same as before"
+        return "Not switched: \(still). Check that the rocket is on and in range, then try again."
     }
 
     /// "250", or "62.5" for a fractional bandwidth.

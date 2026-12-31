@@ -55,10 +55,8 @@ public object BleCommandId {
     public const val SERVO_TEST: Int = 24          // ServoTestAnglesData 8 B
     public const val SERVO_TEST_STOP: Int = 25
     public const val ROLL_PROFILE: Int = 26        // RollProfileData 76 B
-    public const val ROLL_PROFILE_CLEAR: Int = 27
     public const val FLIGHT_STABILIZATION_POINT: Int = 28      // FlightStabilizationPointData 20 B (#435)
     public const val ROLL_CTRL_CONFIG: Int = 31    // RollControlConfigData 20 B
-    public const val FLIGHT_STABILIZATION_ENABLE: Int = 32     // [bool]
     public const val CAMERA_CONFIG: Int = 33       // CameraConfigData 1 B
     public const val PYRO_CONFIG: Int = 34         // PyroConfigFrame 76 B (24 B PyroConfigData + 4 u8 tilts when it fires + 4 u8 since launch + 4 f32 min heights + 4 f32 min climbs + 4 u8 predicted tilts + 4 u16 max delays, ms)
     public const val PYRO_CONT_TEST: Int = 35      // [ch]
@@ -145,9 +143,8 @@ public object BleCommandId {
     // #1629: the low-g accelerometer's six-face hand calibration
     // (tools/accel_cal_six_face.py is the reference flow).  The offset is a
     // property of the flight computer board, kept in its NVS: only the
-    // calibration screen writes it — never a profile push, never the
-    // connect-time sync.  Every answer is a 0xD1 file-ops frame
-    // ([AccelCalStatus]).
+    // calibration screen writes it — never the settings sync.  Every answer
+    // is a 0xD1 file-ops frame ([AccelCalStatus]).
 
     /**
      * `[offset_x f32][offset_y f32][offset_z f32]` (AccelCalApplyData 12 B),
@@ -265,4 +262,49 @@ public object BleCommandId {
      * every frame either way. iOS `sendLoRaPadFullRate`.
      */
     public const val SET_LORA_PAD_FULL_RATE: Int = 87
+
+    /**
+     * The battery type, `[type u8]` ([BatteryType]: 0 LiPo or Li-ion, 1
+     * LiFePO4). The out computer measures the pack, so it keeps the setting in
+     * its NVS, judges the pack by it and reports it as `bty` in the
+     * `config_region` readback; the flight computer is not told. Refused in
+     * flight. Firmware that predates it ignores it. iOS `sendBatteryType`.
+     */
+    public const val SET_BATTERY_TYPE: Int = 88
+
+    /**
+     * The board's owner (docs/architecture/protocols.md, "Device ↔ App"; rules:
+     * OwnerGate.h), each answered with a new [OwnerHello]. The proof that this
+     * phone has the code, `[16 bytes]`; empty: say hello again. Until it is in,
+     * a board with an owner drops everything but this and, just after its
+     * battery was reconnected, [SET_OWNER].
+     */
+    public const val OWNER_PROOF: Int = 89
+
+    /** `[key, 16 bytes]`: the board has this owner from now on. Refused in flight, as the next two. */
+    public const val SET_OWNER: Int = 90
+
+    /** Any phone can connect again. */
+    public const val REMOVE_OWNER: Int = 91
+
+    /** `[mark, 4 bytes]`: the base stations a rocket takes commands from; zeros: every one. */
+    public const val SET_RADIO_MARK: Int = 92
+
+    /**
+     * The commands that stay in the out computer.  It acknowledges every other
+     * one at once too, but keeps it in memory and hands the flight computer
+     * about one a second: how long a setting takes to get there depends on how
+     * many of those were written before it (`SettingsLink`).  A command missing
+     * here is taken for one it hands on, which costs a second and no more.
+     * The same list on iOS (docs/plans/rockets-and-devices.md).
+     */
+    public val KEPT_BY_OUT_COMPUTER: Set<Int> = setOf(
+        FILE_LIST, FILE_DELETE,
+        POWER_TOGGLE, TIME_SYNC, LORA_CONFIG, 11,   // 11 is retired
+        HOP_DISABLE_BS, HOP_TX_POWER_BS, REQUEST_CONFIG, TOGGLE_LOGGING,
+        SET_NAME, SET_NETWORK_ID, SET_ROCKET_ID, SET_FOCUS_ROCKET_BS, BS_LOGGING,
+        FREQ_SCAN_BS, LORA_TX_DISABLE_OC, SET_TX_SLOTS_BS,
+        SET_LORA_REGION, SET_PHONE_REGION, SET_LORA_PAD_FULL_RATE,
+        OWNER_PROOF, SET_OWNER, REMOVE_OWNER, SET_RADIO_MARK,
+    )
 }

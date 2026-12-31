@@ -243,7 +243,7 @@ final class PadCalStatusTests: XCTestCase {
                        "Rejected: keep the rocket still and try again. The previous calibration stays.")
         XCTAssertEqual(patched([4: 4]).gyroAccelText,
                        "Not run: the rocket is flying or has landed (or a sim is running)")
-        XCTAssertEqual(patched([4: 0]).gyroAccelText, "No gyro calibration since the rocket powered up")
+        XCTAssertEqual(patched([4: 0]).gyroAccelText, "No gyro calibration since the flight computer was powered on")
     }
 
     func testAWindowMoreThan3PercentOffGravityIsWarnedAbout() {
@@ -287,24 +287,24 @@ final class PadCalStatusTests: XCTestCase {
         XCTAssertEqual(PadCalStatus.age(12), "12 days old")
     }
 
-    /// Why "Rocket uses" reads none: a set too old or dated ahead, or a
+    /// Why "Board uses" reads none: a set too old or dated ahead, or a
     /// filter not yet running, which picks its set only on an epoch it fuses.
-    func testWhyTheRocketUsesNoSet() {
+    func testWhyTheBoardUsesNoSet() {
         XCTAssertNil(patched([:]).ionosphereReason, "a set in use")
         XCTAssertNil(patched([14: 2]).ionosphereReason, "the pad survey in use")
         // none, running (0x0F): the age says why, else nothing to say
         XCTAssertEqual(patched([14: 0, 18: 44, 19: 0]).ionosphereReason,
-                       "Its set is 44 days old: the rocket uses none older than 30 days.")
+                       "Its set is 44 days old: the board uses none older than 30 days.")
         XCTAssertNil(patched([14: 0, 18: 30, 19: 0]).ionosphereReason)
         XCTAssertEqual(patched([14: 0]).ionosphereReason,
-                       "Its set is dated after the receiver's date, so the rocket does not use it.")
+                       "Its set is dated after the receiver's date, so the board does not use it.")
         XCTAssertNil(patched([14: 0, 18: 0, 19: 0]).ionosphereReason)
         // none, the filter not running (0x0D): it has not picked yet
         XCTAssertEqual(patched([14: 0, 15: 0x0D, 18: 0, 19: 0]).ionosphereReason,
-                       "The rocket picks a set once its raw-GNSS filter runs.")
+                       "The board picks a set once its raw-GNSS filter runs.")
         // no age known: only the filter's state can say
         XCTAssertEqual(patched([14: 0, 15: 0x01]).ionosphereReason,
-                       "The rocket picks a set once its raw-GNSS filter runs.")
+                       "The board picks a set once its raw-GNSS filter runs.")
         XCTAssertNil(patched([14: 0, 15: 0x03]).ionosphereReason)
     }
 

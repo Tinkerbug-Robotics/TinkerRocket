@@ -197,11 +197,11 @@ its new firmware…") and shows the transfer's progress bar under it.
   OC goes first.
 - **No settings reach the rocket between the two steps.** Today they can,
   without the user doing anything: at each connection `ActiveRocketSyncer`
-  sends the groups edited offline (`pendingGroups`), and the pyro group is one
-  of them. The reconnect after the OC's restart is such a connection. So while
-  a run is open:
-  - the syncer still reads the rocket's settings, but sends nothing: no
-    offline groups, no profile switch push, no Send All;
+  sends the groups the board is owed (edits made while it was away, a move to
+  another rocket), and the pyro group is one of them. The reconnect after the
+  OC's restart is such a connection. So while a run is open:
+  - the syncer still reads the board's settings, but sends nothing; the board
+    stays owed what it is owed;
   - the settings screens for that rocket show "Firmware update not finished"
     and the FC's settings are locked (`SettingsAccess.firmwareUpdating`), the
     same way they are while the FC is not running;
@@ -216,7 +216,12 @@ its new firmware…") and shows the transfer's progress bar under it.
   step. A dedicated `firmwareMatched` step for any OC/FC mismatch, and a Finish
   update button on the dashboard, wait for Phase 2: a new auto step is off
   until the user adds it from the step menu, so it would reach fewer rockets
-  than the existing one.)
+  than the existing one.) *Since 2026-12-30 (#2157 `GAP-U6`) the existing step
+  stays open for any OC/FC mismatch, on any phone connected to the board, and
+  also when no setting is owed; the verdict reads "Not ready — firmware does
+  not match" (`BoardFirmware`). There is no `firmwareMatched` step. The
+  dashboard's line opens Settings; Finish update stays on the firmware
+  screen.*
 - **Not in flight, not armed.** The firmware already refuses an update in
   flight (#1106). The app also refuses to start one with the pyro FET armed.
 - **Battery.** The run refuses to start below a state of charge to be set on
@@ -302,8 +307,8 @@ firmware.
 Built:
 
 - iOS: `RocketUpdatePlan`, `RocketUpdateStore`, `RocketUpdateSession`, the
-  "Update the rocket" section of the firmware screen (`RocketUpdateSection`), the
-  settings hold in `ActiveRocketSyncer` (`settingsHold`, `resumeAfterHold`) and
+  "Update the board" section of the firmware screen (`RocketUpdateSection`), the
+  settings hold in `ActiveRocketSyncer` (`settingsHold`) and
   `SettingsAccess.firmwareUpdating`, wired in `DashboardView`.
 - Android: the same in `core/session`, `FirmwareUpdateScreen` and
   `SettingsScreen`.

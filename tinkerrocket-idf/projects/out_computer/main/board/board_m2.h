@@ -212,6 +212,16 @@ struct board_pins
     // gate and Q13's input beyond their 12 V ratings
     // (hardware/tinker-beetle/design-review-2026-12-01.md, item 22).
     static constexpr bool OVERVOLTAGE_REFUSES_FIRE_TEST = true;
+
+    // --- Pack switch (U19 eFuse, VBAT_CON -> VBATT) ---
+    // The pack voltages it turns on and off at, calculated from its EN/UVLO
+    // divider (R45 7.15 k, the V3). They decide
+    // whether the board starts on a LiFePO4 pack at all, and whether a LiPo
+    // needs the pack sleep (BatteryType.h, pack_sleep_policy.h). Change them
+    // with the divider.
+    static constexpr float PACK_ON_V  = 6.96f;
+    static constexpr float PACK_OFF_V = 6.38f;
+
     // No eFuse power-good line to this processor, and VBUCK_OK goes to the
     // flight computer (its GPIO3), not here.
     static constexpr int PG_RAIL_PIN = -1;

@@ -41,6 +41,19 @@ nonisolated class CSVGenerator {
         to csvURL: URL,
         progressCallback: ProgressCallback? = nil
     ) throws -> FlightSummary {
+        try generate(from: binaryURL, to: csvURL, progressCallback: progressCallback)
+    }
+
+    /// The summary alone, for a flight whose CSV is already saved.
+    func summary(of binaryURL: URL) throws -> FlightSummary {
+        try generate(from: binaryURL, to: nil, progressCallback: nil)
+    }
+
+    private func generate(
+        from binaryURL: URL,
+        to csvURL: URL?,
+        progressCallback: ProgressCallback?
+    ) throws -> FlightSummary {
         // 1. Parse binary file → [MessageFrame]
         let parser = MessageParser()
         let frames = try parser.parseLogFile(binaryURL)
@@ -64,6 +77,9 @@ nonisolated class CSVGenerator {
         var powerData: [(time_us: UInt32, data: POWERDataSI)] = []
         var nonSensorData: [(time_us: UInt32, data: NonSensorDataSI)] = []
         var highGData: [(time_us: UInt32, data: SensorConverter.HighGDataSI)] = []  // Legacy only
+        var alongData: [(time_us: UInt32, x: Double)] = []  // toward the nose, for the summary
+        let thrustAxis = FlightNumbers.ThrustAxis(statusQuery(in: frames))
+        var lowGRailed = false
 
         for frame in frames {
             guard let msgType = MessageType(rawValue: frame.type) else {
@@ -84,10 +100,14 @@ nonisolated class CSVGenerator {
                         let raw = try ISM6HG256Data(from: frame.payload)
                         let si = converter.convertISM6HG256(raw)
                         imuData.append((raw.time_us, si))
+                        let nearRail = thrustAxis.isNearRail(raw)
+                        lowGRailed = lowGRailed || nearRail
+                        alongData.append((raw.time_us, thrustAxis.accel(si, highG: nearRail)))
                     case .legacy:
                         let raw = try LegacyICM45686Data(from: frame.payload)
                         let si = converter.convertLegacyICM45686(raw)
                         imuData.append((raw.time_us, si))
+                        alongData.append((raw.time_us, si.low_g_acc_x))
                     }
 
                 case .baro:
@@ -177,6 +197,7 @@ nonisolated class CSVGenerator {
         powerData.sort { $0.time_us < $1.time_us }
         nonSensorData.sort { $0.time_us < $1.time_us }
         highGData.sort { $0.time_us < $1.time_us }
+        alongData.sort { $0.time_us < $1.time_us }
 
         // If launch was detected, start CSV 4 seconds before launch to avoid
         // hundreds of seconds of dead pre-launch rows when the MRAM buffer
@@ -206,18 +227,22 @@ nonisolated class CSVGenerator {
         }
 
         // 7. Create CSV file
-        FileManager.default.createFile(atPath: csvURL.path, contents: nil)
-        guard let fileHandle = FileHandle(forWritingAtPath: csvURL.path) else {
-            throw CSVError.cannotCreateFile
+        var fileHandle: FileHandle?
+        if let csvURL {
+            FileManager.default.createFile(atPath: csvURL.path, contents: nil)
+            guard let handle = FileHandle(forWritingAtPath: csvURL.path) else {
+                throw CSVError.cannotCreateFile
+            }
+            fileHandle = handle
         }
 
         defer {
-            try? fileHandle.close()
+            try? fileHandle?.close()
         }
 
         // 8. Write CSV header
         let header = buildCSVHeader()
-        fileHandle.write(header.data(using: .utf8)!)
+        fileHandle?.write(header.data(using: .utf8)!)
 
         // 9. Generate one row per IMU update, forward-filling other sensors
         let totalRows = imuData.count
@@ -279,18 +304,20 @@ nonisolated class CSVGenerator {
             }
 
             // Build CSV row
-            let time_ms = Double(t - firstTime) / 1000.0
-            let row = buildCSVRow(
-                time_ms: time_ms,
-                gnss: gnss,
-                imu: imu,
-                baro: baro,
-                groundPressure: groundPressure,
-                mag: mag,
-                power: power,
-                nonSensor: nonSensor
-            )
-            batchBuffer.append(row)
+            if csvURL != nil {
+                let time_ms = Double(t - firstTime) / 1000.0
+                let row = buildCSVRow(
+                    time_ms: time_ms,
+                    gnss: gnss,
+                    imu: imu,
+                    baro: baro,
+                    groundPressure: groundPressure,
+                    mag: mag,
+                    power: power,
+                    nonSensor: nonSensor
+                )
+                batchBuffer.append(row)
+            }
 
             // Track max 3D speed from EKF velocity for the max_speed_mps
             // metric. Only update before apogee — IMU integration drifts
@@ -345,7 +372,7 @@ nonisolated class CSVGenerator {
 
             // Flush batch to disk and report progress
             if rowsWritten % batchSize == 0 {
-                fileHandle.write(batchBuffer.data(using: .utf8)!)
+                fileHandle?.write(batchBuffer.data(using: .utf8)!)
                 batchBuffer.removeAll(keepingCapacity: true)
                 progressCallback?(Double(rowsWritten) / Double(totalRows))
             }
@@ -353,7 +380,7 @@ nonisolated class CSVGenerator {
 
         // Flush remaining rows
         if !batchBuffer.isEmpty {
-            fileHandle.write(batchBuffer.data(using: .utf8)!)
+            fileHandle?.write(batchBuffer.data(using: .utf8)!)
         }
 
         progressCallback?(1.0)
@@ -381,16 +408,22 @@ nonisolated class CSVGenerator {
         let flightSettings: FlightSettings? = rawFlightSettings.map { FlightSettings(from: $0) }
 
         // The max altitude, by the flight report's rules: each recovery
-        // charge's pressure pulse cut out and a 0.1 s running median over the
-        // rest (BaroApogee). The plain maximum took the pulse: Monarch
-        // 2026-12-13 saved 1,233.6 m for a 1,126 m flight.
+        // charge's pressure pulse cut out, a motor's own too, and a 0.1 s
+        // running median over the rest (BaroApogee). The plain maximum took
+        // the pulse: Monarch 2026-12-13 saved 1,233.6 m for a 1,126 m flight.
+        let pressures: FlightNumbers.Pressures = baroData.map { ($0.time_us, $0.data.pressure) }
+        let ascentChannels = BaroApogee.ascentChannels(rawFlightSettings)
+        // The report doesn't read legacy logs, so there is no rule for theirs.
+        let motorEjection = deviceType == .legacy ? nil : MotorEjection.charge(
+            imu: imuData.map { thrustAxis.shock($0.data, highG: lowGRailed) },
+            launchUs: launchTimestamp.map(Int64.init),
+            landedUs: nonSensorData.first(where: { $0.data.alt_landed_flag }).map { Int64($0.time_us) },
+            ascentFires: BaroApogee.fires(nonSensor: nonSensorData)
+                .filter { ascentChannels.contains($0.key) }.map(\.value))
+        let charges = BaroApogee.charges(nonSensor: nonSensorData, ascentChannels: ascentChannels,
+                                         motorEjection: motorEjection)
         let maxPressureAlt: Double? = groundPressure.flatMap { p0 in
-            BaroApogee.maxAltitude(
-                baro: baroData.map { ($0.time_us, $0.data.pressure) },
-                groundPressure: p0,
-                charges: BaroApogee.charges(
-                    nonSensor: nonSensorData,
-                    ascentChannels: BaroApogee.ascentChannels(rawFlightSettings)))
+            BaroApogee.maxAltitude(baro: pressures, groundPressure: p0, charges: charges)
         }
 
         // #1099: a non-finite value cannot be JSON-encoded, and it used to
@@ -423,7 +456,7 @@ nonisolated class CSVGenerator {
             return source
         }()
 
-        return FlightSummary(
+        var summary = FlightSummary(
             max_altitude_m: finiteOrNil(maxPressureAlt),
             max_speed_mps: finiteOrNil(maxSpeed),
             burnout_time_s: finiteOrNil(burnoutTime),
@@ -431,6 +464,45 @@ nonisolated class CSVGenerator {
             settings: flightSettings,
             source: logSource
         )
+        summary.summary_version = FlightSummary.currentVersion
+        // #2210: every frame the rocket sent is in its log as sent (0xF1).
+        summary.radio = RadioFrames.sent(frames.compactMap {
+            $0.type == MessageType.lora.rawValue ? [UInt8]($0.payload) : nil
+        })
+        // T08-S8 (#2157): a bench recording has none of these.
+        if let launch = launchTimestamp {
+            func first(_ flag: (NonSensorDataSI) -> Bool) -> UInt32? {
+                nonSensorData.first { $0.time_us > launch && flag($0.data) }?.time_us
+            }
+            let landed = first(\.alt_landed_flag)
+            summary.max_thrust_accel_mps2 = finiteOrNil(FlightNumbers.maxThrustAccel(
+                along: alongData, launchUs: launch, burnoutUs: first(\.burnout_flag),
+                apogeeUs: first { $0.apogee_flag || ($0.alt_apogee_flag && $0.vel_u_apogee_flag) },
+                charges: charges))
+            if let landed {
+                summary.flight_time_s = Double(landed - launch) / 1_000_000.0
+                if let p0 = groundPressure {
+                    let rates = FlightNumbers.descentRates(baro: pressures, gnss: gnssData, groundPressure: p0,
+                                                           launchUs: launch, landedUs: landed, charges: charges)
+                    summary.descent_rate_drogue_mps = finiteOrNil(rates.drogue)
+                    summary.descent_rate_main_mps = finiteOrNil(rates.main)
+                }
+            }
+            summary.landing = FlightNumbers.landing(gnss: gnssData, landed: landed != nil)
+            // Legacy logs say nothing about pyro channels.
+            if deviceType == .mini {
+                summary.pyro_events = FlightNumbers.pyroEvents(
+                    nonSensor: nonSensorData, baro: pressures, groundPressure: groundPressure,
+                    launchUs: launch, charges: charges)
+            }
+        }
+        return summary
+    }
+
+    /// The first status record (0xA0), if it can be read.
+    private func statusQuery(in frames: [MessageFrame]) -> OutStatusQueryData? {
+        frames.first { $0.type == MessageType.statusQuery.rawValue }
+            .flatMap { try? OutStatusQueryData(from: $0.payload) }
     }
 
     /// Write a flight summary to a JSON file (pretty-printed for human readability)
@@ -454,8 +526,7 @@ nonisolated class CSVGenerator {
         switch deviceType {
         case .mini:
             // Look for the first statusQuery (0xA0) frame with rotation config
-            if let queryFrame = frames.first(where: { $0.type == MessageType.statusQuery.rawValue }),
-               let config = try? OutStatusQueryData(from: queryFrame.payload) {
+            if let config = statusQuery(in: frames) {
                 converter.configureMiniRotation(
                     imuDeg: config.imuRotationDeg,
                     magDeg: config.magRotationDeg,
@@ -661,7 +732,9 @@ nonisolated class CSVGenerator {
         // Power
         values.append(power.map { String(format: "%.3f", $0.voltage) } ?? "")
         values.append(power.map { String(format: "%.1f", $0.current) } ?? "")
-        values.append(power.map { String(format: "%.1f", $0.soc) } ?? "")
+        values.append(power.map {
+            BatteryCode.ofSoc(Float($0.soc)) == .percent ? String(format: "%.1f", $0.soc) : ""   // LiFePO4: no charge
+        } ?? "")
 
         // NonSensor
         // #514: quaternion first — it is the only unambiguous attitude here.
@@ -733,11 +806,67 @@ nonisolated struct FlightSummary: Codable, Sendable {
     /// records (firmware that writes them); the app adds the rest at download.
     /// nil when neither knows, and for flights downloaded before this existed.
     var source: FlightSource? = nil
+
+    // T08-S8 (#2157), by FlightNumbers. What the log can't support is left out.
+
+    /// Which numbers this file holds: from 2 on those below, from 3 on a max
+    /// altitude without the pressure pulse of a motor's own ejection charge,
+    /// from 4 on what the radio frames say (`radio`; a base station log's
+    /// summary has the same on each flight it heard). The app works an older
+    /// one out again from the kept log (FileCache.refreshSummary).
+    static let currentVersion = 4
+    var summary_version: Int? = nil
+    /// The highest acceleration along the rocket held under thrust (m/s²).
+    var max_thrust_accel_mps2: Double? = nil
+    /// Time from launch to the flight computer's landed flag (seconds).
+    var flight_time_s: Double? = nil
+    /// The descent under a drogue (m/s), where a main slowed it later.
+    var descent_rate_drogue_mps: Double? = nil
+    /// The descent under the main, or the whole way in with one parachute (m/s).
+    var descent_rate_main_mps: Double? = nil
+    /// The last position in the log.
+    var landing: FlightLanding? = nil
+    /// The pyro channels that fired after launch; empty when none did.
+    var pyro_events: [FlightPyroEvent]? = nil
+    /// #2210: what the frames the rocket recorded as sent say of the flight;
+    /// its frame list is empty for a log without any. FlightPairing puts the
+    /// flight together with the base station log that heard those frames.
+    var radio: FlightRadio? = nil
+    /// #2210: the base station logs put on this flight by hand, and taken off
+    /// it. The ones the app puts on by itself are not written down: they are
+    /// worked out from the two summaries each time.
+    var base_logs: FlightBaseLogs? = nil
+}
+
+/// #2210: what a person decided about a flight's base station logs, by the
+/// logs' names on this phone ("lora_20261230_101000.bin").
+nonisolated struct FlightBaseLogs: Codable, Sendable, Equatable {
+    var added: [String] = []
+    var removed: [String] = []
+
+    init(added: [String] = [], removed: [String] = []) {
+        self.added = added
+        self.removed = removed
+    }
+
+    /// From a summary file's object. A list of an unexpected kind is empty.
+    init(json: [String: Any]) {
+        added = (json["added"] as? [Any] ?? []).compactMap { $0 as? String }
+        removed = (json["removed"] as? [Any] ?? []).compactMap { $0 as? String }
+    }
+
+    var isEmpty: Bool { added.isEmpty && removed.isEmpty }
+
+    /// With `log` put on the flight, or taken off it.
+    func with(_ log: String, on: Bool) -> FlightBaseLogs {
+        FlightBaseLogs(added: added.filter { $0 != log } + (on ? [log] : []),
+                       removed: removed.filter { $0 != log } + (on ? [] : [log]))
+    }
 }
 
 /// #1658: where a flight came from. Filled from the live identity of the
 /// computer the app was downloading from (config_identity, fc_identity) and
-/// the rocket profile bound to it. Every field is optional and omitted when
+/// the rocket its board flies in. Every field is optional and omitted when
 /// unknown, so "not reported" never reads as a value. Android writes the same
 /// keys (FlightSource in FlightSummary.kt).
 nonisolated struct FlightSource: Codable, Sendable, Equatable {
@@ -745,9 +874,13 @@ nonisolated struct FlightSource: Codable, Sendable, Equatable {
     var unit_id: String?
     /// The out computer's unit name ("TR-R-e150" until renamed).
     var unit_name: String?
-    /// The phone's rocket profile bound to that unit at download.
+    /// The name of the rocket that board was in at download, else of its last.
     var rocket_profile: String?
     var rocket_id: Int?
+    /// #2210: the radio network the rocket was on, and the flight ID its
+    /// rocket listed this flight with ("fid"; nil: none, or an older rocket).
+    var network_id: Int?
+    var flight_id: Int?
     /// Provisioned board revisions (#773), e.g. "V9" or "M1 (asserted)".
     var fc_board: String?
     var oc_board: String?
@@ -772,7 +905,7 @@ extension FlightSource {
     init(log id: OcIdentityData) {
         func text(_ s: String) -> String? { s.isEmpty ? nil : s }
         self.init(unit_id: text(id.unit_id), unit_name: text(id.unit_name),
-                  rocket_id: Int(id.rocket_id),
+                  rocket_id: Int(id.rocket_id), network_id: id.network_id == 0 ? nil : Int(id.network_id),
                   oc_board: id.board_rev_code == 0 ? nil : id.boardRevName,
                   oc_fw: text(id.fw_version))
     }
@@ -780,8 +913,8 @@ extension FlightSource {
     /// The log's record wins for what it knows: the computer that wrote the
     /// log, its name and IDs as they were at the flight, its board and
     /// firmware, and the GNSS receiver that flew (another may be fitted by the
-    /// download). The live identity at download fills the rest (the bound
-    /// profile, the flight computer, when) and anything the log lacks.
+    /// download). The live identity at download fills the rest (the rocket,
+    /// the flight computer, when) and anything the log lacks.
     static func merged(log: FlightSource?, live: FlightSource?) -> FlightSource? {
         guard let log else { return live }
         guard let live else { return log }
@@ -790,6 +923,8 @@ extension FlightSource {
             unit_name: log.unit_name ?? live.unit_name,
             rocket_profile: live.rocket_profile ?? log.rocket_profile,
             rocket_id: log.rocket_id ?? live.rocket_id,
+            network_id: log.network_id ?? live.network_id,
+            flight_id: live.flight_id ?? log.flight_id,
             fc_board: live.fc_board ?? log.fc_board,
             oc_board: log.oc_board ?? live.oc_board,
             fc_fw: live.fc_fw ?? log.fc_fw,

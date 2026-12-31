@@ -115,7 +115,7 @@ class EspImageTest {
         assertNull(EspImage.parse(image("x", "y", 9, appDescMagic = 0L)))       // no app desc
         val v = EspImage.check(ByteArray(16), EspImage.PROJECT_FC)
         assertIs<EspImageVerdict.Refuse>(v)
-        assertTrue(v.reason.contains("not an ESP-IDF firmware image"))
+        assertTrue(v.reason.contains("not a firmware file"))
     }
 
     @Test

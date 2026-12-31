@@ -420,11 +420,9 @@ class FleetManagerTest {
         h.fleet.setFocus("bs:01", rocketId = 3)
         runCurrent()
 
-        // Unexpected drop, then the user connects again on a NEW transport
-        // (a drop no longer reconnects on its own).
+        // Unexpected drop: the app gets the base station of the page back
+        // (LinkLoss), on a NEW transport.
         h.transports.lastFor("bs:01").dropUnexpectedly()
-        runCurrent()
-        h.fleet.connect("bs:01")
         runCurrent()
 
         val dev = assertNotNull(h.fleet.devices.value["bs:01"])
@@ -542,6 +540,41 @@ class FleetManagerTest {
         assertEquals("bs:02", h.fleet.foregroundBSID.value)
     }
 
+    // ------------------------- the base station that heard a rocket (#2210)
+
+    /** Its log of a flight comes with the flight: the one on screen, of those that can have heard the rocket. */
+    @Test
+    fun baseStationHearing_isTheOneOnScreen_ofThoseOnTheRocketsNetwork() {
+        runTest {
+            val h = fleetHarness()
+            discoverAndConnect(h, "aa:01", "TR-R-Atlas")
+            val rocket = h.fleet.devices.value["aa:01"]!!
+            assertNull(h.fleet.baseStationHearing(rocket), "no base station is connected")
+
+            discoverAndConnect(h, "bs:01", "TR-B-One")
+            discoverAndConnect(h, "bs:02", "TR-B-Two")
+            assertEquals("bs:01", h.fleet.baseStationHearing(rocket)?.deviceId, "the first, with no network set anywhere")
+            h.fleet.setForegroundBS("bs:02")
+            assertEquals("bs:02", h.fleet.baseStationHearing(rocket)?.deviceId, "the one on screen")
+
+            // On another network it cannot have heard the rocket.
+            h.fleet.onIdentityReadback("aa:01", identity(uid = "u-1", nid = 5, dt = "R"), null)
+            h.fleet.onIdentityReadback("bs:02", identity(uid = "u-3", nid = 7, dt = "B"), null)
+            assertEquals("bs:01", h.fleet.baseStationHearing(rocket)?.deviceId, "the rocket's network as the fleet has it now")
+            h.fleet.onIdentityReadback("bs:01", identity(uid = "u-2", nid = 6, dt = "B"), null)
+            assertNull(h.fleet.baseStationHearing(rocket))
+            h.fleet.onIdentityReadback("bs:01", identity(uid = "u-2", nid = 5, dt = "B"), null)
+            assertEquals("bs:01", h.fleet.baseStationHearing(rocket)?.deviceId)
+
+            // A base station's own files are its own.
+            assertNull(h.fleet.baseStationHearing(h.fleet.devices.value["bs:01"]!!))
+
+            h.fleet.disconnect("bs:01")
+            runCurrent()
+            assertNull(h.fleet.baseStationHearing(rocket), "the one that is left is on another network")
+        }
+    }
+
     // --------------------------------------- voice: base station only
 
     /** The regression: with the rocket paired directly on the pad as well as
@@ -555,7 +588,7 @@ class FleetManagerTest {
         assertEquals("bs:01", h.fleet.voiceDevice()?.deviceId)
     }
 
-    /** No base station, no callouts: a rocket on its own does not speak. */
+    /** No base station: no real flight is called out. */
     @Test
     fun voiceDevice_rocketOnly_isNull() = runTest {
         val h = fleetHarness()
@@ -688,6 +721,66 @@ class FleetManagerTest {
         )
     }
 
+    // ── the status line when the front page opens ────────────────────────
+
+    /** "Bluetooth is off" is not true any more, and "Not connected" says less. */
+    @Test
+    fun bluetoothAvailable_isSaidAtTheStart_andAfterAScanThatFailed() = runTest {
+        val h = fleetHarness()
+        h.fleet.onBluetoothAvailable()
+        assertEquals("Bluetooth ready", h.fleet.statusMessage.value)
+
+        h.scanner.failWith = IllegalStateException("Bluetooth is off")
+        h.fleet.scan()
+        runCurrent()
+        assertEquals("Bluetooth is off", h.fleet.statusMessage.value)
+        h.fleet.onBluetoothAvailable()
+        assertEquals("Bluetooth ready", h.fleet.statusMessage.value)
+    }
+
+    /** After a pick in My Devices the front page opens, and says how the connection is getting on. */
+    @Test
+    fun bluetoothAvailable_leavesWhatIsSaidOfAScanOrAConnection() = runTest {
+        val h = fleetHarness()
+        fun line(): String {
+            h.fleet.onBluetoothAvailable()
+            return h.fleet.statusMessage.value
+        }
+        h.fleet.scan()
+        runCurrent()
+        assertEquals("Scanning...", line())
+        h.scanner.emissions.emit(BleAdvertisement("aa:01", "TR-R-Atlas", -40))
+        runCurrent()
+        assertEquals("Found 1 device", line())
+
+        h.transports.failNextConnects = 1
+        h.fleet.connect("aa:01")
+        assertEquals("Connecting to TR-R-Atlas...", line())
+        runCurrent()
+        assertEquals("Connection failed", line())
+
+        discoverAndConnect(h, "aa:01", "TR-R-Atlas")
+        h.transports.lastFor("aa:01").dropUnexpectedly()
+        runCurrent()
+        assertEquals("Disconnected from TR-R-Atlas", line())
+    }
+
+    @Test
+    fun aScanStoppedBeforeItFoundAnything_isNoLongerSaidToRun() = runTest {
+        val h = fleetHarness()
+        h.fleet.scan()
+        runCurrent()
+        h.fleet.stopScanning()
+        assertEquals("Not connected", h.fleet.statusMessage.value)
+
+        h.fleet.scan()
+        runCurrent()
+        h.scanner.emissions.emit(BleAdvertisement("aa:01", "TR-R-Atlas", -40))
+        runCurrent()
+        h.fleet.stopScanning()
+        assertEquals("Found 1 device", h.fleet.statusMessage.value)
+    }
+
     // ------------------------------------------------- flown latch (#1676)
 
     private fun frame(
@@ -735,6 +828,22 @@ class FleetManagerTest {
         )
         assertEquals(33.7, assertNotNull(fix).latitude, 1e-9)
         assertTrue(h.fleet.isFlown(key))
+    }
+
+    /** iOS testTheFleetWatchesEveryRocketByItsOwnSettings: this half, and FleetSessionCompositionTest's. */
+    @Test
+    fun noteRocketFrame_watchesEachFlight_alsoFromBeforeTheNetworkWasKnown() = runTest {
+        val h = fleetHarness()
+        fun seen(network: Int, id: Int) = FlightWatch.of(RocketKey(network, id), h.fleet.flightsSeen.value)?.value
+        h.fleet.noteRocketFrame(frame("PRELAUNCH"), RocketKey(0, 1))
+        h.fleet.noteRocketFrame(frame("INFLIGHT", fs = 1), RocketKey(0, 1))
+        h.fleet.noteRocketFrame(frame("PRELAUNCH"), RocketKey(7, 2))
+        val launched = assertNotNull(seen(7, 1)?.launchedAtMs)
+        h.fleet.noteRocketFrame(frame("INFLIGHT", fs = 1), RocketKey(7, 1))
+        assertEquals(launched, seen(7, 1)?.launchedAtMs, "the same flight, under its network now")
+        assertEquals(setOf(RocketKey(7, 1), RocketKey(7, 2)), h.fleet.flightsSeen.value.keys)
+        assertEquals(FlightSeen(), seen(7, 2), "on the pad")
+        assertNull(seen(8, 2), "another network's")
     }
 
     @Test

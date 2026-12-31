@@ -15,10 +15,13 @@ cannot be converted back to binary (it is derived and lossy).  Callers get the
 same row dicts either way; ``fmt`` says which file they came from.
 
 THE FORWARD-FILL.  A binary log holds two interleaved frame types: a 55-byte
-FAST frame five times out of six and a 24-byte SLOW frame on the sixth (LoRa
-v7; a v6 rocket's SLOW frame is 23 bytes, the same without its region byte,
-and a v5 rocket's 22, without its status byte too; both are still read, as the
-base station does).  Each
+FAST frame five times out of six and a 27-byte SLOW frame on the sixth (LoRa
+v8; a v7 rocket's SLOW frame is 24 bytes, the same without its pyro byte and
+flight ID, a v6 rocket's 23, without its region byte too, and a v5 rocket's 22,
+without its status byte too; all are still read, as the base station does.  A
+v8 rocket's FAST frames are stamped v7: only the SLOW frame grew.  v8 was 25
+bytes for two days on bench boards, before the flight ID, #2210: those frames
+are not read, as the base station does not).  Each
 carries a subset, so a row is built by merging the frame into a running
 accumulator per rocket, exactly as the base station does in RAM.  That is what
 makes the rows rectangular, and it is why a slow frame does not blank the
@@ -40,20 +43,30 @@ BS_EVENT_MSG = 0xFD
 
 # --- LoRa frames (#850) ---------------------------------------------------
 SIZE_OF_LORA_FAST = 55
-SIZE_OF_LORA_SLOW = 24           # v7: + region (the LoRa region the rocket transmits under)
-SIZE_OF_LORA_SLOW_V6 = 23        # a v6 rocket's: no region byte
+SIZE_OF_LORA_SLOW = 27           # v8: + pyro (which charges fired, #2157) + flight ID (#2210)
+SIZE_OF_LORA_SLOW_V7 = 24        # a v7 rocket's: no pyro byte, no flight ID
+SIZE_OF_LORA_SLOW_V6 = 23        # a v6 rocket's: no region byte either
 SIZE_OF_LORA_SLOW_V5 = 22        # a v5 rocket's: no status byte either
-LORA_PROTO_VERSION = 7
+LORA_PROTO_VERSION = 8           # the SLOW frame's; a v8 rocket's FAST frame is v7's
+LORA_PROTO_VERSION_V7 = 7        # still read: SLOW without pyro and flight ID
 LORA_PROTO_VERSION_V6 = 6        # still read: the same FAST frame, SLOW without region
 LORA_PROTO_VERSION_V5 = 5        # still read: the same FAST frame, SLOW without status
 _SLOW_LEN_FOR_VERSION = {LORA_PROTO_VERSION: SIZE_OF_LORA_SLOW,
+                         LORA_PROTO_VERSION_V7: SIZE_OF_LORA_SLOW_V7,
                          LORA_PROTO_VERSION_V6: SIZE_OF_LORA_SLOW_V6,
                          LORA_PROTO_VERSION_V5: SIZE_OF_LORA_SLOW_V5}
+# Every length a telemetry frame of these versions has, longest first.
+TELEMETRY_LENS = (SIZE_OF_LORA_FAST, *_SLOW_LEN_FOR_VERSION.values())
 LORA_FRAME_FAST = 0x0
 LORA_FRAME_SLOW = 0x1
 LORA_SLOW_GNSS_IMU_MASK = 0x03   # LoRaSlowData.status bits 0-1, a SensorHealthState
 LORA_SLOW_MOUNT_SHIFT = 2        # LoRaSlowData.status bits 2-3 (#1755), another
 LORA_SLOW_MOUNT_MASK = 0x0C
+LORA_SLOW_NO_GNSS_SHIFT = 4      # LoRaSlowData.status bits 4-5, an FCS_NO_GNSS_WHY_* code
+LORA_SLOW_NO_GNSS_MASK = 0x30
+LORA_PYRO_FIRED_MASK = 0x0F      # LoRaSlowData.pyro bits 0-3: CH1 to CH4 fired
+LORA_PYRO_FC_CURRENT = 0x10      # the flight computer's word was current
+LORA_PYRO_FAULT_TRIP = 0x20      # a pyro fault trip since the out computer started
 
 # LoRaFrameHeader: network_id, rocket_id, next_channel_idx, seq, ver_type, flags_state
 FMT_LORA_HDR = '<BBBHBB'
@@ -95,7 +108,7 @@ def _decode_voltage_2_10_01(u8):
 
 
 def telemetry_len_ok(version, frame_type, length):
-    """RocketComputerTypes.h loraTelemetryLenOk: v7, v6 and v5 frames."""
+    """RocketComputerTypes.h loraTelemetryLenOk: v8, v7, v6 and v5 frames."""
     if version not in _SLOW_LEN_FOR_VERSION:
         return False
     if frame_type == LORA_FRAME_FAST:
@@ -176,7 +189,10 @@ def _unpack_slow(frame, row):
     row['temp'] = temp_x10 / 10.0
     row['voltage'] = _decode_voltage_2_10_01(frame[o + 7])
     (row['current'],) = struct.unpack_from('<h', frame, o + 8)
-    row['soc'] = struct.unpack_from('<b', frame, o + 10)[0]
+    soc = struct.unpack_from('<b', frame, o + 10)[0]
+    # -100 / -101: a LiFePO4 pack, which has no percentage (BatteryType.h).
+    # The CSV leaves the field empty, as the apps' does.
+    row['soc'] = None if soc < -99 else soc
     cam_ma, servo_ma = struct.unpack_from('<2H', frame, o + 11)
     row['cam_a'] = cam_ma / 1000.0
     row['servo_a'] = servo_ma / 1000.0
@@ -190,9 +206,26 @@ def _unpack_slow(frame, row):
     # 0 from a v5 frame too.
     row['mount'] = ((frame[o + 15] & LORA_SLOW_MOUNT_MASK) >> LORA_SLOW_MOUNT_SHIFT
                     if len(frame) >= SIZE_OF_LORA_SLOW_V6 else 0)
+    # why its navigation filter started without GNSS (0 it did not, not known,
+    # or a rocket from before it, 1 the receiver does not answer, 2 it answers
+    # with no usable fix, 3 left out of this boot); 0 from a v5 frame too.
+    row['no_gnss_why'] = ((frame[o + 15] & LORA_SLOW_NO_GNSS_MASK) >> LORA_SLOW_NO_GNSS_SHIFT
+                          if len(frame) >= SIZE_OF_LORA_SLOW_V6 else 0)
     # v7: the LoRa region the rocket transmits under (LoraRegion.h codes;
     # 0 from a v6 or v5 frame: not reported).
-    row['region'] = frame[o + 16] if len(frame) == SIZE_OF_LORA_SLOW else 0
+    row['region'] = frame[o + 16] if len(frame) >= SIZE_OF_LORA_SLOW_V7 else 0
+    # v8: which charges fired, LORA_PYRO_*.  None from an older frame: not
+    # reported, which is not the same as "none fired".  FIRED means that the
+    # pulse was sent; bits 0-3 are 0 while the flight computer's word was not
+    # current (bit 4).
+    row['pyro'] = frame[o + 17] if len(frame) == SIZE_OF_LORA_SLOW else None
+    # v8 (#2210): the flight ID, the number the rocket lists the flight's own
+    # log file with, so the two logs of one flight can be put together.  0: no
+    # flight log prepared since the rocket started, or an older frame.  A hint
+    # and not proof (it wraps at 65,535 and starts over on a wiped chip): check
+    # it against which board sent it and what the logs say.
+    (row['flight_id'],) = (struct.unpack_from('<H', frame, o + 18)
+                           if len(frame) == SIZE_OF_LORA_SLOW else (0,))
 
 
 def read_bs_bin(path):
@@ -231,8 +264,7 @@ def read_bs_bin(path):
 
         t_ms, rssi_x10, snr_x10, freq_hz = struct.unpack_from(FMT_BS_RX_HDR, payload, 0)
         frame = payload[BS_RX_HDR_LEN:]
-        if len(frame) not in (SIZE_OF_LORA_FAST, SIZE_OF_LORA_SLOW, SIZE_OF_LORA_SLOW_V6,
-                              SIZE_OF_LORA_SLOW_V5):
+        if len(frame) not in TELEMETRY_LENS:
             continue
 
         probe = {}
@@ -256,7 +288,7 @@ def read_bs_bin(path):
         row['snr'] = float('nan') if snr_x10 == BS_RSSI_UNKNOWN else snr_x10 / 10.0
         row['rx_freq_mhz'] = freq_hz / 1e6
         row['frame'] = 'slow' if ftype == LORA_FRAME_SLOW else 'fast'
-        row['frame_len'] = len(frame)          # 22 (v5), 23 (v6) or 24 for a slow frame
+        row['frame_len'] = len(frame)          # 22 (v5), 23, 24 or 27 (v8) for a slow frame
         row['lora_proto'] = ver_type >> 4
 
         prev = last_seq.get(rid)

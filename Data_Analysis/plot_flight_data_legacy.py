@@ -174,7 +174,9 @@ def decode_current(raw_i16):
     return (float(raw_i16) / 32767.0) * 10000.0
 
 def decode_soc(raw_i16):
-    """Decode battery SOC from int16 to %."""
+    """Decode battery SOC from int16 to %. A LiFePO4 pack logs none: NaN."""
+    if raw_i16 < 0:  # BatteryType.h
+        return float("nan")
     return (float(raw_i16) * 150.0 / 32767.0) - 25.0
 
 

@@ -37,8 +37,8 @@ def test_the_hold_knows_a_restore_boot_that_has_not_heard_the_fc():
 
 def test_the_power_offs_and_the_self_ota_refuse_on_it():
     assert "const bool refuse_off = !want_on && was_on && (hold.refuse || hold.restore_wait);" in OC
-    ota = OC[OC.index("static bool ocOtaSelfFlashPermitted(void*) {"):]
-    assert "return !hold.refuse && !hold.restore_wait; }" in ota[:ota.index("static volatile bool")]
+    ota = OC[OC.index("static const char* ocOtaVeto(void*) {"):]
+    assert "in.restore_wait = hold.restore_wait;" in ota[:ota.index("static volatile bool")]
     assert "if (hold.refuse || hold.restore_wait) { ESP_LOGW(\"PWR\", \"Deferred power off CANCELLED" in OC
 
 

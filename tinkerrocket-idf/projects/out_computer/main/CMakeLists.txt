@@ -5,6 +5,7 @@ idf_component_register(
         TR_Compat
         TR_NVS
         driver
+        esp_driver_usb_serial_jtag   # #2157: servicePackSleep() asks whether a computer is on USB
         esp_timer
         TR_RocketComputerTypes
         TR_I2C_Interface

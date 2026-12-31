@@ -118,7 +118,7 @@ final class RocketFocusPinningTests: XCTestCase {
         bs.refreshFocusedRelayFreshness(now: Date().addingTimeInterval(10))
         XCTAssertEqual(bs.effectiveDataStatus, .stale,
                        "App-computed staleness must overlay the frozen frame status")
-        XCTAssertGreaterThan(bs.effectiveDataAgeMs, 9000)
+        XCTAssertGreaterThan(bs.focusedRelayAgeMs ?? 0, 9000)
     }
 
     func testEffectiveDataStatus_FreshFocus_StaysLive() {

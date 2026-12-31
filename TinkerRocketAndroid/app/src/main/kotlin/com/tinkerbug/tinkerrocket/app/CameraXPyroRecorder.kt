@@ -64,6 +64,9 @@ internal class CameraXPyroRecorder(
     private var videoCapture: VideoCapture<Recorder>? = null
     private var recording: Recording? = null
     private var released = false
+
+    /** How the picture is turned on the screen ([android.view.Display.getRotation]); null until the screen says. */
+    private var pictureTurned: Int? = null
     private val main = ContextCompat.getMainExecutor(context)
 
     /** Bind the back camera to [owner] with its preview in [previewView]. */
@@ -85,8 +88,31 @@ internal class CameraXPyroRecorder(
                 Log.w(TAG, "camera bind failed", e)
                 null
             }
+            writeUpright()
             onBound(mode)
         }, main)
+    }
+
+    /**
+     * How the picture is turned on the screen now ([android.view.Display.getRotation]).
+     * The camera writes a clip for the way the phone was held when it was
+     * bound, and a turned phone no longer builds the screen, and with it the
+     * camera, anew (#2157 GAP-E4): the next clip is written for [rotation].
+     * One that is running keeps the way it started with.
+     */
+    fun pictureIs(rotation: Int) {
+        pictureTurned = rotation
+        writeUpright()
+    }
+
+    private fun writeUpright() {
+        val rotation = pictureTurned ?: return
+        if (recording != null) return
+        try {
+            videoCapture?.targetRotation = rotation
+        } catch (e: Exception) {
+            Log.w(TAG, "the clip keeps the way up it had", e)
+        }
     }
 
     /** Let the camera go; a clip still running ends here (stop it first). */
@@ -122,6 +148,7 @@ internal class CameraXPyroRecorder(
             vc.output.prepareRecording(context, output).start(main) { event ->
                 if (event !is VideoRecordEvent.Finalize) return@start
                 recording = null
+                writeUpright()   // the phone may have been turned meanwhile
                 onEnd(endOf(event, name))
             }
         } catch (e: Exception) {

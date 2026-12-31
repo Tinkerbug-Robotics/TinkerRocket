@@ -70,7 +70,7 @@ public fun settingsAccess(
     bootStepReported: Boolean,
     firmwareUpdateHeld: Boolean = false,
 ): SettingsAccess {
-    // Offline, profile edits are saved and pushed on a later connect.  A base
+    // Offline, edits are saved and sent on a later connect.  A base
     // station has its own read-only layout, and its relayed telemetry never
     // carries pwrPinOn (the LoRa packet has no room), so a gate scoped to it
     // would lock its Settings for good.
@@ -110,18 +110,18 @@ public object FlightComputerNotice {
     public fun explanation(bootStepReported: Boolean, rescue: Boolean, noFlightLoop: Boolean = false): String = when {
         !bootStepReported ->
             "The flight computer hasn't reported yet. Its settings unlock once it's running. " +
-                "The radio, network ID and firmware below still work."
+                "The radio, network ID and firmware still work."
         noFlightLoop ->
-            "Its flight loop didn't start: this firmware leaves it too little memory. A power " +
-                "cycle won't help, and the app's update can't reach it. Flash a different image " +
-                "over USB. The radio and network ID below still work."
+            "Its flight loop didn't start: this firmware leaves it too little memory. A " +
+                "restart won't help, and the app's update can't reach it. Flash a different image " +
+                "over USB. The radio and network ID still work."
         rescue ->
             "Its last boots failed, so it started only what a firmware update needs. Update " +
-                "the flight computer from Firmware below, or power-cycle the rocket to try a " +
-                "normal boot."
+                "the flight computer from Firmware in Settings, or restart it to try a normal " +
+                "start."
         else ->
             "Its settings unlock once it finishes starting. The radio, network ID and " +
-                "firmware below still work. If it's stuck, try a flight computer update; it " +
+                "firmware still work. If it's stuck, try a flight computer update; it " +
                 "shows whether the flight computer answered."
     }
 }
@@ -136,6 +136,6 @@ public object FirmwareUpdateHeldNotice {
     public const val TITLE: String = "Firmware update not finished"
     public const val EXPLANATION: String =
         "The out computer and the flight computer may be on different firmware. " +
-            "Their settings unlock once both are updated: open Firmware below " +
+            "Their settings unlock once both are updated: open Firmware in Settings " +
             "and finish the update. Don't fly the rocket like this."
 }

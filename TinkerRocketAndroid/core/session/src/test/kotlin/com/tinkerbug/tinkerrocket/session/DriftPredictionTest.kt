@@ -25,12 +25,12 @@ class DriftPredictionTest {
             WindLayer(4000.0, 22.0, 280.0),
             WindLayer(9000.0, 35.0, 300.0),
         ),
-        groundElevFt = 1200.0, fetchTime = "2026-11-28T15:00Z", lat = 40.0, lon = -105.0,
+        groundElevFt = 1200.0, lat = 40.0, lon = -105.0,
     )
 
     private fun uniformWind(kts: Double, fromDeg: Double) = WindProfile(
         layers = listOf(WindLayer(0.0, kts, fromDeg), WindLayer(30000.0, kts, fromDeg)),
-        groundElevFt = 0.0, fetchTime = "", lat = 40.0, lon = -105.0,
+        groundElevFt = 0.0, lat = 40.0, lon = -105.0,
     )
 
     private fun forward(
@@ -233,6 +233,60 @@ class DriftPredictionTest {
             store.updateRocket(r.id) { it.copy(apogeeAglFt = 5200.0) }
             val copy = store.duplicateRocket(r.id)!!
             assertEquals(5200.0, copy.apogeeAglFt)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ── No drogue ────────────────────────────────────────────────────────
+
+    /**
+     * A rocket with one chute, out at apogee: the main's rate all the way
+     * down. The drogue's rate and the main deploy altitude are kept, unused.
+     */
+    @Test
+    fun aRocketWithNoDrogue_comesDownAtItsOneRate() {
+        val withDrogue = Rocket.makeDefault("Atlas", 0).copy(drogueRateFps = 60.0, mainRateFps = 15.0)
+        assertEquals(60.0, withDrogue.rateAboveMainFps)
+        val r = withDrogue.copy(hasDrogue = false)
+        assertEquals(15.0, r.rateAboveMainFps)
+        assertEquals(60.0, r.drogueRateFps)
+
+        val wind = uniformWind(kts = 12.0, fromDeg = 270.0)
+        val p = forward(drogueRate = r.rateAboveMainFps, mainRate = r.mainRateFps, mainDeploy = r.mainDeployAltAglFt, wind = wind)
+        assertEquals(5000.0 / 15.0, p.descentTimeS, 1e-9)
+        assertTrue(p.distanceM > forward(wind = wind).distanceM, "longer under the main, so farther")
+    }
+
+    @Test
+    fun theDrogueSwitch_roundTrips_andAnOldFileHasADrogue() {
+        val old = RocketCodec.decode(oldFile, 0)!!
+        assertTrue(old.hasDrogue)
+
+        val r = old.copy(hasDrogue = false)
+        val text = RocketCodec.encode(r)
+        // iOS reads the same key.
+        assertTrue(text.contains("\"hasDrogue\":false"), text)
+        assertEquals(r, RocketCodec.decode(text, 0))
+        assertEquals(55.0, RocketCodec.decode(text, 0)!!.drogueRateFps, "the hidden number is kept")
+    }
+
+    /**
+     * The callouts and the live prediction read the rocket's settings, so the
+     * switch is copied there; a copy of the rocket has it too.
+     */
+    @Test
+    fun theDrogueSwitch_reachesTheRocketsSettings_andItsCopy() {
+        val dir = java.io.File(System.getProperty("java.io.tmpdir"), "drift-${UUID.randomUUID()}")
+        try {
+            val store = RocketProfileStore(dir, MemProfileStorage()) { 1_000 }
+            val r = store.addRocket("Atlas")
+            assertEquals(true, store.settingsOf(r.id)?.hasDrogue)
+            store.updateRocket(r.id) { it.copy(hasDrogue = false) }
+            assertEquals(false, store.settingsOf(r.id)?.hasDrogue)
+            val copy = store.duplicateRocket(r.id)!!
+            assertEquals(false, copy.hasDrogue)
+            assertEquals(false, store.settingsOf(copy.id)?.hasDrogue)
         } finally {
             dir.deleteRecursively()
         }

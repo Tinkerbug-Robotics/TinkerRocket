@@ -24,17 +24,21 @@
 namespace bs_uplink_queue {
 
 // Wire format v2: [0xCA][network_id][target_rid][next_channel_idx][cmd][len][payload...]
+// and, on a base station with an owner, that owner's mark behind the payload
+// (LoraUplinkMark.h, #2157). len counts the payload only, so a rocket that does
+// not know the mark never looks at it.
 inline constexpr size_t kHeaderBytes = 6;
-inline constexpr size_t kMaxPacket   = 40;  // cmd 15 channel-set push needs 27 payload at BW=125
+inline constexpr size_t kMarkBytes   = 4;
+inline constexpr size_t kMaxPacket   = 44;  // cmd 15 channel-set push needs 27 payload at BW=125
 // == LORA_UPLINK_MAX_PACKET in RocketComputerTypes.h, which sizes the rocket's
 // receive buffer; main.cpp static_asserts the two agree (#1155 item 11). This
 // header stays self-contained (no include) so its host test stays minimal.
 // 1 byte of slack, matching the pre-FIFO bound so #286's reject threshold is unchanged.
-inline constexpr size_t kMaxPayload  = kMaxPacket - kHeaderBytes - 1;  // 33
+inline constexpr size_t kMaxPayload  = kMaxPacket - kMarkBytes - kHeaderBytes - 1;  // 33
 
 // Depth 8 covers the bursts the app actually sends (config-then-start is 2;
-// a full profile sync is a handful) with room to spare. Each entry is 52 B,
-// so the whole FIFO is ~830 B of static RAM with the stops' places below.
+// a full profile sync is a handful) with room to spare. Each entry is 56 B,
+// so the whole FIFO is ~900 B of static RAM with the stops' places below.
 inline constexpr size_t kDepth = 8;
 
 // The stop of a simulation (7) and of a servo test (25) have places of their
@@ -48,6 +52,8 @@ inline constexpr size_t kSlots = kDepth + kStopDepth;   // of the ring
 
 // Byte offset of the command id inside a built packet.
 inline constexpr size_t kCmdOffset = 4;
+// Of the payload's length. Entry::len is the whole packet, the mark included.
+inline constexpr size_t kLenOffset = 5;
 
 enum class PushResult : uint8_t
 {
@@ -78,7 +84,7 @@ struct Entry
 
     uint8_t cmd() const { return buf[kCmdOffset]; }
     // First payload byte (the channel of a pyro test), 0 without a payload.
-    uint8_t firstPayloadByte() const { return len > kHeaderBytes ? buf[kHeaderBytes] : 0; }
+    uint8_t firstPayloadByte() const { return buf[kLenOffset] > 0 ? buf[kHeaderBytes] : 0; }
 };
 
 class Queue
@@ -94,10 +100,11 @@ public:
     // busy, don't start something else on the radio".
     bool busy() const { return count_ != 0; }
 
+    // mark: this base station's owner's, 0 = none.
     PushResult push(uint8_t sync_byte, uint8_t network_id, uint8_t target_rid,
                     uint8_t next_channel, uint8_t cmd,
                     const uint8_t* payload, size_t payload_len, uint8_t retries,
-                    uint32_t arrived_ms = 0)
+                    uint32_t arrived_ms = 0, uint32_t mark = 0)
     {
         // Checked before the full() test so an oversized payload is reported as
         // oversized regardless of queue depth, and never displaces a real entry.
@@ -111,12 +118,17 @@ public:
         e.buf[2] = target_rid;
         e.buf[3] = next_channel;
         e.buf[4] = cmd;
-        e.buf[5] = (uint8_t)payload_len;
+        e.buf[kLenOffset] = (uint8_t)payload_len;
         if (payload_len > 0 && payload != nullptr)
         {
             memcpy(&e.buf[kHeaderBytes], payload, payload_len);
         }
         e.len           = kHeaderBytes + payload_len;
+        if (mark != 0)
+        {
+            for (size_t i = 0; i < kMarkBytes; i++) e.buf[e.len + i] = (uint8_t)(mark >> (8 * i));
+            e.len += kMarkBytes;
+        }
         e.retries_left  = retries;
         e.send_failures = 0;  // #565: slots are reused — never inherit a stale count
         e.sent          = 0;

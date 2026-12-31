@@ -11,17 +11,31 @@ import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BleTransport
 import com.tinkerbug.tinkerrocket.session.DeviceSession
 import com.tinkerbug.tinkerrocket.session.FleetManager
+import com.tinkerbug.tinkerrocket.session.FleetOwner
 import com.tinkerbug.tinkerrocket.session.FleetSessionFactory
 import com.tinkerbug.tinkerrocket.session.HttpIonosphereFetch
 import com.tinkerbug.tinkerrocket.session.IonosphereCache
 import com.tinkerbug.tinkerrocket.session.IonosphereSource
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStorage
 import com.tinkerbug.tinkerrocket.session.KnownDeviceStore
+import com.tinkerbug.tinkerrocket.session.LeftOpenSettings
+import com.tinkerbug.tinkerrocket.session.OwnerCodeStorage
+import com.tinkerbug.tinkerrocket.session.OwnerCodeStore
 import com.tinkerbug.tinkerrocket.session.RocketProfileStore
+import com.tinkerbug.tinkerrocket.session.TransportFactory
+import com.tinkerbug.tinkerrocket.session.givenNameOf
+import com.tinkerbug.tinkerrocket.session.baseStationTakingOver
+import com.tinkerbug.tinkerrocket.session.calloutSession
+import com.tinkerbug.tinkerrocket.session.dashboardRows
+import com.tinkerbug.tinkerrocket.session.hasLostRow
+import com.tinkerbug.tinkerrocket.session.padGapMs
+import com.tinkerbug.tinkerrocket.session.pageDeviceId
+import com.tinkerbug.tinkerrocket.session.recoveryOf
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
@@ -68,31 +82,45 @@ class AppContainer(app: Application) {
     /** #150 app-side network identity (iOS @AppStorage networkName/networkID). */
     val networkStore = AppNetworkStore(app)
 
-    /** Pre-flight checklists: the Step Menu + each rocket's assigned steps, keyed by rocket id. */
+    /** Pre-flight checklists: the Step Menu + the steps of each board's list in its rocket. */
     val preflightStore = com.tinkerbug.tinkerrocket.session.PreflightStore(
         directory = File(app.filesDir, "preflight_checklists"),
     )
 
     // Loads a handful of small JSON files at app create — acceptable on Main;
     // all MUTATORS go through the fleet dispatcher (single-writer contract).
-    // Rockets and the board settings sets in them
-    // (docs/plans/rockets-and-devices.md); the first load after this build
-    // migrates every old profile to a rocket.
+    // Rockets, their settings and the boards in them
+    // (docs/plans/rockets-and-devices.md).  A first load over an older build's
+    // files converts them, by what My Devices knows of each board's family.
     val profileStore = RocketProfileStore(
-        directory = File(app.filesDir, "rocket_profiles"),
+        directory = app.filesDir,
         activeStorage = PrefsActiveProfileStorage(app),
-        rocketsDirectory = File(app.filesDir, "rockets"),
         preflight = preflightStore,
+        family = { knownDevices.device(it)?.boardFamily },
+        isForgotten = knownDevices::isForgotten,
+        logError = { text, e -> Log.e("RocketProfileStore", text, e) },
     )
 
+    /** The pyro channel being edited: here, so that a turned phone or a dropped link does not lose it. */
+    val pyroChannelPage = PyroChannelPage()
+
     init {
+        // Before the first board connects: a list of My Devices that could not
+        // be read would be written with that board alone.
+        knownDevices.keep(profileStore.boards.value.filterValues { it.rocketId != null }.keys)
         // Pre-Step-Menu checklists become explicit lists once every rocket is
         // known (docs/plans/rockets-and-devices.md, "the Step Menu"); a no-op
         // once done.
         preflightStore.migrateToStepMenu(profileStore.rockets.value.map { it.id })
+        // And each rocket's own list goes to the boards in it; from then on the
+        // profile store hands one over as a board is put in a rocket.
+        preflightStore.giveListsToBoards(profileStore.boards.value)
     }
 
-    val syncer = ActiveRocketSyncer(fleetScope)
+    val syncer = ActiveRocketSyncer(fleetScope) { text, e -> Log.e("ActiveRocketSyncer", text, e) }
+
+    /** What the last connection with each board left open, for the next one ([DeviceSession]). */
+    private val leftOpenSettings = LeftOpenSettings()
 
     /**
      * Whole-rocket firmware updates started on this phone and not yet seen
@@ -125,6 +153,10 @@ class AppContainer(app: Application) {
 
     /** Phone GPS + heading (ref-counted; consumers start/stop). */
     val phoneLocation = PhoneLocationManager(app)
+    /** The winds of every landing prediction, saved for a field with no signal (#2157 `GAP-U9`). */
+    var windForecasts = com.tinkerbug.tinkerrocket.session.WindForecasts(File(app.filesDir, "winds/forecasts.json"))
+        @androidx.annotation.VisibleForTesting set
+
     /**
      * #1056: ONE landing predictor for the app, so the pinned prediction and
      * the cached wind profile outlive tab switches and reconnects. #1939: it
@@ -134,14 +166,14 @@ class AppContainer(app: Application) {
      * tab up it fetched no pad winds and made no predictions. iOS holds its
      * predictor the same way, on BLEFleet.
      */
-    val landingPredictor = com.tinkerbug.tinkerrocket.session.LandingPredictor(fleetScope)
+    val landingPredictor = com.tinkerbug.tinkerrocket.session.LandingPredictor(fleetScope, knownDevices, windForecasts)
 
     /**
      * Saved landings: the last three flights' landing information, on disk,
      * for a flyer whose app closed before they reached the rocket (iOS:
      * BLEFleet.landingLog).  Fed every rocket frame of the REAL fleet (the
      * session factory's fix hook below; the demo fleet never reaches it) and
-     * the predictor's output (init).  Internal storage, like the profiles.
+     * the predictor's output (init).  Internal storage, like the rockets.
      */
     val landingLog = com.tinkerbug.tinkerrocket.session.LandingLog(
         File(app.filesDir, "saved_landings.json"),
@@ -190,14 +222,17 @@ class AppContainer(app: Application) {
             onEnabledChanged = { VoicePrefs.save(prefs, it) },
             unitSystem = { units.system.value },
             // #813: the flyer's own descent figures, so a deployment can be
-            // graded against what THIS rocket is supposed to do.
-            // Recovery from the active ROCKET, the main altitude from its
-            // board's pyro channels (docs/plans/rockets-and-devices.md).
+            // graded against what THIS rocket is supposed to do: the one that
+            // is called out, which need not be the active one.
             recovery = {
-                profileStore.activeFlightProfile()?.let {
-                    com.tinkerbug.tinkerrocket.session.RecoveryProfile.from(it)
+                fleet.calloutSession()?.let { link ->
+                    link.voiceStreamRocketId?.let {
+                        profileStore.recoveryOf(link, it, knownDevices, System.currentTimeMillis())
+                    }
                 }
             },
+            voiceRocket = { alerts.voiceRocket() },
+            hasBaseStation = { fleet.voiceDevice() != null },
             // The predicted landing call fires with no frame arriving, so it
             // needs a timer: on the fleet scope, the announcer's own thread.
             schedule = { atMs, action ->
@@ -209,6 +244,17 @@ class AppContainer(app: Application) {
             },
         )
     }
+
+    /**
+     * What is said of a rocket with no screen asking (#2157): a rocket that
+     * turned red on the pad, and the radio link.  Here for the voice's own
+     * reason: the composition is stopped while the phone is in a pocket.
+     */
+    val alerts = com.tinkerbug.tinkerrocket.session.FleetAlerts(
+        fleet = { fleet },
+        announcer = { announcer },
+        rows = { nowMs -> fleet.dashboardRows(profileStore, syncer, nowMs) },
+    )
 
     /**
      * OTA sessions keyed by device id.  Owned HERE, above the fleet, because
@@ -266,9 +312,9 @@ class AppContainer(app: Application) {
                 store = rocketUpdates,
                 sessionLookup = { fleet.devices.value[deviceId]?.session },
             ).also {
-                // On the fleet scope, where the run ends: the profile syncer
-                // sends what the hold kept back (iOS onRocketUpdateFinished).
-                it.onFinished = { unit -> syncer.resumeAfterHold(unit) }
+                // On the fleet scope, where the run ends: the syncer sends
+                // what the hold kept back (iOS onRocketUpdateFinished).
+                it.onFinished = { syncer.refresh() }
             }
         }
 
@@ -342,6 +388,19 @@ class AppContainer(app: Application) {
             .joinToString("") { String.format(Locale.ROOT, "%02X", it) }
     }.getOrNull()
 
+    /**
+     * What a test of the app itself connects over in place of Bluetooth.  Asked
+     * at each connect, as the container is there before a test's first line.
+     */
+    internal var testTransports: TransportFactory? = null
+
+    private val scanner = AndroidBleScanner(app)
+
+    /** The owner codes on this phone, and what the app does with them on its connections. */
+    val fleetOwner = FleetOwner(
+        fleetScope, OwnerCodeStore(PrefsOwnerCodes(app)), knownDevices, scanner, fleet = { fleet },
+    )
+
     val fleet: FleetManager<DeviceSession> = run {
         lateinit var fleetRef: FleetManager<DeviceSession>
         val sessionFactory = object : FleetSessionFactory<DeviceSession> {
@@ -364,12 +423,24 @@ class AppContainer(app: Application) {
                     onIdentity = { msg, pusher -> fleetRef.onIdentityReadback(deviceId, msg, pusher) },   // #1041
                     onRocketFix = { t, key ->
                         landingLog.noteFrame(t, key)
-                        fleetRef.noteRocketFrame(t, key)   // #1676 flown latch + #140 fix
+                        val link = fleetRef.devices.value[deviceId]?.session
+                        fleetRef.noteRocketFrame(   // #1676 flown latch, the Flight card + #140 fix
+                            t, key,
+                            padGapMs = { link?.padGapMs(key.rocketId) ?: 0 },
+                            recovery = {
+                                link?.let {
+                                    profileStore.recoveryOf(it, key.rocketId, knownDevices, System.currentTimeMillis())
+                                }
+                            },
+                        ).also { alerts.noteFrame(t, key) }
                     },
                     fixLookup = fleetRef::lastValidRocketFix,
                     hiddenRockets = { fleetRef.hiddenRocketKeys.value },
                     isFlown = fleetRef::isFlown,   // #1676: the heal spares a flown rocket
                     ionosphere = ionosphere,   // command 84 on each rocket link
+                    leftOpenSettings = leftOpenSettings,
+                    deviceId = deviceId,
+                    ownerEvents = fleetOwner,
                 )
                 seedFocusRocket?.let { session.seedFocusRocket(it) }
                 session.start()
@@ -380,24 +451,45 @@ class AppContainer(app: Application) {
             // leaked its DeviceSession, its transport (and BluetoothGatt) and
             // its live events collector onto the app-lifetime fleetScope.
             override fun close(session: DeviceSession) = session.close()
+
+            override fun drop(session: DeviceSession, nowMs: Long) = session.drop(nowMs)
+            override fun isPoweringOff(session: DeviceSession) = session.isPoweringOff
+            override fun comesBackFromPowerOff(session: DeviceSession) = session.comesBackFromPowerOff
+            override fun awaitPowerOff(session: DeviceSession) = session.awaitPowerOff()
+            override fun proofFailed(session: DeviceSession) = fleetOwner.proofFailed(session)
         }
         fleetRef = FleetManager(
             scope = fleetScope,
-            scanner = AndroidBleScanner(app),
-            transportFactory = AndroidTransportFactory(app),
+            scanner = scanner,
+            transportFactory = object : TransportFactory {
+                private val bluetooth = AndroidTransportFactory(app)
+                override fun create(deviceId: String, autoConnect: Boolean) =
+                    (testTransports ?: bluetooth).create(deviceId, autoConnect)
+            },
             sessionFactory = sessionFactory,
             knownDevices = knownDevices,
-            // The one drop the fleet reconnects after on its own: the reboot a
-            // firmware update of the board's own computer causes, while the
-            // update still waits for it. Every other drop stays down until
-            // the user connects again (owner's rule, 2026-12-04).
+            // The reboot a firmware update of the board's own computer causes,
+            // while the update still waits for it: the fleet reconnects then.
+            // What else it does by itself after a drop is LinkLoss's.
             rebootReconnectExpected = { id -> otaSessions[id]?.awaitsRebootReconnect == true },
+            // A rocket that flies out of Bluetooth range stays on screen,
+            // through the base station that hears it.
+            takeOver = { dropped -> baseStationTakingOver(dropped) },
+            onScreen = { pageDeviceId() },
+            hasRow = { hasLostRow(it) },
+            onSighting = { fleetOwner.onSighting(it.deviceId, it.owner) },
+            onVoiceLinkDropped = {
+                // Another base station speaks from here on, of another flight.
+                // With none, the flight's own state stays: the callouts go on
+                // where they were once the link is back.
+                if (fleetRef.voiceDevice() != null) announcer.reset()
+            },
         )
         fleetRef
     }
 
     /**
-     * Bind voice, profile sync and the landing predictor to [f]'s current
+     * Bind voice, the settings sync and the landing predictor to [f]'s current
      * state.  Idempotent: `syncer.attach` and the predictor's attach
      * early-return for the same session, and the announcer assignment is
      * last-write-wins over a stable set.
@@ -407,38 +499,39 @@ class AppContainer(app: Application) {
     fun routeDeviceBindings(f: FleetManager<DeviceSession>) {
         val devices = f.devices.value
 
-        // Profile sync follows the ACTIVE device chip (#132).
-        val session = f.activeDeviceId.value?.let { devices[it] }?.session
+        // The settings sync: the active device, or a flight computer beside it.
+        val session = ActiveRocketSyncer.choose(
+            flightComputers = devices.values.filterNot { it.isBaseStation }.map { it.session },
+            active = f.activeDeviceId.value?.let { devices[it] }?.session,
+            attached = syncer.attachedTo.value,
+        )
         if (session != null) syncer.attach(session, profileStore) else syncer.detach()
 
         // #1939: the landing predictor follows the same active device — the
         // one the Map tab draws — whether or not the tab is showing.
         landingPredictor.followActiveDevice(f, profileStore)
 
-        // Voice follows the foreground base station only, never a direct
-        // rocket link: that link leaves range at launch (see
-        // FleetManager.voiceDevice).
-        val voice = f.voiceDevice()
+        // Voice follows the foreground base station, never a real flight on a
+        // direct rocket link: that link leaves range at launch (see
+        // FleetManager.voiceDevice). With no base station the direct rocket
+        // holds the announcer for its simulated flights.
+        val voice = f.voiceDevice()?.session ?: session
         for (d in devices.values) {
-            if (d !== voice) d.session.telemetryAnnouncer = null
+            if (d.session !== voice) d.session.telemetryAnnouncer = null
         }
-        voice?.session?.telemetryAnnouncer = announcer
+        voice?.telemetryAnnouncer = announcer
     }
 
     init {
         // Saved landings: the predictor's casts, keyed by the rocket the frame
-        // names, and display names from the roster (both on the fleet thread).
+        // names, and the name a link gives it (both on the fleet thread).
         landingPredictor.onPrediction = { p, frame, session ->
             if (session != null) {
                 com.tinkerbug.tinkerrocket.session.LandingLog.keyFor(session, frame)
                     ?.let { landingLog.notePrediction(p, frame, it) }
             }
         }
-        landingLog.nameFor = { key ->
-            com.tinkerbug.tinkerrocket.session.RocketRoster.build(fleet.devices.value.values)
-                .firstOrNull { s -> s.key?.let { com.tinkerbug.tinkerrocket.session.LandingLog.sameRocket(it, key) } == true }
-                ?.name
-        }
+        landingLog.nameFor = { key -> fleet.givenNameOf(key) }
     }
 
     init {
@@ -458,8 +551,20 @@ class AppContainer(app: Application) {
                 if (active) FleetService.start(app)
             }
         }
+        // A lost link is the lack of frames: look without waiting for one.  Once
+        // more after the last link dropped: the rules must see that the base
+        // station went away, or the silence until it is back counts as the
+        // rocket's.
+        fleetScope.launch {
+            fleet.linkActive.collectLatest { active ->
+                do {
+                    delay(com.tinkerbug.tinkerrocket.session.FleetAlerts.PERIOD_MS)
+                    alerts.look()
+                } while (active)
+            }
+        }
 
-        // The voice and profile-sync bindings belong here for exactly the same
+        // The voice and settings-sync bindings belong here for exactly the same
         // reason, and #829 left both of them behind in the composition — the
         // voice one directly below the comment explaining why the pattern does
         // not work. iOS #989 is the same bug and the same fix; this is its
@@ -479,7 +584,7 @@ class AppContainer(app: Application) {
         // record — wired through the session's onIdentity hook since #1041;
         // before that nothing called it and the role stayed frozen at the
         // connect-time guess), so both edges emit. activeDeviceId is combined in for the syncer, which
-        // follows the active chip rather than the direct link.
+        // goes to the active device first.
         fleetScope.launch {
             // #1098: also re-route when the foreground base station changes,
             // as iOS does (it merges $devices and $foregroundBSID). Dormant
@@ -528,8 +633,16 @@ class AppNetworkStore(app: Application) {
     private val _onboarded = kotlinx.coroutines.flow.MutableStateFlow(_name.value.isNotEmpty())
     val onboarded: kotlinx.coroutines.flow.StateFlow<Boolean> = _onboarded
 
-    fun setNetwork(name: String) {
-        val id = com.tinkerbug.tinkerrocket.session.NetworkIdentity.networkIdForName(name)
+    /** First launch: the ID comes from the name (iOS onboarding, the same hash). */
+    fun setNetwork(name: String) =
+        setNetwork(name, com.tinkerbug.tinkerrocket.session.NetworkIdentity.networkIdForName(name))
+
+    /**
+     * The Network page: the name and the ID are changed apart
+     * ([com.tinkerbug.tinkerrocket.session.AppNetwork]), so a rename keeps
+     * the ID and the ID is whatever was typed or picked.
+     */
+    fun setNetwork(name: String, id: Int) {
         _name.value = name
         _id.value = id
         prefs.edit().putString("networkName", name).putInt("networkID", id).apply()
@@ -538,19 +651,19 @@ class AppNetworkStore(app: Application) {
 }
 
 /**
- * Active settings-set id, the board → rocket map and the rockets migration
- * flag (iOS: UserDefaults `rocketOfBoard.v1` / `rocketsMigratedV2`).
+ * The active rocket's id, and what the builds before 2026-12-22 left: their
+ * active settings record, their board → rocket map and their rockets migration
+ * flag (iOS: UserDefaults `activeRocketId`, `activeRocketProfileId`,
+ * `rocketOfBoard.v1`, `rocketsMigratedV2`).
  */
 private class PrefsActiveProfileStorage(app: Application) : ActiveProfileStorage {
     private val prefs = app.getSharedPreferences("rocket_profiles", Context.MODE_PRIVATE)
-    override fun loadActiveId(): String? = prefs.getString("active_id", null)
+    override fun loadActiveId(): String? = prefs.getString("active_rocket", null)
     override fun saveActiveId(id: String?) {
-        prefs.edit().putString("active_id", id).apply()
+        prefs.edit().putString("active_rocket", id).apply()
     }
+    override fun loadOlderActiveId(): String? = prefs.getString("active_id", null)
     override fun loadRocketOfBoardJson(): String? = prefs.getString("rocket_of_board", null)
-    override fun saveRocketOfBoardJson(json: String) {
-        prefs.edit().putString("rocket_of_board", json).apply()
-    }
     override fun loadRocketsMigrated(): Boolean = prefs.getBoolean("rockets_migrated_v2", false)
     override fun saveRocketsMigrated(done: Boolean) {
         // commit, not apply: the migration has already written its files,
@@ -569,6 +682,22 @@ private class PrefsKnownStorage(app: Application) : KnownDeviceStorage {
     }
     override fun loadLegacyKnownIds(): List<String>? = null
     override fun removeLegacyKnownIds() = Unit
+}
+
+/**
+ * The owner codes, in the app's own storage: Android copies it to the user's
+ * next phone with the rest of the app (iOS: the Keychain, synced by iCloud).
+ */
+private class PrefsOwnerCodes(app: Application) : OwnerCodeStorage {
+    private val prefs = app.getSharedPreferences("owner_codes", Context.MODE_PRIVATE)
+    override fun loadCodes(): String? = prefs.getString("codes", null)
+
+    // commit: a board is given a code only when this phone has it for certain.
+    override fun saveCodes(json: String): Boolean = prefs.edit().putString("codes", json).commit()
+    override fun loadBoards(): String? = prefs.getString("boards", null)
+    override fun saveBoards(json: String) {
+        prefs.edit().putString("boards", json).apply()
+    }
 }
 
 /**
@@ -610,5 +739,7 @@ class TinkerRocketApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        // #2210: the flight files written for shares of more than a day ago.
+        container.fleetScope.launch(Dispatchers.IO) { FlightCache.removeOldShares(this@TinkerRocketApp) }
     }
 }

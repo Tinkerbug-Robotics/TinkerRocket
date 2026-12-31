@@ -4,6 +4,7 @@ import com.tinkerbug.tinkerrocket.protocol.RocketConfig
 import com.tinkerbug.tinkerrocket.protocol.RocketFlightStabilizationExtras
 import com.tinkerbug.tinkerrocket.protocol.TelemetryCharMessage
 import com.tinkerbug.tinkerrocket.protocol.TelemetryDispatch
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -78,11 +79,13 @@ class FlightStabilizationStateCheckTest {
         val c = check(profile(true, law = 1), config(fc = false, law = 1))
         assertEquals(FlightStabilizationStateCheck.RocketOff, c)
         assertTrue(c.isMismatch)
-        assertEquals("Rocket flight stabilization OFF — profile says ON", c.message)
+        assertEquals("Flight stabilization is OFF on this board, ON in the rocket's settings", c.message)
     }
 
     @Test fun profileOffRocketOn() {
-        assertEquals(FlightStabilizationStateCheck.RocketOn, check(profile(false), config(fc = true)))
+        val c = check(profile(false), config(fc = true))
+        assertEquals(FlightStabilizationStateCheck.RocketOn, c)
+        assertEquals("Flight stabilization is ON on this board, OFF in the rocket's settings", c.message)
     }
 
     @Test fun agreementSaysNothing() {
@@ -94,17 +97,17 @@ class FlightStabilizationStateCheckTest {
     @Test fun bothOnDifferentLaws() {
         val c = check(profile(true, law = 1), config(fc = true, law = 0))
         assertEquals(FlightStabilizationStateCheck.LawDiffers(rocket = 0, profile = 1), c)
-        assertEquals("Rocket flies PN — profile says station-keep", c.message)
+        assertEquals("Flight stabilization law is PN on this board, station-keep in the rocket's settings", c.message)
     }
 
     @Test fun aFlightStabilizationProfileWithoutTheFlightComputersWordIsUnverified() {
         val p = profile(true)
         listOf(
             check(p, config(fc = true), connected = false) to "not connected",
-            check(p, config(fc = true), baseStation = true) to "connect to the rocket directly to check",
-            check(p, null) to "rocket settings not read yet",
+            check(p, config(fc = true), baseStation = true) to "connect to the board directly to check",
+            check(p, null) to "the board's settings not read yet",
             check(p, RocketConfig()) to "flight computer not reporting (power it on)",
-            check(p, config(fc = null)) to "this rocket's firmware doesn't report it",
+            check(p, config(fc = null)) to "this board's firmware doesn't report it",
         ).forEach { (c, why) ->
             assertEquals(FlightStabilizationStateCheck.Unverified(why), c)
             assertFalse(c.isMismatch)
@@ -121,13 +124,16 @@ class FlightStabilizationStateCheckTest {
     // ── Adoption ──
 
     @Test fun adoptionTakesOnlyTheFlightComputersOnOff() {
-        val stale = ActiveRocketSyncer.adopt(profile(false), config(fc = null, ge = true))
-        assertFalse(stale.profile.flightStabilizationEnabled, "the out computer's copy is not adopted")
-        assertFalse(ActiveRocketSyncer.GROUP_FLIGHT_STABILIZATION_ENABLE in stale.changed)
+        fun link(c: RocketConfig) = SettingsLink(report = c, mainReported = true)
+        val stale = link(config(fc = null, ge = true))
+        val kept = stale.reported(ConfigGroup.FLIGHT_STABILIZATION, over = profile(false))
+        assertEquals(false, kept?.flightStabilizationEnabled, "the out computer's copy is not adopted")
+        assertFalse(stale.vouches(ConfigGroup.FLIGHT_STABILIZATION), "nor does it make the group the rocket's own")
 
-        val fc = ActiveRocketSyncer.adopt(profile(false), config(fc = true))
-        assertTrue(fc.profile.flightStabilizationEnabled, "the flight computer's own word wins (#915)")
-        assertTrue(ActiveRocketSyncer.GROUP_FLIGHT_STABILIZATION_ENABLE in fc.changed)
+        val fc = link(config(fc = true))
+        val taken = fc.reported(ConfigGroup.FLIGHT_STABILIZATION, over = profile(false))
+        assertEquals(true, taken?.flightStabilizationEnabled, "the flight computer's own word wins (#915)")
+        assertTrue(fc.vouches(ConfigGroup.FLIGHT_STABILIZATION))
     }
 
     // ── Preflight ──
@@ -138,7 +144,7 @@ class FlightStabilizationStateCheckTest {
             syncState = ActiveRocketSyncer.SyncState.Synced,
         )
         assertEquals(
-            PreflightAutoStatus.Pending("Rocket flight stabilization OFF — profile says ON"),
+            PreflightAutoStatus.Pending("Flight stabilization is OFF on this board, ON in the rocket's settings"),
             PreflightChecklist.autoStatus(
                 PreflightItemKind.SETTINGS_SYNCED, base.copy(flightStabilization = FlightStabilizationStateCheck.RocketOff),
             ),
@@ -153,7 +159,10 @@ class FlightStabilizationStateCheckTest {
             PreflightAutoStatus.Satisfied,
             PreflightChecklist.autoStatus(
                 PreflightItemKind.SETTINGS_SYNCED,
-                base.copy(flightStabilization = FlightStabilizationStateCheck.Unverified("this rocket's firmware doesn't report it")),
+                base.copy(
+                    flightStabilization =
+                        FlightStabilizationStateCheck.Unverified("this board's firmware doesn't report it"),
+                ),
             ),
             "older out computers never say; the dashboard carries that line",
         )

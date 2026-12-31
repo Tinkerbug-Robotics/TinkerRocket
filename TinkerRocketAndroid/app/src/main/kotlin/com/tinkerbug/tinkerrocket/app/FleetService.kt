@@ -3,6 +3,7 @@ package com.tinkerbug.tinkerrocket.app
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -41,9 +42,10 @@ import kotlinx.coroutines.launch
  * `linkActive` stays true across the drop-then-reconnect window, so the
  * service now simply never stops there.
  *
- * Since the 2026-12-04 no-auto-reconnect rule, that window exists only for a
- * firmware update's reboot; after an ordinary drop the board stays down, and
- * the service stops once no device is left.
+ * That window is a firmware update's reboot, and as long as the app looks for a
+ * board that dropped (LinkLoss: the base station's 2 minutes, the restart after
+ * Power off, and Reconnect until Stop).  After any other drop the board stays
+ * down (owner, 2026-12-04), and the service stops once no device is left.
  */
 class FleetService : Service() {
 
@@ -77,9 +79,8 @@ class FleetService : Service() {
             scope.launch {
                 fleet.devices.collect { devices ->
                     // Empty while the service still runs means a reconnect is
-                    // running (#829): since the no-auto-reconnect rule, only a
-                    // firmware update's reboot reconnect. Say so, rather than
-                    // leaving the last device's name up as if nothing happened.
+                    // running (#829). Say so, rather than leaving the last
+                    // device's name up as if nothing happened.
                     val text = if (devices.isEmpty()) {
                         "Reconnecting…"
                     } else {
@@ -98,8 +99,21 @@ class FleetService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentTitle("TinkerRocket")
             .setContentText(text)
+            .setContentIntent(openApp())
             .setOngoing(true)
             .build()
+
+    /**
+     * A tap brings the app back as its icon does, on the screen it was on: the
+     * notification opened nothing (#2157 GAP-E6).  The icon's own intent, which
+     * Android takes for the task that is there and does not start a second one.
+     */
+    private fun openApp(): PendingIntent = PendingIntent.getActivity(
+        this, 0,
+        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+            .setClass(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
 
     override fun onDestroy() {
         scope.cancel()

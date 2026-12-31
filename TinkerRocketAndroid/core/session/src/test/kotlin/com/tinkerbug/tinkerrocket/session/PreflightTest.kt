@@ -1,6 +1,8 @@
 package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
+import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.SyncState
 import java.io.File
 import java.util.UUID
 import kotlin.test.AfterTest
@@ -21,6 +23,9 @@ import kotlin.test.assertNotNull
  * PreflightStoreTests.
  */
 private const val NO_CHANNELS = "No pyro channels enabled"
+
+/** What a rocket's one board still has to be sent, as [PreflightAutoContext.owedSettings] has it. */
+private const val OWED = "Waiting to send: Pyro."
 
 class PreflightTest {
 
@@ -116,6 +121,16 @@ class PreflightTest {
 
     private fun manual(title: String) = PreflightItem(title = title)
 
+    /**
+     * A rocket's settings with its pyro channels set, those in [on] enabled.
+     * (While they are not set nobody knows which it uses:
+     * pyroSteps_waitWhileTheRocketsPyroSettingsAreNotSet.)
+     */
+    private fun pyroSet(vararg on: Int) = RocketProfile.makeDefault("pyro", nowMs = 0).copy(
+        ownedGroups = setOf(ConfigGroup.PYRO),
+        pyro1Enabled = 1 in on, pyro2Enabled = 2 in on, pyro3Enabled = 3 in on, pyro4Enabled = 4 in on,
+    )
+
     private fun connectedCtx(
         fs: Int = 0,
         ps: Int = 0,
@@ -132,6 +147,7 @@ class PreflightTest {
         telemetry = TelemetryData(
             flightStatusBits = fs, pyroStatusBits = ps,
             numSats = sats, latitude = lat, longitude = lon,
+            voltage = 7.9f,     // on its flight battery
         ),
         syncState = syncState,
         profile = profile,
@@ -339,55 +355,113 @@ class PreflightTest {
     }
 
     @Test
+    fun whatIsCheckedOfTheLink_isTheBoards() {
+        assertEquals("Board powered on & connected", PreflightItemKind.CONNECTED.defaultTitle)
+        assertEquals("Board settings confirmed", PreflightItemKind.SETTINGS_SYNCED.defaultTitle)
+        assertEquals(
+            "The board reported its settings and they match the rocket's.",
+            PreflightItemKind.SETTINGS_SYNCED.defaultDetail,
+        )
+    }
+
+    /**
+     * On a direct link the step goes by the state of the board on it.  Done
+     * only while the board is known to have every setting of its rocket; not
+     * met, so that a held tick comes off, while it lacks one; and in any other
+     * state there is nothing to judge by yet.  The row says what the sync line
+     * says.  (#915: settings taken from the board leave it Synced too, with
+     * the groups on a line of their own.  They had a state, Adopted.)
+     */
+    @Test
     fun settingsSynced_followsSyncerState() {
-        assertEquals(
-            PreflightAutoStatus.Satisfied,
-            PreflightChecklist.autoStatus(
-                PreflightItemKind.SETTINGS_SYNCED,
-                connectedCtx(syncState = ActiveRocketSyncer.SyncState.Synced),
-            ),
-        )
-        assertEquals(
-            PreflightAutoStatus.Waiting("Rocket settings not read yet"),
-            PreflightChecklist.autoStatus(
-                PreflightItemKind.SETTINGS_SYNCED,
-                connectedCtx(syncState = ActiveRocketSyncer.SyncState.AwaitingSync),
-            ),
-        )
-        assertEquals(
-            PreflightAutoStatus.Waiting("Board is in no rocket"),
-            PreflightChecklist.autoStatus(
-                PreflightItemKind.SETTINGS_SYNCED,
-                connectedCtx(syncState = ActiveRocketSyncer.SyncState.NeedsRocket("u1", "Board")),
-            ),
-        )
-        // A send the rocket did not take is the two disagreeing, not a wait.
-        assertEquals(
-            PreflightAutoStatus.Pending("Pyro 1 not sent"),
-            PreflightChecklist.autoStatus(
-                PreflightItemKind.SETTINGS_SYNCED,
-                connectedCtx(syncState = ActiveRocketSyncer.SyncState.Failed("Pyro 1 not sent")),
-            ),
-        )
-        // #915: the app took the rocket's own settings — the two agree, which
-        // is what this step checks.  What changed rides its own status line.
-        assertEquals(
-            PreflightAutoStatus.Satisfied,
-            PreflightChecklist.autoStatus(
-                PreflightItemKind.SETTINGS_SYNCED,
-                connectedCtx(
-                    syncState = ActiveRocketSyncer.SyncState.Adopted(listOf("PID gains")),
-                ),
-            ),
-        )
+        fun step(state: SyncState) =
+            PreflightChecklist.autoStatus(PreflightItemKind.SETTINGS_SYNCED, connectedCtx(syncState = state))
+        assertEquals(PreflightAutoStatus.Satisfied, step(SyncState.Synced))
+        for ((state, text) in unknown) assertEquals(PreflightAutoStatus.Waiting(text), step(state))
+        for ((state, text) in lacking) assertEquals(PreflightAutoStatus.Pending(text), step(state))
         // A relay link can't sync: it cannot check the step, which is not
-        // pending-forever and not evidence against a tick either.
-        assertEquals(
-            PreflightAutoStatus.CannotCheck(PreflightChecklist.NEEDS_DIRECT_LINK),
-            PreflightChecklist.autoStatus(
-                PreflightItemKind.SETTINGS_SYNCED, connectedCtx(isRelay = true),
-            ),
-        )
+        // pending-forever and not evidence against a tick either.  Whatever
+        // the syncer says of another board.
+        for (state in (unknown + lacking).map { it.first } + SyncState.Synced) {
+            assertEquals(
+                PreflightAutoStatus.CannotCheck(PreflightChecklist.NEEDS_DIRECT_LINK),
+                PreflightChecklist.autoStatus(
+                    PreflightItemKind.SETTINGS_SYNCED, connectedCtx(syncState = state, isRelay = true),
+                ),
+                "$state",
+            )
+        }
+    }
+
+    /** The states in which the app does not know yet what the board has, or it is in no rocket. */
+    private val unknown = listOf(
+        SyncState.Idle to "Board settings not read yet",
+        SyncState.Reading to "Reading this board's settings...",
+        SyncState.OtherBoard("Bench 2") to
+            "Not synced while Bench 2 is. Tap this board's rocket on the dashboard to sync it.",
+        SyncState.NeedsRocket() to "Not in a rocket. Choose the rocket this board flies in",
+        SyncState.NeedsRocket(UnassignReason.ERASED) to "Not in a rocket. Choose the rocket this board flies in",
+        SyncState.WaitingForPower(emptySet()) to "Power on the flight computer to check its settings.",
+    )
+
+    /** The states in which the board lacks a setting of its rocket, or has not confirmed one. */
+    private val lacking = listOf(
+        SyncState.WaitingForPower(setOf(ConfigGroup.PYRO)) to "Power on the flight computer to send: Pyro.",
+        SyncState.WaitingInFlight(setOf(ConfigGroup.PYRO)) to "Not sent in flight: Pyro.",
+        SyncState.WaitingForDownload(setOf(ConfigGroup.PYRO)) to "Not sent during a file download: Pyro.",
+        SyncState.Sending(setOf(ConfigGroup.PID, ConfigGroup.PYRO)) to
+            "Sending the rocket's settings to this board: PID gains, Pyro...",
+        SyncState.ConfirmingPyro to "Waiting for the flight computer to confirm: Pyro.",
+        SyncState.Failed("The reason.") to "The reason.",
+    )
+
+    /**
+     * What is said first when several things are true: the flight computer's
+     * flight stabilization is not the rocket's; the board on the link lacks something; a
+     * board of this rocket still has to be sent something; then what this link
+     * can say of the step.
+     */
+    @Test
+    fun settingsSynced_saysTheFirstThingThatIsWrong() {
+        fun step(ctx: PreflightAutoContext) =
+            PreflightChecklist.autoStatus(PreflightItemKind.SETTINGS_SYNCED, ctx)
+        val flightStabilization =
+            PreflightAutoStatus.Pending("Flight stabilization is OFF on this board, ON in the rocket's settings")
+        val owed = PreflightAutoStatus.Pending(OWED)
+
+        for (state in (lacking + unknown).map { it.first } + SyncState.Synced) {
+            val direct = connectedCtx(syncState = state)
+            val everything = direct.copy(flightStabilization = FlightStabilizationStateCheck.RocketOff, owedSettings = OWED)
+            assertEquals(flightStabilization, step(everything), "$state")
+            assertEquals(flightStabilization, step(everything.copy(owedSettings = null)), "$state")
+            // A flight stabilization that nothing confirms does not count against the step.
+            val fine = listOf(
+                FlightStabilizationStateCheck.Agrees, FlightStabilizationStateCheck.Unverified("not reporting"),
+            )
+            for (check in fine) {
+                assertEquals(step(direct), step(direct.copy(flightStabilization = check)), "$state $check")
+            }
+
+            val lacks = lacking.firstOrNull { it.first == state }?.second
+            assertEquals(
+                lacks?.let { PreflightAutoStatus.Pending(it) } ?: owed,
+                step(direct.copy(owedSettings = OWED)),
+                "$state",
+            )
+
+            // Through a base station and with no link neither is asked: they
+            // are about a board that is not on this link.
+            for (check in listOf(FlightStabilizationStateCheck.RocketOff, FlightStabilizationStateCheck.Agrees)) {
+                val relay = connectedCtx(syncState = state, isRelay = true).copy(flightStabilization = check)
+                assertEquals(owed, step(relay.copy(owedSettings = OWED)), "$state $check")
+                assertEquals(
+                    PreflightAutoStatus.CannotCheck(PreflightChecklist.NEEDS_DIRECT_LINK), step(relay), "$state $check",
+                )
+                val gone = PreflightAutoContext(syncState = state, flightStabilization = check)
+                assertEquals(owed, step(gone.copy(owedSettings = OWED)), "$state $check")
+                assertEquals(PreflightAutoStatus.Waiting("Not connected"), step(gone), "$state $check")
+            }
+        }
     }
 
     /**
@@ -397,7 +471,7 @@ class PreflightTest {
      */
     @Test
     fun aFrameThatIsNotLive_isNothingToJudgeBy() {
-        val p = RocketProfile.makeDefault("pyro", nowMs = 0).copy(pyro1Enabled = true)
+        val p = pyroSet(1)
         val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
         val wait = PreflightAutoStatus.Waiting("Waiting for telemetry")
         for (status in listOf(TelemetryData.DataStatus.STALE, TelemetryData.DataStatus.SYNCING)) {
@@ -407,7 +481,7 @@ class PreflightTest {
             for (kind in listOf(
                 PreflightItemKind.CONNECTED, PreflightItemKind.GNSS_FIX,
                 PreflightItemKind.CAMERA_RECORDING, PreflightItemKind.LOGGING_ACTIVE,
-                PreflightItemKind.PYRO_ARMED, PreflightItemKind.PYRO_CONTINUITY,
+                PreflightItemKind.PYRO_CONTINUITY,
             )) {
                 assertEquals(wait, PreflightChecklist.autoStatus(kind, good), "$kind $status")
             }
@@ -459,6 +533,7 @@ class PreflightTest {
 
         // The flags key came with both clear: that is the rocket's word.
         val clear = cutShort(connectedCtx(fs = 0, profile = p), flags = true)
+            .let { it.copy(telemetry = it.telemetry.copy(sensorHealth = 1)) }
         assertEquals(
             PreflightAutoStatus.Pending("Not logging"),
             PreflightChecklist.autoStatus(PreflightItemKind.LOGGING_ACTIVE, clear),
@@ -486,12 +561,12 @@ class PreflightTest {
      */
     @Test
     fun aFrameCutShortWithoutItsState_isNothingToJudgeBy() {
-        val p = RocketProfile.makeDefault("pyro", nowMs = 0).copy(pyro1Enabled = true)
+        val p = pyroSet(1)
         val wait = PreflightAutoStatus.Waiting("Waiting for telemetry")
         val direct = listOf(
             PreflightItemKind.CONNECTED, PreflightItemKind.GNSS_FIX,
             PreflightItemKind.CAMERA_RECORDING, PreflightItemKind.LOGGING_ACTIVE,
-            PreflightItemKind.PYRO_ARMED, PreflightItemKind.PYRO_CONTINUITY,
+            PreflightItemKind.PYRO_CONTINUITY,
         )
         // Every key that came reads good.
         val good = connectedCtx(fs = 0x60, ps = 0x003, sats = 9, lat = 38.0, lon = -77.0, profile = p)
@@ -577,43 +652,6 @@ class PreflightTest {
     }
 
     /**
-     * The pyro status key is left out of a frame when every bit is clear, so
-     * on a frame cut short a zero may be a key that did not fit.
-     */
-    @Test
-    fun pyroArmed_onAFrameCutShort_aZeroStatusIsUnheard() {
-        val p = RocketProfile.makeDefault("pyro", nowMs = 0).copy(pyro1Enabled = true)
-        val armed = PreflightItem.auto(PreflightItemKind.PYRO_ARMED)
-        val held = runConfig(verified = listOf(armed))
-
-        val zero = cutShort(connectedCtx(ps = 0, profile = p), flags = true)
-        assertEquals(
-            PreflightAutoStatus.Waiting("Waiting for telemetry"),
-            PreflightChecklist.autoStatus(PreflightItemKind.PYRO_ARMED, zero),
-        )
-        assertTrue(PreflightChecklist.observe(listOf(armed), held, zero).isEmpty)
-
-        // The key came (channel 1 shows continuity) with the armed bit clear.
-        val disarmed = cutShort(connectedCtx(ps = 0x002, profile = p), flags = true)
-        assertEquals(
-            PreflightAutoStatus.Pending("Not armed"),
-            PreflightChecklist.autoStatus(PreflightItemKind.PYRO_ARMED, disarmed),
-        )
-        assertEquals(
-            PreflightObservation(lapsed = listOf(armed.id)),
-            PreflightChecklist.observe(listOf(armed), held, disarmed),
-        )
-
-        // Armed is armed on any frame.
-        assertEquals(
-            PreflightAutoStatus.Satisfied,
-            PreflightChecklist.autoStatus(
-                PreflightItemKind.PYRO_ARMED, cutShort(connectedCtx(ps = 0x001, profile = p)),
-            ),
-        )
-    }
-
-    /**
      * "Simulated" is one of the flags.  A frame cut short that says INFLIGHT
      * is a liftoff when the flags key came with it, and only then.
      */
@@ -647,17 +685,17 @@ class PreflightTest {
      */
     @Test
     fun aFlightStateThatCannotSayIfItIsSimulated_isNothingToJudgeBy() {
-        val p = RocketProfile.makeDefault("pyro", nowMs = 0).copy(pyro1Enabled = true)
+        val p = pyroSet(1)
         val wait = PreflightAutoStatus.Waiting("Waiting for telemetry")
         val items = listOf(
             PreflightItemKind.CONNECTED, PreflightItemKind.GNSS_FIX,
             PreflightItemKind.CAMERA_RECORDING, PreflightItemKind.LOGGING_ACTIVE,
-            PreflightItemKind.PYRO_ARMED, PreflightItemKind.PYRO_CONTINUITY,
+            PreflightItemKind.PYRO_CONTINUITY,
         ).map { PreflightItem.auto(it) }
         val fix = items[1]
         val held = runConfig(verified = items)
         // The count and the position came and say "no fix"; the pyro status
-        // came with channel 1 good and the armed bit clear; the flags did not.
+        // came with channel 1 good; the flags did not.
         val keys = connectedCtx(fs = 0, ps = 0x002, sats = 2, lat = 38.0, lon = -77.0, profile = p)
 
         for (state in listOf("INFLIGHT", "LANDED")) {
@@ -677,14 +715,14 @@ class PreflightTest {
         }
 
         // The same keys from a rocket on the pad are judged as they read:
-        // connected and continuity good, no fix and not armed.
+        // connected and continuity good, and no fix.
         val pad = cutShort(keys, state = "READY", nsat = true)
         assertEquals(
-            PreflightObservation(verified = listOf(items[0].id, items[5].id)),
+            PreflightObservation(verified = listOf(items[0].id, items[4].id)),
             PreflightChecklist.observe(items, null, pad),
         )
         assertEquals(
-            PreflightObservation(lapsed = listOf(fix.id, items[4].id)),
+            PreflightObservation(lapsed = listOf(fix.id)),
             PreflightChecklist.observe(items, held, pad),
         )
     }
@@ -895,6 +933,29 @@ class PreflightTest {
     }
 
     /**
+     * Waiting brings no fix from a module that does not answer, or that the
+     * flight computer left out: the row says so.  One that answers reads as
+     * before.  iOS twin: testGnssFixRowSaysWhyNoneWillCome.
+     */
+    @Test
+    fun gnssFix_rowSaysWhyNoneWillCome() {
+        for ((code, text) in listOf(
+            1 to TelemetryData.NoGnssReason.NO_ANSWER.text, 2 to "No fix (0 sats)",
+            3 to TelemetryData.NoGnssReason.LEFT_OUT.text,
+        )) {
+            val ctx = connectedCtx(lat = 0.0, lon = 0.0).let {
+                it.copy(
+                    telemetry = it.telemetry.copy(
+                        numSats = 0, sensorHealth = it.telemetry.sensorHealth or (3 shl 22),
+                        flightStatusBits = it.telemetry.flightStatusBits or (code shl 11),
+                    ),
+                )
+            }
+            assertEquals(PreflightAutoStatus.Pending(text), PreflightChecklist.autoStatus(PreflightItemKind.GNSS_FIX, ctx))
+        }
+    }
+
+    /**
      * Before the first fix the count of satellites in the fix is 0 whatever
      * the receiver hears. Where the rocket says what it tracks ("gt"), the row
      * says so; the bar for the check itself does not move. iOS twin:
@@ -933,7 +994,7 @@ class PreflightTest {
     fun loraRegion_waitsWhileTheRocketHasNone() {
         val direct = connectedCtx()
         assertEquals(
-            PreflightAutoStatus.Waiting("Rocket settings not read yet"),
+            PreflightAutoStatus.Waiting("Board settings not read yet"),
             PreflightChecklist.autoStatus(PreflightItemKind.LORA_REGION, direct),
         )
         assertEquals(
@@ -951,7 +1012,7 @@ class PreflightTest {
         )
         // Firmware from before regions reports none: the step does not apply.
         assertEquals(
-            PreflightAutoStatus.NotApplicable("Rocket firmware reports no region"),
+            PreflightAutoStatus.NotApplicable("This board's firmware reports no region"),
             PreflightChecklist.autoStatus(
                 PreflightItemKind.LORA_REGION, direct.copy(rocketConfigRead = true, loraRegion = null),
             ),
@@ -1019,35 +1080,98 @@ class PreflightTest {
         )
     }
 
+    /** The log starts by itself at launch: on the pad the step asks for room. */
     @Test
-    fun pyroArmed_gatedOnEnabledChannels() {
-        val p = RocketProfile.makeDefault("pyro", nowMs = 0)
-        // No channels enabled (factory default) — N/A even when armed.
+    fun theFlightLogIsReadyOnThePad_whenThereIsRoomForIt() {
+        fun step(state: String, fs: Int, storage: Int = 1) = PreflightChecklist.autoStatus(
+            PreflightItemKind.LOGGING_ACTIVE,
+            connectedCtx(fs = fs).let {
+                it.copy(telemetry = it.telemetry.copy(state = state, sensorHealth = 1 + (storage shl 20)))
+            },
+        )
+        val broken = PreflightAutoStatus.Pending("Log storage full or not working")
+        assertEquals(PreflightAutoStatus.Satisfied, step("PRELAUNCH", 0x10))
+        assertEquals(PreflightAutoStatus.Pending("Log storage low"), step("PRELAUNCH", 0x10, storage = 2))
+        assertEquals(broken, step("PRELAUNCH", 0x10, storage = 3))
+        // Recording by hand: low is no matter, not working still is.
+        assertEquals(PreflightAutoStatus.Satisfied, step("PRELAUNCH", 0x50, storage = 2))
+        assertEquals(broken, step("PRELAUNCH", 0x50, storage = 3))
+        // The storage did not fit in the frame.
         assertEquals(
-            PreflightAutoStatus.NotApplicable("No pyro channels enabled"),
+            PreflightAutoStatus.Waiting("Waiting for telemetry"),
             PreflightChecklist.autoStatus(
-                PreflightItemKind.PYRO_ARMED, connectedCtx(ps = 0x001, profile = p),
+                PreflightItemKind.LOGGING_ACTIVE, cutShort(connectedCtx(fs = 0x10), flags = true),
             ),
         )
-        val armed = p.copy(pyro1Enabled = true)
-        assertEquals(
-            PreflightAutoStatus.Satisfied,
-            PreflightChecklist.autoStatus(
-                PreflightItemKind.PYRO_ARMED, connectedCtx(ps = 0x001, profile = armed),
-            ),
-        )
-        assertEquals(
-            PreflightAutoStatus.Pending("Not armed"),
-            PreflightChecklist.autoStatus(
-                PreflightItemKind.PYRO_ARMED, connectedCtx(ps = 0, profile = armed),
-            ),
-        )
+        // Past the launch it has to run, but not in a simulated flight.
+        assertEquals(PreflightAutoStatus.Pending("Not logging"), step("INFLIGHT", 1))
+        assertEquals(PreflightAutoStatus.Satisfied, step("INFLIGHT", 0x101))
+    }
+
+    /**
+     * On USB power alone the hardware shows continuity on every channel, wired
+     * or not.  So closed channels tick only on the flight battery, on either
+     * link; no reading is no battery.  A tick earned on the battery stays when
+     * the board goes back on USB, and an open channel is real on either.
+     */
+    @Test
+    fun pyroContinuity_needsTheFlightBattery() {
+        val cont = PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY)
+        val held = runConfig(verified = listOf(cont))
+        val needs = "Needs the flight battery (7.0 V or more)"
+        for (isRelay in listOf(false, true)) {
+            fun look(volts: Float?, open: Boolean = false): PreflightAutoContext {
+                val ctx = connectedCtx(ps = 0x002, isRelay = isRelay, profile = pyroSet(1))
+                return ctx.copy(
+                    telemetry = ctx.telemetry.copy(sensorHealth = (if (open) 3 else 1) shl 24, voltage = volts),
+                )
+            }
+            for (volts in listOf(null, 0f, 5.2f, 6.9f)) {
+                val ctx = look(volts)
+                assertEquals(
+                    PreflightAutoStatus.Waiting(needs),
+                    PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, ctx), "$volts",
+                )
+                assertTrue(PreflightChecklist.observe(listOf(cont), null, ctx).isEmpty, "$volts")
+                assertTrue(PreflightChecklist.observe(listOf(cont), held, ctx).isEmpty, "$volts")
+                assertEquals(PreflightAutoState.Held(t0, needs), PreflightChecklist.autoState(cont, ctx, held))
+            }
+            // 12.3: a Beetle's pack that is too high is a battery all the same.
+            for (volts in listOf(7.0f, 8.4f, 12.3f)) {
+                assertEquals(
+                    PreflightObservation(verified = listOf(cont.id)),
+                    PreflightChecklist.observe(listOf(cont), null, look(volts)), "$volts",
+                )
+            }
+            // A LiFePO4 pack rests at about 6.6 V.
+            fun lifepo4(volts: Float): PreflightAutoStatus? = look(volts).let {
+                PreflightChecklist.autoStatus(
+                    PreflightItemKind.PYRO_CONTINUITY, it.copy(telemetry = it.telemetry.copy(batteryTypeCode = 1)),
+                )
+            }
+            assertEquals(PreflightAutoStatus.Satisfied, lifepo4(6.6f))
+            assertEquals(PreflightAutoStatus.Waiting("Needs the flight battery (6.4 V or more)"), lifepo4(5.2f))
+            // Cut short to fit the link, with the voltage left out: not heard.
+            // One that came is the board's word on any frame.
+            fun cut(volts: Float?) =
+                PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, cutShort(look(volts), flags = true))
+            assertEquals(PreflightAutoStatus.Waiting("Waiting for telemetry"), cut(null))
+            assertEquals(PreflightAutoStatus.Waiting(needs), cut(5.2f))
+            assertEquals(PreflightAutoStatus.Satisfied, cut(7.9f))
+            assertEquals(
+                PreflightAutoStatus.Pending("Ch 1 open"),
+                PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, look(5.2f, open = true)),
+            )
+            assertEquals(
+                PreflightObservation(lapsed = listOf(cont.id)),
+                PreflightChecklist.observe(listOf(cont), held, look(5.2f, open = true)),
+            )
+        }
     }
 
     @Test
     fun pyroContinuity_checksOnlyEnabledChannels() {
-        val p = RocketProfile.makeDefault("pyro", nowMs = 0)
-            .copy(pyro1Enabled = true, pyro3Enabled = true)
+        val p = pyroSet(1, 3)
         // ch1 cont (0x002) + ch3 cont (0x020); ch2/4 open but disabled.
         assertEquals(
             PreflightAutoStatus.Satisfied,
@@ -1059,7 +1183,7 @@ class PreflightTest {
         // ch3's bit clear: nobody has measured it, which is not an open
         // circuit.  The pyro cards read it the same way.
         assertEquals(
-            PreflightAutoStatus.Waiting("Ch 3 not tested"),
+            PreflightAutoStatus.Waiting("Ch 3 not read"),
             PreflightChecklist.autoStatus(
                 PreflightItemKind.PYRO_CONTINUITY, connectedCtx(ps = 0x002, profile = p),
             ),
@@ -1084,28 +1208,20 @@ class PreflightTest {
      */
     @Test
     fun pyroSteps_areNotTakenOffByABaseStation() {
-        val p = RocketProfile.makeDefault("pyro", nowMs = 0)
-            .copy(pyro1Enabled = true, pyro2Enabled = true)
-        val armed = PreflightItem.auto(PreflightItemKind.PYRO_ARMED)
+        val p = pyroSet(1, 2)
         val cont = PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY)
-        val held = runConfig(verified = listOf(armed, cont))
-        val direct = PreflightChecklist.NEEDS_DIRECT_LINK
+        val held = runConfig(verified = listOf(cont))
         fun health(ctx: PreflightAutoContext, word: Int) =
             ctx.copy(telemetry = ctx.telemetry.copy(sensorHealth = word))
 
         // Half heard: the health word, which carries continuity, has not
-        // come yet.  That is not "not tested".
+        // come yet.  That is not "not read".
         val half = connectedCtx(fs = 0x40, isRelay = true, profile = p)
-        assertEquals(
-            PreflightAutoStatus.CannotCheck(direct),
-            PreflightChecklist.autoStatus(PreflightItemKind.PYRO_ARMED, half),
-        )
         assertEquals(
             PreflightAutoStatus.Waiting("Waiting for telemetry"),
             PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, half),
         )
-        assertTrue(PreflightChecklist.observe(listOf(armed, cont), held, half).isEmpty)
-        assertEquals(PreflightAutoState.Held(t0, direct), PreflightChecklist.autoState(armed, half, held))
+        assertTrue(PreflightChecklist.observe(listOf(cont), held, half).isEmpty)
         assertEquals(
             PreflightAutoState.Held(t0, "Waiting for telemetry"),
             PreflightChecklist.autoState(cont, half, held),
@@ -1114,12 +1230,12 @@ class PreflightTest {
         // The health word in, with nothing about pyro in it: nobody has tested.
         val bare = health(half, 1)
         assertEquals(
-            PreflightAutoStatus.Waiting("Ch 1, 2 not tested"),
+            PreflightAutoStatus.Waiting("Ch 1, 2 not read"),
             PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, bare),
         )
-        assertTrue(PreflightChecklist.observe(listOf(armed, cont), held, bare).isEmpty)
+        assertTrue(PreflightChecklist.observe(listOf(cont), held, bare).isEmpty)
         assertEquals(
-            PreflightAutoState.Held(t0, "Ch 1, 2 not tested"),
+            PreflightAutoState.Held(t0, "Ch 1, 2 not read"),
             PreflightChecklist.autoState(cont, bare, held),
         )
 
@@ -1138,7 +1254,7 @@ class PreflightTest {
         )
         assertEquals(
             PreflightObservation(lapsed = listOf(cont.id)),
-            PreflightChecklist.observe(listOf(armed, cont), held, open),
+            PreflightChecklist.observe(listOf(cont), held, open),
         )
         // Older rocket firmware: only the configured-channel bits (12, 14).
         assertEquals(
@@ -1147,6 +1263,89 @@ class PreflightTest {
                 PreflightItemKind.PYRO_CONTINUITY, health(bare, (1 shl 12) or (3 shl 14)),
             ),
         )
+    }
+
+    /**
+     * Once the board has said that it has none stored, nothing comes by itself,
+     * and the rows say what to do.  It is still a wait: four channels off that
+     * nobody chose are not "no pyro channels".
+     */
+    @Test
+    fun pyroSteps_sayWhatToDo_onceTheBoardHasNone() {
+        val notSet = PreflightAutoStatus.Waiting("Pyro channels not set. Set them in the rocket's settings.")
+        for (kind in listOf(PreflightItemKind.PYRO_CONTINUITY)) {
+            val ctx = connectedCtx(profile = RocketProfile.makeDefault("new", nowMs = 0), syncState = SyncState.Synced)
+            assertEquals(
+                PreflightAutoStatus.Waiting("Pyro settings not known yet"), PreflightChecklist.autoStatus(kind, ctx),
+                "$kind: in step, and it has not answered",
+            )
+            val none = ctx.copy(pyroNotStored = true)
+            assertEquals(notSet, PreflightChecklist.autoStatus(kind, none), "$kind")
+            // The rocket's own settings have the say once they are set.
+            assertEquals(
+                PreflightAutoStatus.NotApplicable(NO_CHANNELS),
+                PreflightChecklist.autoStatus(kind, none.copy(profile = pyroSet())), "$kind",
+            )
+        }
+    }
+
+    /**
+     * A rocket whose pyro settings nobody has set (they are read from its next
+     * board) holds the factory's four channels off, which is not a rocket
+     * without pyro.  The steps wait, on either link, and that wait says nothing
+     * about whether they apply: a record that one did not stands.
+     */
+    @Test
+    fun pyroSteps_waitWhileTheRocketsPyroSettingsAreNotSet() {
+        val steps = listOf(PreflightItemKind.PYRO_CONTINUITY).map { PreflightItem.auto(it) }
+        val wait = "Pyro settings not known yet"
+        val unset = pyroSet().copy(ownedGroups = ConfigGroup.entries.toSet() - ConfigGroup.PYRO)
+        // Every bit good, on a frame that counts.
+        for (isRelay in listOf(false, true)) {
+            fun look(settings: RocketProfile?): PreflightAutoContext {
+                val ctx = connectedCtx(ps = 0x003, isRelay = isRelay, profile = settings)
+                return ctx.copy(telemetry = ctx.telemetry.copy(sensorHealth = 1 shl 24))
+            }
+            for (step in steps) {
+                val what = "${step.kind} relay $isRelay"
+                // A new rocket has none of its settings, and there may be no
+                // rocket to ask.  With no frame at all, too.
+                for (settings in listOf(unset, RocketProfile.makeDefault("new", nowMs = 0), null)) {
+                    for (ctx in listOf(look(settings), look(settings).copy(hasTelemetry = false))) {
+                        assertEquals(PreflightAutoStatus.Waiting(wait), PreflightChecklist.autoStatus(step.kind, ctx), what)
+                    }
+                }
+                assertEquals(
+                    PreflightAutoState.Pending(wait), PreflightChecklist.autoState(step, look(unset), null), what,
+                )
+                // Nothing is written, no tick comes off, no record goes.
+                val noChannels = runConfig().copy(notApplicable = mapOf(key(step) to NO_CHANNELS))
+                val held = runConfig(verified = listOf(step))
+                for (config in listOf(null, held, noChannels)) {
+                    assertTrue(PreflightChecklist.observe(listOf(step), config, look(unset)).isEmpty, what)
+                }
+                assertEquals(
+                    PreflightAutoState.Held(t0, wait), PreflightChecklist.autoState(step, look(unset), held), what,
+                )
+                assertEquals(
+                    PreflightAutoState.NotApplicable(NO_CHANNELS),
+                    PreflightChecklist.autoState(step, look(unset), noChannels), what,
+                )
+                // Set, with every channel off: the step does not apply.
+                assertEquals(
+                    PreflightAutoStatus.NotApplicable(NO_CHANNELS),
+                    PreflightChecklist.autoStatus(step.kind, look(pyroSet())), what,
+                )
+                // With no link that is what the row says.
+                assertEquals(
+                    PreflightAutoStatus.Waiting("Not connected"),
+                    PreflightChecklist.autoStatus(step.kind, look(unset).copy(isConnected = false)), what,
+                )
+            }
+            assertEquals(
+                PreflightProgress(done = 0, total = 1), PreflightChecklist.progress(steps, null, look(unset)),
+            )
+        }
     }
 
     // ── Progress rollup ──────────────────────────────────────────────────
@@ -1359,7 +1558,7 @@ class PreflightTest {
 
     /**
      * The same reset, then a direct connection to the landed rocket.  Its
-     * settings answer before its first frame, so "Rocket settings confirmed"
+     * settings answer before its first frame, so "Board settings confirmed"
      * and "LoRa region set" read good with no frame in hand.  Written down
      * then, the LANDED frame that follows would freeze the new run.  A tick
      * is written only with a live frame that is no flight.
@@ -1617,60 +1816,219 @@ class PreflightTest {
         val lastSeen = PreflightAutoState.Lapsed(t0, PreflightChecklist.NOT_GOOD_WHEN_LAST_SEEN)
         val notLogging = connectedCtx(fs = 0)
 
-        // Link up, no frame yet.
-        assertEquals(
-            lastSeen,
-            PreflightChecklist.autoState(log, PreflightAutoContext(isConnected = true), lapsed),
+        val looks = mapOf(
+            "no link" to PreflightAutoContext(),
+            "link up, no frame yet" to PreflightAutoContext(isConnected = true),
+            "a frame the base station replays from memory" to notLogging.copy(
+                telemetry = notLogging.telemetry.copy(dataStatus = TelemetryData.DataStatus.STALE),
+            ),
+            "flight computer switched off" to notLogging.copy(telemetry = notLogging.telemetry.copy(state = "OFF")),
+            "a base station that has not heard the flag" to connectedCtx(fs = 0, isRelay = true),
         )
-        // A frame the base station replays from memory.
-        val replay = notLogging.copy(
-            telemetry = notLogging.telemetry.copy(dataStatus = TelemetryData.DataStatus.STALE),
-        )
-        assertEquals(lastSeen, PreflightChecklist.autoState(log, replay, lapsed))
-        // Flight computer switched off.
-        val off = notLogging.copy(telemetry = notLogging.telemetry.copy(state = "OFF"))
-        assertEquals(lastSeen, PreflightChecklist.autoState(log, off, lapsed))
-        // None of those looks adds to the record.
-        assertTrue(PreflightChecklist.observe(listOf(log), lapsed, replay).isEmpty)
+        for ((what, look) in looks) {
+            assertEquals(lastSeen, PreflightChecklist.autoState(log, look, lapsed), what)
+            // None of those looks adds to the record.
+            assertTrue(PreflightChecklist.observe(listOf(log), lapsed, look).isEmpty, what)
+        }
 
         // The rocket's own word: the row says what is wrong.
         assertEquals(
             PreflightAutoState.Lapsed(t0, "Not logging"),
             PreflightChecklist.autoState(log, notLogging, lapsed),
         )
+        // A step never seen good has no lapse to word: it reads with the wait.
+        assertEquals(
+            PreflightAutoState.Pending("Not connected"),
+            PreflightChecklist.autoState(log, PreflightAutoContext(), null),
+        )
+    }
+
+    // ── What a board still has to be sent ────────────────────────────────
+
+    /**
+     * A rocket's settings can be edited here with nothing connected, and then
+     * no board has the edit.  The tick comes off there and then, and that is
+     * all that is written down without a link.
+     */
+    @Test
+    fun owedSettings_takeTheTickOffWithNoLink_andNothingElse() {
+        val sync = PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED)
+        val items = PreflightItemKind.entries.filter { it.isAuto && it != PreflightItemKind.SETTINGS_SYNCED }
+            .map { PreflightItem.auto(it) } + sync
+        val owed = PreflightAutoContext(owedSettings = OWED)
+        val held = runConfig(verified = items)
+
+        assertEquals(PreflightObservation(lapsed = listOf(sync.id)), PreflightChecklist.observe(items, held, owed))
+        assertEquals(PreflightAutoState.Lapsed(t0, OWED), PreflightChecklist.autoState(sync, owed, held))
+        for (other in items - sync) {
+            assertEquals(
+                PreflightAutoState.Held(t0, "Not connected"), PreflightChecklist.autoState(other, owed, held), other.title,
+            )
+        }
+        assertEquals(
+            PreflightProgress(done = items.size - 1, total = items.size), PreflightChecklist.progress(items, held, owed),
+        )
+
+        // Written down, it is written once.
+        val lapsed = runConfig(verified = items - sync, lapsed = listOf(sync))
+        assertTrue(PreflightChecklist.observe(items, lapsed, owed).isEmpty)
+        assertEquals(PreflightAutoState.Lapsed(t0, OWED), PreflightChecklist.autoState(sync, owed, lapsed))
+
+        // With no tick to take off there is nothing to write: not on a new
+        // run, nor that a step a base station could not check applies after all.
+        assertTrue(PreflightChecklist.observe(items, null, owed).isEmpty)
+        assertEquals(PreflightAutoState.Pending(OWED), PreflightChecklist.autoState(sync, owed, null))
+        val noLink = PreflightChecklist.NEEDS_DIRECT_LINK
+        val notChecked = runConfig().copy(notApplicable = items.associate { key(it) to noLink })
+        assertTrue(PreflightChecklist.observe(items, notChecked, owed).isEmpty)
+        assertEquals(PreflightAutoState.Pending(OWED), PreflightChecklist.autoState(sync, owed, notChecked))
+        // Sent, that record is what the row goes by again.
+        assertEquals(
+            PreflightAutoState.NotApplicable(noLink),
+            PreflightChecklist.autoState(sync, PreflightAutoContext(), notChecked),
+        )
+    }
+
+    @Test
+    fun owedSettings_sayNothingOfAnyOtherStep() {
+        val set = pyroSet(1)
+        for (ctx in listOf(PreflightAutoContext(), connectedCtx(profile = set), connectedCtx(isRelay = true, profile = set))) {
+            for (kind in PreflightItemKind.entries - PreflightItemKind.SETTINGS_SYNCED) {
+                assertEquals(
+                    PreflightChecklist.autoStatus(kind, ctx),
+                    PreflightChecklist.autoStatus(kind, ctx.copy(owedSettings = OWED)), kind.name,
+                )
+            }
+        }
+    }
+
+    /** The base station cannot check the settings, but this phone knows what it has not sent. */
+    @Test
+    fun owedSettings_takeTheTickOffOverABaseStation() {
+        val sync = PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED)
+        val relay = connectedCtx(isRelay = true)
+        val owed = relay.copy(owedSettings = OWED)
+        val held = runConfig(verified = listOf(sync))
+        assertEquals(
+            PreflightObservation(lapsed = listOf(sync.id)), PreflightChecklist.observe(listOf(sync), held, owed),
+        )
+        assertEquals(PreflightAutoState.Lapsed(t0, OWED), PreflightChecklist.autoState(sync, owed, held))
+        assertFalse(PreflightChecklist.progress(listOf(sync), held, owed).isComplete)
+
+        // Never ticked, the step counted as one this link cannot check.  Now
+        // it is known not to be met, and that record goes.
+        val notChecked = runConfig()
+            .copy(notApplicable = mapOf(key(sync) to PreflightChecklist.NEEDS_DIRECT_LINK))
+        assertTrue(PreflightChecklist.progress(listOf(sync), notChecked, relay).isComplete)
+        assertEquals(PreflightAutoState.Pending(OWED), PreflightChecklist.autoState(sync, owed, notChecked))
+        assertEquals(
+            PreflightObservation(applicable = listOf(sync.id)),
+            PreflightChecklist.observe(listOf(sync), notChecked, owed),
+        )
+    }
+
+    /**
+     * On a direct link too: the state of the board on it may still be
+     * "reading", or be that of a rocket's one board while its other one waits.
+     * Sent, the tick comes back with the next pad frame.
+     */
+    @Test
+    fun owedSettings_theTickComesBackOnceTheyAreSent() {
+        val sync = PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED)
+        val held = runConfig(verified = listOf(sync))
+        val lapsed = runConfig(lapsed = listOf(sync))
+        for (state in listOf(SyncState.Reading, SyncState.Synced)) {
+            val owed = connectedCtx(syncState = state).copy(owedSettings = OWED)
+            assertEquals(
+                PreflightObservation(lapsed = listOf(sync.id)),
+                PreflightChecklist.observe(listOf(sync), held, owed), "$state",
+            )
+            assertEquals(PreflightAutoState.Lapsed(t0, OWED), PreflightChecklist.autoState(sync, owed, held), "$state")
+            assertTrue(PreflightChecklist.observe(listOf(sync), lapsed, owed).isEmpty, "$state")
+        }
+
+        val sent = connectedCtx(syncState = SyncState.Synced)
+        assertEquals(
+            PreflightObservation(verified = listOf(sync.id)),
+            PreflightChecklist.observe(listOf(sync), lapsed, sent),
+        )
+        assertEquals(PreflightAutoState.Good(null), PreflightChecklist.autoState(sync, sent, lapsed))
+        // With no frame in hand yet the row says so, and nothing is written.
+        val gap = sent.copy(hasTelemetry = false)
+        assertEquals(PreflightAutoState.Good(null), PreflightChecklist.autoState(sync, gap, lapsed))
+        assertTrue(PreflightChecklist.observe(listOf(sync), lapsed, gap).isEmpty)
+        // Not by the last board that was owed something leaving the rocket, nor
+        // where a base station can't check it: nobody has seen the settings
+        // confirmed since.
+        for (blind in listOf(PreflightAutoContext(), connectedCtx(isRelay = true))) {
+            assertTrue(PreflightChecklist.observe(listOf(sync), lapsed, blind).isEmpty)
+            assertEquals(
+                PreflightAutoState.Lapsed(t0, PreflightChecklist.NOT_GOOD_WHEN_LAST_SEEN),
+                PreflightChecklist.autoState(sync, blind, lapsed),
+            )
+        }
+    }
+
+    /** A flown list stands as it stood: an edit for the next flight is not this one's. */
+    @Test
+    fun owedSettings_changeNothingOnAFlownRun() {
+        val sync = PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED)
+        val onPad = runConfig(verified = listOf(sync))
+        val flown = onPad.copy(launchedAtMs = t0)
+        for (link in listOf(
+            PreflightAutoContext(), connectedCtx(syncState = SyncState.Synced),
+            connectedCtx(syncState = SyncState.Sending(setOf(ConfigGroup.PYRO))), connectedCtx(isRelay = true),
+            flightCtx("LANDED"),
+        )) {
+            val owed = link.copy(owedSettings = OWED)
+            assertTrue(PreflightChecklist.observe(listOf(sync), flown, owed).isEmpty)
+            assertEquals(PreflightAutoState.Held(t0, null), PreflightChecklist.autoState(sync, owed, flown))
+            assertTrue(PreflightChecklist.progress(listOf(sync), flown, owed).isComplete)
+            // Never ticked, it says so and not what it waits for now.
+            assertEquals(
+                PreflightAutoState.Pending(PreflightChecklist.NOT_SEEN_BEFORE_LIFTOFF),
+                PreflightChecklist.autoState(sync, owed, runConfig(launchedAtMs = t0)),
+            )
+        }
+        // Nor by the frame that says the rocket has left the pad.
+        val liftoff = flightCtx("INFLIGHT").copy(owedSettings = OWED)
+        assertEquals(
+            PreflightObservation(launched = true), PreflightChecklist.observe(listOf(sync), onPad, liftoff),
+        )
+        assertEquals(PreflightAutoState.Held(t0, null), PreflightChecklist.autoState(sync, liftoff, onPad))
     }
 
     // ── Steps that do not apply ──────────────────────────────────────────
 
-    private fun noPyro() = RocketProfile.makeDefault("no pyro", nowMs = 0)
+    private fun noPyro() = pyroSet()
 
     /**
-     * "Pyro channels armed" on a rocket with no channel enabled counted as
-     * done at the pad and dropped out of the count on the walk away.
+     * A pyro step on a rocket with no channel enabled counted as done at the
+     * pad and dropped out of the count on the walk away.
      */
     @Test
     fun notApplicable_stillCountsWithTheLinkGone() {
-        val armed = PreflightItem.auto(PreflightItemKind.PYRO_ARMED)
+        val cont = PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY)
         val pad = connectedCtx(profile = noPyro())
         assertEquals(
-            PreflightObservation(notApplicable = mapOf(armed.id to NO_CHANNELS)),
-            PreflightChecklist.observe(listOf(armed), null, pad),
+            PreflightObservation(notApplicable = mapOf(cont.id to NO_CHANNELS)),
+            PreflightChecklist.observe(listOf(cont), null, pad),
         )
 
-        val config = runConfig().copy(notApplicable = mapOf(key(armed) to NO_CHANNELS))
+        val config = runConfig().copy(notApplicable = mapOf(key(cont) to NO_CHANNELS))
         // Recorded once, not on every frame.
-        assertTrue(PreflightChecklist.observe(listOf(armed), config, pad).isEmpty)
+        assertTrue(PreflightChecklist.observe(listOf(cont), config, pad).isEmpty)
 
         val gone = PreflightAutoContext()
         assertEquals(
             PreflightAutoState.NotApplicable(NO_CHANNELS),
-            PreflightChecklist.autoState(armed, gone, config),
+            PreflightChecklist.autoState(cont, gone, config),
         )
-        assertTrue(PreflightChecklist.progress(listOf(armed), config, gone).isComplete)
+        assertTrue(PreflightChecklist.progress(listOf(cont), config, gone).isComplete)
         // Never seen, the app cannot say it does not apply.
         assertEquals(
             PreflightAutoState.Pending("Not connected"),
-            PreflightChecklist.autoState(armed, gone, null),
+            PreflightChecklist.autoState(cont, gone, null),
         )
     }
 
@@ -1680,22 +2038,22 @@ class PreflightTest {
      */
     @Test
     fun notApplicable_aFlownListKeepsIt() {
-        val armed = PreflightItem.auto(PreflightItemKind.PYRO_ARMED)
+        val cont = PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY)
         val log = PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE)
         val config = runConfig(verified = listOf(log), launchedAtMs = t0)
-            .copy(notApplicable = mapOf(key(armed) to NO_CHANNELS))
+            .copy(notApplicable = mapOf(key(cont) to NO_CHANNELS))
         for (ctx in listOf(PreflightAutoContext(), flightCtx("LANDED"), connectedCtx(profile = noPyro()))) {
             assertEquals(
                 PreflightAutoState.NotApplicable(NO_CHANNELS),
-                PreflightChecklist.autoState(armed, ctx, config),
+                PreflightChecklist.autoState(cont, ctx, config),
             )
-            assertTrue(PreflightChecklist.progress(listOf(armed, log), config, ctx).isComplete)
+            assertTrue(PreflightChecklist.progress(listOf(cont, log), config, ctx).isComplete)
         }
         // One the pad never saw as not applicable does not become so later.
         assertEquals(
             PreflightAutoState.Pending(PreflightChecklist.NOT_SEEN_BEFORE_LIFTOFF),
             PreflightChecklist.autoState(
-                armed, connectedCtx(profile = noPyro()), config.copy(notApplicable = emptyMap()),
+                cont, connectedCtx(profile = noPyro()), config.copy(notApplicable = emptyMap()),
             ),
         )
     }
@@ -1706,20 +2064,20 @@ class PreflightTest {
      */
     @Test
     fun notApplicable_aStepThatAppliesAfterAllLosesItsRecord() {
-        val armed = PreflightItem.auto(PreflightItemKind.PYRO_ARMED)
-        val config = runConfig().copy(notApplicable = mapOf(key(armed) to NO_CHANNELS))
+        val cont = PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY)
+        val config = runConfig().copy(notApplicable = mapOf(key(cont) to NO_CHANNELS))
         val p = noPyro().copy(pyro1Enabled = true)
         assertEquals(
-            PreflightObservation(applicable = listOf(armed.id)),
-            PreflightChecklist.observe(listOf(armed), config, connectedCtx(ps = 0, profile = p)),
+            PreflightObservation(applicable = listOf(cont.id)),
+            PreflightChecklist.observe(listOf(cont), config, connectedCtx(ps = 0, profile = p)),
         )
         assertEquals(
-            PreflightAutoState.Pending("Not armed"),
-            PreflightChecklist.autoState(armed, connectedCtx(ps = 0, profile = p), config),
+            PreflightAutoState.Pending("Ch 1 not read"),
+            PreflightChecklist.autoState(cont, connectedCtx(ps = 0, profile = p), config),
         )
         assertEquals(
-            PreflightObservation(verified = listOf(armed.id)),
-            PreflightChecklist.observe(listOf(armed), config, connectedCtx(ps = 0x001, profile = p)),
+            PreflightObservation(verified = listOf(cont.id)),
+            PreflightChecklist.observe(listOf(cont), config, connectedCtx(ps = 0x002, profile = p)),
         )
     }
 
@@ -1786,7 +2144,7 @@ class PreflightTest {
     }
 
     /**
-     * The same record, and then the rocket's own board connects: this link
+     * The same record, and then the rocket's board connects itself: this link
      * can check the settings and has not read them yet.  The step is owed,
      * not done, and the record goes.
      */
@@ -1795,16 +2153,15 @@ class PreflightTest {
         val sync = PreflightItem.auto(PreflightItemKind.SETTINGS_SYNCED)
         val why = PreflightChecklist.NEEDS_DIRECT_LINK
         val config = runConfig().copy(notApplicable = mapOf(key(sync) to why))
-        val direct = connectedCtx()   // sync state idle: nothing read yet
-        assertEquals(
-            PreflightAutoState.Pending("Rocket settings not read yet"),
-            PreflightChecklist.autoState(sync, direct, config),
-        )
-        assertEquals(
-            PreflightObservation(applicable = listOf(sync.id)),
-            PreflightChecklist.observe(listOf(sync), config, direct),
-        )
-        assertFalse(PreflightChecklist.progress(listOf(sync), config, direct).isComplete)
+        for ((state, wait) in unknown) {
+            val direct = connectedCtx(syncState = state)
+            assertEquals(PreflightAutoState.Pending(wait), PreflightChecklist.autoState(sync, direct, config))
+            assertEquals(
+                PreflightObservation(applicable = listOf(sync.id)),
+                PreflightChecklist.observe(listOf(sync), config, direct), "$state",
+            )
+            assertFalse(PreflightChecklist.progress(listOf(sync), config, direct).isComplete, "$state")
+        }
 
         // With no link at all nothing says the step applies: the record stands.
         val gone = PreflightAutoContext()
@@ -1837,11 +2194,11 @@ class PreflightTest {
 
         val enabled = connectedCtx(ps = 0, profile = noPyro().copy(pyro1Enabled = true))
         assertEquals(
-            PreflightAutoStatus.Waiting("Ch 1 not tested"),
+            PreflightAutoStatus.Waiting("Ch 1 not read"),
             PreflightChecklist.autoStatus(PreflightItemKind.PYRO_CONTINUITY, enabled),
         )
         assertEquals(
-            PreflightAutoState.Pending("Ch 1 not tested"),
+            PreflightAutoState.Pending("Ch 1 not read"),
             PreflightChecklist.autoState(cont, enabled, config),
         )
         assertEquals(
@@ -1861,18 +2218,18 @@ class PreflightTest {
     }
 
     /**
-     * The LoRa region is the one step whose wait comes before its "does not
-     * apply": while the rocket's settings are still being read, a record
-     * that its firmware reports no region stands.
+     * The LoRa region's wait comes before its "does not apply": while the
+     * board's settings are still being read, a record that its firmware
+     * reports no region stands.
      */
     @Test
     fun notApplicable_theLoraRegionKeepsItsRecordWhileSettingsAreRead() {
         val region = PreflightItem.auto(PreflightItemKind.LORA_REGION)
-        val why = "Rocket firmware reports no region"
+        val why = "This board's firmware reports no region"
         val config = runConfig().copy(notApplicable = mapOf(key(region) to why))
         val reading = connectedCtx()   // direct link, settings not read yet
         assertEquals(
-            PreflightAutoStatus.Waiting("Rocket settings not read yet"),
+            PreflightAutoStatus.Waiting("Board settings not read yet"),
             PreflightChecklist.autoStatus(PreflightItemKind.LORA_REGION, reading),
         )
         assertEquals(
@@ -2187,7 +2544,7 @@ class PreflightStoreTest {
         store.addMasterItem(manualItem("B"))
         val noConfig = UUID.randomUUID()
         val onlyChecks = UUID.randomUUID()
-        store.setChecked(a.id, checked = true, profileId = onlyChecks)
+        store.setChecked(a.id, checked = true, rocketId = onlyChecks)
 
         val reloaded = makeStore()
         for (rocket in listOf(noConfig, onlyChecks)) {
@@ -2274,7 +2631,7 @@ class PreflightStoreTest {
         for (r in listOf(rocket, other)) {
             store.assign(a.id, r)
             store.assign(b.id, r)
-            store.setChecked(a.id, checked = true, profileId = r)
+            store.setChecked(a.id, checked = true, rocketId = r)
         }
 
         store.unassign(a.id, rocket)
@@ -2302,8 +2659,8 @@ class PreflightStoreTest {
         val onlyChecks = UUID.randomUUID()
         store.assign(b.id, assigned)
         store.assign(a.id, assigned)
-        store.setChecked(a.id, checked = true, profileId = assigned)
-        store.setChecked(a.id, checked = true, profileId = onlyChecks)
+        store.setChecked(a.id, checked = true, rocketId = assigned)
+        store.setChecked(a.id, checked = true, rocketId = onlyChecks)
 
         store.deleteMasterItem(a.id)
         val reloaded = makeStore()
@@ -2372,7 +2729,7 @@ class PreflightStoreTest {
             updatedAtMs = 0,
         )
         val before = PreflightChecklist.effectiveItems(master, legacy)
-        assertEquals(listOf("Wadding", "C", "A", "Rail buttons", "Flight logging active"),
+        assertEquals(listOf("Wadding", "C", "A", "Rail buttons", "Flight log ready"),
             before.map { it.title })
         writeLegacy(master, legacy)
 
@@ -2585,7 +2942,7 @@ class PreflightStoreTest {
         listOf(log, cam, hand).forEach { store.assign(it.id, rocket) }
         fun k(item: PreflightItem) = item.id.toString().uppercase()
 
-        store.setChecked(hand.id, checked = true, profileId = rocket)
+        store.setChecked(hand.id, checked = true, rocketId = rocket)
         store.record(PreflightObservation(verified = listOf(log.id, cam.id)), rocket)
         val seenAt = assertNotNull(store.config(rocket)).verified.getValue(k(log))
         // The rocket then reports the camera stopped: its tick becomes a
@@ -2623,7 +2980,7 @@ class PreflightStoreTest {
     @Test
     fun run_whatDoesNotApplyIsKeptUntilTheRocketSaysOtherwiseOrAReset() {
         val store = makeMigratedStore()
-        val armed = store.addMasterItem(PreflightItem.auto(PreflightItemKind.PYRO_ARMED))
+        val armed = store.addMasterItem(PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY))
         val cam = store.addMasterItem(PreflightItem.auto(PreflightItemKind.CAMERA_RECORDING))
         val log = store.addMasterItem(PreflightItem.auto(PreflightItemKind.LOGGING_ACTIVE))
         val rocket = UUID.randomUUID()
@@ -2672,7 +3029,7 @@ class PreflightStoreTest {
     @Test
     fun run_aRecordThatAStepDoesNotApplyIsEnoughToReset() {
         val store = makeMigratedStore()
-        val armed = store.addMasterItem(PreflightItem.auto(PreflightItemKind.PYRO_ARMED))
+        val armed = store.addMasterItem(PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY))
         val rocket = UUID.randomUUID()
         store.assign(armed.id, rocket)
         fun done() = PreflightChecklist.progress(
@@ -2692,6 +3049,137 @@ class PreflightStoreTest {
         assertFalse(makeStore().hasRunState(rocket))
         assertFalse(done())
         assertEquals(listOf(armed.id), makeStore().config(rocket)?.assignedIds, "the list stays")
+    }
+
+    /**
+     * A step recorded as not applying, then a look that waits on it (a pyro
+     * channel enabled since): the record is dropped, so the step is not
+     * counted as done once the link is gone.
+     */
+    @Test
+    fun run_aLookThatWaitsOnAStep_dropsTheRecordThatItDoesNotApply() {
+        val store = makeMigratedStore()
+        val cont = store.addMasterItem(PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY))
+        val rocket = UUID.randomUUID()
+        store.assign(cont.id, rocket)
+        fun look(ctx: PreflightAutoContext) =
+            store.record(PreflightChecklist.observe(store.effectiveItems(rocket), store.config(rocket), ctx), rocket)
+        fun isComplete(ctx: PreflightAutoContext) =
+            PreflightChecklist.progress(store.effectiveItems(rocket), store.config(rocket), ctx).isComplete
+        val gone = PreflightAutoContext()
+
+        // No channel enabled: recorded, and it counts with the link gone.
+        val off = RocketProfile.makeDefault("r", nowMs = 0).copy(ownedGroups = setOf(ConfigGroup.PYRO))
+        val pad = PreflightAutoContext(isConnected = true, hasTelemetry = true, profile = off)
+        look(pad)
+        assertEquals(
+            mapOf(cont.id.toString().uppercase() to NO_CHANNELS), makeStore().config(rocket)?.notApplicable,
+        )
+        assertTrue(isComplete(gone))
+
+        // With no link the record stays, whatever the phone's settings say.
+        val on = off.copy(pyro1Enabled = true)
+        look(gone.copy(profile = on))
+        assertEquals(1, store.config(rocket)?.notApplicable?.size)
+
+        // Channel 1 enabled and not tested yet: the connected look drops it.
+        look(pad.copy(profile = on))
+        assertEquals(emptyMap(), makeStore().config(rocket)?.notApplicable)
+        assertFalse(makeStore().hasRunState(rocket))
+        assertFalse(isComplete(gone))
+    }
+
+    /**
+     * Every link, frame, sync state and pyro setting, with and without a
+     * setting yet to be sent, against every record a run can hold.  A look is
+     * written once: the same look again has nothing to write, or the file
+     * would be written with every frame, and no row reads differently for it.
+     * While a board is yet to be sent something the settings step is not done,
+     * and with no link nothing but that is written.  A flown list reads its
+     * record alone.
+     */
+    @Test
+    fun run_everyLookIsWrittenOnce() {
+        val store = PreflightStore(dir, nowMs = { 1_700_000_000_000L }).also { it.migrateToStepMenu(emptyList()) }
+        val steps = PreflightItemKind.entries.filter { it.isAuto }.map { store.addMasterItem(PreflightItem.auto(it)) }
+        val sync = steps.single { it.kind == PreflightItemKind.SETTINGS_SYNCED }
+        val ids = steps.map { it.id }
+
+        // The rocket's pyro channels: not known, all off, the first on.
+        val new = RocketProfile.makeDefault("new", nowMs = 0)
+        val off = new.copy(ownedGroups = setOf(ConfigGroup.PYRO))
+        val on = off.copy(pyro1Enabled = true)
+        // Everything good on the pad, and everything bad.
+        val good = TelemetryData(
+            state = "READY",
+            flightStatusBits = 0x60,                       // camera, logging
+            pyroStatusBits = 0x003,                        // armed, channel 1 present
+            sensorHealth = 0x0100_0001,                    // channel 1 measured present
+            numSats = 9, latitude = 38.0, longitude = -77.0,
+        )
+        val bad = TelemetryData(state = "READY", sensorHealth = 0x0300_0001)   // channel 1 measured open
+        val replayed = good.copy(dataStatus = TelemetryData.DataStatus.STALE)
+        val frames = listOf(null, good, bad, replayed, good.copy(state = "OFF"), good.copy(state = "LANDED"))
+
+        val looks = buildList {
+            for (settings in listOf(new, off, on)) for (owed in listOf(null, OWED)) {
+                add(PreflightAutoContext(owedSettings = owed, profile = settings))
+                for (frame in frames) {
+                    val relay = PreflightAutoContext(
+                        isConnected = true, hasTelemetry = frame != null, isRelay = true,
+                        telemetry = frame ?: TelemetryData(), owedSettings = owed, profile = settings,
+                    )
+                    add(relay)
+                    for (state in listOf(SyncState.Synced, SyncState.Reading, SyncState.Sending(setOf(ConfigGroup.PYRO)))) {
+                        val checks = listOf(FlightStabilizationStateCheck.Agrees, FlightStabilizationStateCheck.RocketOff)
+                        for (flightStabilization in checks) {
+                            add(
+                                relay.copy(
+                                    isRelay = false, syncState = state, flightStabilization = flightStabilization,
+                                    rocketConfigRead = true, loraRegion = 1,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val records = listOf(
+            emptyList(),
+            listOf(PreflightObservation(verified = ids)),
+            listOf(PreflightObservation(verified = ids), PreflightObservation(lapsed = ids)),
+            listOf(PreflightObservation(notApplicable = ids.associateWith { "Not on this rocket" })),
+        )
+
+        for (record in records) for (flown in listOf(false, true)) for (ctx in looks) {
+            val rocket = UUID.randomUUID()
+            for (seen in record) store.record(seen, rocket)
+            if (flown) store.record(PreflightObservation(launched = true), rocket)
+            fun look() = PreflightChecklist.observe(steps, store.config(rocket), ctx)
+            /** The time a step was seen good first is not in it. */
+            fun row(step: PreflightItem, on: PreflightAutoContext) =
+                PreflightChecklist.autoState(step, on, store.config(rocket))
+                    .let { if (it is PreflightAutoState.Good) PreflightAutoState.Good(null) else it }
+            val what = "$ctx $record"
+            val seen = look()
+            val rows = steps.map { row(it, ctx) }
+            val held = sync.id.toString().uppercase() in store.config(rocket)?.verified.orEmpty()
+            store.record(seen, rocket)
+            assertTrue(look().isEmpty, what)
+
+            if (flown) {
+                assertTrue(seen.isEmpty, what)
+                assertEquals(rows, steps.map { row(it, PreflightAutoContext()) }, what)
+                continue
+            }
+            if (!ctx.isConnected) {
+                val lapsed = if (held && ctx.owedSettings != null) listOf(sync.id) else emptyList()
+                assertEquals(PreflightObservation(lapsed = lapsed), seen, what)
+            }
+            if (PreflightChecklist.showsFlight(ctx)) continue
+            assertEquals(rows, steps.map { row(it, ctx) }, what)
+            if (ctx.owedSettings != null) assertEquals(false, row(sync, ctx)?.countsAsDone, what)
+        }
     }
 
     @Test
@@ -2717,7 +3205,7 @@ class PreflightStoreTest {
         store.deleteMasterItem(cam.id)
         assertEquals(emptyMap(), store.config(rocket)?.verified)
 
-        val armed = store.addMasterItem(PreflightItem.auto(PreflightItemKind.PYRO_ARMED))
+        val armed = store.addMasterItem(PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY))
         store.assign(armed.id, rocket)
         store.record(PreflightObservation(notApplicable = mapOf(armed.id to NO_CHANNELS)), rocket)
         store.unassign(armed.id, rocket)
@@ -2754,14 +3242,14 @@ class PreflightStoreTest {
         val source = UUID.randomUUID()
         val target = UUID.randomUUID()
         listOf(y, pad, x).forEach { store.assign(it.id, source) }
-        store.setChecked(y.id, checked = true, profileId = source)
+        store.setChecked(y.id, checked = true, rocketId = source)
 
         // The target had its own list and ticks: X stays ticked (still on
         // the list), Z's tick goes with Z.
         store.assign(z.id, target)
         store.assign(x.id, target)
-        store.setChecked(z.id, checked = true, profileId = target)
-        store.setChecked(x.id, checked = true, profileId = target)
+        store.setChecked(z.id, checked = true, rocketId = target)
+        store.setChecked(x.id, checked = true, rocketId = target)
 
         store.copyChecklist(source, target)
         val reloaded = makeStore()
@@ -2790,13 +3278,13 @@ class PreflightStoreTest {
         val item = store.addMasterItem(manualItem("A"))
         val rocket = UUID.randomUUID()
 
-        store.setChecked(item.id, checked = true, profileId = rocket)
+        store.setChecked(item.id, checked = true, rocketId = rocket)
         assertTrue(makeStore().isChecked(item.id, rocket))
 
-        store.setChecked(item.id, checked = false, profileId = rocket)
+        store.setChecked(item.id, checked = false, rocketId = rocket)
         assertFalse(makeStore().isChecked(item.id, rocket))
 
-        store.setChecked(item.id, checked = true, profileId = rocket)
+        store.setChecked(item.id, checked = true, rocketId = rocket)
         store.resetRun(rocket)
         assertFalse(makeStore().isChecked(item.id, rocket))
     }
@@ -2812,6 +3300,344 @@ class PreflightStoreTest {
         store.deleteConfig(rocket)
         assertNull(store.config(rocket))
         assertTrue(makeStore().configs.value.isEmpty())
+    }
+
+    // ── A list per board ─────────────────────────────────────────────────
+
+    private fun inRocket(rocketId: UUID?) = BoardRecord(rocketId = rocketId)
+
+    /**
+     * Two boards in one rocket: each has its own steps, order and ticks, and
+     * each list is still its board's after a restart.
+     */
+    @Test
+    fun eachBoardInARocket_hasItsOwnList() {
+        val store = makeMigratedStore()
+        val rocket = UUID.randomUUID()
+        val a = ChecklistId(rocket, "a1b2")
+        val b = ChecklistId(rocket, "c3d4")
+        val igniter = store.addStep(manualItem("Igniter in"), a)
+        val battery = store.addStep(manualItem("Battery taped"), a)
+        store.assign(battery.id, b)
+        store.moveAssigned(battery.id, -1, a)
+        store.setChecked(battery.id, checked = true, list = a)
+
+        for (s in listOf(store, makeStore())) {
+            assertEquals(listOf(battery, igniter), s.effectiveItems(a))
+            assertEquals(listOf(battery), s.effectiveItems(b))
+            assertEquals(listOf(igniter), s.unassignedItems(b))
+            assertTrue(s.isChecked(battery.id, a))
+            assertFalse(s.isChecked(battery.id, b))
+            assertTrue(s.effectiveItems(ChecklistId(rocket)).isEmpty())
+        }
+        store.setChecked(battery.id, checked = true, list = b)
+        store.resetRun(a)
+        assertFalse(makeStore().hasRunState(a))
+        assertTrue(makeStore().hasRunState(b))
+        // A step taken out of the menu leaves both.
+        store.deleteMasterItem(battery.id)
+        assertEquals(listOf(igniter), makeStore().effectiveItems(a))
+        assertTrue(makeStore().effectiveItems(b).isEmpty())
+        assertFalse(makeStore().hasRunState(b))
+        // And the rocket takes every list with it.
+        store.deleteChecklists(rocket)
+        assertTrue(makeStore().configs.value.isEmpty())
+    }
+
+    /**
+     * A rocket's own list with a hand tick, a step seen good, one that lapsed
+     * and one that does not apply: the hand step and the one seen good.
+     */
+    private fun listWithARun(store: PreflightStore, own: ChecklistId): Pair<PreflightItem, PreflightItem> {
+        val hand = store.addStep(manualItem("Igniter in"), own)
+        val seen = store.addStep(PreflightItem.auto(PreflightItemKind.CONNECTED), own)
+        val fix = store.addStep(PreflightItem.auto(PreflightItemKind.GNSS_FIX), own)
+        val camera = store.addStep(PreflightItem.auto(PreflightItemKind.CAMERA_RECORDING), own)
+        store.setChecked(hand.id, checked = true, list = own)
+        store.record(PreflightObservation(verified = listOf(seen.id, fix.id)), own)
+        store.record(
+            PreflightObservation(lapsed = listOf(fix.id), notApplicable = mapOf(camera.id to "No camera")), own,
+        )
+        return hand to seen
+    }
+
+    /**
+     * The lists of an app from before each board had one, and that of a
+     * rocket with no board yet: the one board takes it as it stands.
+     */
+    @Test
+    fun theOnlyBoardInARocket_takesItsListAndRun() {
+        val store = makeMigratedStore()
+        val own = ChecklistId(UUID.randomUUID())
+        val board = own.copy(unitId = "a1b2")
+        listWithARun(store, own)
+        val elsewhere = ChecklistId(UUID.randomUUID())
+        store.addStep(manualItem("Other"), elsewhere)
+        val before = assertNotNull(store.config(own))
+        val other = assertNotNull(store.config(elsewhere))
+
+        // A board in no rocket takes nothing, and neither does another rocket's.
+        store.giveListsToBoards(mapOf("a1b2" to inRocket(null), "ffff" to inRocket(UUID.randomUUID())))
+        assertEquals(before, store.config(own))
+
+        store.giveListsToBoards(mapOf("a1b2" to inRocket(own.rocketId)))
+        for (s in listOf(store, makeStore())) {
+            assertEquals(mapOf(board to before.copy(unitId = "a1b2"), elsewhere to other), s.configs.value)
+        }
+    }
+
+    /**
+     * An older app ticked continuity on USB power too, where every channel
+     * shows it.  That tick is not the board's; one it earns itself stays, and
+     * so does what a list that has flown says.
+     */
+    @Test
+    fun aContinuityTickOfAnOlderApp_doesNotGoToTheBoard() {
+        for (flown in listOf(false, true)) {
+            val store = makeMigratedStore()
+            val own = ChecklistId(UUID.randomUUID())
+            val board = own.copy(unitId = "a1b2")
+            val continuity = store.addStep(PreflightItem.auto(PreflightItemKind.PYRO_CONTINUITY), own)
+            val fix = store.addStep(PreflightItem.auto(PreflightItemKind.GNSS_FIX), own)
+            store.record(PreflightObservation(verified = listOf(continuity.id, fix.id), launched = flown), own)
+            store.giveListsToBoards(mapOf("a1b2" to inRocket(own.rocketId)))
+            val key = continuity.id.toString().uppercase()
+            assertEquals(flown, store.config(board)?.verified?.containsKey(key))
+            assertEquals(true, store.config(board)?.verified?.containsKey(fix.id.toString().uppercase()))
+
+            store.record(PreflightObservation(verified = listOf(continuity.id)), board)
+            store.giveListsToBoards(mapOf("a1b2" to inRocket(own.rocketId)))
+            assertEquals(true, store.config(board)?.verified?.containsKey(key))
+        }
+    }
+
+    /**
+     * With two boards in the rocket nobody knows which one the app saw good:
+     * a tick for the wrong board would say it was checked.  Hand ticks stay.
+     */
+    @Test
+    fun twoBoards_eachTakeTheListWithoutWhatTheAppSaw() {
+        val store = makeMigratedStore()
+        val own = ChecklistId(UUID.randomUUID())
+        listWithARun(store, own)
+        val before = assertNotNull(store.config(own))
+        store.giveListsToBoards(mapOf("a1b2" to inRocket(own.rocketId), "c3d4" to inRocket(own.rocketId)))
+        val kept = before.copy(verified = emptyMap(), lapsed = emptyMap(), notApplicable = emptyMap())
+        for (s in listOf(store, makeStore())) {
+            assertEquals(
+                listOf("a1b2", "c3d4").associate { own.copy(unitId = it) to kept.copy(unitId = it) },
+                s.configs.value,
+            )
+        }
+    }
+
+    /**
+     * A flown list is a record, and frozen: without its ticks every auto step
+     * would read as not seen before liftoff.
+     */
+    @Test
+    fun aFlownList_goesWholeToEachBoard() {
+        val store = makeMigratedStore()
+        val own = ChecklistId(UUID.randomUUID())
+        val (_, seen) = listWithARun(store, own)
+        store.record(PreflightObservation(launched = true), own)
+        store.giveListsToBoards(mapOf("a1b2" to inRocket(own.rocketId), "c3d4" to inRocket(own.rocketId)))
+        for (unitId in listOf("a1b2", "c3d4")) {
+            val config = assertNotNull(makeStore().config(own.copy(unitId = unitId)))
+            assertNotNull(config.launchedAtMs)
+            assertTrue(seen.id.toString().uppercase() in config.verified)
+        }
+    }
+
+    /**
+     * A board that leaves finds its list as it was when it comes back.  What
+     * the rocket was given while it was empty waits for a board with none.
+     */
+    @Test
+    fun aBoardsList_waitsForItInTheRocket() {
+        val store = makeMigratedStore()
+        val rocket = UUID.randomUUID()
+        val own = ChecklistId(rocket)
+        val a = ChecklistId(rocket, "a1b2")
+        val b = ChecklistId(rocket, "c3d4")
+        val mine = store.addStep(manualItem("A's step"), a)
+        store.setChecked(mine.id, checked = true, list = a)
+        store.giveListsToBoards(mapOf("a1b2" to inRocket(null)))
+        assertEquals(listOf(mine), store.effectiveItems(a))
+        val loose = store.addStep(manualItem("Rocket's step"), own)
+
+        store.giveListsToBoards(mapOf("a1b2" to inRocket(rocket)))
+        assertEquals(listOf(mine), store.effectiveItems(a))
+        assertTrue(store.isChecked(mine.id, a))
+        assertEquals(listOf(loose), store.effectiveItems(own))
+
+        store.giveListsToBoards(mapOf("a1b2" to inRocket(rocket), "c3d4" to inRocket(rocket)))
+        assertEquals(listOf(mine), store.effectiveItems(a))
+        assertEquals(listOf(loose), store.effectiveItems(b))
+        assertNull(store.config(own))
+    }
+
+    /**
+     * Before the move to the Step Menu a list without steps shows the whole
+     * menu: nothing is handed over until every rocket's list is explicit.
+     */
+    @Test
+    fun noListIsGiven_beforeTheStepMenuMove() {
+        val store = makeStore()
+        val step = store.addMasterItem(manualItem("Wadding"))
+        val own = ChecklistId(UUID.randomUUID())
+        store.setChecked(step.id, checked = true, list = own)
+        val boards = mapOf("a1b2" to inRocket(own.rocketId))
+        store.giveListsToBoards(boards)
+        assertNotNull(store.config(own))
+
+        store.migrateToStepMenu(listOf(own.rocketId))
+        store.giveListsToBoards(boards)
+        val list = own.copy(unitId = "a1b2")
+        assertEquals(listOf(step), makeStore().effectiveItems(list))
+        assertTrue(makeStore().isChecked(step.id, list))
+        assertNull(makeStore().config(own))
+    }
+
+    /**
+     * The disk will not take the second board's file: the rocket's own stays,
+     * and the next start gives the list to the board that went without.
+     */
+    @Test
+    fun aListThatCouldNotBeWritten_isNotLost() {
+        val store = makeMigratedStore()
+        val own = ChecklistId(UUID.randomUUID())
+        val step = store.addStep(manualItem("Igniter in"), own)
+        val boards = mapOf("a1b2" to inRocket(own.rocketId), "c3d4" to inRocket(own.rocketId))
+        // A folder with something in it, where the temporary file would go.
+        val inTheWay = File(dir, "${own.rocketId.toString().uppercase()}_c3d4.json.tmp")
+        File(inTheWay, "x").mkdirs()
+        store.giveListsToBoards(boards)
+        assertEquals(listOf(step), store.effectiveItems(own.copy(unitId = "c3d4")))
+
+        inTheWay.deleteRecursively()
+        val next = makeStore()
+        assertEquals(listOf(step), next.effectiveItems(own))
+        next.giveListsToBoards(boards)
+        for (unitId in listOf("a1b2", "c3d4")) {
+            assertEquals(listOf(step), makeStore().effectiveItems(own.copy(unitId = unitId)))
+        }
+        assertNull(makeStore().config(own))
+    }
+
+    /** Which list a copy of a rocket starts from: it has no board, so it gets one. */
+    @Test
+    fun theListACopyOfARocketStartsFrom() {
+        val store = makeMigratedStore()
+        val rocket = UUID.randomUUID()
+        fun list(unitId: String?) = ChecklistId(rocket, unitId)
+        val boards = listOf("a1b2", "c3d4")
+        assertNull(store.listToDuplicate(rocket, boards))
+        for (unitId in listOf("0000", "c3d4", "a1b2", null)) {
+            store.addStep(manualItem("$unitId"), list(unitId))
+            assertEquals(list(unitId), store.listToDuplicate(rocket, boards))
+        }
+    }
+
+    /**
+     * "Pyro channels armed" could never be met on the pad and is gone.  A
+     * saved one goes with it, from the menu and from every checklist, record
+     * and all: left in, it would come back as a step to tick by hand, and its
+     * record alone would keep Reset lit on an empty run.
+     */
+    @Test
+    fun aStepThisAppNoLongerHas_leavesEveryChecklist() {
+        val armed = UUID.randomUUID()
+        val hand = PreflightItem(title = "Igniter in")
+        val rocket = UUID.randomUUID()
+        val armedKey = armed.toString().uppercase()
+        dir.mkdirs()
+        val menu = File(dir, "master.json")
+        menu.writeText(
+            """{"items":[{"id":"$armedKey","title":"Pyro channels armed","detail":"","kind":"pyroArmed"},""" +
+                """{"id":"${hand.id.toString().uppercase()}","title":"Igniter in","detail":"","kind":"manual"}],""" +
+                """"updatedAt":800000000,"stepMenuMigrated":true}""",
+        )
+        val config = PreflightRocketConfig(
+            profileId = rocket, assignedIds = listOf(armed, hand.id),
+            notApplicable = mapOf(armedKey to NO_CHANNELS), updatedAtMs = 0,
+        )
+        File(dir, "${rocket.toString().uppercase()}.json").writeText(PreflightCodec.encodeConfig(config))
+
+        repeat(2) {     // and it stays gone
+            val store = PreflightStore(dir)
+            assertEquals(listOf(hand), store.master.value.items)
+            assertTrue(store.master.value.stepMenuMigrated)
+            assertEquals(listOf(hand), store.effectiveItems(rocket))
+            assertEquals(listOf(hand.id), store.config(rocket)?.assignedIds)
+            assertFalse(store.hasRunState(rocket))
+        }
+        assertFalse("pyroArmed" in menu.readText())
+        // A kind that a newer app added still comes in as a step to tick by hand.
+        assertEquals(PreflightItemKind.MANUAL, PreflightItemKind.fromWire("somethingNew"))
+    }
+
+    /**
+     * A step keeps the words it was added with.  Where those are an older app's
+     * own, it gets today's: the steps about the board said "rocket".  What a
+     * person typed stays, and so do the ids the ticks go by.
+     */
+    @Test
+    fun theStepsOfAnOlderApp_getTodaysWords() {
+        val older = listOf(
+            Triple(PreflightItemKind.CONNECTED, "Rocket powered on & connected", "Verified from the live telemetry link."),
+            Triple(PreflightItemKind.LOGGING_ACTIVE, "Flight logging active", "The flight computer is writing the flight log."),
+            Triple(
+                PreflightItemKind.SETTINGS_SYNCED, "Rocket settings confirmed",
+                "The rocket reported its settings and they match the app.",
+            ),
+            Triple(
+                PreflightItemKind.SETTINGS_SYNCED, "Settings applied to rocket",
+                "The active rocket profile has been pushed and confirmed.",
+            ),
+            Triple(
+                PreflightItemKind.SETTINGS_SYNCED, "Rocket settings confirmed",
+                "The rocket has reported its settings and the active profile matches them.",
+            ),
+            Triple(
+                PreflightItemKind.PYRO_CONTINUITY, "Pyro continuity good",
+                "Every channel enabled in this rocket's profile shows continuity. Requires the flight battery — " +
+                    "USB power alone fakes continuity on all channels.",
+            ),
+            Triple(
+                PreflightItemKind.PYRO_CONTINUITY, "Pyro continuity good",
+                "Every enabled channel shows continuity. Needs the flight battery: on USB power alone, " +
+                    "every channel falsely shows continuity.",
+            ),
+        )
+        val typed = PreflightItem(
+            title = "Rocket on", detail = "Verified from the live telemetry link.", kind = PreflightItemKind.CONNECTED,
+        )
+        val byHand = PreflightItem(title = "Rocket settings confirmed", detail = "Ask twice.")
+        val items = older.map { (kind, title, detail) -> PreflightItem(title = title, detail = detail, kind = kind) } +
+            typed + byHand
+        val rocket = UUID.randomUUID()
+        val config = PreflightRocketConfig(
+            profileId = rocket, assignedIds = items.map { it.id },
+            verified = mapOf(items[0].id.toString().uppercase() to 5_000L), updatedAtMs = 0,
+        )
+        dir.mkdirs()
+        File(dir, "master.json").writeText(
+            PreflightCodec.encodeMaster(PreflightMaster(items = items, updatedAtMs = 0, stepMenuMigrated = true)),
+        )
+        configFile(rocket).writeText(PreflightCodec.encodeConfig(config))
+
+        val store = makeStore()
+        val now = store.master.value.items
+        assertEquals(items.map { it.id }, now.map { it.id })
+        assertEquals(
+            older.map { (kind, _, _) -> kind.defaultTitle to kind.defaultDetail },
+            now.take(older.size).map { it.title to it.detail },
+        )
+        val own = now.drop(older.size)
+        assertEquals("Rocket on" to PreflightItemKind.CONNECTED.defaultDetail, own[0].let { it.title to it.detail }, "typed")
+        assertEquals(byHand, own[1])
+        assertEquals(config.verified, store.config(rocket)!!.verified)
     }
 
     @Test

@@ -2,7 +2,7 @@
 //  RocketSourceLineTests.swift
 //  TinkerRocketAppTests
 //
-//  The rocket section header's transport line.  "Last seen" shows only once
+//  The Details page's transport line.  "Last seen" shows only once
 //  nothing hears the rocket, and then names the link that heard it last
 //  (LoRa through a base station, or Bluetooth from its My Devices record)
 //  and how long ago.  It used to ride the board/firmware line as "last seen
@@ -26,7 +26,7 @@ final class RocketSourceLineTests: XCTestCase {
     }
 
     private func line(_ s: RocketSubject, bt: Date?, at now: Date) -> String {
-        RocketSectionHeader.sourceLine(for: s, bluetoothSeen: bt, now: now)
+        RocketLink.sourceLine(for: s, bluetoothSeen: bt, now: now)
     }
 
     func testHeardOverLoRa_noLastSeen_whateverTheBluetoothRecordSays() {
@@ -56,17 +56,17 @@ final class RocketSourceLineTests: XCTestCase {
 
     func testLastSeenText_namesTheLaterLink() {
         let now = Date()
-        XCTAssertNil(RocketSectionHeader.lastSeenText(lora: nil, bluetooth: nil, now: now))
-        XCTAssertEqual(RocketSectionHeader.lastSeenText(lora: now.addingTimeInterval(-120),
+        XCTAssertNil(RocketLink.lastSeenText(lora: nil, bluetooth: nil, now: now))
+        XCTAssertEqual(RocketLink.lastSeenText(lora: now.addingTimeInterval(-120),
                                                         bluetooth: nil, now: now),
                        "last seen over LoRa 2 minutes ago")
-        XCTAssertEqual(RocketSectionHeader.lastSeenText(lora: nil,
+        XCTAssertEqual(RocketLink.lastSeenText(lora: nil,
                                                         bluetooth: now.addingTimeInterval(-2 * day), now: now),
                        "last seen over Bluetooth 2 days ago")
-        XCTAssertEqual(RocketSectionHeader.lastSeenText(lora: now.addingTimeInterval(-120),
+        XCTAssertEqual(RocketLink.lastSeenText(lora: now.addingTimeInterval(-120),
                                                         bluetooth: now.addingTimeInterval(-30), now: now),
                        "last seen over Bluetooth 30 seconds ago")
-        XCTAssertEqual(RocketSectionHeader.lastSeenText(lora: now.addingTimeInterval(-120),
+        XCTAssertEqual(RocketLink.lastSeenText(lora: now.addingTimeInterval(-120),
                                                         bluetooth: now.addingTimeInterval(-3 * 3_600), now: now),
                        "last seen over LoRa 2 minutes ago")
     }

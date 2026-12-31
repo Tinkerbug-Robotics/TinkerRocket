@@ -621,6 +621,10 @@ final class AccelPoseTests: XCTestCase {
                        "To measure X–Y 45°: stand it on its left or right side, then raise either end about 45°.")
         XCTAssertEqual(Pose.yz.placementText,
                        "To measure Y–Z 45°: lay it flat, either side up, then raise either side about 45°.")
+        XCTAssertEqual(Pose.allCases.map(\.pictureText),
+                       ["The Beetle on its side, its SMA end raised 45° from the table.",
+                        "The Beetle flat, front up, its SMA end raised 45° from the table.",
+                        "The Beetle flat, front up, its left side raised 45° from the table."])
         let on = AccelSixFace.PoseReading(pose: .xy, upDeg: [43.2, 46.1, -1.6], offDeg: 2.3)
         let low = AccelSixFace.PoseReading(pose: .xy, upDeg: [72.0, -15.4, 3.0], offDeg: 28)
         let leaning = AccelSixFace.PoseReading(pose: .yz, upDeg: [-14.0, 40.0, -44.0], offDeg: 14)

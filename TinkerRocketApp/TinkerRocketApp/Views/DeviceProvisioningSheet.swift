@@ -3,8 +3,9 @@
 //  TinkerRocketApp
 //
 //  Shown on first connect to a new device. Lets the user
-//  name the device, set its rocket ID, push the network ID, and — for a
-//  flight computer — pick the rocket it flies in (an existing one or a new
+//  name the device, push the network ID (a board that is on another one is
+//  moved only when the user says so), and — for a flight computer — set
+//  its board ID and pick the rocket it flies in (an existing one or a new
 //  one; docs/plans/rockets-and-devices.md).
 //
 
@@ -23,6 +24,10 @@ struct DeviceProvisioningSheet: View {
     @State private var rocketChoice: RocketChoice = .unchosen
     @State private var newRocketName: String = ""
     @State private var rocketIDInput: Int = 1
+    /// The ID the sheet put there, which goes with the network.
+    @State private var proposedRocketID: Int = 1
+    /// nil until the user has picked (`isElsewhere`).
+    @State private var moves: Bool?
     @State private var initialized = false
 
     // #150: the app's network (from onboarding).  Pushed to the device on
@@ -40,8 +45,12 @@ struct DeviceProvisioningSheet: View {
                         Label("New Base Station", systemImage: "antenna.radiowaves.left.and.right")
                             .font(.headline)
                     } else {
-                        Label("New Rocket", systemImage: "airplane")
-                            .font(.headline)
+                        Label {
+                            Text(BoardText.setupTitle(family: device.boardFamily))
+                        } icon: {
+                            DeviceTypeIcon(kind: .board, symbolFont: .headline)
+                        }
+                        .font(.headline)
                     }
 
                     Text("Hardware ID: \(device.unitID)")
@@ -61,11 +70,11 @@ struct DeviceProvisioningSheet: View {
                 }
 
                 if !device.isBaseStation {
-                    Section(header: Text("Rocket ID"),
-                            footer: Text(rocketIDFooter)) {
+                    Section(header: Text("Board ID"),
+                            footer: Text(boardIDFooter)) {
                         Stepper("ID: \(rocketIDInput)", value: $rocketIDInput, in: 1...254)
                         if takenRocketIDs.contains(UInt8(clamping: rocketIDInput)) {
-                            Label("Another rocket on this network uses ID \(rocketIDInput)",
+                            Label("Another board on this network uses ID \(rocketIDInput)",
                                   systemImage: "exclamationmark.triangle.fill")
                                 .font(.caption)
                                 .foregroundColor(.orange)
@@ -74,13 +83,28 @@ struct DeviceProvisioningSheet: View {
                 }
 
                 if !device.isBaseStation {
-                    RocketChoiceSection(choice: $rocketChoice, newName: $newRocketName)
+                    RocketChoiceSection(choice: $rocketChoice, newName: $newRocketName,
+                                        board: BoardToMove(device))
                 }
 
                 // #150: Network section restored — the firmware persists
                 // nid across reboots now (with a one-time migration that
                 // guards against the #133-era silent drift).
-                if networkID > 0 {
+                if isElsewhere {
+                    Section(header: Text("Network"),
+                            footer: Text(NetworkCopy.moveFooter(isBaseStation: device.isBaseStation,
+                                                                from: Int(device.networkID)))) {
+                        Picker("Network", selection: $moves) {
+                            Text("Choose…").tag(Bool?.none)
+                            Text(NetworkCopy.stay(id: Int(device.networkID))).tag(Bool?.some(false))
+                            Text(NetworkCopy.move(to: networkName, id: networkID)).tag(Bool?.some(true))
+                        }
+                        .onChange(of: moves) { _ in
+                            // One the user has typed stays.
+                            if rocketIDInput == proposedRocketID { proposeRocketID() }
+                        }
+                    }
+                } else if networkID > 0 {
                     Section(header: Text("Network"),
                             footer: Text("Saving puts this device on your network. "
                                          + NetworkCopy.sameNetworkExplainer)) {
@@ -105,7 +129,11 @@ struct DeviceProvisioningSheet: View {
                         }
                     }
                     .disabled(nameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                              || (!device.isBaseStation && !rocketChosen))
+                              || (isElsewhere && moves == nil)
+                              || (!device.isBaseStation
+                                  && !rocketChoice.isMade(newName: newRocketName, store: rockets)))
+                    // Not from where the centered text starts.
+                    .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
 
                     Button {
                         skipAndDismiss()
@@ -125,11 +153,7 @@ struct DeviceProvisioningSheet: View {
                 if !initialized {
                     // Pre-fill from device's current values
                     nameInput = device.unitName.isEmpty ? device.connectedDeviceName : device.unitName
-                    // Keep the rocket's own ID only while nobody else holds
-                    // it; two rockets under one ID interleave on the base
-                    // station and block each other's pyro commands.
-                    rocketIDInput = Int(KnownDeviceStore.provisioningRocketID(
-                        reported: device.rocketID, taken: takenRocketIDs))
+                    proposeRocketID()
                     newRocketName = nameInput
                     // A board already in a rocket (from before rockets, say)
                     // stays there unless changed; with no rockets at all, a
@@ -145,18 +169,24 @@ struct DeviceProvisioningSheet: View {
         }
     }
 
-    /// The network this rocket will be on once saved: the app's, which Save
-    /// pushes, else whatever the rocket already has.
-    private var rocketChosen: Bool {
-        switch rocketChoice {
-        case .unchosen: return false
-        case .new: return !newRocketName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        case .existing: return true
-        }
+    /// The board is on a network that is not the app's. Its base station and its
+    /// owner's other boards are there, so Save does not move it unasked.
+    private var isElsewhere: Bool {
+        networkID > 0 && device.networkID > 0 && Int(device.networkID) != networkID
     }
 
+    /// The network this board will be on once saved: the app's, which Save
+    /// pushes, else whatever the board already has.
     private var targetNetworkID: UInt8 {
-        networkID > 0 ? UInt8(clamping: networkID) : device.networkID
+        networkID > 0 && (!isElsewhere || moves == true) ? UInt8(clamping: networkID) : device.networkID
+    }
+
+    /// Keep the board's own ID only while nobody else holds it; two boards under
+    /// one ID interleave on the base station and block each other's pyro commands.
+    private func proposeRocketID() {
+        proposedRocketID = Int(KnownDeviceStore.provisioningRocketID(
+            reported: device.rocketID, taken: takenRocketIDs))
+        rocketIDInput = proposedRocketID
     }
 
     private var takenRocketIDs: Set<UInt8> {
@@ -164,8 +194,8 @@ struct DeviceProvisioningSheet: View {
             ?? store.rocketIDsInUse(networkID: targetNetworkID, excluding: device.unitID)
     }
 
-    private var rocketIDFooter: String {
-        "1–254, unique within your network. With transmit slots on, each rocket gets its own slot."
+    private var boardIDFooter: String {
+        "1–254, unique within your network."
     }
 
     private func saveAndDismiss() {
@@ -180,7 +210,7 @@ struct DeviceProvisioningSheet: View {
         // #150: push the network ID (cmd 41) — the firmware persists it in
         // identity NVS across reboots now, so the push is durable.  The
         // Settings Network section verifies via the device's readback.
-        if networkID > 0 {
+        if networkID > 0, !isElsewhere || moves == true {
             store.setNetworkID(UInt8(clamping: networkID), for: device.unitID, pusher: device)
         }
 
@@ -192,6 +222,7 @@ struct DeviceProvisioningSheet: View {
         if !device.isBaseStation {
             rocketChoice.apply(unitID: device.unitID, newName: newRocketName, store: rockets)
         }
+        fleet?.boardWasSetUp(device)
         dismiss()
     }
 
@@ -201,9 +232,9 @@ struct DeviceProvisioningSheet: View {
     private func skipAndDismiss() {
         store.markProvisioned(device.unitID)
         if !device.isBaseStation, rockets.rocketOfBoard(device.unitID) == nil {
-            let name = device.unitName.isEmpty ? "Rocket \(device.unitID.suffix(4))" : device.unitName
-            RocketChoice.new.apply(unitID: device.unitID, newName: name, store: rockets)
+            RocketChoice.new.apply(unitID: device.unitID, newName: BoardToMove(device).rocketName, store: rockets)
         }
+        fleet?.boardWasSetUp(device)
         dismiss()
     }
 }

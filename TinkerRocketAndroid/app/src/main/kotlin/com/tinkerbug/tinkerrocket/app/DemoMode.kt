@@ -97,6 +97,8 @@ private class DemoTransportFactory(
         // Transmit slots, on as the firmware ships (#1676 item 7): the virtual
         // base station reports "lts" and answers cmd 82, as iOS's does.
         fw.txSlots = true
+        // Its rockets follow it to another frequency, as on iOS.
+        fw.loraMoveMs = 1_500
         // A real downloadable flight log: the emitter's synthetic golden
         // flight, bundled from the corpus as an asset.
         runCatching {

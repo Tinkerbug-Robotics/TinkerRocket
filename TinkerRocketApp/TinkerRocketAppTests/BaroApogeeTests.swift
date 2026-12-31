@@ -118,6 +118,17 @@ final class BaroApogeeTests: XCTestCase {
         XCTAssertEqual(BaroApogee.charges(nonSensor: ns, ascentChannels: []), [4_800_000])
     }
 
+    /// The report takes the accelerometer's charge only if it came before the
+    /// first recovery channel's fire: after it, it is the parachute's jerk.
+    func testAMotorsOwnChargeCountsIfItCameFirst() throws {
+        let main = [try nonSensor(40_200_000, pyroStatus: 0x02)]   // ch1 fired at 40 s
+        XCTAssertEqual(BaroApogee.charges(nonSensor: main, ascentChannels: [], motorEjection: 12_000_000),
+                       [12_000_000, 40_000_000])
+        XCTAssertEqual(BaroApogee.charges(nonSensor: main, ascentChannels: [], motorEjection: 41_000_000), [40_000_000])
+        XCTAssertEqual(BaroApogee.charges(nonSensor: main, ascentChannels: [1], motorEjection: 41_000_000), [41_000_000])
+        XCTAssertEqual(BaroApogee.charges(nonSensor: [], ascentChannels: [], motorEjection: 12_000_000), [12_000_000])
+    }
+
     // MARK: - The max
 
     func testTheChargePulseIsCutOut() throws {

@@ -3,8 +3,10 @@
 #include <stdint.h>
 
 #include "RocketComputerTypes.h"
+#include "pyro_sequence_policy.h"
 
-// #1716: the FC reads the four continuity pins once a second on the pad.
+// #1716: the FC reads the four continuity pins once a second on the pad, and
+// again after landing (#2157).
 //
 // Before this the FC read them on two occasions outside a fire: the
 // READY -> PRELAUNCH edge (pyroPrelaunchContTest) and the app's Test
@@ -16,8 +18,8 @@
 //
 // On every board but V5 the continuity divider runs from the FC's own supply,
 // so a read is a bare pin read with the arm down. main.cpp reads the pins
-// every kPeriodMs in READY and PRELAUNCH, and a reading replaces the reported
-// one only after kAgree reads in a row agree on it, so one spike on a pin
+// every kPeriodMs in READY, PRELAUNCH and LANDED, and a reading replaces the
+// reported one only after kAgree reads in a row agree, so one spike on a pin
 // (the 2026-08-05 pre-fab review flagged buzzer and SPI lines routed beside
 // the continuity traces; not measured) cannot flip a channel. With kAgree 2 a
 // change shows within 1 to 2 s.
@@ -26,15 +28,33 @@
 // cont_known), so the two one-shot reads still land at once, and the pad
 // reader carries on from whatever they found.
 //
+// After a channel has fired (#2157, owner 2026-12-28). A ground test leaves its
+// channel Done until the next launch or a restart, and a simulated flight
+// leaves every channel it stepped through Done. The reader used to stop for
+// ALL four channels as soon as one had left Idle, so a lead pulled out after a
+// ground test kept showing continuity. A Done channel's pulse is over and its
+// pins are at rest, so it reads like an Idle one: open once its e-match has
+// burned, closed again when a new one goes in. The first read can come within
+// milliseconds of the pulse, on a sense node still settling. A change needs a
+// second read that agrees, and the test fire ends by resetting the runs
+// (main.cpp), so that second read is never one from before the pulse. It comes
+// about 0.8 s after the pulse at the soonest: a period, less the settle and
+// pulse the loop spent on the fire.
+//
+// After landing (#2157). A charge that did not fire is what the person walking
+// up needs to know about, and the reading used to stay as it was in flight.
+// The post-flight lockout (#317) holds the arm down. A bare read never raises
+// it, so the lockout is no reason not to read.
+//
 // Not read:
-//   - outside READY and PRELAUNCH. In flight the ArmSettle read refreshes a
-//     channel as it fires; after landing the reading stays as it was.
+//   - outside READY, PRELAUNCH and LANDED. In flight the ArmSettle read
+//     refreshes a channel as it fires.
 //   - on a board whose continuity reads only with the arm up (V5,
 //     PYRO_CONT_NEEDS_ARM): the reader would raise the arm once a second.
 //     That board keeps the PRELAUNCH read and Test Continuity.
-//   - after the post-flight lockout (#317).
-//   - while the arm is up or a channel has left Idle: a channel mid-pulse
-//     reads open whether or not its e-match is there (#1154 item 5).
+//   - while the arm is up or a channel is on its way to a pulse or in one
+//     (atRest): a channel mid-pulse reads open whether or not its e-match is
+//     there (#1154 item 5).
 //
 // Pure, so tests_cpp/test_pad_cont_policy.cpp can run it.
 
@@ -43,12 +63,18 @@ namespace PadCont {
 constexpr uint32_t kPeriodMs = 1000;   // owner 2026-12-07: continuity rarely changes
 constexpr uint8_t  kAgree    = 2;      // reads in a row that a change needs
 
-// May the reader read the pins on this pass?
-inline bool active(RocketState state, bool needs_arm, bool post_flight_lockout,
-                   bool arm_up, bool all_idle)
+// Nothing is driving this channel or about to. Any state added later pauses
+// the reader until it is listed here.
+inline bool atRest(PyroSequence::ChState s)
 {
-    if (needs_arm || post_flight_lockout || arm_up || !all_idle) return false;
-    return state == READY || state == PRELAUNCH;
+    return s == PyroSequence::ChState::Idle || s == PyroSequence::ChState::Done;
+}
+
+// May the reader read the pins on this pass?
+inline bool active(RocketState state, bool needs_arm, bool arm_up, bool all_at_rest)
+{
+    if (needs_arm || arm_up || !all_at_rest) return false;
+    return state == READY || state == PRELAUNCH || state == LANDED;
 }
 
 // Is a read due? The first pass after the reader starts reads at once.
@@ -64,8 +90,8 @@ struct Channel
     uint8_t run     = 0;       // how many in a row
 };
 
-// The reader stopped: a read from before the pause never counts toward a
-// change after it.
+// The reader stopped, or a test fire ran between two of its reads: a read from
+// before that never counts toward a change after it.
 inline void reset(Channel& ch)
 {
     ch.run = 0;

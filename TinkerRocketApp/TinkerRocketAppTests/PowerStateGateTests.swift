@@ -64,6 +64,48 @@ final class PowerStateGateTests: XCTestCase {
                        "next session's power state is unknown until its first frame")
     }
 
+    /// The board says nothing when it refuses: its frames tell.
+    @MainActor
+    func testPowerOff_isWatched() async {
+        let rocket = makeRocket()
+        var now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        rocket.nowProvider = { now }
+        rocket.isConnected = true
+        rocket.tapAnswersWrites = false
+        var sent: [Data] = []
+        rocket.commandTap = { command, payload in if command == 8 { sent.append(payload) } }
+        func state() -> PowerOffWatch.State { rocket.powerOff.state(at: now, transferring: rocket.isBusyWithFile) }
+        func pass(_ seconds: Double, fs: Int = 0x10) {
+            now += seconds
+            rocket.parseTelemetryData(frame(fs: fs))
+        }
+
+        pass(0)
+        rocket.beginPowerOff()
+        XCTAssertEqual(sent, [Data([0])])
+        XCTAssertEqual(state(), .waiting)
+        rocket.commandWriteAnswered()
+        for _ in 0..<2 { pass(1) }
+        XCTAssertEqual(state(), .waiting)
+        pass(1)
+        XCTAssertEqual(state(), .refused)
+
+        rocket.beginPowerOff()
+        rocket.commandWriteAnswered()
+        pass(1, fs: 0)
+        XCTAssertEqual(state(), .idle, "the power is off")
+
+        rocket.beginPowerOff()
+        rocket.commandWriteAnswered(failed: true)
+        XCTAssertEqual(state(), .refused, "it did not get there")
+        rocket.onDisconnect()
+        XCTAssertEqual(state(), .idle)
+
+        // A firmware update's own power commands are its business.
+        rocket.sendPowerState(railOn: false)
+        XCTAssertEqual(state(), .idle)
+    }
+
     func testGarbageFrame_DoesNotConfirm() {
         let rocket = makeRocket()
         rocket.parseTelemetryData("not json".data(using: .utf8)!)

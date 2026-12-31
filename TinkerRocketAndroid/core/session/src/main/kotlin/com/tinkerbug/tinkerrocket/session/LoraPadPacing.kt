@@ -2,6 +2,7 @@ package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.RocketConfig
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
+import kotlin.math.abs
 
 /**
  * How far apart a relayed rocket's frames come while it is on the ground in a
@@ -22,7 +23,7 @@ public object LoraPadPacing {
     // ── Firmware constants ──────────────────────────────────────────────
 
     public const val FAST_FRAME_BYTES: Int = 55        // SIZE_OF_LORA_FAST
-    public const val SLOW_FRAME_BYTES: Int = 24        // SIZE_OF_LORA_SLOW
+    public const val SLOW_FRAME_BYTES: Int = 27        // SIZE_OF_LORA_SLOW
     public const val PREAMBLE_SYMBOLS: Int = 12        // LORA_TELEM_PREAMBLE_SYMS
     public const val TX_RATE_HZ: Int = 2               // LORA_TX_RATE_HZ
     public const val FLIGHT_RESERVE_S: Int = 300       // LORA_DUTY_FLIGHT_RESERVE_S
@@ -43,6 +44,13 @@ public object LoraPadPacing {
     // ── The firmware's arithmetic ───────────────────────────────────────
 
     /**
+     * Whether the radios use the low data rate mode at a setting, which makes
+     * frames longer: the firmware's `loraLowDataRate` (LoraLowDataRate.h).
+     */
+    internal fun lowDataRate(sf: Int, bwKHz: Float): Boolean =
+        (1 shl sf).toFloat() / bwKHz >= 16f || (sf == 10 && abs(bwKHz - 250f) < 0.5f)
+
+    /**
      * Semtech AN1200.13 time on air, as `loraTimeOnAirMs` computes it, in
      * 32-bit float so the rounding matches. [cr] is 5..8 for 4/5..4/8.
      */
@@ -58,7 +66,7 @@ public object LoraPadPacing {
         val crIdx = (cr - 4).coerceIn(1, 4)
         val tsMs = (1 shl s).toFloat() / bw
         val preambleMs = (preambleSymbols.toFloat() + 4.25f) * tsMs
-        val de = if (tsMs >= 16f) 1 else 0
+        val de = if (lowDataRate(s, bw)) 1 else 0
         val num = 8 * payloadLen - 4 * s + 28 + 16
         val den = 4 * (s - 2 * de)
         var nPayload = 0
@@ -198,11 +206,4 @@ public object LoraPadPacing {
         return lastNext.replaceFirstChar { it.uppercaseChar() } +
             ". $limit spaces packets while the rocket is on the ground."
     }
-
-    /**
-     * The one line on a fleet card: "Packets every ~41 s on the ground: last
-     * 12 s ago, next in about 29 s".
-     */
-    public fun cardLine(ageMs: Long, gapMs: Long): String =
-        "Packets every ${gapText(gapMs)} on the ground: ${lastNextText(ageMs, gapMs)}"
 }

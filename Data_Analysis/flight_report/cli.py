@@ -12,7 +12,7 @@ matplotlib.use("Agg")  # render off-screen; no display required
 import matplotlib.pyplot as plt
 plt.rcParams["figure.max_open_warning"] = 0  # we batch ~30 figures intentionally
 
-from . import catalog
+from . import catalog, flight_file
 from .discover import DEFAULT_DISCOVERY_ROOT, discover, filter_flights
 from .flight import Flight
 from .registry import LEVEL_FLIGHT, modules_for, run_module
@@ -24,10 +24,13 @@ _LEVEL_SUFFIX = {LEVEL_FLIGHT: "_report.html"}
 
 def _out_path_for(flight: Flight, out: Path | None, level: str) -> Path:
     suffix = _LEVEL_SUFFIX[level]
+    # A flight file's report goes beside the flight file: its .bin is in a
+    # folder that goes away with the run.
+    given = flight.source_path
     if out is None:
-        return flight.bin_path.with_name(f"{flight.bin_path.stem}{suffix}")
+        return given.with_name(f"{given.stem}{suffix}")
     if out.is_dir() or (not out.exists() and out.suffix == ""):
-        return out / f"{flight.bin_path.stem}{suffix}"
+        return out / f"{given.stem}{suffix}"
     # An explicit filename names the first report; the other gets a sibling.
     if level == LEVEL_FLIGHT:
         return out
@@ -36,7 +39,7 @@ def _out_path_for(flight: Flight, out: Path | None, level: str) -> Path:
 
 def _process_one(flight: Flight, out: Path | None, levels: list[str]) -> list[Path]:
     """Run one flight. `levels` is a list for historical reasons — there is one."""
-    print(f"  Parsing: {flight.bin_path}")
+    print(f"  Parsing: {flight.source_path}")
     t0 = time.time()
     flight.load()
     print(f"    parsed in {time.time()-t0:.1f}s — {flight.stats.get('total_frames', 0):,} frames")
@@ -73,7 +76,8 @@ def main(argv: list[str] | None = None) -> int:
         "path",
         nargs="?",
         default=None,
-        help=f"File or directory. Default: {DEFAULT_DISCOVERY_ROOT}",
+        help=f"A flight's .bin, a flight file (.trflight), or a directory of them. "
+             f"Default: {DEFAULT_DISCOVERY_ROOT}",
     )
     p_run.add_argument(
         "--out",
@@ -102,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     # firmware version did not write. Greps, and pastes into an issue.
     p_fields = sub.add_parser(
         "fields", help="List every channel in one flight, with provenance.")
-    p_fields.add_argument("path", help="A flight_*.bin file.")
+    p_fields.add_argument("path", help="A flight_*.bin file or a flight file (.trflight).")
     p_fields.add_argument("--json", action="store_true",
                           help="Machine-readable output instead of the text block.")
 
@@ -113,7 +117,11 @@ def main(argv: list[str] | None = None) -> int:
         if not bin_path.is_file():
             print(f"Not a file: {bin_path}", file=sys.stderr)
             return 1
-        flight = Flight.from_bin(bin_path)
+        try:
+            flight = Flight.from_path(bin_path)
+        except flight_file.FlightFileError as e:
+            print(f"{bin_path}: {e}", file=sys.stderr)
+            return 1
         flight.load()
         cat = catalog.build(flight)
         if args.json:
@@ -145,17 +153,21 @@ def main(argv: list[str] | None = None) -> int:
             print(catalog.format_text(cat))
         return 0
 
-    if args.cmd == "list":
+    try:
         flights = filter_flights(discover(args.path))
+    except flight_file.FlightFileError as e:
+        print(f"{args.path}: {e}", file=sys.stderr)
+        return 1
+
+    if args.cmd == "list":
         for f in flights:
-            print(f"{f.bin_path}")
+            print(f"{f.source_path}")
         print(f"\n{len(flights)} flight(s) found.")
         return 0
 
-    flights = filter_flights(discover(args.path))
     if not flights:
-        print(f"No flight_*.bin files found under {args.path or DEFAULT_DISCOVERY_ROOT}",
-              file=sys.stderr)
+        print(f"No flight_*.bin or {flight_file.EXTENSION} files found under "
+              f"{args.path or DEFAULT_DISCOVERY_ROOT}", file=sys.stderr)
         return 1
 
     if args.limit:

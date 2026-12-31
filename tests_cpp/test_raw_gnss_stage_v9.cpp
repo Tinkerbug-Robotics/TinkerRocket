@@ -1239,6 +1239,54 @@ TEST(RawGnssRowBudget, APlaceIsNotForARowWithNothingToFuse)
     EXPECT_EQ(st.stats().l5_left_out, 0u);
 }
 
+TEST(RawGnssRowBudget, BothBandsDopplersLoseTheTropospheresRateInAClimb)
+{
+    // the Beetle V3's stage (12 satellites, 12 rows, the cheaper build) with
+    // the troposphere's rate on (Config::tropo_rate): up or down, every row's
+    // Doppler, the L5 band's as the L1 band's, loses the zenith delay's rate
+    // over the sine of its own satellite's elevation, and no code moves. Off,
+    // the same climb changes nothing.
+    Sky s = sky(6);
+    ASSERT_EQ(s.e.epoch.n, 6);
+    addL5(s.e, 40.0f);
+    const double lla[3] = {kRxLla[0], kRxLla[1], 300.0};
+    double r[3];
+    geo_to_ecef(lla[0], lla[1], lla[2], r);
+    for (const bool on : {true, false})
+        for (const float up : {600.0f, 100.0f, -30.0f})
+        {
+            SCOPED_TRACE(testing::Message() << (on ? "on, " : "off, ") << up << " m/s up");
+            RawGnssMeasStage::Config c = budgetCfg(12, 12, true);
+            c.meas.tropo_rate = on;
+            RawGnssMeasStage climbing(c), still(c);
+            addAll(climbing, s);
+            addAll(still, s);
+            gnss_raw::ShadowNav nav = navAt(lla);
+            nav.vel_ned[2] = -up;
+            BuiltEpoch a, b;
+            ASSERT_TRUE(climbing.offer(s.e, nav, a));
+            ASSERT_TRUE(still.offer(s.e, navAt(lla), b));
+            ASSERT_EQ(a.n, 12);
+            ASSERT_EQ(b.n, 12);
+            EXPECT_EQ(rowsOf(a, gnss_raw::kBandL1).size(), 6u);
+            EXPECT_EQ(rowsOf(a, gnss_raw::kBandL5).size(), 6u);
+            const double rate_z = tropo_zenith_gradient(lla[0], lla[2]) * up;   // up, the delay thins
+            for (int i = 0; i < a.n; ++i)
+            {
+                const gnss_raw::RawMeas& m = a.meas[i];
+                SCOPED_TRACE(testing::Message() << "sat " << int(m.sys) << ":" << int(m.prn) << " band " << int(m.band));
+                double los[3], az = 0.0, el = 0.0;
+                for (int k = 0; k < 3; ++k)
+                    los[k] = m.sat_pos[k] - r[k];
+                gnss_az_el(lla[0], lla[1], los, &az, &el);
+                const double want = on ? -rate_z / std::sin(el) : 0.0;
+                ASSERT_TRUE(m.has_rr);
+                EXPECT_NEAR(m.rr - b.meas[i].rr, want, 1e-3 * std::fabs(want) + 1e-9);
+                EXPECT_EQ(m.pr, b.meas[i].pr);
+            }
+        }
+}
+
 TEST(RawGnssRowBudget, AfterAGapTheL1BandsOrbitsAreSolvedFirst)
 {
     // the flown build: orbits kept 5 s, four solved an epoch once the filter

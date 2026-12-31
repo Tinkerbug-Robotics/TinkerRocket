@@ -72,6 +72,15 @@ class UnitFormatterTest {
     }
 
     @Test
+    fun `a pyro channel's trigger has its altitude in the display unit, with no space`() {
+        assertEquals("150m AGL on descent", UnitFormatter.pyroTrigger(1, 150f, UnitSystem.METRIC))
+        assertEquals("492ft AGL on descent", UnitFormatter.pyroTrigger(1, 150f, UnitSystem.IMPERIAL))
+        // A time is one in either.
+        assertEquals("2.5s after apogee", UnitFormatter.pyroTrigger(0, 2.5f, UnitSystem.IMPERIAL))
+        assertEquals("0.75s after launch", UnitFormatter.pyroTrigger(2, 0.75f, UnitSystem.METRIC))
+    }
+
+    @Test
     fun `speedValue round-trips through the display unit (#1073)`() {
         val m = UnitSystem.METRIC
         val i = UnitSystem.IMPERIAL
@@ -86,5 +95,23 @@ class UnitFormatterTest {
         val storedMps = UnitFormatter.speedToMps(
             UnitFormatter.speedValue(7.3, i), i)
         assertEquals(7.3, storedMps, 0.0001)
+    }
+
+    /** iOS UnitFormatterTests, "Chart column conversion". */
+    @Test
+    fun `a chart's column follows the units, with its name`() {
+        fun check(column: String, value: Double, label: String, converted: Double) {
+            val (name, values) = UnitFormatter.convertSeries(column, listOf(value), UnitSystem.IMPERIAL)
+            assertEquals(label, name)
+            assertEquals(converted, values.single(), 1e-3)
+            assertEquals(column to listOf(value), UnitFormatter.convertSeries(column, listOf(value), UnitSystem.METRIC))
+        }
+        check("Pressure Altitude (m)", 100.0, "Pressure Altitude (ft)", 328.084)
+        check("Velocity Up (m/s)", 10.0, "Velocity Up (ft/s)", 32.8084)
+        check("Low-G Acceleration X (m/s2)", 9.80665, "Low-G Acceleration X (g)", 1.0)
+        check("Barometer Temperature (C)", 100.0, "Barometer Temperature (°F)", 212.0)
+        for (same in listOf("Roll (deg)", "Gyro X (deg/s)", "State of Charge (%)", "Voltage (V)", "Pressure (Pa)", "pressure_alt")) {
+            check(same, 42.0, same, 42.0)
+        }
     }
 }

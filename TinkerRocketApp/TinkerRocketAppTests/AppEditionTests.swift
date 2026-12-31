@@ -151,8 +151,13 @@ final class AppEditionTests: XCTestCase {
                                           provisionedBoard: "v10", edition: .store))
     }
 
-    func testStoreCatalogOffersEveryBaseStation() {
-        XCTAssertEqual(Set(boards("base_station", .store)), Set(["v3", "v4", "v5"]))
+    func testBothCatalogsOfferABaseStationItsOwnImage() {
+        for edition in [AppEdition.store, .dev] {
+            for board in ["v3", "v4", "v5"] {
+                XCTAssertEqual(boards("base_station", edition, provisioned: board), [board])
+            }
+            XCTAssertEqual(boards("base_station", edition), [])
+        }
     }
 
     func testDevCatalogIsUnchanged() {
@@ -166,6 +171,19 @@ final class AppEditionTests: XCTestCase {
         XCTAssertEqual(MountingCopy.caption(manual: false, finControl: false), "Finds the nose axis from gravity on the pad.")
         XCTAssertTrue(MountingCopy.caption(manual: true, finControl: true).contains("fin clocking"))
         XCTAssertTrue(MountingCopy.caption(manual: false, finControl: true).contains("fin clocking"))
+    }
+
+    /// #2157, T08-S13: by the board that flew, and only names the picker has.
+    func testAFlightsChartLeavesOutWhatItsBoardDoesNotHave() {
+        let hidden = AppFeatures(edition: .dev, board: .beetle).hiddenChartColumns
+        XCTAssertEqual(hidden, ["Roll Command (deg)", "FC Flight Stabilization Enabled", "FC Guidance Enabled",
+                                "EKF Ticks", "EKF Shock Gate Trips"])
+        XCTAssertEqual(hidden.subtracting(FlightCSVData.columnGroups.flatMap(\.columns)), [])
+        for board in [BoardFamily.beetle, .mantis, nil] {
+            XCTAssertEqual(AppFeatures(edition: .store, board: board).hiddenChartColumns, hidden)
+        }
+        XCTAssertEqual(AppFeatures(edition: .dev, board: .mantis).hiddenChartColumns, [])
+        XCTAssertEqual(AppFeatures(edition: .dev, board: nil).hiddenChartColumns, [])
     }
 
     /// User 2026-11-30: no Rail Current card (camera and servo load) without

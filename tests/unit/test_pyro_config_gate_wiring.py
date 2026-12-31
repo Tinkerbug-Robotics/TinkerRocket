@@ -9,8 +9,10 @@ and the apps' copies of the rule live in Swift and Kotlin, so these tests read t
   pyroChannelHealth (BAD for an enabled channel that fails, whatever its continuity);
 - the OC's command 34 checks the frame before its cache, its NVS and the FC see it, and a refusal re-sends the
   readback; its boot load checks the stored record;
-- the apps' bounds equal the firmware's, the iOS dashboard sheet no longer sends an unparseable field as 0,
-  neither app sends a config the rocket would refuse, and the whole-profile push says so when it held one back.
+- the apps' bounds equal the firmware's, a pyro channel's page saves neither an unparseable field nor a trigger the
+  rocket would refuse (owner, 2026-12-28: nothing before Save), no screen of either app sends a pyro config (they edit
+  the rocket's settings, and the settings sync sends them), and the sync holds back one the rocket would refuse and
+  says so.
 """
 import os
 import re
@@ -24,16 +26,21 @@ OC_MAIN = os.path.join(IDF, "projects", "out_computer", "main", "main.cpp")
 IOS = os.path.join(ROOT, "TinkerRocketApp", "TinkerRocketApp")
 IOS_RULE = os.path.join(IOS, "Models", "PyroTriggerRule.swift")
 IOS_BLE = os.path.join(IOS, "Models", "BLEDevice.swift")
-IOS_DASH = os.path.join(IOS, "Views", "DashboardView.swift")
-IOS_SETTINGS = os.path.join(IOS, "Views", "SettingsView.swift")
+IOS_DRAFT = os.path.join(IOS, "Models", "PyroChannelDraft.swift")
+IOS_PAGE = os.path.join(IOS, "Views", "PyroChannelView.swift")
 IOS_SYNCER = os.path.join(IOS, "Models", "ActiveRocketSyncer.swift")
+IOS_LIMITS = os.path.join(IOS, "Models", "SettingsLimits.swift")
 KT = os.path.join(ROOT, "TinkerRocketAndroid")
 KT_RULE = os.path.join(KT, "core", "protocol", "src", "main", "kotlin", "com", "tinkerbug", "tinkerrocket",
                        "protocol", "PyroTriggerRule.kt")
 KT_SYNCER = os.path.join(KT, "core", "session", "src", "main", "kotlin", "com", "tinkerbug", "tinkerrocket",
                          "session", "ActiveRocketSyncer.kt")
-KT_SETTINGS = os.path.join(KT, "app", "src", "main", "kotlin", "com", "tinkerbug", "tinkerrocket", "app",
-                           "SettingsScreen.kt")
+KT_GROUPS = os.path.join(os.path.dirname(KT_SYNCER), "ConfigGroups.kt")
+KT_LIMITS = os.path.join(os.path.dirname(KT_SYNCER), "SettingsLimits.kt")
+KT_MAIN = [os.path.join(KT, "app", "src", "main"), os.path.join(KT, "core")]
+KT_DRAFT = os.path.join(os.path.dirname(KT_SYNCER), "PyroChannelDraft.kt")
+KT_PAGE = os.path.join(KT, "app", "src", "main", "kotlin", "com", "tinkerbug", "tinkerrocket", "app",
+                       "PyroChannelScreen.kt")
 
 
 def read(path):
@@ -61,6 +68,16 @@ def braced(src, at):
             if depth == 0:
                 return src[i:j + 1]
     raise AssertionError("unbalanced braces")
+
+
+def calls(roots, suffix, call):
+    """The source files under `roots`, tests aside, that have `call` in their code, by name."""
+    found = []
+    for root in roots:
+        for folder, dirs, names in os.walk(root):
+            dirs[:] = [d for d in dirs if d not in ("test", "androidTest", "build")]
+            found += [n for n in names if n.endswith(suffix) and call in code(read(os.path.join(folder, n)))]
+    return sorted(found)
 
 
 def between(src, start, end):
@@ -249,10 +266,10 @@ def test_the_deployment_detector_waits_for_apogee_on_a_flight_with_an_ascent_cha
     # #1881; and on every other flight, for a quiet coast (#1733). tr::deploymentWatching is host-tested in
     # tests_cpp/test_deployment_detector.cpp.
     assert "const bool apogee_called = kinematics.apogee_flag || pyro_apogee_detected;" in FC
-    assert ("const bool deploy_watch = tr::deploymentWatching(deployment_state, kDeployCfg, burnout_detected, "
+    assert ("const bool deploy_watch = tr::deploymentWatching(deployment_state, kDeployCfg, t_since_launch, burnout_detected, "
             "apogee_called, pyroAnyAscentEnabled(), accel_norm);") in FC
     assert ("config::DEPLOY_LAUNCH_LOCKOUT_MS, config::DEPLOY_COAST_QUIET_MS2, "
-            "config::DEPLOY_COAST_QUIET_COUNT, };") in FC
+            "config::DEPLOY_COAST_QUIET_HOLD_MS, };") in FC
     assert FC.count("tr::deploymentDetectStep(") == 1
 
 
@@ -378,69 +395,93 @@ def test_the_apps_ascent_bounds_are_the_firmwares():
 
 
 def test_ios_never_sends_an_unparseable_field_as_zero_nor_a_refused_config():
-    dash = code(read(IOS_DASH))
-    sheet = braced(dash, dash.index("struct PyroConfigSheet: View"))
-    assert "?? 0" not in sheet and "parseTriggerValue" not in sheet
-    assert 'Button("Save") { saveAndSend(); dismiss() } .disabled(!canSave)' in sheet
-    save = braced(sheet, sheet.index("func saveAndSend()"))
-    assert save.index("guard canSave else { return }") < save.index("let val = pendingValue ?? loadedValue")
-    settings = code(read(IOS_SETTINGS))
-    parse = braced(settings, settings.index("private func parsePyroValue("))
-    # Not a finite number: the stored value stays. A finite one the rocket refuses is stored, and held back below.
-    assert "PyroTriggerRule.valueToSend(" in parse and "?? fallback" in parse and "accepts" not in parse
-    apply = braced(settings, settings.index("private func applyPyroConfig()"))
-    stored = apply.index("updateProfile {")
-    assert stored < apply.index("reloadPyroValueStrings()") < \
-        apply.index("guard !PyroTriggerRule.anyRefused(channels) else { return }") < apply.index("showApplied($pyroApplied)")
+    # The page: what it would store is nothing while a field is no number, or while the rocket would refuse it.
+    draft = code(read(IOS_DRAFT))
+    channel = braced(draft, draft.index("var channel: PyroChannelConfig?"))
+    assert "??" not in channel
+    assert channel.index("guard enabled else { return c }") < \
+        channel.index("guard let value = valueToSend else { return nil }") < channel.index("c.value = value")
+    assert channel.endswith("return PyroTriggerRule.accepts(c) ? c : nil }")
+    assert "{ channel != nil && (hasChanges || !isSet) }" == braced(draft, draft.index("var canSave: Bool"))
+    # Only Save stores it.
+    page = code(read(IOS_PAGE))
+    save = braced(page, page.index("private func save()"))
+    assert save.index("let draft, draft.canSave, let edited = draft.channel, var channels else { return }") < \
+        save.index("channels[channel - 1] = edited") < \
+        save.index("store.edit(rocketId, own: [.pyro]) { $0.setPyroChannels(channels) }")
+    assert calls([os.path.join(IOS, "Views")], ".swift", ".setPyroChannels(") == ["PyroChannelView.swift"]
+    assert page.count(".setPyroChannels(") == 1
     rule = code(read(IOS_RULE))
     assert '.replacingOccurrences(of: ",", with: ".")' in braced(rule, rule.index("static func valueToSend("))
     ble = code(read(IOS_BLE))
     send = braced(ble, ble.index("func sendPyroConfig(channels:"))
     assert send.index("guard !PyroTriggerRule.anyRefused(channels) else { return false }") < \
         send.index("sendRawCommand(34, payload: payload)")
-    # The whole-profile push sends group by group (ActiveRocketSyncer.send, whose pyro case is the one
-    # sendPyroConfig and says whether it went), and says the pyro config did not go, rather than
-    # "Profile matches this rocket".
+    # Only the settings sync calls it.
+    assert calls([IOS], ".swift", ".sendPyroConfig(") == ["ActiveRocketSyncer.swift"]
     sync = code(read(IOS_SYNCER))
-    group_send = braced(sync, sync.index("static func send(_ group: ConfigGroup"))
-    assert "case .pyro: return device.sendPyroConfig(channels: pyroChannels(profile))" in group_send
-    assert sync.count("device.sendPyroConfig(") == 1
-    push = braced(sync, sync.index("func pushProfileToRocket()"))
-    held = push.index("if !pyroSent, let ch = PyroTriggerRule.firstRefused(pyro) { "
-                      "syncState = .failed(PyroTriggerRule.notSentText(channel: ch)) return }")
-    sent = push.index("for g in ConfigGroup.allCases where !Self.send(g, profile: profile, to: device) { "
-                      "if g == .pyro { pyroSent = false } }")
-    assert push.index("let pyro = Self.pyroChannels(profile)") < sent < held < push.index("self.syncState = .synced")
-    # The offline queue sent at connect (the rockets-and-devices branch) holds a refused pyro config back
-    # too: it stays owed and the state says it did not go.
-    queue = sync[sync.index("var heldPyroChannel: Int? = nil"):]
-    assert queue.index("let held = pending.filter { !Self.send($0, profile: probe, to: device) }") < \
-        queue.index("store.update(profile.id) { $0.pendingGroups = held.map(\\.rawValue) }") < \
-        queue.index("if let ch = heldPyroChannel { syncState = .failed(PyroTriggerRule.notSentText(channel: ch)) }")
+    assert sync.count(".sendPyroConfig(") == 1
+    packs = braced(sync, sync.index("static func send(_ group: ConfigGroup"))
+    assert "case .pyro: device.sendPyroConfig(channels: pyroChannels(profile))" in packs
+    # A refused group is skipped and stays owed...
+    owed = braced(sync, sync.index("private func send(_ applying: Set<ConfigGroup>"))
+    assert owed.index("if SettingsLimits.refuses(g, rocket) { continue }") < \
+        owed.index("Self.send(g, profile: rocket, to: device)") < owed.index("deliver(done, to: device, store: store)")
+    # ...and that, pyro before the rest, is the first thing the state says.
+    state = braced(sync, sync.index("private func state("))
+    assert state.index("if let refused = SettingsLimits.notSent(owed, rocket).first { "
+                       "return .failed(refused.why) }") < \
+        state.index("return .failed(Self.heldText)") < state.index("return .waitingForPower(groups)") < \
+        state.index("return owed.isEmpty ? .synced : .sending(groups)")
+    limits = code(read(IOS_LIMITS))
+    refused = braced(limits, limits.index("static func notSent("))
+    assert refused.index("ordered(groups.intersection([.pyro])) + ConfigGroup.ordered(groups.subtracting([.pyro]))") < \
+        refused.index("notSentText(group, settings).map { NotSent(group: group, why: $0) }")
+    assert "{ notSentText(group, settings) != nil }" == braced(limits, limits.index("static func refuses("))
+    assert ("if group == .pyro { return PyroTriggerRule.firstRefused(ActiveRocketSyncer.pyroChannels(settings)) "
+            ".map { PyroTriggerRule.notSentText(channel: $0) } }") in \
+        braced(limits, limits.index("static func notSentText("))
 
 
 def test_android_never_stores_a_nan_entry_nor_sends_a_refused_config():
+    # One function packs every settings group, and has no frame for one the rocket would refuse.
+    assert calls(KT_MAIN, ".kt", "Commands.pyroConfig(") == ["ConfigGroups.kt"]
+    groups = code(read(KT_GROUPS))
+    assert ("fun frame(g: ConfigGroup, p: RocketProfile): ByteArray? = "
+            "if (SettingsLimits.refuses(g, p)) null else command(g, p)") in groups
+    pack = braced(groups, groups.index("private fun command(g: ConfigGroup, p: RocketProfile): ByteArray? = when (g)"))
+    assert "ConfigGroup.PYRO -> Commands.pyroConfig(p.pyroChannels)" in pack
+    assert groups.count("Commands.pyroConfig(") == 1 and groups.count("command(g") == 2
+    limits = code(read(KT_LIMITS))
+    assert "PyroTriggerRule.firstRefused(settings.pyroChannels)?.let(PyroTriggerRule::notSentText)" in \
+        braced(limits, limits.index("fun notSentText("))
+    # A group without a frame is skipped and stays owed...
     syncer = code(read(KT_SYNCER))
-    push = syncer[syncer.index("ConfigGroup.PYRO -> {"):]
-    hold = push.index("if (!PyroTriggerRule.anyRefused(channels)) {")
-    assert hold < push.index("s.sendCommandFrame(Commands.pyroConfig(channels))") < \
-        push.index("s.mirrorPyroConfig(channels)")
-    assert syncer.count("Commands.pyroConfig(") == 1
-    whole = syncer[syncer.index("public fun pushProfileToRocket()"):]
-    held = whole.index("PyroTriggerRule.firstRefused(pyroChannels(profile))?.let { "
-                       "_syncState.value = SyncState.Failed(PyroTriggerRule.notSentText(it)) return }")
-    assert held < whole.index("_syncState.value = SyncState.Synced")
-    # The offline queue sent at connect holds a refused pyro config back, keeps it owed, and says so.
-    queue = syncer[syncer.index("var heldPyroChannel: Int? = null"):]
-    assert queue.index("heldPyroChannel = PyroTriggerRule.firstRefused(pyroChannels(sendFrom))") < \
-        queue.index("st.update(profile.id) { it.copy(pendingGroups = listOf(ConfigGroup.PYRO.storedName)) }") < \
-        queue.index("heldPyroChannel?.let { _syncState.value = SyncState.Failed(PyroTriggerRule.notSentText(it)) }")
-    settings = code(read(KT_SETTINGS))
-    # The label is the rule's: "Min time" while delay until is on (owner 2026-12-06).
-    field = settings[settings.index('NumField(PyroTriggerRule.valueLabel(mode, untilTiltOn)'):]
-    field = field[:field.index("Text(")]
-    # Not a finite number: nothing stored. A finite one the rocket refuses is stored, and held back by the push.
-    assert "toFloatOrNull" not in field and "PyroTriggerRule.entry(s)?.let" in field and "accepts" not in field
+    send = braced(syncer, syncer.index("private fun send("))
+    assert send.index("val frame = ConfigGroups.frame(g, settings) ?: continue") < \
+        send.index("s.sendSettings(g, settings, frame)") < send.index("s.mirrorPyroConfig(settings.pyroChannels)")
+    # ...and that, pyro before the rest, is the first thing the state says.
+    state = braced(syncer, syncer.index("private fun stateOf("))
+    assert state.index("SettingsLimits.notSent(owed, settings).firstOrNull()"
+                       "?.let { return SyncState.Failed(it.why) }") < \
+        state.index("return SyncState.Failed(HELD_TEXT)") < state.index("SyncState.Synced")
+    assert ("(setOf(ConfigGroup.PYRO) + ConfigGroup.entries).filter { it in groups } "
+            ".mapNotNull { g -> notSentText(g, settings)?.let { NotSent(g, it) } }") in \
+        limits[limits.index("fun notSent("):]
+    # The page: what it would store is nothing while a field is no number, or while the rocket would refuse it.
+    draft = code(read(KT_DRAFT))
+    channel = braced(draft, draft.index("public val channel: PyroChannelConfig?"))
+    assert "value = valueToSend ?: return null)" in channel
+    assert channel.count("?:") == channel.count("?: return null") and "toFloatOrNull" not in draft
+    assert channel.endswith("return c.takeIf(PyroTriggerRule::accepts) }")
+    assert "public val canSave: Boolean get() = channel != null && (hasChanges || !isSet)" in draft
+    # Only Save stores it.
+    page = code(read(KT_PAGE))
+    save = braced(page, page.index("fun save()"))
+    assert save.index("it.canSave }?.channel ?: return") < \
+        save.index("store.edit(rocket, own = setOf(ConfigGroup.PYRO))") < save.index("s.withPyroChannels(")
+    assert calls([KT_MAIN[0]], ".kt", ".withPyroChannels(") == ["PyroChannelScreen.kt"]
+    assert page.count(".withPyroChannels(") == 1
     assert ".replace(',', '.')" in read(KT_RULE)
 
 

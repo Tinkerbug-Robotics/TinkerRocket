@@ -25,8 +25,15 @@ list(APPEND EXCLUDE_COMPONENTS TR_BLE_To_APP TR_LoRa_Comms TR_INA230)
 # (esp_app_desc.version), max 32 chars. Read at runtime via
 # esp_app_get_description()->version and reported as the "fw" field so the OTA
 # flow can verify the running FC image — the OC relays it up over BLE (#8 §7).
-# (Separate from the FW_GIT_SHA compile-def in main/CMakeLists.txt, which feeds
-# the per-flight settings snapshot.)
+#
+# The per-flight settings snapshot takes the same two answers: TR_FW_GIT_SHA
+# and TR_FW_GIT_DIRTY, set here, are what main/CMakeLists.txt compiles in as
+# FW_GIT_SHA and FW_GIT_DIRTY. Git is asked once, before project(), so an
+# image's version and its flights' settings cannot disagree. Until 2026-12-30
+# main/CMakeLists.txt asked again, after project() had run the component
+# manager; on the Tinker-Beetle that had just rewritten dependencies.lock (see
+# DEPENDENCIES_LOCK, below), so an image built from a clean tree had a clean
+# version and logged fw_dirty in every flight.
 execute_process(
     COMMAND git rev-parse --short HEAD
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
@@ -37,13 +44,27 @@ execute_process(
 if(NOT TR_GIT_SHA)
     set(TR_GIT_SHA "unknown")
 endif()
+set(TR_FW_GIT_SHA "${TR_GIT_SHA}")
+# `git diff`, not `git diff-index`: diff-index goes by a file's timestamp, and
+# calls a tracked file that was written back with the same content changed
+# until something refreshes the index. Any answer but "no difference" is
+# dirty, a git that cannot run included.
+#
+# Git is asked about tinkerrocket-idf alone (../.. from this folder). Nothing
+# outside it is compiled into an image, so uncommitted board files, app sources
+# or docs in the same checkout do not make an image dirty. Every firmware
+# project and every shared component is inside it, the private flight
+# stabilization submodule included, and a change to any of them does.
 execute_process(
-    COMMAND git diff-index --quiet HEAD --
+    COMMAND git diff --quiet HEAD -- ../..
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     RESULT_VARIABLE TR_GIT_DIRTY_CODE
     OUTPUT_QUIET ERROR_QUIET
 )
-if(NOT TR_GIT_DIRTY_CODE EQUAL 0)
+if(TR_GIT_DIRTY_CODE EQUAL 0)
+    set(TR_FW_GIT_DIRTY 0)
+else()
+    set(TR_FW_GIT_DIRTY 1)
     set(TR_GIT_SHA "${TR_GIT_SHA}-dirty")
 endif()
 string(TIMESTAMP TR_BUILD_DATE "%Y%m%d-%H%M" UTC)
@@ -268,7 +289,7 @@ endforeach()
 # floor, to watch the climb under an open sky), and the filter's slice of an
 # epoch's work a step in us (TR_BENCH_RAW_SLICE_US: the profile's 2500), and
 # the troposphere's rate off each Doppler (TR_BENCH_RAW_TROPO_RATE: 1 on, the
-# gnss-sdr-dev image's flight profile, 0 off). The
+# gnss-sdr-dev image's flight profile and the Tinker-Beetle V3's, 0 off). The
 # mosaic-only image flies the cheaper build, the shared geometry at 2 and the
 # Dopplers in pairs (ReceiverProfileApply.h applyMosaicFlightProfile, the
 # owner's 10/24 set): those three at 0 build the high-roll-only twin. Each
@@ -829,4 +850,19 @@ endif()
 set(SDKCONFIG "${CMAKE_BINARY_DIR}/sdkconfig")
 
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+# The Tinker-Beetle's flight computer has a lock file of its own. The component
+# manager writes the build's chip target into the lock at every configure, and
+# dependencies.lock is the ESP32-P4's: an M2 build rewrote that tracked file to
+# `target: esp32s3`, which left the checkout modified, so the next configure in
+# it (this project's or another's) was stamped -dirty, and this one's flights
+# said fw_dirty (see the version stamp, above). dependencies.lock.esp32s3 is
+# dependencies.lock with the other target and must stay so
+# (tests/unit/test_fw_dirty_stamp_wiring.py compares them). To change a
+# dependency, run `idf.py update-dependencies` from a P4 build folder, never
+# from build_m2: there it deletes dependencies.lock, writes none back and
+# leaves this board's lock as it was. Then write this board's lock from the
+# P4's (CONTRIBUTING.md has the line).
+if(TR_BOARD_M2)
+    idf_build_set_property(DEPENDENCIES_LOCK "dependencies.lock.esp32s3")
+endif()
 project(flight_computer)

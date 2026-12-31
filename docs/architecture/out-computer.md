@@ -154,10 +154,14 @@ type (which feeds LoRa and BLE) and, when logging is active, the flash logger.
 Two behaviors in this path are easy to misread as bugs:
 
 - **The DMA callback drops data on purpose.** While the phone is being served — a file
-  download, a listing, a delete — `i2s_ingest_paused` makes the callback return
-  immediately without touching the ring. FC sensor data during a phone transfer is
-  uninteresting (the rocket is not flying), and parsing it would compete with BLE and
-  flash for core 1. See `i2sRecvCallback`.
+  download, a listing, a delete — `i2s_ingest_paused` keeps the callback from touching
+  the ring. FC sensor data during a phone transfer is uninteresting while the rocket is
+  on the ground, and parsing it would compete with BLE and flash for core 1. The one
+  thing still read is the FC's state (#2157 E5, `phone_io_launch_watch.h`): the callback
+  copies the `NonSensorData` frames out of the buffers it drops, and three `INFLIGHT`
+  frames in a row end the transfer. `finishPhoneIO()` then resumes ingest and gives arm
+  consent. Without that, a launch during a download would get no `OC_ARM_EN` until the
+  file was sent, and no charge would fire on a Beetle or a V10. See `i2sRecvCallback`.
 - **The ring drops NEWEST, not oldest (#383).** `rxPush` refuses the incoming byte when
   the ring is full and never touches `rx_tail`: the parser advances `rx_tail` with a
   non-atomic read-modify-write, and the bulk-resync in `parseRxStream` reads the ring
@@ -208,7 +212,7 @@ commands snapshot their config payload at enqueue time (so a later push cannot c
 an in-flight one), a repeated command id replaces the queued payload in place rather
 than flooding the queue (self-applying settings sliders stay bounded), and pyro test
 commands jump to the front so a manual test keeps its immediacy instead of waiting
-behind a profile sync. The two halves of an on/off setting (roll control, the gain
+behind a settings sync. The two halves of an on/off setting (roll control, the gain
 schedule, flight stabilization and the camera) count as one command there (#1708): a tap takes the
 queued tap of that setting out, whichever half it was, and goes to the tail, so the FC
 gets the last choice after everything queued before it (a flight stabilization config carries an
@@ -221,11 +225,13 @@ their stop. One idle poll is served between commands so the FC's dedup
 filter sees a reset edge between back-to-back identical ids. A fourth quirk is from
 #1116: the two commands that end an FC OTA image session (finish, abort) have two slots
 held in reserve, because they are the FC's only way out of its flipped, slave-RX image
-mode and a queue full of a profile sync used to drop them. (The FC also times such a
+mode and a queue full of a settings sync used to drop them. (The FC also times such a
 session out on its own now, so a drop is no longer permanent — but still a failed update.)
 
-With the rail off the queue simply holds. Connecting and configuring before power-on
-works by design — the whole sync drains in order once the FC boots.
+With the rail off the queue simply holds, and drains in order once the FC boots. The
+apps do not count on that for a setting: a pulled battery empties the queue. They send
+one only while the FC runs, and go on owing it to the board until the FC has had the time
+to take it ([Rockets and devices](../plans/rockets-and-devices.md#when-a-board-connects-activerocketsyncer)).
 
 Two configs are checked here before they are queued, so a bad one never reaches the
 FC's NVS: the roll profile (#1115, `RollProfileGate.h`) and the pyro channel config
@@ -272,7 +278,7 @@ The config readback's roll control and gain schedule ("sen", "gs") are the FC's 
 nothing the OC sent for them is still on its way (#1708), and "sensrc" / "gssrc" say
 which copy it is ("fc" or "oc"). They used to be the OC's copy of the last command 14 /
 22 it relayed, so an FC that never got one, or applied a different one, read as the
-operator's choice, and both apps took it into the rocket's profile on connect. The FC's
+operator's choice, and both apps took it into the rocket's settings on connect. The FC's
 config report now ends with a byte carrying both as it flies them; it is still version
 6, told apart by its length (214 bytes), so an OC from before it, which reads the first
 213, still takes the rest of the report from an FC flashed on its own. A command the OC
@@ -282,7 +288,7 @@ arrives: confirmed if the report holds its value, given up if not (the FC refuse
 as a board with no servo pins does, never got it, or a later command undid it). Until
 then, and with the rail off or no report carrying the byte, the OC's copy answers
 (`roll_readback_policy.h`, after the antenna offset's rule). The apps take only "fc" into
-the profile. Nothing is sent back to an FC that has lost its setting: its default is
+the rocket's settings. Nothing is sent back to an FC that has lost its setting: its default is
 what it will fly, and the readback shows it, with a log line naming the difference.
 
 ## The flight log
@@ -344,6 +350,9 @@ every later deployment. A sim carries the flag from its Start on the pad, at lea
 before its launch, so ten frames (20 ms) cost a sim almost nothing. In two cases consent
 is up for nine frames while the FC dry-fires: an OC that joins a sim's flight in progress,
 and a sim whose flag a missed link error cleared in the last nine frames before launch.
+Each frame counts once: `processFrame`'s time filter drops the old frames the link sends
+again (#69, #468), and `Watch::fresh` does the same for the frames read during a phone
+transfer, which reach arm consent's latch by `servicePhoneIoTap` instead (#2157 E5).
 The OC's other readers of the flag (the stray-Stop gate, the blind-window check,
 telemetry) still act on one frame, and none of them changes consent or a deployment.
 
@@ -355,6 +364,27 @@ three in a row under 8.8 V. A flight is never refused (owner, 2026-12-22): a lau
 fires its channels whatever the pack reads, so a current monitor that goes wrong in the boost
 costs nothing. Above about 12 V that puts pyro parts past their ratings. Other boards still
 treat a reading over 9 V as a failed one.
+
+**The pack is judged by its type (`BatteryType.h`, BLE command 88, #2157).** The OC measures the
+pack, so it keeps the setting in its own NVS and the FC is not told. 0 is a LiPo or Li-ion pack,
+the default: green from 7.2 V, red under 7.0 V. 1 is LiFePO4: green from 6.5 V, red under 6.4 V,
+and amber over 7.4 V, which no such pack reaches at rest. A LiFePO4 pack rests at about 6.6 V for
+most of its charge, so it has no percentage: `"btp"` goes out in place of `"soc"`, and the charge
+field on the radio and in the log takes a value no percentage uses (-100). A board whose pack
+switch needs more than 6.5 V to turn on (`PACK_ON_V` in the board header: the Beetle V3, every
+Mantis) calls a LiFePO4 pack bad at any voltage, `"btp":2` and -101. The limits and the apps'
+texts are in `tests_cpp/fixtures/app_behavior/battery_types.json`, which the firmware and both
+apps are tested against. The setting comes back as `"bty"` in the `config_region` frame, -1 on a
+board nobody has set.
+
+**A forgotten LiPo is saved by switching the board off (`pack_sleep_policy.h`, #2157).** Only on a
+board whose own pack switch opens under 6.3 V (`PACK_OFF_V`), too low for a LiPo: the Beetle V4,
+which has no board header here yet. On every board that has one the code compiles to nothing. With
+the rail off, no phone, no USB host, no update and no flight left open, a LiPo that reads under
+6.4 V for a minute puts the OC into deep sleep with nothing set to wake it. The battery (and USB)
+has to come off and back on. It then stays awake for ten minutes at least and sends `"slp":1` in
+that time, so the app can say why the board was gone. An FC left on is not covered: it takes the
+pack down to the switch.
 
 **After a reset of the OC in flight, the FC's snapshot comes back from RTC memory or the
 cut-off flight's NAND tail (#1717).** A booting FC asks the OC for its flight snapshot
@@ -441,6 +471,17 @@ back `INFLIGHT`, and a fresh one would refill the budget. A launch that skipped 
 #1659 page turn, so its write can still pay a sector erase. An OC reset between the launch
 and the write, tens of milliseconds, still finds no `INFLIGHT` token.
 
+**Every log the rocket prepares has a flight ID, and it is the one the radio sends (#2210).**
+`TR_FlightLog` takes it in `prepareFlightLocked`, after any old flights were removed for room, from
+the index's save count (`radioFlightIdFor(index_.sequence() + 1)`), and stores it in the flight's
+index entry when the flight is finalized (`FlightIndexEntry.radio_flight_id`, two bytes that were
+spare). Until then it is in RAM only. So nothing is written to the chip for it, and the #1176 flight
+token is not involved. `buildLoRaPayload` puts `radioFlightId()` into every SLOW frame, and
+`flightlogBuildFileListJson` lists it. A flight the recovery scan puts back is listed with none, and
+so is one written from the MRAM ring after a dirty start (`clearRadioFlightId`): none of those bytes
+went out under the number their prepare took. What the number is for, and what a reader may and may
+not conclude from it, is in [Protocols](protocols.md).
+
 **A NAND that fails to mount at power-on is retried, on the ground only (#1228).**
 `initPeripherals()` brings the radio and the FC link up around a dead logger (#1132),
 so the storage row goes red instead of the whole downlink going dark — and the loop
@@ -460,7 +501,14 @@ Downlink runs at `LORA_TX_RATE_HZ` (2 Hz) — a packed telemetry payload with a
 two-byte `[network_id][rocket_id]` routing header. Between transmits the radio sits in
 receive mode for uplink commands from the base station, which are addressed and
 filtered by network and rocket id. While in `READY` or `PRELAUNCH` the OC also emits a
-name beacon so the base station can label it in the tracker.
+name beacon so the base station can label it in the tracker. The beacon carries the
+board's hardware ID behind the name, so the base station can tell the apps which board is
+on a rocket id (see [Base Station](base-station.md), "Receiving").
+
+Five of six frames are FAST ones, the sixth is SLOW and says, among other things, which charges
+fired and which flight this is (the flight ID, `flightlog.radioFlightId()`, #2210). After a firing the next two frames are SLOW ones, whatever their turn
+(`fired_first_policy.h`, #2157), and never more than two in a row, so that the position keeps every
+third frame while several channels fire. What that byte means is in [Protocols](protocols.md).
 
 Most of the LoRa code is not the happy path — it is recovery. Two mechanisms handle the
 case where the two ends disagree about what channel they are on:
@@ -471,7 +519,8 @@ case where the two ends disagree about what channel they are on:
   more than the scan range. Suppressed in flight. An uplink heard during a visit, other
   than a cmd 10, means the base station itself is on rendezvous (it restarted, and every
   power-on starts there), so the rocket makes rendezvous its session channel instead of
-  going back (`rocketAdoptRendezvousOnUplink`); a cmd 10 still names its own channel.
+  going back (`rocketAdoptRendezvousOnUplink`); a cmd 10 still names its own channel. On a
+  saved IREC channel there are no visits (`rocketStaysOnKeptChannel`): see below.
 - **Hop fallback** (#40/#41): the equivalent for the frequency-hopping mode.
 
 While hopping on a base station's transmit grid, a transmit pass that comes more than
@@ -481,6 +530,28 @@ only in a window around each grid point, so a frame that late is cut off anyway.
 hop bench of 2026-12-11 the flight log's pre-create at `PRELAUNCH` held the LoRa service
 405 ms, and the first start-of-hopping frame, sent that late, gave the base station a
 phase off the rocket's grid. On one channel a late frame still goes out.
+
+**Listening turns.** At the slowest hopping settings the rocket's frame uses up the airtime
+its channel may carry, so the base station had no room for a command. Outside `INFLIGHT`
+the rocket there sends two frames, then keeps silent for one turn and listens on that turn's
+channel (`loraHopNeedsListenTurns`, `loraHopListenTurnAfter` in `LoraHopSchedule.h`;
+`lora_slot_follow::skipTurn`). So the ground sees about 1.3 frames a second on the pad and
+after landing, and 2 in flight as at every other setting. The frame that is left out keeps
+its sequence number, and the hop position counts time, so nothing else moves. Once in 100
+frames the turn is left out, which keeps every channel in equal use. A rocket that launches
+sends in the listening turn it had announced. At SF10/BW250 the radios use LoRa's low
+data rate mode, because they drift while they cool in the silent turn and warm up after it
+(`LoraLowDataRate.h`).
+
+The frame before a listening turn names the channel of the next frame, two turns on, so the
+base station hears every frame even when its channel list differs from the rocket's. An
+older base station would misread that. So the rocket takes listening turns only if the base
+station that put it on its radio setting said that it knows them (`LORA_SESSION_BASE_LISTENS`,
+a flags byte behind the 11 bytes of cmd 10; older rockets ignore it). That is enough,
+because a rocket starts every power-on on the rendezvous preset and leaves it by cmd 10
+only. In return the slow frame's status byte says that the rocket takes them (bit 6). A second
+base station with older firmware that follows the same rocket has no say in this and can lose
+frames while the rocket is on the ground.
 
 The Beetle's on-board radio receives only while its receive enable (`L_RXEN`, GPIO42) is
 high. The board header names the pin and the radio driver switches it, high in receive and
@@ -514,6 +585,12 @@ in RTC memory (`lora_session_rtc`), because the lock re-latches on the first `IN
 frame and then refuses the cmd 10 that would move the rocket back. A normal boot wipes
 the record, so a restore only ever resumes a channel set since the last normal boot.
 
+**In IREC the assigned channel survives power-off (2026-12-28).** The rocket saves it (NVS
+`lregion`, key `kept`) on the first uplink it hears on the channel, not on a rendezvous
+visit and not in flight, starts on it from then on and stops the rendezvous visits. Until
+that uplink it keeps visiting, which is how a base station that rolled back finds it. Rules:
+`LoraKeptChannel.h`; the base station's side is in [Base Station](base-station.md).
+
 ### BLE
 
 The OC runs a GATT server and dispatches 52 commands from a flat `if (ble_cmd == N)`
@@ -545,7 +622,7 @@ The authoritative list is the dispatch chain itself. A few worth knowing:
 | Cmd | Effect | Rail |
 |---|---|---|
 | 1 | Toggle camera recording | off ok |
-| 2 | File list (paginated, 5/page) — answers `[]` with the rail off (log not initialised; logged, #1145) | on |
+| 2 | File list (paginated, 5/page) — answers `[]` with the rail off (log not initialised; logged, #1145). An entry of a flight with a flight ID ends in `"fid"` (#2210) | on |
 | 3 | Delete file — refused while `INFLIGHT`; refused with the rail off (log not initialised) | on |
 | 5, 6 | Simulation config, simulation start. Refused, and the app told: waited more than 2 s, and a start whose config did. Refused with a line on the console: `INFLIGHT` | on |
 | 7, 16, 25 | Stop the simulation, the ground test, the servo test. Never refused for their age | on |
@@ -556,7 +633,8 @@ The authoritative list is the dispatch chain itself. A few worth knowing:
 | 35, 36 | Pyro continuity test, pyro test fire. Refused, with the reason to the app ([Protocols](protocols.md#device--app--ble-gatt)): waited more than 2 s, `INFLIGHT`, rail off, and for a fire a pack above 2S voltage | on |
 | 40–42 | Set unit name / network id / rocket id | either |
 | 68 | "LoRa off" — mute/un-mute every LoRa transmit; refused mid-`INFLIGHT` | either |
-| 70–72 | OTA begin / finish / abort, handled inside `TR_BLE_To_APP` before the chain — the OC's own image (target 0) or relayed to the FC (target 1); a self-flash is refused while `INFLIGHT` (#1106), under the same silent-FC hold as cmd 8 | off ok (self); on (FC relay) |
+| 70–72 | OTA begin / finish / abort, handled inside `TR_BLE_To_APP` before the chain — the OC's own image (target 0) or relayed to the FC (target 1); either is refused while `INFLIGHT` (#1106) or while the pyro arm line is up (`pyro_armed`, `ota_veto_policy.h`, #2157), under the same silent-FC hold as cmd 8 | off ok (self); on (FC relay) |
+| 89–92 | The owner's code: proof, set owner, remove owner, set radio mark, handled inside `TR_BLE_To_APP` before the chain ([Protocols](protocols.md#device--app--ble-gatt)). Setting or removing is refused under the same hold as 70 | either |
 
 Connection parameters are policy, not default: the OC explicitly requests a slow
 interval (200 ms, latency 4) while the rail is off and a fast one (30 ms) for

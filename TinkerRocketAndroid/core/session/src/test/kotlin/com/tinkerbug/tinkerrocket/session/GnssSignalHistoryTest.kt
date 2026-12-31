@@ -139,7 +139,7 @@ class GnssSignalHistoryTest {
         assertEquals("No internet: connect to download the newest set.", GnssReadout.IONOSPHERE_OFFLINE_TEXT)
         assertNull(GnssReadout.ionosphereDownloadText(null, 17082))
         assertEquals(
-            "Downloaded the set of $d. A connected rocket gets it on its own.",
+            "Downloaded the set of $d. A connected board gets it on its own.",
             GnssReadout.ionosphereDownloadText(IonosphereDownload.Got(17082), 17082),
         )
         assertEquals(
@@ -156,13 +156,14 @@ class GnssSignalHistoryTest {
     fun thePageSaysWhatItHas() {
         var h = GnssSignalHistory()
         assertEquals("Satellites", GnssReadout.satellitesHeader(h))
-        assertEquals("No satellite report from the rocket yet.", GnssReadout.satellitesWaitingText(false))
+        assertEquals("No satellite report from the board yet.", GnssReadout.satellitesWaitingText(false))
         assertNull(GnssReadout.satellitesStaleText(h, 50.0))
         h = h.add(report(Triple(0, 12, 44), Triple(2, 7, 38)), 100.0)
         assertEquals("Satellites: 2", GnssReadout.satellitesHeader(h))
         assertNull(GnssReadout.satellitesStaleText(h, 103.0))
         assertEquals("Last report 12 s ago.", GnssReadout.satellitesStaleText(h, 112.4))
         assertEquals("No satellite has a signal.", GnssReadout.satellitesWaitingText(true))
+        assertEquals("This board's receiver runs no raw-GNSS filter.", GnssReadout.NO_SURVEY_TEXT)
     }
 
     @Test
@@ -198,8 +199,8 @@ class GnssSignalHistoryTest {
         val phone = Klobuchar(listOf(1, 2, 3, 4, 5, 6, 7, 8), 17083)
         assertEquals(
             listOf(
-                "Rocket uses: stored set, 0 days old",
-                "Rocket stores: set of ${PadCalReadout.date(17082)}",
+                "Board uses: stored set, 0 days old",
+                "Board stores: set of ${PadCalReadout.date(17082)}",
                 "This phone has: set of ${PadCalReadout.date(17083)}",
             ),
             GnssReadout.ionosphereRows(s, phone).map { it.text },

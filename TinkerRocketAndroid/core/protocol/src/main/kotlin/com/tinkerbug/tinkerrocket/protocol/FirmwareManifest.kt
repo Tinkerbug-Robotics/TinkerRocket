@@ -177,7 +177,8 @@ public data class FirmwareManifest(
  * field that separates a base station from an out computer, both ESP32-S3 with
  * byte-identical app slots.
  *
- * Board is a RANKING, not a filter, and the order is deliberate:
+ * For a rocket's computers, board is a RANKING, not a filter, and the order is
+ * deliberate:
  *  1. an image whose board matches what this board says it is
  *  2. an image with no board suffix at all, which applies everywhere
  *  3. everything else for the same project
@@ -187,9 +188,17 @@ public data class FirmwareManifest(
  * no way to flash anything — and the flash button still refuses a wrong
  * project, which is the case that actually matters.
  *
- * The one exception is the store edition, which supports the Beetle only: it
- * never offers another board's flight or out computer image
- * ([AppFeatures.offersFirmware]), so a customer cannot flash a Mantis build.
+ * For a base station, board IS a filter (2026-12-24). A release holds two
+ * base-station images, the Tinker-Base V1's (`v4`) and V2's (`v5`), and neither
+ * is for any other base station. Every base station built since 2026-09-10
+ * names its board in its version, and refuses another board's image itself
+ * (TR_OTA_Receiver), so a list of the others offers only flashes that fail. One
+ * that names no board is older than that check: it would take a wrong image,
+ * and the wrong image would then refuse the right one.
+ *
+ * The store edition supports the Beetle only: it never offers another board's
+ * flight or out computer image ([AppFeatures.offersFirmware]), so a customer
+ * cannot flash a Mantis build.
  */
 public object FirmwareCatalog {
 
@@ -203,6 +212,7 @@ public object FirmwareCatalog {
         return manifest.images
             .filter { it.project == expectedProject }
             .filter { AppFeatures.offersFirmware(it, edition) }
+            .filter { it.project != EspImage.PROJECT_BS || it.board == null || it.board == want }
             .sortedWith(
                 compareBy(
                     { img ->
@@ -239,8 +249,9 @@ public object FirmwareCatalog {
      * that ships exactly one build (radio_board, the mini's own) applies
      * everywhere by construction, and there is nothing to get wrong.
      *
-     * The full list is always still there for a deliberate choice — refusing
-     * to guess is not the same as refusing to show.
+     * For a rocket's computers the full list is always still there for a
+     * deliberate choice — refusing to guess is not the same as refusing to
+     * show.
      */
     public fun best(
         manifest: FirmwareManifest,
@@ -256,6 +267,33 @@ public object FirmwareCatalog {
         // first, which is a legitimate recommendation either way.
         if (want == null) return if (head.board == null) head else null
         return if (head.board == want || head.board == null) head else null
+    }
+
+    /**
+     * Why [forUnit] found nothing in this release, for the operator.
+     *
+     * A base station can find nothing in a release that does carry
+     * base-station images: they are other boards'. It is told that, and where
+     * its own image is, rather than that the release has none.
+     */
+    public fun nothingFor(
+        manifest: FirmwareManifest,
+        tag: String,
+        expectedProject: String,
+        board: String?,
+    ): String {
+        if (expectedProject != EspImage.PROJECT_BS ||
+            manifest.images.none { it.project == expectedProject }
+        ) {
+            return "Release $tag carries no $expectedProject image."
+        }
+        val b = board?.trim()?.lowercase()?.ifEmpty { null }
+            ?: return "This base station hasn't reported its board revision, so the app can't " +
+                "tell which image in release $tag fits it. If its firmware version isn't " +
+                "shown yet, wait for it and check again. Otherwise choose its .bin by hand."
+        return "Release $tag has no image for this base station (board $b). If it is a " +
+            "model that is no longer sold, its image is in a fw-legacy release on GitHub: " +
+            "download the .bin there, then choose it by hand."
     }
 
     /**

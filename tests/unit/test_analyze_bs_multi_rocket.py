@@ -31,7 +31,8 @@ def _frame(rid, seq, slow=False):
     size = bs_log.SIZE_OF_LORA_SLOW if slow else bs_log.SIZE_OF_LORA_FAST
     ftype = bs_log.LORA_FRAME_SLOW if slow else bs_log.LORA_FRAME_FAST
     b = bytearray(size)
-    ver_type = (bs_log.LORA_PROTO_VERSION << 4) | ftype
+    ver = bs_log.LORA_PROTO_VERSION if slow else bs_log.LORA_PROTO_VERSION_V7   # as a v8 rocket stamps them
+    ver_type = (ver << 4) | ftype
     b[0:7] = struct.pack(bs_log.FMT_LORA_HDR, 240, rid, 0xFF, seq & 0xFFFF, ver_type, 0x10)
     return bytes(b)
 
@@ -81,10 +82,12 @@ def _log(tmp_path, name, *streams, events=()):
 
 def test_time_on_air_matches_the_firmware_table():
     # The table in RocketComputerTypes.h: FAST 102 / SLOW 56 ms at SF8/BW250,
-    # FAST 345 ms at SF10 (pinned by test_rocket_computer_types.cpp).
+    # FAST 386 ms at SF10 (pinned by test_rocket_computer_types.cpp).
     assert amr.time_on_air_ms(55) == 102
     assert amr.time_on_air_ms(22) == 56
-    assert amr.time_on_air_ms(55, sf=10) == 345
+    assert amr.time_on_air_ms(55, sf=10) == 386          # the low data rate mode
+    assert amr.time_on_air_ms(55, sf=11, bw_khz=500.0) == 304   # without it
+    assert amr.time_on_air_ms(55, sf=9, bw_khz=125.0) == 366    # without it
 
 
 def test_three_slotted_rockets_have_no_loss_and_separate_phases(tmp_path):

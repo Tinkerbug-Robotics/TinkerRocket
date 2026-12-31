@@ -69,6 +69,41 @@ final class FlightCacheNamesTests: XCTestCase {
         XCTAssertEqual(titles, ["flight_3 · 9e8a1b2c", "flight_3 · a1cae150"])
     }
 
+    /// The newest flight first, by when it flew; one without a date in its name
+    /// goes by its download (T08-S6).
+    func testTheListGoesByWhenTheyFlew() throws {
+        func put(_ name: String, savedAt: TimeInterval) throws {
+            try self.put("t\n0\n", "CSVCache/\(name)")
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: savedAt)],
+                                                  ofItemAtPath: tempDir.appendingPathComponent("CSVCache/\(name)").path)
+        }
+        let day = 86_400.0, dec20 = 1_797_724_800.0   // 2026-12-20 00:00 UTC
+        // Downloaded in the order the board listed them, all a week later.
+        try put("flight_20261220_150000.csv", savedAt: dec20 + 7 * day)
+        try put("flight_20261221_150000.csv", savedAt: dec20 + 7 * day - 60)
+        try put("lora_20261220_145500.csv", savedAt: dec20 + 8 * day)
+        try put("lora_20261220_145500_rocket2.csv", savedAt: dec20 + 8 * day + 1)
+        try put("flight_3.csv", savedAt: dec20 + 1)
+        XCTAssertEqual(cache.listCachedFlights().map(\.name),
+                       ["flight_20261221_150000.csv", "flight_20261220_150000.csv", "lora_20261220_145500.csv",
+                        "lora_20261220_145500_rocket2.csv", "flight_3.csv"])
+    }
+
+    /// The board's list opens the phone's copy of the file it lists, and not
+    /// another unit's of the same name (T08-S7).
+    func testAListedFileFindsItsSavedCopy() throws {
+        _ = try cache.cacheBinary(at: try source("board A's flight"), for: "flight_3__a1cae150.bin")
+        try put("t\n0\n", "CSVCache/flight_3__a1cae150.csv")
+        try put("t\n0\n", "CSVCache/lora_003.csv")
+        func saved(_ board: String, _ unit: String) -> String? {
+            cache.savedFlight(named: cache.listName(of: cache.cachedName(for: board, unitID: unit)))?.name
+        }
+        XCTAssertEqual(saved("flight_3.bin", "a1cae150"), "flight_3__a1cae150.csv")
+        XCTAssertNil(saved("flight_3.bin", "9e8a1b2c"))
+        XCTAssertEqual(saved("lora_003.bin", ""), "lora_003.csv")
+        XCTAssertEqual(saved("lora_003.csv", ""), "lora_003.csv", "an old base station's log is a CSV already")
+    }
+
     /// A copy cached before unit IDs (the board's own name) still counts as
     /// this unit's — unless its summary says another unit downloaded it.
     func testALegacyCopyResolvesUnlessItIsAnotherUnits() throws {

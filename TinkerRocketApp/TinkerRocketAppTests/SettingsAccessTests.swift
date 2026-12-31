@@ -142,7 +142,7 @@ final class SettingsAccessTests: XCTestCase {
     func testNoticeNamesRescueMode() {
         let rescue = TelemetryData.FcBootProgress(step: 64, elapsedMs: 400, degradedBits: 0)
         XCTAssertEqual(FlightComputerNotRunningSection.title(rescue), "Flight computer in rescue mode")
-        XCTAssertTrue(FlightComputerNotRunningSection.explanation(rescue).contains("power-cycle"))
+        XCTAssertTrue(FlightComputerNotRunningSection.explanation(rescue).contains("restart it"))
         XCTAssertTrue(FlightComputerNotRunningSection.explanation(rescue).contains("Update the flight computer"))
     }
 

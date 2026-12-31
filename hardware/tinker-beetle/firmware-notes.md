@@ -237,8 +237,8 @@ GPIO8** (pad 13), with `C144` 100 nF at the pin: full scale ~1.25 V at the pin f
 ## 6. Behaviour that needs no code — but must be tested
 
 - **Firing-sag ride-through (ACCEPTED design behavior).** A hot igniter can sag
-  VBAT_CON below the eFuse's 6.4 V cutoff mid-fire; the computer rides the
-  supercap and reboots nothing. **The mandatory bench test is the full fire
+  VBAT_CON below the eFuse's cutoff mid-fire (6.4 V; 5.74 V on the V4); the computer
+  rides the supercap and reboots nothing. **The mandatory bench test is the full fire
   with USB UNPLUGGED** — the TPS2121 silently switches to USB power and masks
   the entire event on a bench setup.
 - **The cut itself.** Below the trip, the rail drops dead in ~1 ms. There is no

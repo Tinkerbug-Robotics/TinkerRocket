@@ -29,8 +29,8 @@
 //
 // Flight behaviour was never at risk: the FC validates independently and is
 // the only thing that drives a servo.  What was wrong is the report, which is
-// also what both apps ADOPT on attach — so the wrong value propagates into the
-// phone's profile and is pushed back out from there.
+// also what both apps ADOPT on connect — so the wrong value propagates into the
+// rocket's settings on the phone and is pushed back out from there.
 //
 // Policy is REJECT, never clamp — the same rule as the roll profile
 // (RollProfileGate.h) and the flight stabilization aim point (FlightStabilizationPointGate.h).  A

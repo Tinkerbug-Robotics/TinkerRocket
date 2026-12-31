@@ -534,6 +534,29 @@ class DeviceSessionTest {
         assertEquals("Atlas", h.session.remoteRockets.value.single().unitName)
     }
 
+    @Test
+    fun relayedHardwareId_isTheLastFramesWord_neverHeldOver() = runTest {
+        // Unlike the name: "" is the base station taking its word back (the
+        // board restarted, or another was switched on in its place), and a
+        // frame with no "rui" is a board whose beacons carry none.  iOS
+        // RemoteRocket.relayedUnitID.
+        val h = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson = null
+        }
+        runCurrent()
+        fun relayed() = h.session.remoteRockets.value.single()
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas", sourceUnitId = "a1b2c3d4")
+        runCurrent()
+        assertEquals("a1b2c3d4", relayed().relayedUnitId)
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitId = "")
+        runCurrent()
+        assertEquals("", relayed().relayedUnitId)
+        assertEquals("Atlas", relayed().unitName)
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas")
+        runCurrent()
+        assertNull(relayed().relayedUnitId)
+    }
+
     // ── #159 power-on watchdog ───────────────────────────────────────────
 
     @Test
@@ -672,6 +695,35 @@ class DeviceSessionTest {
         runCurrent()
         assertEquals(TelemetryData.DataStatus.STALE, h.session.effectiveDataStatus.value)
         assertEquals(9000L, h.session.effectiveDataAgeMs.value)
+    }
+
+    /**
+     * #2157, T05-S1: a phone that connects while a rocket is silent gets its
+     * last packet from the base station, with the packet's age. The rocket was
+     * last heard then, not when the phone connected.
+     */
+    @Test
+    fun aRocketFirstHeardWhileSilent_isAsOldAsItsPacket() = runTest {
+        val h = startedSession(type = BleDeviceType.BASE_STATION) {
+            configIdentityJson = null   // keep the seeded BS type
+        }
+        runCurrent()
+        h.fw.emitTelemetry(sourceRocketId = 1, dataStatusRaw = 1, dataAgeMs = 240_000)
+        runCurrent()
+        val first = h.session.remoteRockets.value.single()
+        assertEquals(240_000L, currentTime - first.lastSeenMs)
+        assertIs<RocketFreshness.Lost>(RocketFreshness.from(first.lastSeenMs, currentTime))
+
+        // The next repeat does not move it: the time since goes on counting.
+        advanceTimeBy(2_000)
+        h.fw.emitTelemetry(sourceRocketId = 1, dataStatusRaw = 1, dataAgeMs = 242_000)
+        runCurrent()
+        assertEquals(first.lastSeenMs, h.session.remoteRockets.value.single().lastSeenMs)
+
+        // Heard again: now.
+        h.fw.emitTelemetry(sourceRocketId = 1, dataStatusRaw = 0)
+        runCurrent()
+        assertEquals(currentTime, h.session.remoteRockets.value.single().lastSeenMs)
     }
 
     @Test
@@ -869,74 +921,43 @@ class DeviceSessionTest {
     private val bsIdentity =
         """{"type":"config_identity","uid":"b5","un":"BS","nid":1,"dt":"B"}"""
 
+    /** Always on, with no switch (user 2026-12-28). iOS testABaseStationWithItsSlotsOffIsTurnedOn. */
     @Test
-    fun txSlots_goToABaseStationThatReportsLts_andItsReadbackConfirms() = runTest {
+    fun txSlots_aBaseStationWithItsSlotsOff_isTurnedOn_oncePerConnection() = runTest {
         val h = startedSession(type = BleDeviceType.BASE_STATION) {
             configIdentityJson = bsIdentity
             configPyroJson = null
-            txSlots = true
+            txSlots = false
         }
         advanceTimeBy(1000)
         runCurrent()
-        assertEquals(true, h.session.rocketConfig.value?.loraTxSlots, "hydrated from lts")
+        fun sent() = h.fw.commandFrames.filter { it[0].toInt() == 82 }.map { it.toList() }
+        assertEquals(listOf(listOf<Byte>(82, 1)), sent())
+        assertEquals(true, h.fw.txSlots, "the base station saved it")
+        assertEquals(true, h.session.rocketConfig.value?.loraTxSlots, "and its readback says so")
 
-        assertTrue(h.session.sendLoraTxSlots(false))
+        // One that does not take it is not asked again and again.
+        h.fw.emitTelemetryJson(FakeFirmware.DEFAULT_CONFIG_JSON.removeSuffix("}") + ""","lts":false}""")
         runCurrent()
-        assertContentEquals(byteArrayOf(82, 0), h.fw.commandFrames.last { it[0].toInt() == 82 })
-        assertEquals(false, h.fw.txSlots, "the base station saved it")
-        assertEquals(false, h.session.rocketConfig.value?.loraTxSlots, "and its readback says so")
-
-        assertTrue(h.session.sendLoraTxSlots(true))
-        runCurrent()
-        assertContentEquals(byteArrayOf(82, 1), h.fw.commandFrames.last { it[0].toInt() == 82 })
-        assertEquals(true, h.session.rocketConfig.value?.loraTxSlots)
+        assertEquals(1, sent().size)
     }
 
     @Test
-    fun txSlots_readbackKeepsTheFixedChannelTheBaseStationSaved() = runTest {
-        // Slots show only on a fixed channel. The base station saves the link
-        // mode, so cmd 82's readback must not put the picker back to hopping
-        // (and hide the switch the operator just tapped).
-        val h = startedSession(type = BleDeviceType.BASE_STATION) {
-            configIdentityJson = bsIdentity
-            configPyroJson = null
-            txSlots = true
+    fun txSlots_neverSentWhereTheyAreOn_norToFirmwareThatPredatesThem_norToARocket() = runTest {
+        for (slots in listOf(true, null)) {
+            val h = startedSession(type = BleDeviceType.BASE_STATION) {
+                configIdentityJson = bsIdentity
+                configPyroJson = null
+                txSlots = slots
+            }
+            advanceTimeBy(1000)
+            runCurrent()
+            assertEquals(slots, assertNotNull(h.session.rocketConfig.value).loraTxSlots)
+            assertTrue(h.fw.commandFrames.none { it[0].toInt() == 82 }, "$slots")
         }
-        advanceTimeBy(1000)
-        runCurrent()
-        // A link-mode change needs a rocket in range (LoraAutoApply).
-        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas")
-        runCurrent()
-        assertEquals(false, h.session.rocketConfig.value?.loraHopDisabled, "the fake starts hopping")
-
-        assertTrue(h.session.sendLoraHopDisabled(true))
-        runCurrent()
-        assertTrue(h.session.sendLoraTxSlots(false))
-        runCurrent()
-        assertEquals(false, h.session.rocketConfig.value?.loraTxSlots)
-        assertEquals(true, h.session.rocketConfig.value?.loraHopDisabled, "still a fixed channel")
-    }
-
-    @Test
-    fun txSlots_neverSentToFirmwareThatPredatesThem_norToARocket() = runTest {
-        // A base station whose readback has no "lts".
-        val old = startedSession(type = BleDeviceType.BASE_STATION) {
-            configIdentityJson = bsIdentity
-            configPyroJson = null
-        }
-        advanceTimeBy(1000)
-        runCurrent()
-        assertNotNull(old.session.rocketConfig.value)
-        assertNull(old.session.rocketConfig.value?.loraTxSlots)
-        assertFalse(old.session.sendLoraTxSlots(false))
-        runCurrent()
-        assertTrue(old.fw.commandFrames.none { it[0].toInt() == 82 })
-
         // A rocket link: slots are the base station's to run.
-        val rocket = startedSession { txSlots = true }
+        val rocket = startedSession { txSlots = false }
         advanceTimeBy(1000)
-        runCurrent()
-        assertFalse(rocket.session.sendLoraTxSlots(true))
         runCurrent()
         assertTrue(rocket.fw.commandFrames.none { it[0].toInt() == 82 })
     }
@@ -1146,6 +1167,102 @@ class DeviceSessionTest {
         assertContentEquals(Commands.bare(BleCommandId.SIM_STOP), h.fw.commandFrames.last())
     }
 
+    // ── Whether a relayed order was taken (#2157 T11-S5) ──────────────────
+
+    private fun Harness.hears(fs: Int, rid: Int = 1) =
+        fw.emitTelemetryJson("""{"rid":$rid,"run":"Board A","st":"PRELAUNCH","fs":$fs}""")
+
+    private fun Harness.order(kind: RelayOrder.Kind) = session.relayOrders.value[kind]?.outcome
+
+    @Test
+    fun aRelayedOrder_isAnsweredByTheRocketsNextFrame() = runTest {
+        val h = startedSession(type = BleDeviceType.BASE_STATION) { configIdentityJson = null }
+        runCurrent()
+        h.hears(fs = 16)
+        runCurrent()
+        h.session.noteRelayOrder(RelayOrder.Kind.ROCKET_LOG, on = true)
+        runCurrent()
+        h.hears(fs = 16)
+        runCurrent()
+        assertEquals(RelayOrder.Outcome.WAITING, h.order(RelayOrder.Kind.ROCKET_LOG), "a frame from before the order")
+        h.hears(fs = 16 or 64)
+        runCurrent()
+        assertTrue(h.session.relayOrders.value.isEmpty())
+
+        // Silence, until the rocket is heard again: still recording, then not.
+        h.session.noteRelayOrder(RelayOrder.Kind.ROCKET_LOG, on = false)
+        advanceTimeBy(11_000)
+        runCurrent()
+        assertEquals(RelayOrder.Outcome.NO_ANSWER, h.order(RelayOrder.Kind.ROCKET_LOG))
+        h.hears(fs = 16 or 64)
+        runCurrent()
+        assertEquals(RelayOrder.Outcome.NOT_DONE, h.order(RelayOrder.Kind.ROCKET_LOG))
+        h.hears(fs = 16)
+        runCurrent()
+        assertTrue(h.session.relayOrders.value.isEmpty(), "late is still done")
+    }
+
+    /** The banner of a simulation the rocket never started must not stay up. */
+    @Test
+    fun aSimulationTheRocketDidNotTake_isNotSaidToRun() = runTest {
+        val h = startedSession(type = BleDeviceType.BASE_STATION) { configIdentityJson = null }
+        runCurrent()
+        h.hears(fs = 16)
+        advanceTimeBy(1000)
+        runCurrent()
+        val cfg = Commands.simConfig(massGrams = 500f, thrustN = 40f, burnTimeS = 1.5f, descentRateMps = 5f)
+        h.session.startSimulation(cfg, gapMs = 0)
+        runCurrent()
+        assertTrue(h.session.simLaunched.value)
+        assertEquals(RelayOrder.Outcome.WAITING, h.order(RelayOrder.Kind.SIMULATION))
+        advanceTimeBy(11_000)
+        runCurrent()
+        assertFalse(h.session.simLaunched.value)
+        assertEquals(RelayOrder.Outcome.NO_ANSWER, h.order(RelayOrder.Kind.SIMULATION))
+        h.hears(fs = 16 or 256)
+        runCurrent()
+        assertTrue(h.session.relayOrders.value.isEmpty(), "it did start, only late")
+
+        h.session.stopSimulation()
+        advanceTimeBy(11_000)
+        runCurrent()
+        assertEquals(
+            "No answer from the rocket. Press Stop again.",
+            h.session.relayOrders.value[RelayOrder.Kind.SIMULATION]?.line?.text,
+        )
+        h.session.forgetRelayOrder(RelayOrder.Kind.SIMULATION)
+        runCurrent()
+        assertTrue(h.session.relayOrders.value.isEmpty())
+    }
+
+    /** The answer would stand under another rocket's buttons. */
+    @Test
+    fun anotherRocketOnScreen_dropsTheOrder() = runTest {
+        val h = startedSession(type = BleDeviceType.BASE_STATION) { configIdentityJson = null }
+        runCurrent()
+        h.hears(fs = 16)
+        h.hears(fs = 16, rid = 2)
+        runCurrent()
+        h.session.noteRelayOrder(RelayOrder.Kind.CAMERA, on = true)
+        runCurrent()
+        assertEquals(1, h.session.relayOrders.value.size)
+        h.session.setFocusRocket(2)
+        runCurrent()
+        assertTrue(h.session.relayOrders.value.isEmpty())
+    }
+
+    /** On its own link the frames answer at once, and nothing waits. */
+    @Test
+    fun nothingIsWatchedOnADirectLink() = runTest {
+        val h = startedSession()
+        advanceTimeBy(1000)
+        runCurrent()
+        h.session.stopSimulation()
+        h.session.noteRelayOrder(RelayOrder.Kind.ROCKET_LOG, on = true)
+        runCurrent()
+        assertTrue(h.session.relayOrders.value.isEmpty())
+    }
+
     @Test
     fun simLatch_advancesOnRelayedFramesToo() = runTest {
         // #1061: the latch sat below the relayed-path return, so on a BS link
@@ -1314,6 +1431,43 @@ class DeviceSessionTest {
         assertContentEquals(Commands.loraConfig(920.5f, 250f, 8, 5, 17), sent.single())
         // "Sent", not "applied": the readback after the commit is the truth.
         assertEquals(915.0f, h.session.rocketConfig.value?.loraFreqMHz)
+    }
+
+    /** iOS ScanChannelPickTests.test_a_move_is_over_when_the_base_station_reports_the_new_channel. */
+    @Test
+    fun frequencyMove_isOverWhenTheBaseStationReportsTheNewChannel() = runTest {
+        val h = liveBaseStation()
+        h.fw.loraMoveMs = 5_000
+        assertTrue(h.session.autoApplyFrequency(920.5f))
+        advanceTimeBy(4_000)
+        runCurrent()
+        h.fw.emitTelemetryJson(h.fw.configJson!!)
+        runCurrent()
+        assertEquals("Applying 920.50 MHz…", h.session.frequencyMove.value?.text(915f), "the old channel is no answer yet")
+        advanceTimeBy(1_001)
+        runCurrent()
+        assertNull(h.session.frequencyMove.value)
+        assertEquals(920.5f, h.session.rocketConfig.value?.loraFreqMHz)
+
+        // The rocket does not follow: it says so, until the next try. The
+        // first move's time is not the second one's.
+        h.fw.loraMoveMs = null
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas")
+        runCurrent()
+        assertTrue(h.session.autoApplyFrequency(925f))
+        advanceTimeBy(DeviceSession.FREQUENCY_MOVE_TIMEOUT_MS - 1)
+        runCurrent()
+        assertEquals(false, h.session.frequencyMove.value?.failed)
+        advanceTimeBy(2)
+        runCurrent()
+        assertEquals(
+            "Not switched: still on 920.50 MHz. Check that the rocket is on and in range, then try again.",
+            h.session.frequencyMove.value?.text(h.session.rocketConfig.value?.loraFreqMHz),
+        )
+        h.fw.emitTelemetry(state = "READY", sourceRocketId = 1, sourceUnitName = "Atlas")
+        runCurrent()
+        assertTrue(h.session.autoApplyFrequency(926f))
+        assertEquals(DeviceSession.FrequencyMove(926f), h.session.frequencyMove.value)
     }
 
     // ── Hopping power (cmd 18, decided 2026-12-11) ──────────────────────

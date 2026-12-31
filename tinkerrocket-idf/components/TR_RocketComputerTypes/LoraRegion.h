@@ -21,6 +21,8 @@
 //     counts only while the rocket has no fix.
 //   * An app override (a picked region) beats all of these until it is set back
 //     to Automatic.
+//   * A row with no countries is an event's rules, not a country's (IREC,
+//     2026-12-28). It is in no grid cell, so only the override picks it.
 //   * In duty-limited regions an hourly airtime meter keeps each transmitter
 //     inside its share, sending slowly on the pad and keeping a reserve for
 //     the flight.
@@ -208,10 +210,11 @@ static inline bool loraRegionChannelAllowed(const LoraRegionProfile* p, float fr
     if (p == nullptr) return false;
     if (!(bw_khz > 0.0f) || !(freq_mhz > 0.0f)) return false;
     if (bw_khz > (float)p->max_bw_khz + 0.5f) return false;
+    if (bw_khz < (float)p->min_bw_khz - 0.5f) return false;   // IREC: 500 kHz only
     const double f    = (double)freq_mhz;
     const double half = (double)bw_khz / 2000.0;
     bool inside = false;
-    for (uint8_t i = 0; i < p->n_fixed_bands && i < 2; i++)
+    for (uint8_t i = 0; i < p->n_fixed_bands && i < LORA_REGION_MAX_FIXED_BANDS; i++)
     {
         const double lo = (double)p->fixed_bands[i].lo_mhz + half;
         const double hi = (double)p->fixed_bands[i].hi_mhz - half;

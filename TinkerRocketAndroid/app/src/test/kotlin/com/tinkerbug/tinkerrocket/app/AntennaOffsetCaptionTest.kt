@@ -58,7 +58,7 @@ class AntennaOffsetCaptionTest {
         // relayed — the rail off, a flight computer too old to report it, or
         // the app's own mirror of a send before the readback lands.
         val sent = caption(measuredShown = true, profile = measured, reported = measured, fromFc = false)
-        assertTrue(sent.endsWith(" Sent to the rocket; the flight computer has not reported it yet."))
+        assertTrue(sent.endsWith(" Sent to the board; the flight computer has not reported it yet."))
         assertFalse("In use" in sent)
         val held = caption(profile = AntennaOffset.UNKNOWN, reported = measured, fromFc = false)
         assertTrue(held.endsWith(
@@ -79,7 +79,7 @@ class AntennaOffsetCaptionTest {
 
     @Test
     fun firmware_without_the_setting_and_flight_are_said() {
-        assertTrue(caption(reported = null).endsWith(" Update this rocket’s firmware to use this setting."))
+        assertTrue(caption(reported = null).endsWith(" Update this board’s firmware to use this setting."))
         assertTrue(caption(inflight = true).endsWith(" Locked while the rocket is flying."))
         // No readback yet, or not connected: no status at all, only the
         // explanation itself.

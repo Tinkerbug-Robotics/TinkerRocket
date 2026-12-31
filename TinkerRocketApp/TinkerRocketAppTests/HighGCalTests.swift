@@ -454,21 +454,22 @@ final class HighGCalTests: XCTestCase {
         XCTAssertEqual(flow.lastHighGWrite?.confirmed, true)
     }
 
-    // MARK: - The rocket profile
+    // MARK: - The board's saved calibration
 
-    func testAConfirmedSaveGivesThisBoardsProfileTheNewBias() {
+    func testAConfirmedSaveGivesThisBoardsSavedCalTheNewBias() {
         let cal = SensorCalData(gyroX: 3, gyroY: -2, gyroZ: 1, hgX: -0.65, hgY: -0.57, hgZ: 0.91,
                                 calibratedOnUnitID: "AA:BB", calibratedAt: Date(timeIntervalSince1970: 0))
-        let updated = ActiveRocketSyncer.sensorCalAfterHighGSave(profileCal: cal, deviceUnitID: "AA:BB",
-                                                                 bias: [-0.6512, 1.48, -0.3127])
+        let updated = ActiveRocketSyncer.sensorCalAfterHighGSave(saved: cal, bias: [-0.6512, 1.48, -0.3127])
         XCTAssertEqual(updated?.hgX, -0.6512)
         XCTAssertEqual(updated?.hgY, 1.48)
         XCTAssertEqual(updated?.hgZ, -0.3127)
         XCTAssertEqual(updated?.gyroX, 3, "the gyro's offsets stay the pad calibration's")
         XCTAssertEqual(updated?.calibratedAt, cal.calibratedAt)
-        // another board's cal is never pushed, and no cal stays none
-        XCTAssertNil(ActiveRocketSyncer.sensorCalAfterHighGSave(profileCal: cal, deviceUnitID: "CC:DD", bias: [0, 0, 0]))
-        XCTAssertNil(ActiveRocketSyncer.sensorCalAfterHighGSave(profileCal: nil, deviceUnitID: "AA:BB", bias: [0, 0, 0]))
+        XCTAssertEqual(updated?.calibratedOnUnitID, "AA:BB")
+        // no cal stays none. (Another board's was refused here; it cannot be
+        // this board's saved one any more: RocketProfileStoreTests.)
+        XCTAssertNil(ActiveRocketSyncer.sensorCalAfterHighGSave(saved: nil, bias: [0, 0, 0]))
+        XCTAssertNil(ActiveRocketSyncer.sensorCalAfterHighGSave(saved: cal, bias: []))
     }
 
     // MARK: - The screen, rendered (only with TR_SCREENSHOT_DIR set)

@@ -17,7 +17,9 @@
 //   - a cold start whose first fixes have 4 satellites ends on fixes (the
 //     merged #1762 left it degraded for the flight);
 //   - a normal start after a degraded one's filter was cleared is no degraded
-//     start; a reboot in flight keeps a degraded one (the snapshot's byte).
+//     start; a reboot in flight keeps a degraded one (the snapshot's byte);
+//   - the reason sent with it: a receiver is said to answer only while it does,
+//     and to be silent or left out only when it is (noGnssWhy).
 
 #include <gtest/gtest.h>
 
@@ -63,6 +65,72 @@ TEST(NavStart, ALateFixRestartsItAnywhereOnThePadOnceStill) {
     EXPECT_FALSE(restartOnFix(false, true, PRELAUNCH, true));
     EXPECT_FALSE(restartOnFix(true, true, READY, false)) << "carried";
     EXPECT_FALSE(restartOnFix(true, true, PRELAUNCH, false)) << "a lit motor before launch is called";
+}
+
+// ---- noGnssWhy: the reason FC_STATUS_MSG sends beside SH_GNSS_ABSENT -------
+
+namespace {
+// A receiver that came up and is wanted: main.cpp's gnss_absent_mode false.
+uint8_t whyOnline(uint32_t last_heard_ms, uint32_t now_ms)
+{
+    return noGnssWhy(true, /*receiver_absent=*/false, /*receiver_online=*/true, /*receiver_wanted=*/true,
+                     last_heard_ms, now_ms);
+}
+}  // namespace
+
+TEST(NavStartWhy, NoReasonUnlessTheStartWithoutGnssStands) {
+    for (bool absent : {false, true})
+        for (bool online : {false, true})
+            for (bool wanted : {false, true})
+                for (uint32_t heard : {0u, 100000u})
+                    EXPECT_EQ(noGnssWhy(false, absent, online, wanted, heard, 130000), FCS_NO_GNSS_WHY_NONE);
+}
+
+TEST(NavStartWhy, AFailedBringUpDoesNotAnswer) {
+    // at once: the start without GNSS comes ~5 s after boot in GNSS-absent mode
+    EXPECT_EQ(noGnssWhy(true, true, false, true, 0, 6000), FCS_NO_GNSS_WHY_NO_ANSWER);
+    EXPECT_EQ(noGnssWhy(true, true, false, true, 0, 600000), FCS_NO_GNSS_WHY_NO_ANSWER);
+}
+
+TEST(NavStartWhy, AReceiverIndoorsAnswersAndHasNoFix) {
+    // 2026-12-28, a Tinker-Beetle V3 indoors: it starts without GNSS 2 min after
+    // boot in READY, with the receiver sending its epochs all along
+    ASSERT_TRUE(degradedStartDue(false, true, true, kNoFixMs, READY, false));
+    EXPECT_EQ(whyOnline(kNoFixMs - 40, kNoFixMs), FCS_NO_GNSS_WHY_NO_FIX);
+    // and in PRELAUNCH soon after boot (a 4-satellite fix)
+    EXPECT_EQ(whyOnline(7900, 8000), FCS_NO_GNSS_WHY_NO_FIX);
+}
+
+TEST(NavStartWhy, OneThatGoesSilentStopsAnsweringAndMayAnswerAgain) {
+    const uint32_t heard = 500000;
+    EXPECT_EQ(whyOnline(heard, heard), FCS_NO_GNSS_WHY_NO_FIX);
+    EXPECT_EQ(whyOnline(heard, heard + kReceiverSilentMs - 1), FCS_NO_GNSS_WHY_NO_FIX);
+    EXPECT_EQ(whyOnline(heard, heard + kReceiverSilentMs), FCS_NO_GNSS_WHY_NO_ANSWER);
+    EXPECT_EQ(whyOnline(heard + kReceiverSilentMs + 50, heard + kReceiverSilentMs + 60), FCS_NO_GNSS_WHY_NO_FIX);
+}
+
+TEST(NavStartWhy, ABringUpThatPassedWithNothingOnTheConnectorDoesNotAnswer) {
+    // the gnss-sdr-dev board's driver, a raw receiver's on a reboot in flight:
+    // up, and never heard.  Not judged before it had time to start.
+    EXPECT_EQ(whyOnline(0, 8000), FCS_NO_GNSS_WHY_NONE);
+    EXPECT_EQ(whyOnline(0, kReceiverSilentMs - 1), FCS_NO_GNSS_WHY_NONE);
+    EXPECT_EQ(whyOnline(0, kReceiverSilentMs), FCS_NO_GNSS_WHY_NO_ANSWER);
+    EXPECT_EQ(whyOnline(0, kNoFixMs), FCS_NO_GNSS_WHY_NO_ANSWER);
+}
+
+TEST(NavStartWhy, OneLeftOutOfThisBootIsNotCalledSilentOrWithoutAFix) {
+    // left out by a crash restart, or a build with none: isGnssOnline() is
+    // false there too, which alone would read as a failed module
+    EXPECT_EQ(noGnssWhy(true, true, false, false, 0, 6000), FCS_NO_GNSS_WHY_LEFT_OUT);
+    EXPECT_EQ(noGnssWhy(true, false, false, false, 0, kNoFixMs), FCS_NO_GNSS_WHY_LEFT_OUT);
+    // a receiver this image only logs: GNSS-absent mode, up and heard
+    EXPECT_EQ(noGnssWhy(true, true, true, true, 5900, 6000), FCS_NO_GNSS_WHY_LEFT_OUT);
+    EXPECT_EQ(noGnssWhy(true, true, true, true, 0, 6000), FCS_NO_GNSS_WHY_LEFT_OUT);
+}
+
+TEST(NavStartWhy, TheAgeIsRightAcrossTheMillisWrap) {
+    EXPECT_EQ(whyOnline(0xFFFFFFF0u, 100), FCS_NO_GNSS_WHY_NO_FIX);
+    EXPECT_EQ(whyOnline(0xFFFFFFF0u, kReceiverSilentMs + 100), FCS_NO_GNSS_WHY_NO_ANSWER);
 }
 
 // ---- RestWatch: the rest a restart waits for (judged as #1755's pad tests) --

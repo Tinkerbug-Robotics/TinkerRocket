@@ -28,6 +28,8 @@ private class FakeTileUpstream : AutoCloseable {
     @Volatile var respond404 = false
     /** 404 only the paths containing one of these, to fail a chosen tile. */
     @Volatile var fail404Matching: List<String> = emptyList()
+    /** The same with a 503, a tile that can come another time. */
+    @Volatile var fail503Matching: List<String> = emptyList()
     /** Stall each response, so a run stays alive long enough to cancel it. */
     @Volatile var delayMs = 0L
     val body = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 1, 2, 3, 4)
@@ -47,6 +49,8 @@ private class FakeTileUpstream : AutoCloseable {
                         val out = c.getOutputStream()
                         if (respond404 || fail404Matching.any { requestLine.contains(it) }) {
                             out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                        } else if (fail503Matching.any { requestLine.contains(it) }) {
+                            out.write("HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                         } else {
                             out.write(
                                 ("HTTP/1.1 200 OK\r\nContent-Length: ${body.size}\r\n" +
@@ -124,7 +128,7 @@ class TileDownloaderTest {
         // list — the emptiness only surfaced at the field.
         upstream.respond404 = true
         var recorded = false
-        downloader.start(region, "src") { _, _ -> recorded = true }
+        downloader.start(region, "src") { _, _, _ -> recorded = true }
         awaitTerminal()
 
         assertEquals(TileDownloader.Phase.FAILED, downloader.phase.value)
@@ -143,12 +147,68 @@ class TileDownloaderTest {
         val doomed = TileMath.tiles(region)[0]
         upstream.fail404Matching = listOf("/${doomed.z}/${doomed.y}/${doomed.x}")
         var recordedTiles = -1
-        downloader.start(region, "src") { tiles, _ -> recordedTiles = tiles }
+        var recordedFailed = -1
+        downloader.start(region, "src") { tiles, _, failed -> recordedTiles = tiles; recordedFailed = failed }
         awaitTerminal()
 
         assertEquals(TileDownloader.Phase.FINISHED, downloader.phase.value)
         assertEquals(1, downloader.failed.value, "only the one 404 counts as failed")
         assertEquals(8, recordedTiles, "the region is still recorded")
+        assertEquals(0, recordedFailed, "asking again would not bring a tile the server does not have")
+    }
+
+    /** `GAP-U13`: an area with holes was saved as if it were whole. */
+    @Test
+    fun aTileThatDidNotCome_isSaidOnTheArea_andAskedForAgain() {
+        val (gap, late) = TileMath.tiles(region).let { it[0] to it[7] }
+        fun path(t: TileXYZ) = "/${t.z}/${t.y}/${t.x}"
+        upstream.fail404Matching = listOf(path(gap))
+        upstream.fail503Matching = listOf(path(late))
+        val store = OfflineRegionStore(tempDir(), cache)
+        downloader.start(region, "src") { tiles, bytes, failed ->
+            store.add(
+                OfflineRegion(
+                    name = "Pad", lat = region.centerLat, lon = region.centerLon, radiusMeters = region.radiusMeters,
+                    minZoom = region.minZoom, maxZoom = region.maxZoom, source = "src",
+                    tileCount = tiles, bytes = bytes, savedAtMs = 1_000, failed = failed,
+                ),
+            )
+        }
+        awaitTerminal()
+        val saved = store.regions.value.single()
+        assertEquals("Incomplete: 1 of 8 tiles is missing.", OfflineAreaText.missing(saved.failed, saved.tileCount))
+
+        fun again() {
+            downloader.start(saved.spec, saved.source, completing = true) { t, b, f -> store.completed(saved, t, b, f) }
+            awaitTerminal()
+        }
+        again()
+        assertEquals(TileDownloader.Phase.FAILED, downloader.phase.value, "still nothing: say so")
+        assertEquals(listOf(saved), store.regions.value, "and the area keeps what it had")
+
+        upstream.fail503Matching = emptyList()
+        again()
+        assertEquals(TileDownloader.Phase.FINISHED, downloader.phase.value)
+        val whole = store.regions.value.single()
+        assertEquals(saved.copy(failed = 0, bytes = 7L * upstream.body.size), whole)
+        assertNull(OfflineAreaText.missing(whole.failed, whole.tileCount))
+        again()
+        assertEquals(TileDownloader.Phase.FINISHED, downloader.phase.value, "only the server's gap is left")
+    }
+
+    /** Else its new tiles would lie on the phone with nothing that lists them. */
+    @Test
+    fun anAreaDeletedWhileItsTilesCome_staysDeleted_withItsTiles() {
+        val store = OfflineRegionStore(tempDir(), cache)
+        val area = OfflineRegion(
+            name = "Pad", lat = region.centerLat, lon = region.centerLon, radiusMeters = region.radiusMeters,
+            minZoom = region.minZoom, maxZoom = region.maxZoom, source = "src",
+            tileCount = 8, bytes = 0, savedAtMs = 1_000, failed = 8,
+        )
+        downloader.start(area.spec, area.source, completing = true) { t, b, f -> store.completed(area, t, b, f) }
+        awaitTerminal()
+        assertEquals(emptyList(), store.regions.value)
+        TileMath.tiles(region).forEach { assertNull(cache.tileData("src", it.z, it.x, it.y)) }
     }
 
     @Test
@@ -163,7 +223,7 @@ class TileDownloaderTest {
         cache.store(upstream.body, "src", alreadyThere.z, alreadyThere.x, alreadyThere.y)
         upstream.respond404 = true
         var recorded = false
-        downloader.start(region, "src") { _, _ -> recorded = true }
+        downloader.start(region, "src") { _, _, _ -> recorded = true }
         awaitTerminal()
 
         assertEquals(TileDownloader.Phase.FAILED, downloader.phase.value)
@@ -178,7 +238,7 @@ class TileDownloaderTest {
         for (t in TileMath.tiles(region)) cache.store(upstream.body, "src", t.z, t.x, t.y)
         upstream.respond404 = true      // any network use would fail
         var recorded = false
-        downloader.start(region, "src") { _, _ -> recorded = true }
+        downloader.start(region, "src") { _, _, _ -> recorded = true }
         awaitTerminal()
 
         assertEquals(TileDownloader.Phase.FINISHED, downloader.phase.value)
@@ -226,7 +286,7 @@ class TileDownloaderTest {
         // into a manifest nobody wrote.
         var savedTiles = -1
         var savedBytes = -1L
-        downloader.start(region, "src") { tiles, bytes -> savedTiles = tiles; savedBytes = bytes }
+        downloader.start(region, "src") { tiles, bytes, _ -> savedTiles = tiles; savedBytes = bytes }
         awaitTerminal()
 
         assertEquals(TileDownloader.Phase.FINISHED, downloader.phase.value)
@@ -238,7 +298,7 @@ class TileDownloaderTest {
     fun cancel_doesNotRecordARegion() {
         upstream.delayMs = 40
         var recorded = false
-        downloader.start(region, "src") { _, _ -> recorded = true }
+        downloader.start(region, "src") { _, _, _ -> recorded = true }
         runBlocking { delay(60) }
         downloader.cancel()
         awaitTerminal()

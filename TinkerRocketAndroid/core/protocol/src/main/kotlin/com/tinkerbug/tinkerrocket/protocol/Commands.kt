@@ -27,6 +27,21 @@ public object Commands {
      *  `sendCommand(_:)`. */
     public fun bare(cmdId: Int): ByteArray = byteArrayOf(cmdId.toByte())
 
+    // ------------------------------------------------------ the board's owner
+
+    /** cmd 89, with [OwnerKey.proof]; empty: say hello again. */
+    public fun ownerProof(proof: ByteArray = ByteArray(0)): ByteArray =
+        frame(BleCommandId.OWNER_PROOF) { bytes(proof) }
+
+    /** cmd 90. */
+    public fun setOwner(key: OwnerKey): ByteArray = frame(BleCommandId.SET_OWNER) { bytes(key.bytes) }
+
+    /** cmd 91. */
+    public fun removeOwner(): ByteArray = bare(BleCommandId.REMOVE_OWNER)
+
+    /** cmd 92, with [OwnerKey.radioMark] or zeros. */
+    public fun setRadioMark(mark: ByteArray): ByteArray = frame(BleCommandId.SET_RADIO_MARK) { bytes(mark) }
+
     // ------------------------------------------------------------- file ops
 
     /** cmd 2 — request a page of the on-device file list. `[page u8]`. */
@@ -254,10 +269,6 @@ public object Commands {
 
     // -------------------------------------------------------------- flight stabilization
 
-    /** cmd 32 — flight stabilization on/off (the small toggle, distinct from cmd 65). `[bool]`. */
-    public fun flightStabilizationEnable(enabled: Boolean): ByteArray =
-        frame(BleCommandId.FLIGHT_STABILIZATION_ENABLE) { bool(enabled) }
-
     /**
      * cmd 28 — FlightStabilizationPointData, 20 B: `[lat f64][lon f64][alt_m f32]`
      * geodetic Drift-Cast aim point (#435).  Same payload rides inside the BS
@@ -409,6 +420,10 @@ public object Commands {
     public fun gnssLog(setting: Int): ByteArray =
         frame(BleCommandId.GNSS_LOG) { u8(setting) }
 
+    /** cmd 88 — battery type: `[type u8]` ([BatteryType.raw]). */
+    public fun batteryType(type: Int): ByteArray =
+        frame(BleCommandId.SET_BATTERY_TYPE) { u8(type) }
+
     /**
      * cmd 81 — GNSS antenna offset, 7 B: `[known u8][x_mm i16][y_mm i16]
      * [z_mm i16]`, in the flight computer board's own axes.  Unknown
@@ -429,7 +444,7 @@ public object Commands {
         }
     }
 
-    /** cmd 81 from one [AntennaOffset] value (profile push, settings edit). */
+    /** cmd 81 from one [AntennaOffset] value, as the rocket's settings hold it. */
     public fun antennaOffset(offset: AntennaOffset): ByteArray =
         antennaOffset(offset.known, offset.xMm, offset.yMm, offset.zMm)
 
@@ -558,7 +573,7 @@ public object Commands {
     // ----------------------------------------------------------- calibration
 
     /**
-     * cmd 55 — MagCalApplyData, 14 B (#132 profile push):
+     * cmd 55 — MagCalApplyData, 14 B (#132, the board's saved calibration):
      * `[cx i16][cy i16][cz i16][R_uT f32][res_uT f32]`.
      */
     public fun magCalApply(
@@ -573,7 +588,7 @@ public object Commands {
     }
 
     /**
-     * cmd 62 — SensorCalApplyData, 18 B (#132 profile push):
+     * cmd 62 — SensorCalApplyData, 18 B (#132, the board's saved calibration):
      * `[gyro_x i16][gyro_y i16][gyro_z i16][hg_x f32][hg_y f32][hg_z f32]`.
      */
     public fun sensorCalApply(

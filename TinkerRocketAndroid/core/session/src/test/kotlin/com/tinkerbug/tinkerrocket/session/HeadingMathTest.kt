@@ -85,6 +85,27 @@ class HeadingMathTest {
         assertTrue(HeadingMath.shouldPublish(newDeg = 0.0, currentDeg = 359.0))
     }
 
+    // ── a phone held sideways ────────────────────────────────────────────
+
+    @Test
+    fun screenHeading_isThatOfTheEdgeThatIsUp() {
+        // Upright, the top of the picture is the top of the phone.
+        assertEquals(350.0, HeadingMath.screenHeading(350.0, quarterTurns = 0), 1e-9)
+        // On its left side the right edge is up: a quarter turn clockwise, past north.
+        assertEquals(80.0, HeadingMath.screenHeading(350.0, quarterTurns = 1), 1e-9)
+        assertEquals(170.0, HeadingMath.screenHeading(350.0, quarterTurns = 2), 1e-9)
+        // On its right side the left edge is up.
+        assertEquals(260.0, HeadingMath.screenHeading(350.0, quarterTurns = 3), 1e-9)
+    }
+
+    @Test
+    fun aPhoneOnItsSide_stillPointsAtTheRocket() {
+        // The rocket is due east.  The phone's top points north, its right edge
+        // east: held on its left side, the top of the picture faces the rocket.
+        val heading = HeadingMath.screenHeading(phoneHeadingDeg = 0.0, quarterTurns = 1)
+        assertEquals(0.0, HeadingMath.arrowAngleDeg(bearingToRocketDeg = 90.0, phoneHeadingDeg = heading), 1e-9)
+    }
+
     // ── arrow rotation ───────────────────────────────────────────────────
 
     @Test

@@ -46,6 +46,15 @@ _BS_MS_RE = re.compile(r'bs_ms=(\d+)')
 _SLOT_EVT_RE = re.compile(r'rid=(\d+).*?err=([+-]?\d+)')
 
 
+def low_data_rate(sf, bw_khz):
+    """loraLowDataRate() in LoraLowDataRate.h: whether the frames are the longer ones.
+
+    A log from firmware without the mode (all of it until the end of 2026) has
+    FAST frames of 345 ms at SF10/BW250, not 386.
+    """
+    return (1 << sf) / bw_khz >= 16.0 or (sf, round(bw_khz)) == (10, 250)
+
+
 def time_on_air_ms(payload_len, sf=8, bw_khz=250.0, cr=5, preamble_syms=12):
     """Semtech AN1200.13, explicit header, CRC on.
 
@@ -56,7 +65,7 @@ def time_on_air_ms(payload_len, sf=8, bw_khz=250.0, cr=5, preamble_syms=12):
     cr_idx = min(max(cr - 4, 1), 4)
     ts_ms = (1 << sf) / bw_khz
     preamble_ms = (preamble_syms + 4.25) * ts_ms
-    de = 1 if ts_ms >= 16.0 else 0
+    de = 1 if low_data_rate(sf, bw_khz) else 0
     num = 8 * payload_len - 4 * sf + 28 + 16
     den = 4 * (sf - 2 * de)
     n_payload = ((num + den - 1) // den) * (cr_idx + 4) if num > 0 and den > 0 else 0

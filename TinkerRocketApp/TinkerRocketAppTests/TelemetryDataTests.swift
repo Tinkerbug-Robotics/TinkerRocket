@@ -140,6 +140,24 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertEqual(bogus.state, "READY", "an off-type bscn must not fail the frame")
     }
 
+    /// 2026-12-24: the base station says which BOARD a relayed rocket number
+    /// is ("rui", the unit ID from the rocket's name beacon).  The three
+    /// cases stay three: an ID, "" for "cannot say right now", and no key.
+    func testJSONDecode_RelayedBoardID() throws {
+        func decode(_ s: String) throws -> TelemetryData {
+            try JSONDecoder().decode(TelemetryData.self, from: s.data(using: .utf8)!)
+        }
+        XCTAssertEqual(try decode(#"{"rid":1,"rui":"a1b2c3d4","st":"READY"}"#).source_unit_id, "a1b2c3d4")
+        XCTAssertEqual(try decode(#"{"rid":1,"rui":"","st":"READY"}"#).source_unit_id, "",
+                       "empty is the base station taking its word back, not an absent key")
+        XCTAssertNil(try decode(#"{"rid":1,"run":"Atlas","st":"READY"}"#).source_unit_id,
+                     "an older base station or rocket sends no key")
+        let bogus = try decode(#"{"rid":1,"rui":7,"st":"READY"}"#)
+        XCTAssertNil(bogus.source_unit_id, "an off-type rui reads as not sent")
+        XCTAssertEqual(bogus.state, "READY", "and must not fail the frame")
+        XCTAssertEqual(bogus.source_rocket_id, 1)
+    }
+
     func testJSONDecode_MissingOptionals_NoCrash() throws {
         let json = "{}".data(using: .utf8)!
         // Should not crash - optionals just nil, non-optionals fall back to
@@ -157,6 +175,7 @@ final class TelemetryDataTests: XCTestCase {
     /// Bit layout must match TR_BLE_To_APP.cpp:buildTelemetryJSON.
     ///   b0=lnch b1=vapo b2=aapo b3=land
     ///   b4=pwr  b5=cam  b6=log  b7=bslog
+    /// (b8 sim, b9 burnout, b10 this app's own latch, b11-12 noGnssReason, below)
     func testFlightStatusBits_AllBitsResolve() throws {
         // 0xFF — every flag should resolve true.
         let allSet = try JSONDecoder().decode(
@@ -259,6 +278,60 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertFalse(try decode(health: 0).gnssAbsentMode)
     }
 
+    // MARK: - Why the navigation filter started without GNSS (fs bits 11-12)
+
+    /// GNSS-absent mode as the firmware sends it: SH_BAD at shift 22.
+    private static let absentHealth = 3 << 22
+
+    private func decode(fs: Int, health: Int) throws -> TelemetryData {
+        try JSONDecoder().decode(TelemetryData.self,
+                                 from: "{\"fs\":\(fs),\"h\":\(health)}".data(using: .utf8)!)
+    }
+
+    /// The raw "fs" numbers of TR_BLE_To_APP.cpp (code << 11), pinned here apart
+    /// from the shift in the code.  The same numbers are in the Android test and
+    /// in tests/unit/test_no_gnss_why_wiring.py.
+    func testNoGnssReason_EachCodeDecodes() throws {
+        XCTAssertEqual(try decode(fs: 2048, health: Self.absentHealth).noGnssReason, .noAnswer)
+        XCTAssertEqual(try decode(fs: 4096, health: Self.absentHealth).noGnssReason, .noFix)
+        XCTAssertEqual(try decode(fs: 6144, health: Self.absentHealth).noGnssReason, .leftOut)
+        // Beside every flag the firmware sends (bits 0-9), and the apps' own bit 10.
+        XCTAssertEqual(try decode(fs: 4096 | 0x3FF, health: Self.absentHealth).noGnssReason, .noFix)
+        XCTAssertEqual(try decode(fs: 4096 | 0x7FF, health: Self.absentHealth).noGnssReason, .noFix)
+        XCTAssertNil(try decode(fs: 0x7FF, health: Self.absentHealth).noGnssReason)
+    }
+
+    /// Older firmware sends the mode and no reason, and the mode itself reads the
+    /// same with every reason: an app that shows its banner on it goes on doing so.
+    func testNoGnssReason_NilWithoutACodeAndTheModeStays() throws {
+        let older = try decode(health: Self.absentHealth)      // no "fs" at all
+        XCTAssertTrue(older.gnssAbsentMode)
+        XCTAssertNil(older.noGnssReason)
+        for fs in [0, 16, 2048, 4096, 6144] {
+            XCTAssertTrue(try decode(fs: fs, health: Self.absentHealth).gnssAbsentMode, "fs \(fs)")
+        }
+    }
+
+    /// The code means nothing outside the mode (a filter that started on a fix).
+    func testNoGnssReason_NilOutsideTheMode() throws {
+        for fs in [2048, 4096, 6144] {
+            XCTAssertNil(try decode(fs: fs, health: 0).noGnssReason, "fs \(fs)")
+            XCTAssertNil(try decode(fs: fs, health: 2 << 22).noGnssReason, "fs \(fs)")
+        }
+    }
+
+    /// Bit 10 is this app's own past-apogee latch, and the flags keep their
+    /// meaning beside a code.
+    func testNoGnssReason_TouchesNoOtherFlag() throws {
+        for fs in [2048, 4096, 6144] {
+            let t = try decode(fs: fs, health: Self.absentHealth)
+            XCTAssertFalse(t.past_apogee, "fs \(fs)")
+            XCTAssertFalse(t.launch_flag || t.vel_apo || t.alt_apo || t.landed_flag || t.pwr_pin_on
+                || t.camera_recording || t.logging_active || t.bs_logging_active
+                || t.sim_active || t.burnout_flag, "fs \(fs)")
+        }
+    }
+
     // MARK: - Measured pyro continuity (SH_PYRO_MEAS_SHIFT, bits 24-30)
 
     /// The measured bits are UNGATED by pyro config, unlike pyroHealth — that
@@ -324,12 +397,12 @@ final class TelemetryDataTests: XCTestCase {
         let t = try decode(health: pack(baro: .ok, imu: .ok, ekf: .ok, mag: .ok, gnss: .ok, batt: .ok))
         XCTAssertTrue(t.hasSensorHealth)
         XCTAssertEqual(t.flightReadiness, .ready)
-        XCTAssertEqual(t.sensorHealthRows.count, 6)            // 6 core, no pyros
+        XCTAssertEqual(t.sensorHealthRows.count, 7)            // 6 core + Pyro, none enabled
     }
 
     /// #1766: readiness is judged on the sensors only on the pad (READY,
     /// PRELAUNCH, or no state received yet). LANDED says how to re-arm (a
-    /// sim's: its Stop; a real flight's: a power-cycle), INFLIGHT is "In
+    /// sim's: its Stop; a real flight's: a restart), INFLIGHT is "In
     /// flight", and anything else -- a state the firmware could not name
     /// included -- is "Do not fly", whatever the sensors say.
     func testReadiness_OffThePad_DoNotFly() throws {
@@ -344,7 +417,7 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertEqual(try at("UNKNOWN").flightReadiness, .notReady)        // received: not named
         let landed = try at("LANDED").flightReadiness
         XCTAssertEqual(landed, .landed)
-        XCTAssertTrue(landed.label.hasPrefix("Do not fly") && landed.label.contains("power-cycle"))
+        XCTAssertTrue(landed.label.hasPrefix("Do not fly") && landed.label.contains("restart"))
         let sim = try at("LANDED", fs: 0x100).flightReadiness              // NSF_SIM_ACTIVE
         XCTAssertEqual(sim, .landedSim)
         XCTAssertTrue(sim.label.hasPrefix("Do not fly") && sim.label.contains("Stop"))
@@ -397,7 +470,7 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertEqual(low.flightReadiness, .caution)
         let ok = try decode(health: pack(baro: .ok, imu: .ok, ekf: .ok, mag: .ok, gnss: .ok, batt: .ok, storage: .ok))
         XCTAssertEqual(ok.flightReadiness, .ready)
-        XCTAssertEqual(ok.sensorHealthRows.count, 7)         // 6 core + Storage
+        XCTAssertEqual(ok.sensorHealthRows.count, 8)         // 6 core + Pyro + Storage
         XCTAssertTrue(ok.sensorHealthRows.contains { $0.name == "Storage" })
         // N/A storage (older firmware / BS frame) is ignored: no row, still green.
         let naStor = try decode(health: pack(baro: .ok, imu: .ok, ekf: .ok, mag: .ok, gnss: .ok, batt: .ok))
@@ -444,13 +517,13 @@ final class TelemetryDataTests: XCTestCase {
         3: "The GNSS board's IMU starts aiding once the board has a fix.",
         4: "The GNSS board's IMU is getting ready to aid. Keep the rocket still.",
         5: "The GNSS board doesn't know how it's mounted, so its IMU can't fully aid. Run Accelerometer Calibration in Settings.",
-        6: "The GNSS board's IMU aids the vertical only until the flight computer's attitude and heading are ready. Check the EKF and Mag dots.",
+        6: "The GNSS board's IMU aids the vertical only until the flight computer's attitude and heading are ready. Check the Nav and Mag dots.",
         7: "The GNSS board's IMU aids the vertical only while it checks the flight computer's attitude.",
         8: "The GNSS board's mounting doesn't match the flight computer's attitude, so its IMU aids the vertical only. If the board moved, rerun Accelerometer Calibration.",
-        9: "The GNSS board's IMU is off or didn't start, so it won't aid. Power-cycle the rocket; if the dot stays red, check the GNSS board's settings.",
-        10: "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its at-rest check. Keep the rocket still and power-cycle it; if the dot stays red, check the GNSS board's settings.",
-        11: "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still and power-cycle it; if the dot stays red, rerun Accelerometer Calibration before flying.",
-        12: "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red on the pad, power-cycle the rocket.",
+        9: "The GNSS board's IMU is off or didn't start, so it won't aid. Restart the flight computer; if the dot stays red, check the GNSS board's settings.",
+        10: "The GNSS board's IMU runs but won't aid: its settings keep it out, or it failed its at-rest check. Keep the rocket still and restart the flight computer; if the dot stays red, check the GNSS board's settings.",
+        11: "The GNSS board's IMU failed its at-rest check, so it won't aid. Keep the rocket still and restart the flight computer; if the dot stays red, rerun Accelerometer Calibration before flying.",
+        12: "The GNSS board stopped using its IMU when its data dropped out. If the dot stays red on the pad, restart the flight computer.",
     ]
 
     /// "gi" is a plain integer with the SensorHealth values, not a bitfield.
@@ -488,7 +561,7 @@ final class TelemetryDataTests: XCTestCase {
         for gi in [nil, "0"] {
             let t = try decode(health: h, gi: gi)
             XCTAssertFalse(t.sensorHealthRows.contains { $0.name == "GNSS IMU" }, "gi \(gi ?? "absent")")
-            XCTAssertEqual(t.sensorHealthRows.count, 7, "6 core + Storage")
+            XCTAssertEqual(t.sensorHealthRows.count, 8, "6 core + Pyro + Storage")
         }
         let expected: [(String, TelemetryData.SensorHealth, String)] = [
             ("1", .ok, Self.gnssImuGreenLine),
@@ -498,7 +571,7 @@ final class TelemetryDataTests: XCTestCase {
         for (gi, state, detail) in expected {
             let t = try decode(health: h, gi: gi)
             XCTAssertEqual(t.sensorHealthRows.map(\.name),
-                           ["Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Storage"])
+                           ["Pyro", "Battery", "Storage", "GNSS", "Mag", "Nav", "GNSS IMU", "IMU", "Baro"])
             let row = try XCTUnwrap(t.sensorHealthRows.first { $0.name == "GNSS IMU" })
             XCTAssertEqual(row.state, state)
             XCTAssertEqual(row.detail, detail)
@@ -674,7 +747,7 @@ final class TelemetryDataTests: XCTestCase {
         for mo in [nil, "0"] {
             let t = try decode(health: h, mo: mo)
             XCTAssertFalse(t.sensorHealthRows.contains { $0.name == "Mounting" }, "mo \(mo ?? "absent")")
-            XCTAssertEqual(t.sensorHealthRows.count, 7, "6 core + Storage")
+            XCTAssertEqual(t.sensorHealthRows.count, 8, "6 core + Pyro + Storage")
         }
         let expected: [(String, TelemetryData.SensorHealth, String)] = [
             ("1", .ok, Self.mountOkDetail),
@@ -683,13 +756,13 @@ final class TelemetryDataTests: XCTestCase {
         for (mo, state, detail) in expected {
             let t = try decode(health: h, mo: mo)
             XCTAssertEqual(t.sensorHealthRows.map(\.name),
-                           ["Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "Mounting", "Storage"])
+                           ["Pyro", "Battery", "Storage", "GNSS", "Mag", "Nav", "Mounting", "IMU", "Baro"])
             let row = try XCTUnwrap(t.sensorHealthRows.first { $0.name == "Mounting" })
             XCTAssertEqual(row.state, state)
             XCTAssertEqual(row.detail, detail)
             let withGi = try decode(health: h, gi: "1", mo: mo)
             XCTAssertEqual(withGi.sensorHealthRows.map(\.name),
-                           ["Baro", "IMU", "EKF", "GNSS", "Battery", "Mag", "GNSS IMU", "Mounting", "Storage"])
+                           ["Pyro", "Battery", "Storage", "GNSS", "Mag", "Nav", "Mounting", "GNSS IMU", "IMU", "Baro"])
         }
         XCTAssertEqual(TelemetryData.mountHealthDetail(.ok), Self.mountOkDetail)
         XCTAssertEqual(TelemetryData.mountHealthDetail(.degraded), Self.mountDegradedDetail)
@@ -724,12 +797,15 @@ final class TelemetryDataTests: XCTestCase {
     /// Unconfigured pyros (N/A) are ignored; configured ones add a card row.
     func testSensorHealthRows_OnlyConfiguredPyros() throws {
         let none = try decode(health: pack(baro: .ok, imu: .ok))
-        XCTAssertFalse(none.sensorHealthRows.contains { $0.name.hasPrefix("Pyro") })
+        // One grey dot for the four of them, first (user, 2026-12-28).
+        XCTAssertEqual(none.sensorHealthRows.first?.name, "Pyro")
+        XCTAssertEqual(none.sensorHealthRows.first?.state, .na)
+        XCTAssertEqual(none.sensorHealthRows.count, 1 + 6)
         let two = try decode(health: pack(baro: .ok, imu: .ok, p1: .ok, p3: .bad))
         XCTAssertEqual(two.sensorHealthRows.count, 6 + 2)
         XCTAssertTrue(two.sensorHealthRows.contains { $0.name == "Pyro 1" })
         XCTAssertTrue(two.sensorHealthRows.contains { $0.name == "Pyro 3" })
-        XCTAssertFalse(two.sensorHealthRows.contains { $0.name == "Pyro 2" })
+        XCTAssertFalse(two.sensorHealthRows.contains { $0.name == "Pyro 2" || $0.name == "Pyro" })
     }
 
     // MARK: - MTU trim flag (#282)
@@ -892,7 +968,7 @@ final class TelemetryDataTests: XCTestCase {
         XCTAssertEqual(display(125), "100.0%")
         // In-range values are untouched, and absent stays absent.
         XCTAssertEqual(display(42.5), "42.5%")
-        XCTAssertEqual(display(nil), "N/A")
+        XCTAssertEqual(display(nil), "—")
     }
 
     // MARK: - #552 GNSS horizontal accuracy
@@ -1123,18 +1199,18 @@ final class SizeDropDecodeTests: XCTestCase {
         XCTAssertNil(charging.holdupAdvisoryText)
         let failed = try JSONDecoder().decode(TelemetryData.self,
                                               from: Data(#"{"scap": 0.31, "hu": 3}"#.utf8))
-        XCTAssertEqual(failed.holdupAdvisoryText, "Hold-up backup not charged — 0.31 V")
+        XCTAssertEqual(failed.holdupAdvisoryText, "Hold-up capacitor not detected")
         // "hu" as a float: the #571 tolerance every integer key has.
         let loose = try JSONDecoder().decode(TelemetryData.self, from: Data(#"{"hu": 3.0}"#.utf8))
-        XCTAssertEqual(loose.holdupAdvisoryText, "Hold-up backup not charged")
+        XCTAssertEqual(loose.holdupAdvisoryText, "Hold-up capacitor not detected")
         // A sense that exists but does not answer is not silence.
         let dead = try JSONDecoder().decode(TelemetryData.self, from: Data(#"{"hu": 4}"#.utf8))
         XCTAssertEqual(dead.holdupState, .noReading)
-        XCTAssertEqual(dead.holdupAdvisoryText, "Hold-up backup sense — no reading")
+        XCTAssertEqual(dead.holdupAdvisoryText, "Hold-up capacitor not detected")
         // #1485: a sense line that jumps faster than a capacitor can move.
         let missing = try JSONDecoder().decode(TelemetryData.self, from: Data(#"{"scap": 2.9, "hu": 5}"#.utf8))
         XCTAssertEqual(missing.holdupState, .notFitted)
-        XCTAssertEqual(missing.holdupAdvisoryText, "Hold-up backup capacitor not detected")
+        XCTAssertEqual(missing.holdupAdvisoryText, "Hold-up capacitor not detected")
         // An unknown future code is no verdict at all.
         let future = try JSONDecoder().decode(TelemetryData.self, from: Data(#"{"hu": 9}"#.utf8))
         XCTAssertNil(future.holdupState)
@@ -1207,6 +1283,30 @@ final class SizeDropDecodeTests: XCTestCase {
         // A zero count is no trip.
         let zero = try JSONDecoder().decode(TelemetryData.self, from: Data(#"{"pft": 0}"#.utf8))
         XCTAssertNil(zero.pyroFaultAdvisoryText)
+    }
+
+    /// What a base station last heard of the charges ("pr", #2157).
+    func testRadioPyroReport() throws {
+        func report(_ json: String) throws -> TelemetryData {
+            try JSONDecoder().decode(TelemetryData.self, from: Data(json.utf8))
+        }
+        // Nothing heard is not "nothing fired", and 0 is a report.
+        XCTAssertNil(try report(#"{"soc": 85.0}"#).radioPyro)
+        let silent = try XCTUnwrap(report(#"{"pr": 0}"#).radioPyro)
+        XCTAssertFalse(silent.isCurrent || silent.faultTrip || silent.isFinal)
+        // Fired bits without the flight computer's word mean nothing; the trip holds.
+        let old = try XCTUnwrap(report(#"{"pr": 303}"#).radioPyro)
+        XCTAssertFalse(old.isCurrent || old.isFinal || (1...4).contains(where: old.fired))
+        XCTAssertTrue(old.faultTrip)
+        // As a float: the #571 tolerance.
+        let landed = try XCTUnwrap(report(#"{"pr": 281.0}"#).radioPyro)
+        XCTAssertEqual((0...5).map(landed.fired), [false, true, false, false, true, false])
+        XCTAssertTrue(landed.isFinal && !landed.faultTrip)
+        XCTAssertFalse(try XCTUnwrap(report(#"{"pr": 25}"#).radioPyro).isFinal)
+        XCTAssertEqual(try report(#"{"pr": 48}"#).pyroFaultAdvisoryText,
+                       "Pyro fault-current trip."
+                       + " A shorted e-match or harness likely kept that channel from firing. Inspect before flying.")
+        XCTAssertNil(try report(#"{"pr": 16}"#).pyroFaultAdvisoryText)
     }
 
     func testPyroFault_OverlapAdvisoryOnlyAboveTwo() throws {

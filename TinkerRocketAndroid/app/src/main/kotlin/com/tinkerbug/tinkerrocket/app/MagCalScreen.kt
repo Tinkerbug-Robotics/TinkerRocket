@@ -79,6 +79,9 @@ fun MagCalScreen(
     // Per device, not per session: a cal that ran before a reconnect is still
     // this FC's cal, and the teardown below must still abort it.
     var ranCalThisSession by remember(deviceKey) { mutableStateOf(false) }
+    // The status before the latest one on this link: the board says APPLIED of
+    // the cal it had, too, and only this tells it from the one just accepted.
+    var before by remember(session) { mutableStateOf<MagCalSubType?>(null) }
     // #148 verify-window |B| accumulators (reset on leave/retry).
     var verifyMin by remember { mutableStateOf<Float?>(null) }
     var verifyMax by remember { mutableStateOf<Float?>(null) }
@@ -100,11 +103,12 @@ fun MagCalScreen(
             verifyMin = null
             verifyMax = null
         }
-        // #132: snapshot a freshly-accepted cal into the active profile
-        // (board-tagged) so the syncer re-applies it on connect.
+        // #132: keep a copy of a freshly-accepted cal, with the rocket it was
+        // made in: the syncer sends it to this board should it ever have none.
         if (s.subType == MagCalSubType.APPLIED && ranCalThisSession) {
-            syncer?.importRocketCalIntoActiveProfile(System.currentTimeMillis())
+            syncer?.saveMagCalFromBoard(System.currentTimeMillis(), before)
         }
+        before = s.subType
     }
 
     fun bare(cmd: Int) = session.sendBareCommand(cmd)

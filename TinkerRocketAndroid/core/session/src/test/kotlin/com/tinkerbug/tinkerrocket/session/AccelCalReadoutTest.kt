@@ -170,7 +170,7 @@ class AccelCalReadoutTest {
             AccelCalReadout.live(LiveFace.OnNoTilt(Face.Z_UP)),
         )
         assertEquals(Line("Hold it still", Tone.WARN), AccelCalReadout.live(LiveFace.Moving))
-        assertEquals(Line("Waiting for the rocket's reading…"), AccelCalReadout.live(LiveFace.Waiting))
+        assertEquals(Line("Waiting for the board's reading…"), AccelCalReadout.live(LiveFace.Waiting))
         assertEquals(
             "Set the board on each face in any order. The board must be still for 3 seconds " +
                 "while it measures each face.",
@@ -248,11 +248,11 @@ class AccelCalReadoutTest {
         assertNull(AccelCalReadout.blocked(Access.READY))
         assertEquals(
             mapOf(
-                Access.BASE_STATION to "Connect to the rocket itself to calibrate it.",
-                Access.OFF to "Connect to the rocket and power it on to calibrate it.",
+                Access.BASE_STATION to "Connect to the board itself to calibrate it.",
+                Access.OFF to "Connect to the board and power it on to calibrate it.",
                 Access.STARTING to "Wait for the flight computer to finish starting.",
                 Access.FLYING to "Not while the rocket is flying.",
-                Access.LANDED to "Locked after a flight. Power the rocket off and on to calibrate.",
+                Access.LANDED to "The rocket has landed. Restart the flight computer to calibrate.",
                 Access.MAG_CAL to "Not while a magnetometer calibration is running.",
                 Access.SIMULATING to "Not while a simulation is running.",
             ),
@@ -279,6 +279,14 @@ class AccelCalReadoutTest {
         assertEquals(
             "To measure Y–Z 45°: lay it flat, either side up, then raise either side about 45°.",
             AccelCalReadout.placement(Pose.YZ),
+        )
+        assertEquals(
+            listOf(
+                "The Beetle on its side, its SMA end raised 45° from the table.",
+                "The Beetle flat, front up, its SMA end raised 45° from the table.",
+                "The Beetle flat, front up, its left side raised 45° from the table.",
+            ),
+            Pose.entries.map { AccelCalReadout.picture(it) },
         )
         val on = AccelSixFace.PoseReading(Pose.XY, listOf(43.2, 46.1, -1.6), 2.3)
         val low = AccelSixFace.PoseReading(Pose.XY, listOf(72.0, -15.4, 3.0), 28.0)

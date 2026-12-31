@@ -14,15 +14,12 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.net.HttpURLConnection
 import java.net.URL
-import java.time.Instant
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
+import java.time.LocalDate
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
-import java.util.Locale
 
 /**
  * Live in-flight landing-point prediction (issue #156) — port of iOS
@@ -32,12 +29,13 @@ import java.util.Locale
  * the recovery walk has a target.
  *
  * Descent (alt_apo or vU ≤ 0.5): cast from the current GNSS position with
- * the profile's rates + cached wind.  Post-burnout coast (#191 item 1):
+ * the rates of the rocket the frame is about + cached wind.  Post-burnout coast (#191 item 1):
  * ballistic-with-drag on the EKF velocity to apogee, then the descent
  * cast.  Boost never predicts — no thrust model.
  *
  * The wind fetch is a constructor seam so the class tests without
- * network; production uses [fetchOpenMeteoWinds].
+ * network; production uses [WindForecasts], which falls back on the forecast
+ * saved on the phone.
  *
  * #1939: the app's one predictor (AppContainer) follows the active device for
  * the whole connected session ([followActiveDevice]), whether or not the Map
@@ -46,17 +44,31 @@ import java.util.Locale
  */
 public class LandingPredictor(
     private val scope: CoroutineScope,
-    private val windFetcher: suspend (lat: Double, lon: Double) -> WindProfile? = { lat, lon ->
-        // #1044: fetchOpenMeteoWinds is blocking HttpURLConnection (15 s
+    /** To tell which board a base station hears, and so which rocket it is. */
+    private val knownDevices: KnownDeviceStore,
+    private val windFetcher: suspend (lat: Double, lon: Double) -> WindProfile?,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    /** The app's own: [winds] for the hour it is now. */
+    public constructor(
+        scope: CoroutineScope,
+        knownDevices: KnownDeviceStore,
+        winds: WindForecasts,
+    ) : this(scope, knownDevices, windFetcher = { lat, lon ->
+        // #1044: the fetch is blocking HttpURLConnection (15 s
         // connect + 15 s read). This class runs on the fleet scope — ONE
         // thread that also decodes every BLE notification, runs the announcer
         // and writes every command — so without the hop one wind fetch froze
         // telemetry, callouts and arm/disarm for up to 30 s, and re-froze on
         // every frame while it failed. Drift Cast already did it this way.
-        withContext(Dispatchers.IO) { fetchOpenMeteoWinds(lat, lon, System.currentTimeMillis()) }
-    },
-    private val clock: () -> Long = System::currentTimeMillis,
-) {
+        withContext(Dispatchers.IO) {
+            when (val w = winds.winds(lat, lon, System.currentTimeMillis())) {
+                is WindFetchResult.Fetched -> w.profile
+                is WindFetchResult.Failed -> throw java.io.IOException(w.message)
+            }
+        }
+    })
+
     private val _prediction = MutableStateFlow<LandingPrediction?>(null)
     public val prediction: StateFlow<LandingPrediction?> = _prediction.asStateFlow()
 
@@ -100,6 +112,8 @@ public class LandingPredictor(
     private val windRetryAfterFailureMs = 45_000L
     /** #1056: which device the retained prediction/wind belong to; another one resets them. */
     private var attachedDeviceKey: String? = null
+    /** Which of its rockets the prediction is of, by the ID a base station relays it under. */
+    private var rocketId: Int? = null
 
     /**
      * Subscribe to a session. #1056: iOS `attach` swaps the subscription and
@@ -160,6 +174,7 @@ public class LandingPredictor(
     public fun reset() {
         detach()
         attachedDeviceKey = null
+        rocketId = null
         windGeneration++
         windJob?.cancel()
         windJob = null
@@ -176,9 +191,27 @@ public class LandingPredictor(
     /** #552: recent frames, for the GNSS-vs-filter velocity check. */
     private var velocityHistory: List<GnssVelocityCheck.Sample> = emptyList()
 
+    /**
+     * The settings of the rocket that [t] is about: the one a base station
+     * relays, or the one the connected board is in. Not the active rocket's,
+     * which is the one whose board was synced last.
+     */
+    private fun settingsOf(t: TelemetryData, now: Long): RocketProfile? =
+        session?.let { profileStore?.settingsOf(it, t.sourceRocketId ?: 0, knownDevices, now) }
+
     // ── Telemetry handling (iOS handleTelemetry verbatim) ────────────────
 
     internal fun handleTelemetry(t: TelemetryData) {
+        // The base station follows another rocket: the last one's landing is
+        // not this one's. The winds are the field's and stay.
+        val id = t.sourceRocketId?.takeIf { it > 0 }
+        if (id != null && id != rocketId) {
+            rocketId = id
+            _prediction.value = null
+            landed = false
+            velocityHistory = emptyList()
+        }
+
         // No prediction before anything resembling a GPS position — the
         // latched lastValidRocketFix is the recovery anchor already.
         val lat = t.latitude ?: return
@@ -206,13 +239,24 @@ public class LandingPredictor(
             return
         }
 
+        // The base station repeats a silent rocket's last packet. It is the
+        // sample this prediction was made from, not a new one.
+        val heardAt = t.heardAtMs(now)
+        val profile = settingsOf(t, now)
+        _prediction.value?.let { last ->
+            if (t.dataStatus == TelemetryData.DataStatus.STALE &&
+                last.hasWinds == (_windProfile.value != null) && last.isRough == (profile == null) &&
+                heardAt - last.sampleAtMs < 1000
+            ) return
+        }
+
         // #552: the velocity check needs position and filter velocity from the
         // SAME frame, so record before any branch can return.
         if (t.velE != null && t.velN != null) {
             velocityHistory = GnssVelocityCheck.trimmed(
                 velocityHistory,
                 GnssVelocityCheck.Sample(
-                    tMs = now, latDeg = lat, lonDeg = lon,
+                    tMs = heardAt, latDeg = lat, lonDeg = lon,
                     hAccM = t.gnssHAccM,
                     velE = t.velE!!.toDouble(), velN = t.velN!!.toDouble(),
                 ),
@@ -221,8 +265,6 @@ public class LandingPredictor(
 
         val vU = (t.altitudeRate ?: 0f).toDouble()
         val descending = t.pastApogee || vU <= 0.5
-        // Recovery from the active rocket, the pyro channels from its board's set.
-        val profile = profileStore?.activeFlightProfile() ?: return
 
         // pressure_alt is baro; operators tare to launch → treat as AGL.
         val altAglFt = DriftCast.mToFt((t.pressureAlt ?: 0f).toDouble())
@@ -231,7 +273,20 @@ public class LandingPredictor(
         val source: LandingSnapshotSource
         val uncertainty: Double
 
-        if (descending) {
+        if (profile == null) {
+            // It is not known which rocket this is, so neither are its descent
+            // rates. Never another rocket's: once it is falling, the rate
+            // measured now is taken all the way down.
+            if (!t.pastApogee) return
+            track = LandingCast.simulateDescentForLanding(
+                startLat = lat, startLon = lon,
+                currentAltAglFt = altAglFt,
+                observedVerticalRateMps = vU,
+                profile = null, wind = _windProfile.value,
+            )
+            source = LandingSnapshotSource.GNSS
+            uncertainty = 0.0
+        } else if (descending) {
             track = LandingCast.simulateDescentForLanding(
                 startLat = lat, startLon = lon,
                 currentAltAglFt = altAglFt,
@@ -290,8 +345,9 @@ public class LandingPredictor(
             snapshotLat = lat, snapshotLon = lon,
             snapshotAltAglFt = altAglFt,
             snapshotSource = source,
-            computedAtMs = now, sampleAtMs = now,
+            computedAtMs = now, sampleAtMs = heardAt,
             uncertaintyMeters = uncertainty,
+            hasWinds = _windProfile.value != null,
         )
         _prediction.value = made
         onPrediction?.invoke(made, t, session)
@@ -345,7 +401,11 @@ public class LandingPredictor(
             if (profile != null) {
                 _windProfile.value = profile
                 _windFetchError.value = null
-                windRetryNotBeforeMs = null
+                // The one saved earlier, for want of a connection: use it, and
+                // go on asking for a new one as after a failure.
+                val saved = profile.fetchedAtMs?.let { clock() - it >= windRefetchAfterMs } == true
+                windRetryNotBeforeMs = if (saved) clock() + windRetryAfterFailureMs else null
+                if (saved) lastWindFetchAtMs = null
             } else {
                 // A null from the fetcher is a silent HTTP/parse failure —
                 // surface it like a thrown one (#1051), and back off.
@@ -421,7 +481,7 @@ public fun parseOpenMeteoWinds(
 
     return WindProfile(
         layers = layers, groundElevFt = groundElevFt,
-        fetchTime = "", lat = lat, lon = lon,
+        lat = lat, lon = lon,
     )
 }
 
@@ -452,27 +512,18 @@ public fun parseOpenMeteoError(jsonText: String): String? {
     return (root["reason"] as? kotlinx.serialization.json.JsonPrimitive)?.content ?: "unknown error"
 }
 
-/** Fetch the wind profile from the Open-Meteo pressure-level API; null on any failure. */
-public fun fetchOpenMeteoWinds(lat: Double, lon: Double, nowMs: Long): WindProfile? =
-    (fetchOpenMeteoWindsResult(lat, lon, nowMs) as? WindFetchResult.Fetched)?.profile
-
 /**
- * Fetch the wind profile for the hour of [timeMs] (UTC) from the Open-Meteo
- * pressure-level API.  An error answer reports its `reason` (a date past the
- * forecast range, for one).  Blocking: call off the main thread.
+ * Ask Open-Meteo's pressure-level API for the hourly winds of the UTC days
+ * [first] to [last].  Blocking: call off the main thread.
  */
-public fun fetchOpenMeteoWindsResult(lat: Double, lon: Double, timeMs: Long): WindFetchResult {
-    val utc = Instant.ofEpochMilli(timeMs).atZone(ZoneOffset.UTC)
-    val dateStr = utc.format(DateTimeFormatter.ISO_LOCAL_DATE)
-    val hour = utc.hour
-
+public fun fetchOpenMeteo(lat: Double, lon: Double, first: LocalDate, last: LocalDate): WindAnswer {
     val speedVars = PRESSURE_LEVELS_HPA.joinToString(",") { "wind_speed_${it}hPa" }
     val dirVars = PRESSURE_LEVELS_HPA.joinToString(",") { "wind_direction_${it}hPa" }
     val url = "https://api.open-meteo.com/v1/forecast" +
         "?latitude=$lat&longitude=$lon" +
         "&hourly=$speedVars,$dirVars" +
         "&wind_speed_unit=kn" +
-        "&start_date=$dateStr&end_date=$dateStr" +
+        "&start_date=$first&end_date=$last" +
         "&timezone=UTC"
 
     return runCatching {
@@ -481,22 +532,17 @@ public fun fetchOpenMeteoWindsResult(lat: Double, lon: Double, timeMs: Long): Wi
         conn.connectTimeout = 15_000
         conn.readTimeout = 15_000
         try {
-            if (conn.responseCode != 200) {
-                val body = conn.errorStream?.use { it.readBytes().decodeToString() }.orEmpty()
-                return@runCatching WindFetchResult.Failed(
-                    parseOpenMeteoError(body)?.let(WindFetchResult::api)
-                        ?: WindFetchResult.INVALID_RESPONSE,
-                )
+            val ok = conn.responseCode == 200
+            val body = (if (ok) conn.inputStream else conn.errorStream)
+                ?.use { it.readBytes().decodeToString() }.orEmpty()
+            val refused = parseOpenMeteoError(body)
+            when {
+                refused != null -> WindAnswer.Refused(refused)
+                ok -> WindAnswer.Body(body)
+                else -> WindAnswer.Failed(WindFetchResult.INVALID_RESPONSE)
             }
-            val body = conn.inputStream.readBytes().decodeToString()
-            parseOpenMeteoError(body)?.let { return@runCatching WindFetchResult.Failed(WindFetchResult.api(it)) }
-            val profile = parseOpenMeteoWinds(body, hourUtc = hour, lat = lat, lon = lon)
-                ?: return@runCatching WindFetchResult.Failed(WindFetchResult.INVALID_RESPONSE)
-            WindFetchResult.Fetched(
-                profile.copy(fetchTime = String.format(Locale.ROOT, "${dateStr}T%02d:00Z", hour)),
-            )
         } finally {
             conn.disconnect()
         }
-    }.getOrElse { WindFetchResult.Failed(WindFetchResult.NO_CONNECTION) }
+    }.getOrElse { WindAnswer.Failed(WindFetchResult.NO_CONNECTION) }
 }

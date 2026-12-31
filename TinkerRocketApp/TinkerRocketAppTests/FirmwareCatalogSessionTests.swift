@@ -293,6 +293,57 @@ final class FirmwareCatalogSessionTests: XCTestCase {
         XCTAssertTrue(reason.contains("out_computer"), reason)
     }
 
+    func testAnOlderBaseStationIsToldWhereItsImageIs() async throws {
+        // A full base station (v3) against a release holding only the two
+        // Tinker-Base images: neither is shown.
+        let s = session(manifest([imageJson("base_station", "v4", size: 64, version: "abc-v4+1"),
+                                  imageJson("base_station", "v5", size: 64, version: "abc-v5+1")]))
+        s.check(expectedProject: EspImage.projectBS, provisionedBoard: nil,
+                runningVersion: "f204e64-v3+20260910-1230")
+        try await settle(s)
+
+        guard case .failed(let reason) = s.state else {
+            return XCTFail("expected failed, got \(s.state)")
+        }
+        XCTAssertTrue(reason.contains("board v3"), reason)
+        XCTAssertTrue(reason.contains("fw-legacy"), reason)
+    }
+
+    func testKeepingOneBaseStationsImageKeepsTheOthers() async throws {
+        // Both Tinker-Bases fetched at home, one after the other. Each list
+        // shows one image, and neither download may drop the other's.
+        let store = FirmwareCache(directory: tmpDir(), sha256: { self.realSha($0) })
+        let other = Data((0..<64).map { UInt8(200 - $0) })
+        let old = Data(repeating: 3, count: 64)
+        let body = manifest([
+            imageJson("base_station", "v2", size: 64, version: "abc-v2+1", sha: realSha(imageBytes)),
+            imageJson("base_station", "v5", size: 64, version: "abc-v5+1", sha: realSha(other)),
+        ])
+        let v5 = try XCTUnwrap(FirmwareManifest.parse(body)?.images.last)
+        store.putImage(v5, other)
+        store.putImage(FirmwareImage(file: "old.bin", project: "base_station", version: "old-v2+1",
+                                     chipId: 9, chip: "ESP32-S3", sizeBytes: 64,
+                                     sha256: realSha(old), board: "v2", idfVersion: "",
+                                     buildDate: ""), old)
+
+        let s = session(body, assets: ["https://x.test/fw-v1.0.0/bs.bin": imageBytes], store: store)
+        s.check(expectedProject: EspImage.projectBS, provisionedBoard: nil, runningVersion: "abc-v2+0")
+        try await settle(s)
+        guard case .ready(_, let images, _, _, _, _, _) = s.state else {
+            return XCTFail("expected ready, got \(s.state)")
+        }
+        XCTAssertEqual(images.map(\.board), ["v2"])
+        s.prefetch(images)
+        for _ in 0..<200 {
+            if case .prefetched = s.state { break }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+
+        guard case .prefetched = s.state else { return XCTFail("expected prefetched, got \(s.state)") }
+        XCTAssertEqual(store.heldShas(), [realSha(imageBytes), realSha(other)],
+                       "this release's images stay; the superseded one goes")
+    }
+
     func testABoardWithNoMatchingImageStillGetsTheListJustNoDefault() async throws {
         // The catalog refuses to GUESS a default when the board is known and
         // nothing matches — but refusing to guess is not refusing to show.

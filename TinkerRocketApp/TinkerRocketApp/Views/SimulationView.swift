@@ -64,7 +64,7 @@ struct SimulationView: View {
                               || device.simLaunched)
 
                     if !device.isConnected {
-                        Text("Not connected to rocket")
+                        Text("Not connected to a board")
                             .font(.caption)
                             .foregroundColor(.red)
                     } else if !inputsValid {
@@ -72,7 +72,7 @@ struct SimulationView: View {
                             .font(.caption)
                             .foregroundColor(.red)
                     } else if device.simLaunched {
-                        Text("A simulated flight is already running — stop it first")
+                        Text("A simulated flight is already running. Stop it first.")
                             .font(.caption)
                             .foregroundColor(.red)
                     } else if !isOnPadState {
@@ -80,15 +80,15 @@ struct SimulationView: View {
                         // same way and silently: an operator who reached this
                         // sheet through the gear beside it has had no signal at
                         // all until now.
-                        Text("Rocket must be on the pad (READY or PRELAUNCH): "
-                             + "a simulation moves the fins and resets the flight state.")
+                        Text(Self.needsPad(steers: device.features.finControl))
                             .font(.caption)
                             .foregroundColor(.red)
                     }
                 }
 
                 Section {
-                    Text("Runs a 1D flight model on the rocket with synthetic sensor data. Voice, LoRa, and logging all work. Pyro channels don't fire.")
+                    Text("Runs a 1D flight model on the rocket with synthetic sensor data. Voice, LoRa, and logging all work. Pyro channels don't fire. "
+                         + SimBanner.beforeStart)
                         .font(.caption)
                         .foregroundColor(.secondary)
                 }
@@ -103,6 +103,11 @@ struct SimulationView: View {
             .onChange(of: descentRateText) { _ in commitDescentRate() }
             .onChange(of: unitSystem) { _ in syncDescentRateText() }
         }
+    }
+
+    /// `steers`: the board has fins to move (`AppFeatures.finControl`).
+    static func needsPad(steers: Bool) -> String {
+        "The rocket must be ON PAD: a simulation \(steers ? "moves the fins and " : "")resets the flight."
     }
 
     // MARK: - Descent-rate unit sync (#160)
@@ -186,6 +191,7 @@ struct SimulationView: View {
               let descentR = Float(descentRateMps) else {
             return
         }
+        Haptics.play(.simLaunch)
 
         // Pack 4 floats as little-endian bytes: [mass_g:4][thrust_n:4][burn_s:4][descent_rate_mps:4]
         // Wire mass is GRAMS: the OC relay divides by 1000 into SimConfigData.mass_kg
@@ -200,18 +206,8 @@ struct SimulationView: View {
         payload.append(Data(bytes: &b, count: 4))
         payload.append(Data(bytes: &d, count: 4))
 
-        // Send config (command 5), then start (command 6) after a delay.
-        // Use 1s when relaying via base station LoRa (uplink retries take ~300ms)
-        // vs 0.3s for direct BLE to rocket.
-        let delay: Double = device.isBaseStation ? 1.0 : 0.3
-        device.sendTimeSync()  // Fresh phone time for unique sim filenames
-        device.sendRawCommand(5, payload: payload)
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            device.markSimLaunched()
-            device.sendCommand(6)
-            dismiss()  // Return to dashboard — countdown tile will appear
-        }
+        device.startSimulation(settings: payload)
+        dismiss()  // To the dashboard: its SIM banner comes with the start
     }
 
     // MARK: - Estimated Performance (local preview)

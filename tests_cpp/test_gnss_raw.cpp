@@ -171,6 +171,22 @@ TEST(GnssRawAtmosphere, SaastamoinenMatchesThePrototypeToAMillimetre)
     EXPECT_EQ(tropo_saastamoinen(0.7, 100.0, -0.1), 0.0);     // below the horizon
 }
 
+TEST(GnssRawAtmosphere, LowGroundHasSeaLevelsDelay)
+{
+    // Ground under the ellipsoid, to the Dead Sea's shore and past it, has sea
+    // level's delay, with no step on the way down to it: at -100 m it once
+    // ended, 2.4 m at the zenith and 28 m at 5 degrees. Only a height no place
+    // has gets none.
+    for (const double el : {5.0 * M_PI / 180.0, 0.5, M_PI / 2.0})
+    {
+        const double sea = tropo_saastamoinen(0.55, 0.0, el);
+        EXPECT_GT(sea, 2.3);
+        for (const double h : {-1.0, -50.0, -99.0, -101.0, -130.0, -430.0, -900.0})
+            EXPECT_EQ(tropo_saastamoinen(0.55, h, el), sea) << "h " << h << " el " << el;
+        EXPECT_EQ(tropo_saastamoinen(0.55, -6.3e6, el), 0.0);
+    }
+}
+
 TEST(GnssRawGeodesy, Wgs84MatchesThePrototype)
 {
     for (int i = 0; i < kGoldenGeoN; ++i)

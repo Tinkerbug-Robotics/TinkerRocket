@@ -1,5 +1,6 @@
 /* From the GNSS receiver (gnss repo receiver/core/pvt/pvt.c at 7511d11), unchanged but for az_el,
- * made public as gnss_az_el. See gnss/atmo.h. */
+ * made public as gnss_az_el, and the troposphere's lowest height, -100 m there; tropo_zenith_gradient
+ * is this file's own. See gnss/atmo.h. */
 #include "gnss/atmo.h"
 
 #include <math.h>
@@ -87,7 +88,7 @@ double tropo_saastamoinen(double lat, double h, double el)
     /* No ceiling at 10 km, where the delay is still 0.6 m at the zenith: a rocket climbs through
      * the rest of it. The troposphere's pressure law carried on upward stays within a few cm of the
      * standard atmosphere's stratosphere, and reaches nothing by 40 km. */
-    if (h < -100.0 || h > 4e4 || el <= 0.0) {
+    if (h < TROPO_MIN_HEIGHT_M || h > 4e4 || el <= 0.0) {
         return 0.0;
     }
     double hh = h < 0.0 ? 0.0 : h;
@@ -114,7 +115,8 @@ double tropo_zenith_gradient(double lat, double h)
     /* The model's own delay at the zenith 10 m above and below: smooth over it but for the stratosphere's
      * switch at 11 km (a change of slope, no step), its hold at 0 m (sea level's delay below it: no
      * gradient there) and its end at 40 km (3 mm), each a band of 20 m a climb passes in a fraction of a
-     * second. */
+     * second. Its floor is a step of the whole 2.4 m, a gradient hundreds of times too large within 10 m of
+     * it: TROPO_MIN_HEIGHT_M is under any ground for that. */
     const double d = 10.0;
     return (tropo_saastamoinen(lat, h + d, PI / 2.0) - tropo_saastamoinen(lat, h - d, PI / 2.0)) / (2.0 * d);
 }

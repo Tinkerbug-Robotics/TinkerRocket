@@ -190,4 +190,31 @@ final class LastValidRocketFixTests: XCTestCase {
         XCTAssertNil(fleet.recordRocketFix(from: gpsless, key: key(1)))
         XCTAssertNil(fleet.lastValidRocketFixes[key(1)])
     }
+
+    /// The base station repeats a silent rocket's last packet every second.
+    func testRecordRocketFix_ARepeatIsNoNewFix() throws {
+        let fleet = BLEFleet()
+        var old = TelemetryData()
+        old.latitude = 33.7
+        old.longitude = -118.4
+        old.num_sats = 8
+        old.data_status = .stale
+        old.data_age_ms = 42_000
+        let first = try XCTUnwrap(fleet.recordRocketFix(from: old, key: key(1)))
+        XCTAssertEqual(-first.fixDate.timeIntervalSinceNow, 42, accuracy: 2, "as old as it says")
+
+        // Over the direct link the rocket is heard: the repeat does not take that back.
+        var live = old
+        live.latitude = 34.0
+        live.data_status = .live
+        let heard = try XCTUnwrap(fleet.recordRocketFix(from: live, key: key(1)))
+        XCTAssertEqual(-heard.fixDate.timeIntervalSinceNow, 0, accuracy: 2)
+        XCTAssertEqual(fleet.recordRocketFix(from: old, key: key(1)), heard)
+        XCTAssertEqual(fleet.lastValidRocketFixes[key(1)], heard)
+
+        // A packet the base station heard after that does.
+        fleet.lastValidRocketFixes[key(1)] = LastValidRocketFix(
+            rocketID: 1, latitude: 34.0, longitude: -118.4, numSats: 8, fixDate: Date(timeIntervalSinceNow: -60))
+        XCTAssertEqual(fleet.recordRocketFix(from: old, key: key(1))?.latitude, 33.7)
+    }
 }
