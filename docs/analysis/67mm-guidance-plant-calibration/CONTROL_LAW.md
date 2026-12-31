@@ -35,7 +35,8 @@ m/s2, clamped at 15 deg per fin.  It steers above 25 m/s after 0.25 s, until the
 
 ## Comparison
 
-`python3 scripts/compare_gtv_blue_laws.py` from `tinkerrocket-sim/`.  Medians, worst seed in
+`python3 scripts/compare_gtv_blue_laws.py --max-fin-deg 15` from `tinkerrocket-sim/`: both laws with the
+flight's 15 deg fin limit.  Medians, worst seed in
 brackets; 8 sensor seeds for Dec 6, 4 for the others.  "Offset" and "tilt" are the largest between
 0.3 and 4 s.
 
@@ -69,6 +70,74 @@ Linear margins with the servo lag, worst over the steered speeds:
 The last one is a slow divergence in the boost (about 0.5 per second, against half a second of
 powered steering): fins that weak cannot stop thrust from amplifying a lean.  The flights above
 include it.
+
+### Fin limit: 20 deg for the next flights
+
+Chosen on 2026-12-25.  **A 20 deg fin makes 13.5 N in the CFD, 16.4 N on a finer mesh, and only 11.8 N there with
+the hinge gap open as drawn, not the simulator's 19.6 N.  Going from 15 to 20 deg adds 32 % in the time-accurate runs
+(gap closed).**  Full-vehicle CFD, 95 m/s, zero angle of attack, one tab
+deflected, average side force (2026-12-28):
+
+| Solver | 10 deg | 15 deg | 20 deg | Gain, 15 to 20 |
+|---|---|---|---|---|
+| Incompressible, SIMPLEC: swings, at 20 deg between 16 and 21 N | 10.4 N | 13.9 N | 19.0 N | 37 % |
+| Compressible, SIMPLE | 8.1 N | 10.9 N | 13.6 N | 26 % |
+| Incompressible, SIMPLE | 9.9 N | 12.8 N | 13.5 N | 6 % |
+| **Incompressible, time-accurate** | **9.5 N** | **10.2 N** | **13.5 N** | **32 %** |
+| Incompressible, SIMPLE, finer mesh | | 12.7 N | 16.4 N | 30 % |
+| Incompressible, time-accurate, finer mesh | | | 16.4 N | |
+| Incompressible, SIMPLE, third mesh | | | 16.0 N | |
+| Incompressible, SIMPLE, finer mesh, hinge gap open | | | 11.8 N | |
+| The simulator, 0.98 N per degree | 9.8 N | 14.7 N | 19.6 N | 33 % |
+
+- **On the first mesh, use the time-accurate row.**  The steady solvers agree at 20 deg but not at 10 and 15: a steady run can
+  look settled and hold the wrong level.  The time-accurate runs start from the first row, and their last 10 ms are
+  averaged; there the 1 ms averages stay within 9.1-9.8 N at 10 deg and 9.8-10.4 N at 15 deg.
+- **The finer mesh is fine enough for side force.**  Cells 1.26 times smaller in each direction raise 20 deg from 13.5 to 16.4 N, but leave the
+  steady 15 deg force where it was (12.8 and 12.7 N).  The time-accurate run at 20 deg on that finer mesh gives
+  16.4 N too (16.2-16.6 N over its last 10 ms).  A third mesh, another 1.21 times smaller, gives 16.0 N at 20 deg (2 % lower;
+  it wanders between 15.8 and 16.2 N per 100 iterations and was at the low end when it stopped).  Its drag is 7 % lower and
+  its force at the servo arm 8 % lower, so the finer mesh reads those two somewhat high.  Checked at 20 deg with the hinge
+  gap closed only.  The other angles follow with the gap open and will replace this table.
+- **The hinge gap matters.**  Every other row has the gap between tab and fin closed, because its cells are too large for it.
+  With the gap open as drawn (0.2-0.4 mm past the tab nose at 20 deg), air runs through it at about 70 m/s and the
+  suction ahead of the hinge falls by more than half: 28 % less side force, almost all of it lost on the fixed fin.
+  Drag is 2 % higher and the force at the servo arm 2 % lower.  One steady run at 20 deg so far.
+
+The flight cannot choose between the rows: the wind under the parachute favours the simulator's value, while the fit
+that allows a ground gust wants 0.80 x.
+
+New law, largest offset in m at a 15 / 20 deg limit, median of three seeds, with the force following each row:
+
+| Force | Dec 6 | Wind x1.5 | Force x0.5, damping x1.0 |
+|---|---|---|---|
+| Simulator, linear | 0.96 / 0.96 | 2.28 / 1.38 | 2.99 / 2.49 |
+| Incompressible, SIMPLEC | 0.98 / 0.98 | 2.48 / 1.45 | 3.18 / 2.55 |
+| Compressible, SIMPLE | 1.24 / 1.24 | 3.90 / 2.65 | 4.89 / 3.81 |
+| Incompressible, SIMPLE | 0.98 / 0.98 | 2.87 / 2.46 | 3.65 / 3.37 |
+| The same with 13.4 N at 15 deg, its last 100 iterations (1 % gain) | 0.97 / 0.97 | 2.66 / 2.42 | 3.40 / 3.28 |
+| Incompressible, time-accurate | 1.09 / 1.09 | 4.15 / 2.64 | 5.09 / 3.78 |
+
+So 20 deg is never worse than 15 deg here, and in strong wind it is 0.2-1.5 m better.  The table below uses the
+simulator's linear force.  The same script without the option flies both laws at 20 deg:
+
+| Case | Offset, m: flown, 15 | 20 | new, 15 | 20 | Tilt, deg: flown, 15 | 20 | new, 15 | 20 |
+|---|---|---|---|---|---|---|---|---|
+| Dec 6 | 2.63 | 2.26 | 0.97 | 0.97 | 27.6 | 28.3 | 26.0 | 26.0 |
+| Wind x1.5 | 6.28 | 4.76 | 2.30 | **1.42** | 34.6 | 38.4 | 34.7 | 36.0 |
+| Ground gust | 2.93 | 2.75 | 1.77 | 1.69 | 27.3 | 27.9 | 25.4 | 25.4 |
+| Light turbulence | 1.93 | 1.77 | 1.42 | 1.34 | 27.8 | 28.0 | 25.5 | 25.5 |
+| Control force x0.5 | 4.73 | 3.85 | 2.35 | 2.23 | 26.3 | 27.0 | 24.7 | 24.8 |
+| Force x0.5, damping x1.0 | 6.89 | 5.21 | 3.03 | 2.57 | 29.7 | 29.0 | 25.4 | 25.7 |
+| Force x1.7, damping x1.0 | 2.45 (3.03) | 2.70 (4.31) | 1.09 | 1.09 | 49.1 | 47.7 | 26.0 | 26.0 |
+
+With the linear force, the new law gains where it saturated and is unchanged elsewhere.  The flown law gains too, but the limit does not
+help its stability: on the plant that breaks it, the worst seed goes from 3.0 to 4.3 m.
+
+Not covered: the limit is reached near 45 m/s with the vehicle 8-11 deg off the airflow, where the tab could stall
+at a different deflection than in the CFD.  As drawn, the tab clears the fin by only 0.2 mm at 20 deg, so check a real one by hand.
+
+`make_config` uses 20 deg for `rate_tilt` and keeps 15 deg for `flown`, so the flight match is unchanged.
 
 ### Where the new law is worse
 
