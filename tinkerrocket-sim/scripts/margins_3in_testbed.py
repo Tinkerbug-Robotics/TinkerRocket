@@ -20,7 +20,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from tinkerrocket_sim.simulation import testbed_3in as tb  # noqa: E402
 
-LAGS_MS = (10, 20, 30, 40, 50, 60, 75, 100)
+LAGS_MS = (10, 20, 35, 50, 75, 100, 150)
 # speed, time after ignition, motor burning: along each flight
 POINTS = {"H242": ((30, 0.45, True), (50, 0.75, True), (70, 1.1, True), (78, 1.7, False), (60, 3.0, False), (40, 5.0, False), (25, 6.8, False)),
           "J350": ((50, 0.25, True), (100, 0.5, True), (150, 0.85, True), (190, 1.2, True), (203, 1.7, False), (150, 3.5, False), (100, 6.0, False), (50, 10.0, False))}
@@ -33,8 +33,12 @@ LAWS = {"flown law": dict(rate_gain=0.0, tilt_gain=0.0), "flown law, scheduled":
         "new law, command gain and tilt hold scheduled": dict(schedule_map=True, tilt_fade_mps=80.0),
         "the same, 3 x rate gain": dict(schedule_map=True, tilt_fade_mps=80.0, rate_gain=30.0),
         # The plan's choice: docs/analysis/3in-testbed-characterization.
-        "proposed for the H242": dict(schedule_map=True, map_v_ref=80.0, rate_gain=45.0, tilt_gain=60.0),
-        "proposed for the J350": dict(schedule_map=True, map_v_ref=80.0, rate_gain=45.0, tilt_gain=15.0)}
+        **{f"proposed for the {motor}": law for motor, law in tb.PROPOSED.items()},
+        # Chosen before the CFD showed the tabs to be 1.8 times stronger.
+        "proposed before the CFD, H242": dict(schedule_map=True, map_v_ref=80.0, rate_gain=45.0, tilt_gain=60.0),
+        "proposed before the CFD, J350": dict(schedule_map=True, map_v_ref=80.0, rate_gain=45.0, tilt_gain=15.0),
+        # What today's flight code can do with its settings alone.
+        **{f"flown law, gain {g:g}": dict(rate_gain=0.0, tilt_gain=0.0, accel_map=g) for g in (1.5, 1.0, 0.5)}}
 
 
 def split(lag_s):
