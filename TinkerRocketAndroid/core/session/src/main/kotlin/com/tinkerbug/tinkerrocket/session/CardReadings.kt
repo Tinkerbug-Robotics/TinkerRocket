@@ -2,9 +2,9 @@ package com.tinkerbug.tinkerrocket.session
 
 import com.tinkerbug.tinkerrocket.protocol.BatteryCode
 import com.tinkerbug.tinkerrocket.protocol.BatteryText
-import com.tinkerbug.tinkerrocket.protocol.BatteryType
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData
 import com.tinkerbug.tinkerrocket.protocol.TelemetryData.SensorHealth
+import com.tinkerbug.tinkerrocket.protocol.batteryHighAdvisoryText
 import com.tinkerbug.tinkerrocket.protocol.formatFixed
 import kotlin.math.abs
 import kotlin.math.floor
@@ -89,68 +89,64 @@ public data class FlightReading(
 }
 
 /**
- * One board's row of the Battery card. The volts lead, in the colour of the
- * battery's health dot and with a word for it: they are what the flight
- * computer judges by. The charge is only worked out from them, so it is whole
- * and marked "~".
+ * One board's row of the Battery card. The volts lead, because they are what
+ * the flight computer judges by, and only their colour says how good they are
+ * (owner, 2026-12-30). The charge is only worked out from them, so it is whole.
  */
 public data class BatteryReading(
     val volts: PinnedRow.Slot,
     /**
-     * Under the volts; null where nothing judges them, and for a LiFePO4 pack,
-     * whose Charge reading is that word.
+     * The colour for TalkBack, never shown; null where there is none, and for a
+     * LiFePO4 pack, whose Charge reading is that word.
      */
     val word: String?,
     val charge: String,
-    /** Under the row: what the pack needs. Null once it can no longer be changed,
-     *  and where the board flies on no pack of its type. */
-    val note: String? = null,
 ) {
     public companion object {
-        public fun rocket(t: TelemetryData, phase: DisplayPhase): BatteryReading {
+        public fun rocket(t: TelemetryData): BatteryReading {
             val code = t.batteryCode
-            val health = t.battHealth
             val volts = t.voltage
+            // With the flight computer off no frame has a health: by the same limits.
+            val health = if (t.hasSensorHealth) t.battHealth else BatteryText.judged(code, volts)
+            val tooHigh = (
+                if (t.hasSensorHealth) t.batteryHighAdvisoryText
+                else batteryHighAdvisoryText(health, volts, t.state)
+                ) != null
             val (level, word) = when (health) {
                 SensorHealth.OK -> StatusLevel.OK to "OK"
                 SensorHealth.DEGRADED -> StatusLevel.CAUTION to "Low"
-                SensorHealth.BAD -> StatusLevel.STOP to if (t.batteryHighAdvisoryText == null) "Too Low" else "Too High"
+                SensorHealth.BAD -> StatusLevel.STOP to if (tooHigh) "Too High" else "Too Low"
                 SensorHealth.NA -> StatusLevel.NEUTRAL to null
             }
             // Where the pinned row shows volts and no percentage, a percentage
             // would mislead: no pack at all reads 0%, one too high for the board 100%.
-            val unsure = (t.hasSensorHealth && health == SensorHealth.NA) || t.batteryHighAdvisoryText != null
+            val unsure = (t.hasSensorHealth && health == SensorHealth.NA) || tooHigh
             val charge = if (code == BatteryCode.PERCENT) {
-                t.soc?.takeIf { it.isFinite() && !unsure }?.let { "~" + PadVerdict.percentText(it) }
+                t.soc?.takeIf { it.isFinite() && !unsure }?.let { PadVerdict.percentText(it) }
             } else {
-                BatteryText.charge(code, volts, health)
+                BatteryText.charge(code, volts, t.battHealth)
             }
-            val flying = phase.inFlight || phase == DisplayPhase.LANDED
-            // A LiFePO4 pack that the board does not start on: no voltage makes it ready.
-            val unfit = code == BatteryCode.LIFEPO4_UNFIT
             return BatteryReading(
                 volts = PinnedRow.Slot(voltsText(volts), if (volts == null) StatusLevel.NEUTRAL else level),
                 word = if (volts == null || code != BatteryCode.PERCENT) null else word,
                 charge = charge ?: "—",
-                note = if (flying || unfit || volts == null) null else note(code.type),
             )
         }
 
-        /** The base station's cell, by the app's own two lines ([BaseBatteryWatch]). */
-        public fun base(t: TelemetryData, level: StatusLevel): BatteryReading = BatteryReading(
-            volts = PinnedRow.Slot(voltsText(t.bsVoltage), level),
-            word = when (level) {
-                StatusLevel.CAUTION -> "Low"
-                StatusLevel.STOP -> "Very Low"
-                else -> null
-            },
-            charge = t.bsSoc?.takeIf { it.isFinite() }?.let { "~" + PadVerdict.percentText(it) } ?: "—",
-        )
-
-        /** The verdict's own two limits ([PadVerdict]). */
-        private fun note(type: BatteryType): String =
-            "Minimum to fly: ${PadVerdict.voltsText(type.minVolts)}. Ready from ${PadVerdict.voltsText(type.readyVolts)}." +
-                if (type == BatteryType.LIPO) " The charge is an estimate from the voltage." else ""
+        /** The base station's cell, by the app's own two lines ([BaseBatteryWatch.color]). */
+        public fun base(t: TelemetryData, level: StatusLevel): BatteryReading {
+            val shown = if (t.bsVoltage == null) StatusLevel.NEUTRAL else level
+            return BatteryReading(
+                volts = PinnedRow.Slot(voltsText(t.bsVoltage), shown),
+                word = when (shown) {
+                    StatusLevel.OK -> "OK"
+                    StatusLevel.CAUTION -> "Low"
+                    StatusLevel.STOP -> "Very Low"
+                    StatusLevel.NEUTRAL -> null
+                },
+                charge = t.bsSoc?.takeIf { it.isFinite() }?.let { PadVerdict.percentText(it) } ?: "—",
+            )
+        }
 
         /** Rounded down: 6.998 V must not read "7.00 V" in red. */
         public fun voltsText(volts: Float?): String {

@@ -61,6 +61,18 @@ nonisolated enum BatteryText {
     /// Under this the board measures no pack, only the USB supply.
     private static let noPackVolts: Float = 5.5
 
+    /// Over this no 2S pack (pack_overvoltage_policy.h).
+    private static let tooHighVolts: Float = 9.0
+
+    /// What the board says of this voltage once its flight computer is on:
+    /// off, it says nothing (BatteryType.h, shBatteryState).
+    static func judged(code: BatteryCode, volts: Float?) -> Health {
+        guard let volts, volts >= noPackVolts else { return .na }
+        let t = code.type
+        if code == .lifepo4Unfit || volts > tooHighVolts || volts < t.minVolts { return .bad }
+        return volts >= t.readyVolts && volts <= t.checkTypeVolts ?? tooHighVolts ? .ok : .degraded
+    }
+
     /// The Charge reading of a LiFePO4 pack. nil: no voltage to go by.
     static func charge(code: BatteryCode, volts: Float?, health: Health) -> String? {
         guard code != .percent, let volts else { return nil }

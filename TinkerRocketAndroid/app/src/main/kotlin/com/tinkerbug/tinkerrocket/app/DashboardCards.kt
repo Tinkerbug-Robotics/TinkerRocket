@@ -806,7 +806,7 @@ internal fun RocketDetailsScreen(
             telemetry, fix = key?.let(fixes::get) ?: linkFix?.takeIf { !relayed || it.rocketId == focus },
             receiver = if (relayed) null else identity.fcGnss, nowMs = rememberNowMs(), title = "GNSS",
         )
-        BatteryCard(telemetry, DisplayPhase.of(telemetry, relayed), station?.session, exact = true)
+        BatteryCard(telemetry, station?.session, exact = true)
         if (!relayed) LinkDiagnosticsCard(telemetry)
     }
 }

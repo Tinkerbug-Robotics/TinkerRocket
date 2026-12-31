@@ -24,14 +24,32 @@ struct BaseBatteryWatch: Equatable {
     /// More than this into the cell is charging, not a meter's noise.
     static let chargingMa: Float = 10
 
+    private struct Grade: Equatable {
+        /// 0 fine, 1 low, 2 nearly empty.
+        var value = 0
+        /// What the last frame alone would say.
+        var seen = 0
+
+        mutating func note(_ percent: Int) {
+            guard percent < BaseBatteryWatch.clearsAt else { self = Grade(); return }
+            let now = percent <= BaseBatteryWatch.nearlyEmptyAt ? 2 : percent <= BaseBatteryWatch.lowAt ? 1 : 0
+            if value == 2 && percent >= BaseBatteryWatch.lowAt { value = 1 }
+            value = max(value, min(now, seen))
+            seen = now
+        }
+    }
+
     /// The newest reading, as the screens show it.
     private(set) var percent: Int?
-    /// 0 fine, 1 low, 2 nearly empty.
-    private var grade = 0
-    /// What the last frame alone would say.
-    private var seen = 0
+    private var warning = Grade()
+    /// The first frame of all counts at once: no green before the red.
+    private var fill = Grade(seen: 2)
 
-    var level: StatusLevel { [.neutral, .caution, .stop][grade] }
+    /// For the warnings: none while it charges.
+    var level: StatusLevel { [.neutral, .caution, .stop][warning.value] }
+
+    /// For the Battery card: how full the cell is, charging or not.
+    var color: StatusLevel { percent == nil ? .neutral : [.ok, .caution, .stop][fill.value] }
 
     /// One more frame.
     /// - Parameter trimmed: the base station left values out to fit the link, so
@@ -44,14 +62,8 @@ struct BaseBatteryWatch: Equatable {
         // Whole and rounded down, as shown: orange begins where "20%" does.
         let percent = Int(min(100, max(0, soc)))
         self.percent = percent
-        if percent >= Self.clearsAt || (currentMa ?? 0) > Self.chargingMa {
-            (grade, seen) = (0, 0)
-            return
-        }
-        let now = percent <= Self.nearlyEmptyAt ? 2 : percent <= Self.lowAt ? 1 : 0
-        if grade == 2 && percent >= Self.lowAt { grade = 1 }
-        grade = max(grade, min(now, seen))
-        seen = now
+        fill.note(percent)
+        if (currentMa ?? 0) > Self.chargingMa { warning = Grade() } else { warning.note(percent) }
     }
 }
 

@@ -38,14 +38,13 @@ final class CardReadingsCasesTests: XCTestCase {
 
     func testTheBatteryCard() throws {
         let file = try SharedCases.file("card_readings.json")
-        for one in try cases("battery", atLeast: 10, in: file) {
+        for one in try cases("battery", atLeast: 15, in: file) {
             let name = try XCTUnwrap(one["name"] as? String)
             let t = try SharedCases.telemetry(one, base: file)
-            let got = BatteryReading.rocket(t, phase: .of(t, relayed: false))
+            let got = BatteryReading.rocket(t)
             XCTAssertEqual(pair(got.volts), one["volts"] as? [String], name)
             XCTAssertEqual(got.word, one["word"] as? String, name)
             XCTAssertEqual(got.charge, one["charge"] as? String, name)
-            XCTAssertEqual(got.note, one["note"] as? String, name)
         }
         for one in try cases("baseBattery", atLeast: 4, in: file) {
             let name = try XCTUnwrap(one["name"] as? String)
@@ -57,7 +56,6 @@ final class CardReadingsCasesTests: XCTestCase {
             XCTAssertEqual(pair(got.volts), one["volts"] as? [String], name)
             XCTAssertEqual(got.word, one["word"] as? String, name)
             XCTAssertEqual(got.charge, one["charge"] as? String, name)
-            XCTAssertNil(got.note, name)
         }
     }
 

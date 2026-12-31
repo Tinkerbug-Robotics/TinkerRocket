@@ -324,24 +324,25 @@ class FleetDashboardScreenTest : BoardTestBench() {
         val board = Board("BOARD1").also { it.reports() }
         board.says("""{"type":"config_identity","uid":"BOARD1","un":"Bench 1","dt":"R","nid":$NETWORK,"rid":1}""")
         board.saysNow("""{"st":"READY","fs":16,"soc":88,"vol":8.12,"cur":231}""")
-        val rocket = "Voltage 8.12 V, charge ~88%, current 231 mA"
+        val rocket = "Voltage 8.12 V, OK, charge 88%, current 231 mA"
         showDashboard(board)
         assertEquals(rocket, batteryRow("Rocket"))
-        assertEquals("what the voltage is judged by", 1, count("Minimum to fly: 7.0 V.", substring = true))
+        // The colour says it all: the word is for TalkBack, and no limits stand there (owner, 2026-12-30).
+        assertEquals(listOf(0, 0), listOf("OK", "Minimum to fly").map { count(it, substring = true) })
         assertNull(batteryRow("Base Stn"))
 
         station.saysNow("""{"bsoc":96.4,"bvol":4.11}""")
         showDashboard(board, station)
         assertEquals(rocket, batteryRow("Rocket"))
-        assertEquals("a board that does not measure it", "Voltage 4.11 V, charge ~96%, current —", batteryRow("Base Stn"))
+        assertEquals("a board that does not measure it", "Voltage 4.11 V, OK, charge 96%, current —", batteryRow("Base Stn"))
         station.saysNow("""{"bsoc":96.4,"bvol":4.11,"bcur":412}""")
-        assertEquals("Voltage 4.11 V, charge ~96%, current 412 mA", batteryRow("Base Stn"))
+        assertEquals("Voltage 4.11 V, OK, charge 96%, current 412 mA", batteryRow("Base Stn"))
 
         // The Details page has the charge to a tenth.
         val fleet = fleetOf(board, station)
         show { RocketDetailsScreen(fleet, board.device, onBack = {}) {} }
-        assertEquals("Voltage 8.12 V, charge 88.0%, current 231 mA", batteryRow("Rocket"))
-        assertEquals("Voltage 4.11 V, charge 96.4%, current 412 mA", batteryRow("Base Stn"))
+        assertEquals("Voltage 8.12 V, OK, charge 88.0%, current 231 mA", batteryRow("Rocket"))
+        assertEquals("Voltage 4.11 V, OK, charge 96.4%, current 412 mA", batteryRow("Base Stn"))
         // Without the base station its row goes.
         showDashboard(board)
         assertEquals(rocket, batteryRow("Rocket"))
@@ -351,7 +352,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
     /** Before it hears a rocket, and once it does. */
     @Test
     fun theBaseStationsCurrent_isThereWithoutARocket() {
-        val base = "Voltage 4.11 V, charge ~96%, current 412 mA"
+        val base = "Voltage 4.11 V, OK, charge 96%, current 412 mA"
         station.saysNow("""{"soc":0,"vol":0,"cur":0,"bsoc":96.4,"bvol":4.11,"bcur":412}""")
         showDashboard(station)
         assertEquals(base, batteryRow("Base Stn"))
@@ -359,7 +360,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
 
         station.saysNow("""{"rid":1,"run":"Bench 1","st":"READY","soc":77,"vol":7.91,"cur":198,"bsoc":96.4,"bvol":4.11,"bcur":412}""")
         assertEquals(base, batteryRow("Base Stn"))
-        assertEquals("Voltage 7.91 V, charge ~77%, current 198 mA", batteryRow("Rocket"))
+        assertEquals("Voltage 7.91 V, OK, charge 77%, current 198 mA", batteryRow("Rocket"))
     }
 
     /**
@@ -375,7 +376,7 @@ class FleetDashboardScreenTest : BoardTestBench() {
         assertEquals("one reading is not enough", 0, count(low))
         station.saysNow("""{"rid":2,"run":"Bench 2","st":"READY","bsoc":18,"bvol":3.62,"bcur":-90}""")
         assertEquals(1, count(low))
-        assertEquals("Voltage 3.62 V, Low, charge ~18%, current -90 mA", batteryRow("Base Stn"))
+        assertEquals("Voltage 3.62 V, Low, charge 18%, current -90 mA", batteryRow("Base Stn"))
         // It is on USB power now.
         station.saysNow("""{"rid":1,"run":"Bench 1","st":"READY","bsoc":18,"bvol":3.70,"bcur":400}""")
         assertEquals(0, count(low))

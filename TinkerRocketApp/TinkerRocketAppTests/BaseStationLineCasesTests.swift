@@ -19,13 +19,15 @@ final class BaseStationLineCasesTests: XCTestCase {
         for one in cases {
             let name = try XCTUnwrap(one["name"] as? String)
             var watch = BaseBatteryWatch()
-            var levels: [String] = []
+            var levels: [String] = [], colors: [String] = []
             for frame in try XCTUnwrap(one["frames"] as? [[Any]], name) {
                 watch.note(soc: (frame[0] as? NSNumber)?.floatValue, currentMa: (frame[1] as? NSNumber)?.floatValue,
                            trimmed: frame.count > 2)
                 levels.append(watch.level.rawValue)
+                colors.append(watch.color.rawValue)
             }
             XCTAssertEqual(levels, one["level"] as? [String], name)
+            XCTAssertEqual(colors, one["color"] as? [String], name)
         }
     }
 

@@ -556,8 +556,7 @@ struct RocketDetailsView: View {
                             fix: subject?.key.flatMap { fleet.lastValidRocketFixes[$0] } ?? device.lastValidRocketFix,
                             now: context.date)
                 }
-                BatteryView(rocket: telemetry, phase: DisplayPhase.of(telemetry, relayed: relayed),
-                            station: relayed ? device : fleet.foregroundBaseStation, exact: true)
+                BatteryView(rocket: telemetry, station: relayed ? device : fleet.foregroundBaseStation, exact: true)
                 // #1096: a climbing Frames Dropped means the link between the
                 // two computers is losing sensor data.
                 if !relayed { DataRatesView(telemetry: telemetry) }
