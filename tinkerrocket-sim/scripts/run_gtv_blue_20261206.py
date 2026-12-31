@@ -149,6 +149,9 @@ def main() -> int:
     ap.add_argument("--servo-tau-ms", type=float, default=0.0,
                     help="guided-fin servo lag; the flight match uses 0, a PTK 7308 is about 32.5")
     ap.add_argument("--servo-delay-ms", type=float, default=0.0, help="guided-fin command delay")
+    ap.add_argument("--max-fin-deg", type=float, default=None,
+                    help=f"closed-loop fin limit (default: {sc.MAX_FIN_DEG:.0f} as flown, "
+                         f"{sc.NEXT_MAX_FIN_DEG:.0f} with --law rate_tilt)")
     ap.add_argument("--duration", type=float, default=sc.DEFAULT_DURATION_S)
     ap.add_argument("--seed", type=int, default=sc.SENSOR_SEED)
     ap.add_argument("--tilt-limit", type=float, default=45.0,
@@ -193,7 +196,9 @@ def main() -> int:
             duration=args.duration, sensor_seed=args.seed, calibration=cal,
             flight_stabilization_tilt_limit_deg=args.tilt_limit,
             control_enabled=not args.no_control, pad_time=args.pad_time, law=args.law,
-            servo_tau_s=args.servo_tau_ms * 1e-3, servo_delay_s=args.servo_delay_ms * 1e-3, **wind_kw)
+            servo_tau_s=args.servo_tau_ms * 1e-3, servo_delay_s=args.servo_delay_ms * 1e-3,
+            max_fin_deg=args.max_fin_deg, **wind_kw)
+        summary["max_fin_deg"] = cfg.pn_max_fin_deg
         result = run_closed_loop(rocket, cfg)
         closed = sc.closed_loop_frame(result)
         summary["closed_loop"] = sc.closed_loop_summary(result, states)

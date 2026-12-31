@@ -55,7 +55,8 @@ python3 scripts/run_gtv_blue_20261206.py --out-dir output/gtv-blue-dec6
 `--law rate_tilt` flies the flown law plus body-rate damping and a tilt hold in
 the boost; the default, `flown`, is the law of the flight.  The guided fins have
 no servo lag unless `--servo-tau-ms` / `--servo-delay-ms` give them one (32.5 ms
-is a PTK 7308 by its data sheet).  `scripts/compare_gtv_blue_laws.py` flies both
+is a PTK 7308 by its data sheet).  The fin limit is the flight's 15 deg for `flown`
+and the next flights' 20 deg for `rate_tilt`; `--max-fin-deg` overrides it.  `scripts/compare_gtv_blue_laws.py` flies both
 laws through a set of winds and off-nominal plants, in 1-2 minutes; the results are in
 `docs/analysis/67mm-guidance-plant-calibration/CONTROL_LAW.md`.
 

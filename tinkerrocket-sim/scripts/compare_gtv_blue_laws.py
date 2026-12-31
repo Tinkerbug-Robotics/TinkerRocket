@@ -4,6 +4,7 @@
     python3 scripts/compare_gtv_blue_laws.py                      # tables on stdout
     python3 scripts/compare_gtv_blue_laws.py --out laws.json      # and every run's numbers
     python3 scripts/compare_gtv_blue_laws.py --seeds 8 --jobs 6
+    python3 scripts/compare_gtv_blue_laws.py --max-fin-deg 15     # the flight's fin limit
 
 The test bed is the 2026-12-06 F67 flight match; only the case's own change is
 made to it.  Every case but "no servo lag" gives the guided fins the PTK 7308's
@@ -55,7 +56,7 @@ CASES = {
 
 
 def _fly(job):
-    case, law, seed, kw = job
+    case, law, seed, kw, limit = job
     cal = sc.load_calibration()
     if "damp" in kw:
         cal = dataclasses.replace(cal, damp_scale=kw["damp"])
@@ -74,15 +75,16 @@ def _fly(job):
                                   wind_east_mps=[float(b[0] + s * east) for b, s in zip(base, shape)],
                                   wind_north_mps=[float(b[1] + s * north) for b, s in zip(base, shape)])
     cfg = sc.make_config(calibration=cal, sensor_seed=seed, law=law, wind=kw.get("wind", "flight"),
-                         servo_tau_s=kw.get("tau", TAU), servo_delay_s=kw.get("delay", DELAY))
+                         servo_tau_s=kw.get("tau", TAU), servo_delay_s=kw.get("delay", DELAY),
+                         max_fin_deg=limit)
     cfg.gust_w20_mps = kw.get("turbulence", 0.0)
     cfg.physics_dt = 4e-4       # both laws give the same numbers at the default 1e-4
     with contextlib.redirect_stdout(io.StringIO()):
         result = run_closed_loop(sc.build_rocket(kw.get("force", 1.0), calibration=cal), cfg)
-    return (case, law, seed), metrics(result)
+    return (case, law, seed), metrics(result, limit)
 
 
-def metrics(result) -> dict:
+def metrics(result, limit) -> dict:
     fr, d = sc.closed_loop_frame(result), result.df
     win = ((fr.t >= sc.COMPARE_T0) & (fr.t <= sc.COMPARE_T1)).to_numpy()
     on = fr.guid_active.to_numpy(bool)
@@ -96,7 +98,7 @@ def metrics(result) -> dict:
         "apogee_m": float(result.apogee_m),
         "fin_rms_deg": float(np.sqrt(np.mean(fins ** 2))),
         "fin_travel_deg": float(np.abs(np.diff(fins, axis=0)).sum(axis=0).mean()),
-        "saturated_pct": float(100.0 * np.mean(np.any(np.abs(cmds) >= sc.MAX_FIN_DEG - 0.01, axis=1))),
+        "saturated_pct": float(100.0 * np.mean(np.any(np.abs(cmds) >= limit - 0.01, axis=1))),
         "steering_end_s": float(fr.t[on].max()),
     }
 
@@ -156,15 +158,17 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--seeds", type=int, default=4, help="sensor seeds per case (Dec 6 itself gets twice as many)")
     ap.add_argument("--jobs", type=int, default=max(1, min(8, (os.cpu_count() or 2) - 2)))
+    ap.add_argument("--max-fin-deg", type=float, default=sc.NEXT_MAX_FIN_DEG, help="fin limit, both laws")
     ap.add_argument("--out", default=None, help="write every run's numbers to this JSON file")
     args = ap.parse_args()
 
-    jobs = [(case, law, seed, kw) for case, kw in CASES.items() for law in LAWS
+    jobs = [(case, law, seed, kw, args.max_fin_deg) for case, kw in CASES.items() for law in LAWS
             for seed in range(1, 1 + args.seeds * (2 if not kw else 1))]
     with mp.get_context("spawn").Pool(args.jobs) as pool:
         runs = dict(pool.map(_fly, jobs, chunksize=1))
 
-    print("Median over the seeds (worst seed in brackets for offset and tilt)\n")
+    print(f"Fin limit {args.max_fin_deg:g} deg.  Median over the seeds "
+          "(worst seed in brackets for offset and tilt)\n")
     print("| Case | Law | Largest offset, m | Offset at apogee, m | Largest tilt, deg | Apogee, m "
           "| Fin RMS, deg | Fin travel, deg | Saturated, % | Steering ends, s |")
     print("|---|---|---|---|---|---|---|---|---|---|")
@@ -191,7 +195,7 @@ def main() -> int:
                                           else "already unstable | - |"))
     if args.out:
         rows = [dict(case=c, law=l, seed=s, **m) for (c, l, s), m in runs.items()]
-        Path(args.out).write_text(json.dumps({"runs": rows, "margins": linear}, indent=1) + "\n")
+        Path(args.out).write_text(json.dumps({"max_fin_deg": args.max_fin_deg, "runs": rows, "margins": linear}, indent=1) + "\n")
         print(f"\nsaved {args.out}")
     return 0
 

@@ -70,6 +70,7 @@ PHYSICS_DT = 0.001
 REPLAY_DT = 0.002
 SERVO_TAU_S = 0.03
 MAX_FIN_DEG = 15.0             # per-fin mixer clamp flown (pn_max_fin_deg)
+NEXT_MAX_FIN_DEG = 20.0        # limit chosen for the next flights; the CFD force still rises from 15 to 20 deg, by 32 % in the time-accurate runs
 # Axial accelerometer offset in flight, from the raw GNSS Doppler climb rate
 # against the integrated accelerometer over the coast (1.0-5.4 s, receiver
 # latency fitted): -0.03 +/- 0.03 m/s^2.  On the pad it reads gravity to 0.01.
@@ -346,6 +347,7 @@ def make_config(
     law: str = "flown",
     servo_tau_s: float = 0.0,
     servo_delay_s: float = 0.0,
+    max_fin_deg: float | None = None,
 ) -> SimConfig:
     """The Dec 6 configuration: flown controller settings, pad attitude, rail, wind.
 
@@ -362,9 +364,13 @@ def make_config(
     ``servo_tau_s`` / ``servo_delay_s`` give the guided fins a first-order lag
     and a command delay.  They are 0 for the flight match, which was made
     without them; use ``PTK7308_TAU_S`` to compare laws.
+    ``max_fin_deg`` is the per-fin limit; by default the flight's 15 deg for
+    ``"flown"`` and the next flights' 20 deg for ``"rate_tilt"``.
     """
     if law not in LAWS:
         raise ValueError(f"law must be one of {sorted(LAWS)}")
+    if max_fin_deg is None:
+        max_fin_deg = MAX_FIN_DEG if law == "flown" else NEXT_MAX_FIN_DEG
     cal = load_calibration() if calibration is None else calibration
     _, wind_rows = _resolve_wind(cal, wind, wind_speed, wind_from_deg)
     return SimConfig(
@@ -374,7 +380,7 @@ def make_config(
         pn_kp_pos=0.8,
         pn_kd_vel=1.5,
         pn_max_accel_mps2=20.0,
-        pn_max_fin_deg=MAX_FIN_DEG,
+        pn_max_fin_deg=float(max_fin_deg),
         pn_min_speed_mps=15.0,
         flight_stabilization_tilt_limit_boost_deg=flight_stabilization_tilt_limit_deg,
         flight_stabilization_tilt_limit_coast_deg=flight_stabilization_tilt_limit_deg,

@@ -107,8 +107,11 @@ def test_the_flown_law_stays_the_default():
     new = sc.make_config(law="rate_tilt", servo_tau_s=sc.PTK7308_TAU_S)
     assert new.pn_inner_mode == "rate_tilt" and new.guided_servo_tau_s == sc.PTK7308_TAU_S
     # Everything the flight pinned is shared by the two laws.
-    for name in ("pn_kp_pos", "pn_kd_vel", "pn_accel_to_fin_deg", "pn_max_fin_deg", "roll_min_speed_mps"):
+    for name in ("pn_kp_pos", "pn_kd_vel", "pn_accel_to_fin_deg", "roll_min_speed_mps"):
         assert getattr(new, name) == getattr(cfg, name)
+    # The flight match keeps the flown 15 deg fin limit; the next flights use 20.
+    assert cfg.pn_max_fin_deg == 15.0 and new.pn_max_fin_deg == 20.0
+    assert sc.make_config(law="rate_tilt", max_fin_deg=15.0).pn_max_fin_deg == 15.0
 
 
 def test_unknown_laws_are_refused():
@@ -133,7 +136,7 @@ def _active(result):
 
 
 def test_zero_gains_reproduce_the_flown_law_closed_loop():
-    cfg = sc.make_config(duration=1.2, law="rate_tilt")
+    cfg = sc.make_config(duration=1.2, law="rate_tilt", max_fin_deg=sc.MAX_FIN_DEG)   # same limit as ref
     cfg.pn_rate_damp_deg_per_rps = cfg.pn_boost_tilt_deg_per_rad = 0.0
     ref = sc.make_config(duration=1.2)
     cfg.physics_dt = ref.physics_dt = 4e-4
