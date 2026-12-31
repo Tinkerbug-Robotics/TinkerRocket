@@ -45,7 +45,10 @@ private final class MapSurfaceSpy: RocketMapSurface {
     /// Restyle calls (a pin's focus changed) — must never be a remove/add.
     private(set) var restyled: [MKAnnotation] = []
     func restyleRocketPin(_ annotation: MKAnnotation) { restyled.append(annotation) }
-    func addOverlay(_ overlay: MKOverlay) { overlays.append(overlay) }
+    func addOverlay(_ overlay: MKOverlay, level: MKOverlayLevel) {
+        XCTAssertEqual(level, .aboveLabels, "the USGS tiles would hide it")
+        overlays.append(overlay)
+    }
     func removeOverlays(_ overlays: [MKOverlay]) {
         overlayRemovals += 1
         self.overlays.removeAll { o in overlays.contains { $0 === o } }
@@ -83,6 +86,32 @@ final class MapAnnotationReconcileTests: XCTestCase {
         XCTAssertTrue(map.removed.isEmpty,
                       "a pin was removed on a telemetry tick — that dismisses its callout")
         XCTAssertEqual(map.added.count, 2, "pins were re-added, so they had been torn down")
+    }
+
+    /// The drift maps' pins and lines: only what changed is touched, so nothing
+    /// blinks as the phone turns (owner, 2026-12-30).
+    func testTheDriftMapTouchesOnlyWhatChanged() {
+        func drift(pad: CLLocationCoordinate2D?, landing: CLLocationCoordinate2D? = nil) -> DriftCastMapView {
+            DriftCastMapView(tileSource: .constant(.appleHybrid), launchCoord: pad, landingCoord: landing,
+                             descentTrack: [pad, landing].compactMap { $0 }, boostLine: [],
+                             region: .constant(MKCoordinateRegion()))
+        }
+        let map = MapSurfaceSpy()
+        let coord = DriftCastMapView.Coordinator(drift(pad: nil))
+        for _ in 0..<5 { coord.sync(drift(pad: padA, landing: padB), on: map) }
+        XCTAssertEqual(map.added.map { $0.title }, ["Launch Pad", "Landing Target"])
+        XCTAssertEqual([map.removed.count, map.overlays.count, map.overlayRemovals], [0, 1, 1])
+
+        // The pad moves: the same pin, and with no prediction the rest goes.
+        coord.sync(drift(pad: padB), on: map)
+        XCTAssertEqual(map.added.count, 2)
+        XCTAssertTrue(RocketMapView.sameCoordinate(map.added[0].coordinate, padB))
+        XCTAssertEqual(map.annotations.map { $0.title }, ["Launch Pad"])
+        XCTAssertEqual(map.overlays.count, 0)
+        // And it comes back with the next prediction.
+        coord.sync(drift(pad: padB, landing: padA), on: map)
+        XCTAssertEqual(map.annotations.map { $0.title }, ["Launch Pad", "Landing Target"])
+        XCTAssertEqual(map.overlays.count, 1)
     }
 
     func testSubtitleUpdatesInPlaceOnTheSameObject() {

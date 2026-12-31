@@ -37,9 +37,10 @@ final class FlightPathTests: XCTestCase {
                              maxAltitudeM: 3, unitSystem: .metric, tileSource: source)
     }
 
-    private func overlays(_ host: UIViewController) throws -> [MKOverlay] {
+    private func overlays(_ host: UIViewController, in level: MKOverlayLevel? = nil) throws -> [MKOverlay] {
         func find(_ v: UIView) -> MKMapView? { (v as? MKMapView) ?? v.subviews.lazy.compactMap(find).first }
-        return try XCTUnwrap(find(host.view)).overlays
+        let map = try XCTUnwrap(find(host.view))
+        return level.map { map.overlays(in: $0) } ?? map.overlays
     }
 
     /// The path is drawn again when it changes; the map under it has to stay.
@@ -47,7 +48,8 @@ final class FlightPathTests: XCTestCase {
         let host = try XCTUnwrap(try show(path(.usgsTopo)) as? UIHostingController<AnyView>)
         await settle()
         XCTAssertEqual(try overlays(host).filter { $0 is CachingTileOverlay }.count, 1)
-        XCTAssertEqual(try overlays(host).filter { $0 is MKPolyline }.count, 1)
+        // One level: the tiles hide whatever is on the level under theirs.
+        XCTAssertEqual(try overlays(host, in: .aboveLabels).map { $0 is MKTileOverlay }, [true, false])
 
         host.rootView = AnyView(path(.usgsTopo, points: 5))
         await settle()
