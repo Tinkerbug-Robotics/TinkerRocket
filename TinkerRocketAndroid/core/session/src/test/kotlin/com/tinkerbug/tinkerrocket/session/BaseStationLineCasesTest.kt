@@ -42,12 +42,13 @@ class BaseStationLineCasesTest {
         )
         for (one in cases("watch", 9)) {
             var watch = BaseBatteryWatch()
-            val levels = one.getValue("frames").jsonArray.map { frame ->
+            val said = one.getValue("frames").jsonArray.map { frame ->
                 val (soc, current) = frame.jsonArray.map { it.jsonPrimitive.floatOrNull }
                 watch = watch.noting(soc, current, trimmed = frame.jsonArray.size > 2)
-                watch.level.name.lowercase()
+                watch.level.name.lowercase() to watch.color.name.lowercase()
             }
-            assertEquals(one.getValue("level").jsonArray.map { it.jsonPrimitive.content }, levels, one.name())
+            fun expected(key: String) = one.getValue(key).jsonArray.map { it.jsonPrimitive.content }
+            assertEquals(expected("level") to expected("color"), said.unzip(), one.name())
         }
     }
 

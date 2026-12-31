@@ -22,17 +22,35 @@ import java.util.Locale
 public data class BaseBatteryWatch(
     /** The newest reading, as the screens show it. */
     val percent: Int? = null,
-    /** 0 fine, 1 low, 2 nearly empty. */
-    private val grade: Int = 0,
-    /** What the last frame alone would say. */
-    private val seen: Int = 0,
+    private val warning: Grade = Grade(),
+    /** The first frame of all counts at once: no green before the red. */
+    private val fill: Grade = Grade(seen = 2),
 ) {
-    val level: StatusLevel
-        get() = when (grade) {
-            0 -> StatusLevel.NEUTRAL
+    public data class Grade(
+        /** 0 fine, 1 low, 2 nearly empty. */
+        val value: Int = 0,
+        /** What the last frame alone would say. */
+        val seen: Int = 0,
+    ) {
+        internal fun noting(percent: Int): Grade {
+            if (percent >= CLEARS_AT) return Grade()
+            val now = if (percent <= NEARLY_EMPTY_AT) 2 else if (percent <= LOW_AT) 1 else 0
+            val held = if (value == 2 && percent >= LOW_AT) 1 else value
+            return Grade(maxOf(held, minOf(now, seen)), now)
+        }
+
+        internal fun level(fine: StatusLevel): StatusLevel = when (value) {
+            0 -> fine
             1 -> StatusLevel.CAUTION
             else -> StatusLevel.STOP
         }
+    }
+
+    /** For the warnings: none while it charges. */
+    val level: StatusLevel get() = warning.level(fine = StatusLevel.NEUTRAL)
+
+    /** For the Battery card: how full the cell is, charging or not. */
+    val color: StatusLevel get() = if (percent == null) StatusLevel.NEUTRAL else fill.level(fine = StatusLevel.OK)
 
     /**
      * After one more frame. [trimmed]: the base station left values out to fit
@@ -42,10 +60,8 @@ public data class BaseBatteryWatch(
         if (soc == null || !soc.isFinite()) return if (trimmed) this else BaseBatteryWatch()
         // Whole and rounded down, as shown: orange begins where "20%" does.
         val percent = soc.coerceIn(0f, 100f).toInt()
-        if (percent >= CLEARS_AT || (currentMa ?: 0f) > CHARGING_MA) return BaseBatteryWatch(percent)
-        val now = if (percent <= NEARLY_EMPTY_AT) 2 else if (percent <= LOW_AT) 1 else 0
-        val held = if (grade == 2 && percent >= LOW_AT) 1 else grade
-        return BaseBatteryWatch(percent, maxOf(held, minOf(now, seen)), now)
+        val charging = (currentMa ?: 0f) > CHARGING_MA
+        return BaseBatteryWatch(percent, if (charging) Grade() else warning.noting(percent), fill.noting(percent))
     }
 
     public companion object {

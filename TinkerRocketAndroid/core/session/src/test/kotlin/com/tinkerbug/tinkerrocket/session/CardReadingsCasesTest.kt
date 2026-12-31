@@ -11,7 +11,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -55,14 +54,13 @@ class CardReadingsCasesTest {
 
     @Test
     fun theBatteryCard() {
-        for (one in cases("battery", 10)) {
+        for (one in cases("battery", 15)) {
             val name = one.text("name")
             val t = SharedFrames.telemetry(one, file)
-            val got = BatteryReading.rocket(t, DisplayPhase.of(t, relayed = false))
+            val got = BatteryReading.rocket(t)
             assertEquals(one.getValue("volts").texts(), pair(got.volts), name)
             assertEquals(one.text("word"), got.word, name)
             assertEquals(one.text("charge"), got.charge, name)
-            assertEquals(one.text("note"), got.note, name)
         }
         for (one in cases("baseBattery", 4)) {
             val name = one.text("name")
@@ -73,7 +71,6 @@ class CardReadingsCasesTest {
             assertEquals(one.getValue("volts").texts(), pair(got.volts), name)
             assertEquals(one.text("word"), got.word, name)
             assertEquals(one.text("charge"), got.charge, name)
-            assertNull(got.note, name)
         }
     }
 

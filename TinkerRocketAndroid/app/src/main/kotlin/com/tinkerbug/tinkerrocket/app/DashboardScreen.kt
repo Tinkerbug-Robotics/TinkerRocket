@@ -445,7 +445,7 @@ private fun DeviceCards(
         Signal()
         // #1047: the base station's own battery is a true live reading; the
         // rocket half of the frame is a zero-init struct, so its row goes.
-        BatteryCard(rocket = null, DisplayPhase.WAITING, session)
+        BatteryCard(rocket = null, session)
         RecordingCard(session, telemetry, section)
         Tools(null)
         return
@@ -565,7 +565,7 @@ private fun DeviceCards(
                 PositionCard(telemetry, fix, receiver = if (relayed) null else identity.fcGnss, faded, nowMs)
             }
             DashboardCard.BATTERY -> {
-                BatteryCard(telemetry, phase, if (relayed) session else station?.session, faded)
+                BatteryCard(telemetry, if (relayed) session else station?.session, faded)
                 // #850: rail currents belong with the live telemetry: a
                 // stalling servo is watched WHILE it runs.
                 if (features.railCurrent && (telemetry.camCurrent != null || telemetry.servoCurrent != null)) {
@@ -2161,7 +2161,6 @@ internal fun BatteryCard(
      * 0 mA as if measured.
      */
     rocket: TelemetryData?,
-    phase: DisplayPhase,
     /** Null: none is connected. */
     station: DeviceSession?,
     /** The rocket's values fade with their age. */
@@ -2181,11 +2180,8 @@ internal fun BatteryCard(
                 }
             }
             rocket?.let {
-                val reading = BatteryReading.rocket(it, phase)
-                Column(faded, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    BatteryLine("Rocket", reading, if (exact) it.socDisplay else reading.charge, it.current)
-                    reading.note?.let { note -> Text(note, color = quiet, style = caption) }
-                }
+                val reading = BatteryReading.rocket(it)
+                BatteryLine("Rocket", reading, if (exact) it.socDisplay else reading.charge, it.current, faded)
             }
             station?.let { BaseStationBattery(it, exact) }
         }
@@ -2200,7 +2196,7 @@ private fun BaseStationBattery(station: DeviceSession, exact: Boolean) {
     val connected by station.isConnected.collectAsState()
     val ageMs by station.telemetryAgeMs.collectAsState()
     val live = connected && ageMs.let { it != null && it <= TELEMETRY_STALE_THRESHOLD_MS }
-    val reading = BatteryReading.base(telemetry, battery.level)
+    val reading = BatteryReading.base(telemetry, battery.color)
     Column(Modifier.alpha(if (live) 1f else 0.5f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         BatteryLine("Base Stn", reading, if (exact) telemetry.bsSocDisplay else reading.charge, telemetry.bsCurrent)
         // #714: the flight pack on the charger jack — one quiet line,
@@ -2213,24 +2209,26 @@ private fun BaseStationBattery(station: DeviceSession, exact: Boolean) {
 
 private val BATTERY_LABEL_WIDTH = 70.dp
 
-/** The volts lead: they are what the flight computer judges by. */
+/** The volts lead, and their colour alone says how good they are. */
 @Composable
-private fun BatteryLine(label: String, reading: BatteryReading, charge: String, currentMa: Float?) {
+private fun BatteryLine(
+    label: String, reading: BatteryReading, charge: String, currentMa: Float?, modifier: Modifier = Modifier,
+) {
     val current = currentMa?.let { String.format(Locale.ROOT, "%.0f mA", it) } ?: "—"
     val spoken = "Voltage ${reading.volts.text}${reading.word?.let { ", $it" } ?: ""}, charge $charge, current $current"
     val style = MaterialTheme.typography.bodySmall
     Row(
-        Modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = label; stateDescription = spoken },
+        modifier.fillMaxWidth().clearAndSetSemantics { contentDescription = label; stateDescription = spoken },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, Modifier.width(BATTERY_LABEL_WIDTH), style = style)
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-            val color = reading.volts.level.textColor()
+        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             OneLine(
                 reading.volts.text,
-                MaterialTheme.typography.titleLarge.copy(color = color, fontWeight = FontWeight.Bold, fontSize = 20.sp),
+                MaterialTheme.typography.titleLarge.copy(
+                    color = reading.volts.level.textColor(), fontWeight = FontWeight.Bold, fontSize = 20.sp,
+                ),
             )
-            reading.word?.let { Text(it, color = color, style = style, fontWeight = FontWeight.SemiBold, maxLines = 1) }
         }
         listOf(charge, current).forEach {
             Text(it, Modifier.weight(1f), fontFamily = FontFamily.Monospace, textAlign = TextAlign.Center, style = style)

@@ -67,6 +67,16 @@ final class BatteryTypeTests: XCTestCase {
         }
     }
 
+    /// With the flight computer off the app judges by the voltage, as the board
+    /// does in the C++ test of the same cases.
+    func testJudged_isWhatTheBoardWouldSay() throws {
+        for c in try cases("states", atLeast: 20) {
+            let expect: BatteryText.Health = try XCTUnwrap(
+                ["OK": .ok, "DEGRADED": .degraded, "BAD": .bad, "NA": .na][try XCTUnwrap(c["state"] as? String)])
+            XCTAssertEqual(BatteryText.judged(code: try code(c), volts: float(c["volts"])), expect, "\(c)")
+        }
+    }
+
     func testNotes_matchTheSharedFixture() throws {
         for c in try cases("notes", atLeast: 20) {
             XCTAssertEqual(try telemetry(c).batteryAdvisoryText(family: family(c)), c["text"] as? String, "\(c)")

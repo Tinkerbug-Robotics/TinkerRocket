@@ -65,7 +65,9 @@ protocol RocketMapSurface: AnyObject {
     var drawnOverlays: [MKOverlay] { get }
     func addAnnotation(_ annotation: MKAnnotation)
     func removeAnnotation(_ annotation: MKAnnotation)
-    func addOverlay(_ overlay: MKOverlay)
+    /// Always `.aboveLabels`: the USGS tiles are on that level, and they hide
+    /// whatever is on the level under it, where a plain `addOverlay` puts it.
+    func addOverlay(_ overlay: MKOverlay, level: MKOverlayLevel)
     func removeOverlays(_ overlays: [MKOverlay])
     /// Re-style a pin already on the map after its focus changed. Marker
     /// views do not observe custom annotation properties, and re-adding the
@@ -350,7 +352,7 @@ struct RocketMapView: UIViewRepresentable {
                 let c = MKCircle(center: CLLocationCoordinate2D(latitude: k.lat, longitude: k.lon),
                                  radius: k.radius)
                 c.title = savedLandingCircleTitle
-                mapView.addOverlay(c)
+                mapView.addOverlay(c, level: .aboveLabels)
             }
 
             // Uncertainty circle (#191).  Added before the descent polyline
@@ -358,13 +360,13 @@ struct RocketMapView: UIViewRepresentable {
             if let k = newCircle {
                 mapView.addOverlay(MKCircle(
                     center: CLLocationCoordinate2D(latitude: k.lat, longitude: k.lon),
-                    radius: k.radius))
+                    radius: k.radius), level: .aboveLabels)
             }
             if descentTrack.count >= 2 {
                 var coords = descentTrack
                 let line = MKPolyline(coordinates: &coords, count: coords.count)
                 line.title = "predicted-descent"
-                mapView.addOverlay(line)
+                mapView.addOverlay(line, level: .aboveLabels)
             }
         }
 

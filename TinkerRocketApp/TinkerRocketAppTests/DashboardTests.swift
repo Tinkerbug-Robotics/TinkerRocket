@@ -866,10 +866,10 @@ final class DashboardTests: XCTestCase {
         report(board)
         board.receive(#"{"st":"READY","fs":16,"soc":88,"vol":8.12,"cur":231}"#)
         await settle()
-        let rocket = "Voltage 8.12 V, charge ~88%, current 231 mA"
+        let rocket = "Voltage 8.12 V, OK, charge 88%, current 231 mA"
         XCTAssertEqual(root.values["Rocket"], rocket)
-        // What the voltage is judged by, on the ground.
-        XCTAssertTrue(root.labels.contains { $0.hasPrefix("Minimum to fly: 7.0 V.") }, "\(root.labels)")
+        // The colour says it all: the word is for VoiceOver, and no limits stand there (owner, 2026-12-30).
+        XCTAssertFalse(root.labels.contains { $0 == "OK" || $0.hasPrefix("Minimum to fly") }, "\(root.labels)")
         XCTAssertNil(root.values["Base Stn"], "none is connected")
 
         let station = connect("TR-B-Test")
@@ -877,18 +877,18 @@ final class DashboardTests: XCTestCase {
         station.receive(#"{"fs":128,"bsoc":96.4,"bvol":4.11}"#)
         await settle()
         XCTAssertEqual(root.values["Rocket"], rocket)
-        XCTAssertEqual(root.values["Base Stn"], "Voltage 4.11 V, charge ~96%, current —",
+        XCTAssertEqual(root.values["Base Stn"], "Voltage 4.11 V, OK, charge 96%, current —",
                        "a board that does not measure it")
         station.receive(#"{"fs":128,"bsoc":96.4,"bvol":4.11,"bcur":412}"#)
         await settle()
-        XCTAssertEqual(root.values["Base Stn"], "Voltage 4.11 V, charge ~96%, current 412 mA")
+        XCTAssertEqual(root.values["Base Stn"], "Voltage 4.11 V, OK, charge 96%, current 412 mA")
 
         // The Details page has the charge to a tenth.
         try await root.tap("Details")
         await settle(0.6)
         XCTAssertTrue(root.labels.contains("Link and firmware"))
-        XCTAssertEqual(root.values["Rocket"], "Voltage 8.12 V, charge 88.0%, current 231 mA")
-        XCTAssertEqual(root.values["Base Stn"], "Voltage 4.11 V, charge 96.4%, current 412 mA")
+        XCTAssertEqual(root.values["Rocket"], "Voltage 8.12 V, OK, charge 88.0%, current 231 mA")
+        XCTAssertEqual(root.values["Base Stn"], "Voltage 4.11 V, OK, charge 96.4%, current 412 mA")
         try await root.goBack()
 
         // Its link drops, and with it the row.
@@ -906,14 +906,14 @@ final class DashboardTests: XCTestCase {
         station.receive(report: "config_identity", ["uid": "BASE1", "un": "Field Base", "dt": "B"])
         station.receive(#"{"fs":128,"soc":0,"vol":0,"cur":0,"bsoc":96.4,"bvol":4.11,"bcur":412}"#)
         await settle()
-        let base = "Voltage 4.11 V, charge ~96%, current 412 mA"
+        let base = "Voltage 4.11 V, OK, charge 96%, current 412 mA"
         XCTAssertEqual(root.values["Base Stn"], base)
         XCTAssertNil(root.values["Rocket"])
 
         station.receive(#"{"rid":1,"run":"Atlas","st":"READY","soc":77,"vol":7.91,"cur":198,"bsoc":96.4,"bvol":4.11,"bcur":412}"#)
         await settle()
         XCTAssertEqual(root.values["Base Stn"], base)
-        XCTAssertEqual(root.values["Rocket"], "Voltage 7.91 V, charge ~77%, current 198 mA")
+        XCTAssertEqual(root.values["Rocket"], "Voltage 7.91 V, OK, charge 77%, current 198 mA")
     }
 
     /// A base station that runs out of battery takes the radio link with it, so
@@ -931,7 +931,7 @@ final class DashboardTests: XCTestCase {
         station.receive(#"{"rid":2,"run":"Dart","st":"READY","bsoc":18,"bvol":3.62,"bcur":-90}"#)
         await settle()
         XCTAssertEqual(said(), ["Base station battery low, 18%. Charge it or plug in USB power."])
-        XCTAssertEqual(root.values["Base Stn"], "Voltage 3.62 V, Low, charge ~18%, current -90 mA")
+        XCTAssertEqual(root.values["Base Stn"], "Voltage 3.62 V, Low, charge 18%, current -90 mA")
         // It is on USB power now.
         station.receive(#"{"rid":1,"run":"Atlas","st":"READY","bsoc":18,"bvol":3.70,"bcur":400}"#)
         await settle()

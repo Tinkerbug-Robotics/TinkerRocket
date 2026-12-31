@@ -82,6 +82,24 @@ public object BatteryText {
     /** Under this the board measures no pack, only the USB supply. */
     private const val NO_PACK_VOLTS = 5.5f
 
+    /** Over this no 2S pack (pack_overvoltage_policy.h). */
+    private const val TOO_HIGH_VOLTS = 9.0f
+
+    /**
+     * What the board says of this voltage once its flight computer is on: off,
+     * it says nothing (BatteryType.h, shBatteryState).
+     */
+    public fun judged(code: BatteryCode, volts: Float?): TelemetryData.SensorHealth {
+        if (volts == null || !(volts >= NO_PACK_VOLTS)) return TelemetryData.SensorHealth.NA
+        val t = code.type
+        return when {
+            code == BatteryCode.LIFEPO4_UNFIT || volts > TOO_HIGH_VOLTS || volts < t.minVolts ->
+                TelemetryData.SensorHealth.BAD
+            volts >= t.readyVolts && volts <= (t.checkTypeVolts ?: TOO_HIGH_VOLTS) -> TelemetryData.SensorHealth.OK
+            else -> TelemetryData.SensorHealth.DEGRADED
+        }
+    }
+
     /** The Charge reading of a LiFePO4 pack.  Null: no voltage to go by. */
     public fun charge(code: BatteryCode, volts: Float?, health: TelemetryData.SensorHealth): String? {
         if (code == BatteryCode.PERCENT || volts == null) return null

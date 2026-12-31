@@ -708,7 +708,7 @@ struct ConnectedDashboardView: View {
         }
         signal(fix: device.lastValidRocketFix, now: Date())
         // Keep the base station's own battery: a live indicator.
-        BatteryView(rocket: nil, phase: .waiting, station: device)
+        BatteryView(rocket: nil, station: device)
         RecordingCard(device: device).greyed(lost != nil)
         TestingControlsView(device: device, activeSheet: $activeSheet).greyed(lost != nil)
     }
@@ -786,7 +786,7 @@ struct ConnectedDashboardView: View {
                                  receiver: relayed ? nil : device.fcGnss, fade: fade)
                 }
             case .battery:
-                BatteryView(rocket: telemetry, phase: phase, fade: fade, station: relayed ? device : fleet.foregroundBaseStation)
+                BatteryView(rocket: telemetry, fade: fade, station: relayed ? device : fleet.foregroundBaseStation)
                 // #850: rail currents sit with the rest of the live telemetry,
                 // not only on the pre-power-on screen — a stalling servo is a
                 // thing you watch WHILE it is running.
@@ -1637,7 +1637,6 @@ struct BatteryView: View {
     /// Nil while the base station has yet to hear one (#95): its frame says
     /// nothing true of a rocket then.
     let rocket: TelemetryData?
-    let phase: DisplayPhase
     /// How much the rocket's values fade with age.
     var fade = 1.0
     /// Nil: none is connected.
@@ -1664,16 +1663,10 @@ struct BatteryView: View {
             .accessibilityHidden(true)
 
             if let rocket {
-                let reading = BatteryReading.rocket(rocket, phase: phase)
-                VStack(alignment: .leading, spacing: 6) {
-                    BatteryRow(label: "Rocket", reading: reading, charge: exact ? rocket.socDisplay : reading.charge,
-                               current: rocket.currentDisplay)
-                    if let note = reading.note {
-                        Text(note).font(.caption).foregroundColor(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .opacity(fade)
+                let reading = BatteryReading.rocket(rocket)
+                BatteryRow(label: "Rocket", reading: reading, charge: exact ? rocket.socDisplay : reading.charge,
+                           current: rocket.currentDisplay)
+                    .opacity(fade)
             }
             if let station { BaseStationBatteryRow(station: station, exact: exact) }
         }
@@ -1693,7 +1686,7 @@ private struct BaseStationBatteryRow: View {
         // 1 Hz: one that has gone quiet publishes nothing.
         TimelineView(.periodic(from: .now, by: 1)) { _ in
             let telemetry = station.telemetry
-            let reading = BatteryReading.base(telemetry, level: station.baseBattery.level)
+            let reading = BatteryReading.base(telemetry, level: station.baseBattery.color)
             VStack(alignment: .leading, spacing: 10) {
                 BatteryRow(label: "Base Stn", reading: reading, charge: exact ? telemetry.bsSocDisplay : reading.charge,
                            current: telemetry.bsCurrentDisplay)
@@ -1958,7 +1951,7 @@ struct StorageSegmentBar: View {
     }
 }
 
-/// The volts lead: they are what the flight computer judges by.
+/// The volts lead, and their colour alone says how good they are.
 struct BatteryRow: View {
     let label: String
     let reading: BatteryReading
@@ -1972,13 +1965,10 @@ struct BatteryRow: View {
             Text(label)
                 .font(.caption)
                 .frame(width: Self.labelWidth, alignment: .leading)
-            VStack(spacing: 1) {
-                Text(reading.volts.text)
-                    .font(.title3.weight(.bold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
-                if let word = reading.word { Text(word).font(.caption.weight(.semibold)) }
-            }
-            .foregroundColor(reading.volts.level.textColor)
-            .frame(maxWidth: .infinity)
+            Text(reading.volts.text)
+                .font(.title3.weight(.bold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                .foregroundColor(reading.volts.level.textColor)
+                .frame(maxWidth: .infinity)
             Text(charge)
                 .font(.system(.caption, design: .monospaced))
                 .frame(maxWidth: .infinity)

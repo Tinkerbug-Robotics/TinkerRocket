@@ -154,7 +154,7 @@ struct FlightMapView: UIViewRepresentable {
             }
             let polyline = MKPolyline(coordinates: &coords, count: coords.count)
             polyline.title = "flight"
-            mapView.addOverlay(polyline)
+            mapView.addOverlay(polyline, level: .aboveLabels)
         }
 
         // Fit region
