@@ -55,6 +55,16 @@ on:
       # there alone ran none of them (#1757).
       - 'tinkerrocket-idf/projects/flight_computer/**'
       - 'tinkerrocket-idf/projects/out_computer/**'
+      # test_fw_dirty_stamp_wiring reads the version stamp in all four stamped
+      # projects' CMakeLists.txt and their lock files, the ignore rule for the
+      # bench tools' locks, and the step in the firmware workflow that reads
+      # the stamp back. It also reads every CMake file of the firmware, for a
+      # path that leaves the folder the stamp covers.
+      - 'tinkerrocket-idf/projects/base_station/**'
+      - 'tinkerrocket-idf/projects/radio_board/**'
+      - 'tinkerrocket-idf/.gitignore'
+      - 'tinkerrocket-idf/**/CMakeLists.txt'
+      - 'tinkerrocket-idf/**/*.cmake'
       # test_check_internal_ram drives the tool and reads the M2 image's floor
       # in the firmware workflow; test_raw_gnss_iram_placement reads the EKF's
       # declarations behind the link fragment's names, and the flight profile;
@@ -123,6 +133,16 @@ on:
       - 'tinkerrocket-idf/projects/flight_computer/main/board/**'
       - 'tinkerrocket-idf/projects/flight_computer/**'
       - 'tinkerrocket-idf/projects/out_computer/**'
+      # test_fw_dirty_stamp_wiring reads the version stamp in all four stamped
+      # projects' CMakeLists.txt and their lock files, the ignore rule for the
+      # bench tools' locks, and the step in the firmware workflow that reads
+      # the stamp back. It also reads every CMake file of the firmware, for a
+      # path that leaves the folder the stamp covers.
+      - 'tinkerrocket-idf/projects/base_station/**'
+      - 'tinkerrocket-idf/projects/radio_board/**'
+      - 'tinkerrocket-idf/.gitignore'
+      - 'tinkerrocket-idf/**/CMakeLists.txt'
+      - 'tinkerrocket-idf/**/*.cmake'
       - 'tools/check_internal_ram.py'
       - '.github/workflows/firmware-build.yml'
       - '.github/workflows/firmware-release.yml'

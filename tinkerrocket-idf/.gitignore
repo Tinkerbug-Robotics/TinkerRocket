@@ -4,6 +4,13 @@ build_*/
 sdkconfig
 sdkconfig.old
 managed_components/
+# The bench tools' lock files. The component manager writes one at every
+# configure, a failed one included: four of these tools no longer configure,
+# and each rewrote its tracked lock before it stopped. A changed file under
+# tinkerrocket-idf stamps the next image -dirty, and a stray one does the same
+# to the Android app, so a bench tool's lock is not tracked. The released
+# projects' locks are.
+projects/bench/*/dependencies.lock
 
 # Arduino component (added as submodule)
 # components/arduino/  -- tracked as submodule
