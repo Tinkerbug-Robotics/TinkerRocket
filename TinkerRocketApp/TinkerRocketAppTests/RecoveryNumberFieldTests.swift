@@ -54,6 +54,17 @@ final class RecoveryNumberFieldTests: XCTestCase {
         }
     }
 
+    /// On the Airframe page 0 is a number that is not entered yet.
+    func testAFieldWhereZeroIsNotEnteredYet() {
+        XCTAssertEqual(RecoveryNumberField.format(0, emptyIsZero: true), "")
+        XCTAssertEqual(RecoveryNumberField.format(0.521, emptyIsZero: true), RecoveryNumberField.format(0.521))
+        XCTAssertEqual(RecoveryNumberField.format(0), "0")
+        let entries: [(String, Double?)] = [("", 0), ("  ", 0), ("0", 0), ("80", 80), ("-3", nil), ("abc", nil), (".", nil)]
+        for (entry, saved) in entries {
+            XCTAssertEqual(RecoveryNumberField.valueToSave(entry, min: 0, emptyIsZero: true), saved, "\"\(entry)\"")
+        }
+    }
+
     // MARK: - The field on screen
 
     func testDeletingEveryDigitSavesNothingAndLeavesTheFieldEmpty() async throws {

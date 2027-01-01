@@ -100,10 +100,10 @@ def test_swing_frequency_grows_in_proportion_to_speed():
 
 
 def test_command_gain_schedule():
-    fixed, sched = (tb.feedback(160.0, False, schedule_map=s, map_v_ref=80.0) for s in (False, True))
-    assert sched[0] == pytest.approx(fixed[0] / 4) and sched[1] == pytest.approx(fixed[1] / 4)
+    fixed, sched = (tb.feedback(160.0, True, schedule_map=s, map_v_ref=80.0) for s in (False, True))
+    assert sched[:3] == pytest.approx(fixed[:3] / 4)          # position, speed and, while the motor burns, tilt
     assert sched[3] == pytest.approx(fixed[3])
-    slow = [tb.feedback(40.0, False, schedule_map=s, map_v_ref=80.0) for s in (False, True)]
+    slow = [tb.feedback(40.0, True, schedule_map=s, map_v_ref=80.0) for s in (False, True)]
     assert np.allclose(*slow)
 
 
@@ -112,15 +112,24 @@ def test_command_gain_schedule():
 def test_recommended_law_keeps_the_swing_damped(motor, speed, t, lag_s):
     rd = tb.build_rocket(motor)
     A, B = tb.linear_plant(rd, speed, t)
-    k = tb.feedback(speed, False, **tb.PROPOSED[motor])
+    k = tb.feedback(speed, False, **tb.PROPOSED)
     _, zeta, growth = tb.swing(tb.closed_loop(A, B, k, 0.75 * lag_s, 0.25 * lag_s), np.sqrt(-A[3, 2]))
     assert zeta > 0.08 and growth < 0.0
 
 
-@pytest.mark.parametrize("motor", tb.MOTORS)
-def test_the_simulator_flies_the_proposed_gains(motor):
-    cfg, p = tb.make_config(**tb.PROPOSED[motor]), tb.PROPOSED[motor]
+@pytest.mark.parametrize("motor,speed,t", [("H242", 81.0, 1.45), ("J350", 208.0, 1.55)])
+def test_the_gains_keep_twice_the_tab_force_in_reserve_at_burnout(motor, speed, t):
+    """The worst moment: top speed, the lightest rocket, and the tilt hold still on.  Tabs 1.5 x the estimate."""
+    A, B = tb.linear_plant(tb.build_rocket(motor, tab=1.5), speed, t)
+    k, w = tb.feedback(speed, True, **tb.PROPOSED), np.sqrt(-A[3, 2])
+    assert tb.swing(tb.closed_loop(A, B, k, 0.75 * 0.075, 0.25 * 0.075), w)[1] > 0.09
+    assert tb.swing(tb.closed_loop(A, B, k, 0.75 * 0.075, 0.25 * 0.075, 2.5), w)[1] > 0.0
+
+
+def test_the_simulator_flies_the_proposed_gains():
+    cfg, p = tb.make_config(**tb.PROPOSED), tb.PROPOSED
     assert (cfg.pn_accel_to_fin_deg, cfg.pn_accel_to_fin_v_ref) == (p["accel_map"], p["map_v_ref"])
+    assert cfg.pn_boost_tilt_fall_speed == p["map_v_ref"] and tb.make_config().pn_boost_tilt_fall_speed == 0.0
     assert (cfg.pn_rate_damp_deg_per_rps, cfg.pn_boost_tilt_deg_per_rad) == (p["rate_gain"], p["tilt_gain"])
     assert cfg.pn_accel_to_fin_qbar and tb.make_config().pn_accel_to_fin_deg == 4.0
 

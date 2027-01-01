@@ -672,10 +672,14 @@ command 65:
 
 | Setting | NVS | What it does |
 |---|---|---|
-| Gain Falls Above (m/s) | `gfs` | above this speed at sea level air density, `accel_to_fin` falls with dynamic pressure; below it, it is unchanged |
+| Gain Falls Above (m/s) | `gfs` | above this speed at sea level air density, `accel_to_fin` and Boost Tilt Hold fall with dynamic pressure; below it, they are unchanged |
 | Rate Damping (° per rad/s) | `grd` | fin against the pitch and yaw rate; given at 35 m/s and scaled by dynamic pressure, at most 4 times as much (below about 18 m/s) |
-| Boost Tilt Hold (° per rad) | `gbt` | fin against the lean from vertical, only until burnout |
+| Boost Tilt Hold (° per rad) | `gbt` | fin against the lean from vertical, only until burnout; falls above the speed in the first row |
 | Fin Pulses (°) | `gpl` | short measuring movements in the coast, below |
+
+All three gains then follow the fin's force over speed, so one set of them suits an airframe on any
+motor. The app works the set out from the airframe's CFD and bench numbers, and checks it for
+swinging (*Airframe numbers* in `docs/plans/rockets-and-devices.md`).
 
 With all four at 0 the fin command is bit for bit the one the law gave without them. A
 setting out of range, or a value that is not finite, adds nothing. The turn rate is the

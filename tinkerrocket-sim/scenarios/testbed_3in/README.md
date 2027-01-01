@@ -29,5 +29,5 @@ Limits of the model:
 - `force_N_per_deg` is the slope for small movements.  The margins and the pulse study use that slope alone, the flights use the curve.
 - `tab_20deg_N` in `--rocket` sets the force at 20 deg, for example 14.7 for a hinge gap that closes there.
 - No effect of Mach number.  The J350 reaches about Mach 0.6.
-- The gains are the plan's, `PROPOSED` in `testbed_3in.py`. The tilt hold is one constant while the motor burns: 35 deg per rad on the H242, 8 on the J350.
+- The gains are the plan's, `PROPOSED` in `testbed_3in.py`, one set for both motors. `scripts/airframe_gains.py --testbed-3in` works them out from this file.
 - Pad attitude, rail, sensors and the shape of the wind are those of the 2026-12-06 GTV Blue flight.

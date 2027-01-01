@@ -13,7 +13,9 @@
 //   - Boost tilt hold: fin against the lean from vertical while the motor
 //     burns, when a few degrees of lean turn thrust into sideways speed. Off
 //     in the coast: a stable vehicle has to lean into the wind to fly
-//     straight up, and holding it to vertical would make it drift.
+//     straight up, and holding it to vertical would make it drift. It falls
+//     with dynamic pressure above the same set speed as the accel-to-fin
+//     gain, so that one set of gains suits an airframe on any motor.
 //
 // The same law as the simulator's (tinkerrocket-sim control/rate_tilt.py and
 // physics/qbar_schedule.py); tests_cpp/test_rate_tilt_policy.cpp checks this
@@ -38,7 +40,7 @@ constexpr float RATE_MAX_SCALE      = 4.0f;   // nor more than this many times t
 
 struct Gains
 {
-    float gain_fall_speed_mps    = 0.0f;  // accel-to-fin falls with 1/q above this speed; 0 = fixed
+    float gain_fall_speed_mps    = 0.0f;  // accel-to-fin and the tilt hold fall with 1/q above this speed; 0 = fixed
     float rate_deg_per_rps       = 0.0f;  // fin deg per rad/s, at RATE_REF_SPEED_MPS; 0 = off
     float boost_tilt_deg_per_rad = 0.0f;  // fin deg per rad of lean, motor burning; 0 = off
 };
@@ -62,11 +64,17 @@ inline float qScale(float speed_mps, float rho_kg_m3, float ref_speed_mps,
     return scale < max_scale ? scale : max_scale;
 }
 
+// A gain as set, less what it falls above the set speed.
+inline float fallen(float gain, const Gains& g, float speed_mps, float rho_kg_m3)
+{
+    if (!(g.gain_fall_speed_mps > 0.0f)) return gain;
+    return gain * qScale(speed_mps, rho_kg_m3, g.gain_fall_speed_mps, 0.0f, 1.0f);
+}
+
 // The accel-to-fin gain to fly at this speed.
 inline float accelToFin(float accel_to_fin_deg, const Gains& g, float speed_mps, float rho_kg_m3)
 {
-    if (!(g.gain_fall_speed_mps > 0.0f)) return accel_to_fin_deg;
-    return accel_to_fin_deg * qScale(speed_mps, rho_kg_m3, g.gain_fall_speed_mps, 0.0f, 1.0f);
+    return fallen(accel_to_fin_deg, g, speed_mps, rho_kg_m3);
 }
 
 // Lean of the nose from vertical toward body +z (pitch) and +y (yaw), rad,
@@ -101,11 +109,12 @@ inline Fins addTerms(Fins fins, const Gains& g, const float (&quat)[4], const fl
     }
     if (g.boost_tilt_deg_per_rad > 0.0f && motor_burning)
     {
+        const float k = fallen(g.boost_tilt_deg_per_rad, g, speed_mps, rho_kg_m3);
         const Fins lean = leanRad(quat);
         if (std::isfinite(lean.pitch_deg) && std::isfinite(lean.yaw_deg))
         {
-            fins.pitch_deg -= g.boost_tilt_deg_per_rad * lean.pitch_deg;
-            fins.yaw_deg   -= g.boost_tilt_deg_per_rad * lean.yaw_deg;
+            fins.pitch_deg -= k * lean.pitch_deg;
+            fins.yaw_deg   -= k * lean.yaw_deg;
         }
     }
     return fins;

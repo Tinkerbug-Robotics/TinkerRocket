@@ -2,11 +2,11 @@
 //  RocketDetailView.swift
 //  TinkerRocketApp
 //
-//  A rocket's page: its name, notes, settings, recovery and pre-flight
-//  checklist, and the boards that fly in it, all reachable with nothing
-//  connected. And what every prompt that puts a board in a rocket needs: this
-//  page is not one of them. Design: docs/plans/rockets-and-devices.md. Android
-//  twin: RocketsScreens.kt.
+//  A rocket's page: its name, notes, settings, airframe numbers, recovery and
+//  pre-flight checklist, and the boards that fly in it, all reachable with
+//  nothing connected. And what every prompt that puts a board in a rocket
+//  needs: this page is not one of them. Design:
+//  docs/plans/rockets-and-devices.md. Android twin: RocketsScreens.kt.
 //
 
 import SwiftUI
@@ -230,6 +230,18 @@ struct RocketDetailView: View {
                     }
                 }
 
+                // The gains are for the fins: where the settings have no fin
+                // control, there is nothing to work out.
+                if AppFeatures(families: fleet.knownDevices.families(store.boards(in: rocketId))).finControl {
+                    Section(footer: Text(AirframeView.caption)) {
+                        NavigationLink {
+                            AirframeView(rocketId: rocketId)
+                        } label: {
+                            Label(AirframeView.title, systemImage: "ruler")
+                        }
+                    }
+                }
+
                 pyroSection
                 recoverySection(rocket)
 
@@ -446,12 +458,16 @@ struct PyroMainRow: View {
 /// clearing it to type a new number saves nothing on the way. It used to save
 /// on every keystroke: deleting "700" saved 70, then 7, and the emptied field
 /// showed the saved 7 again before the new number could be typed. An empty
-/// or too-small entry keeps the value saved before.
+/// or too-small entry keeps the value saved before. The Airframe page's
+/// numbers are the same but for the empty one (`emptyIsZero`).
 struct RecoveryNumberField: View {
     let label: String
     let unit: String
     let value: Double
     let min: Double
+    /// 0 is a number that is not entered yet: it shows an empty field, and
+    /// emptying the field saves 0.
+    var emptyIsZero = false
     let set: (Double) -> Void
 
     @State private var text = ""
@@ -464,7 +480,7 @@ struct RecoveryNumberField: View {
         HStack {
             Text(label)
             Spacer()
-            TextField(label, text: $text)
+            TextField(label, text: $text, prompt: emptyIsZero ? Text("") : nil)
                 .keyboardType(.decimalPad)
                 .multilineTextAlignment(.trailing)
                 .frame(maxWidth: 110)
@@ -493,13 +509,13 @@ struct RecoveryNumberField: View {
     }
 
     private func show(_ v: Double) {
-        shown = Self.format(v)
+        shown = Self.format(v, emptyIsZero: emptyIsZero)
         text = shown
     }
 
     private func commit() {
         guard text != shown else { return }
-        if let v = Self.valueToSave(text, min: min) {
+        if let v = Self.valueToSave(text, min: min, emptyIsZero: emptyIsZero) {
             set(v)
             show(v)
         } else {
@@ -507,14 +523,15 @@ struct RecoveryNumberField: View {
         }
     }
 
-    static func format(_ v: Double) -> String {
-        v.formatted(.number)
+    static func format(_ v: Double, emptyIsZero: Bool = false) -> String {
+        emptyIsZero && v == 0 ? "" : v.formatted(.number)
     }
 
     /// The number an entry saves, or nil to keep the saved value: an empty
-    /// entry, one that isn't a number, or one below `min`.
-    static func valueToSave(_ entry: String, min: Double) -> Double? {
+    /// entry (0 with `emptyIsZero`), one that isn't a number, or one below `min`.
+    static func valueToSave(_ entry: String, min: Double, emptyIsZero: Bool = false) -> Double? {
         let trimmed = entry.trimmingCharacters(in: .whitespaces)
+        if emptyIsZero, trimmed.isEmpty { return 0 }
         guard !trimmed.isEmpty,
               let v = try? Double(trimmed, format: .number),
               v.isFinite, v >= min else { return nil }

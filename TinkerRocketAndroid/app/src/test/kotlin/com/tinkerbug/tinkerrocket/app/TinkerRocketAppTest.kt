@@ -49,12 +49,15 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.tinkerbug.tinkerrocket.maps.OfflineAreaText
 import com.tinkerbug.tinkerrocket.maps.OfflineRegion
 import com.tinkerbug.tinkerrocket.protocol.AccelFaceState
+import com.tinkerbug.tinkerrocket.protocol.AppEdition
 import com.tinkerbug.tinkerrocket.protocol.BleCommandId
 import com.tinkerbug.tinkerrocket.protocol.Commands
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.AccelCalReadout
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer.ConfigGroup
+import com.tinkerbug.tinkerrocket.session.Airframe
+import com.tinkerbug.tinkerrocket.session.AirframeMotor
 import com.tinkerbug.tinkerrocket.session.BleDeviceType
 import com.tinkerbug.tinkerrocket.session.BleTransport
 import com.tinkerbug.tinkerrocket.session.ChecklistId
@@ -1564,6 +1567,25 @@ class TinkerRocketAppTest {
         assertEquals(
             listOf(emptySet(), setOf(ConfigGroup.IMU_ORIENT)),
             listOf(atlas, borealis).map { container.profileStore.ownedBy(it) },
+        )
+    }
+
+    /** So is the airframe, and back from it is that rocket's page. */
+    @Test
+    fun anAirframe_isThatOfTheOpenedRocket() {
+        if (currentEdition == AppEdition.STORE) return
+        val atlas = rocket("Atlas")
+        val borealis = rocket("Borealis")
+        onFleet { container.profileStore.setActive(atlas) }
+        open { activity ->
+            for (step in listOf("Rockets", "Borealis", "Airframe", "Add Motor")) tap(step)
+            waitFor("the motor") { count("Motor 1") == 1 }
+            activity.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            waitFor("the rocket's page") { count("Rocket Settings") == 1 }
+        }
+        assertEquals(
+            listOf(null, Airframe(motors = listOf(AirframeMotor()))),
+            listOf(atlas, borealis).map { container.profileStore.rocket(it)?.airframe },
         )
     }
 

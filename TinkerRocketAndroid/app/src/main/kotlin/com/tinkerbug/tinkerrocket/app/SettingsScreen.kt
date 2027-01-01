@@ -1151,7 +1151,7 @@ fun SettingsScreen(
                         }
                     }
                     Caption(
-                        "Each is off at 0. Above the first speed, Accel→Fin falls with speed squared. " +
+                        "Each is off at 0. Above the first speed, Accel→Fin and Boost Tilt Hold fall with speed squared. " +
                             "Rate Damping moves the fins against the turn rate (set for 35 m/s). " +
                             "Boost Tilt Hold moves them against the lean while the motor burns. " +
                             "Fin Pulses are short test movements in the coast, 2.9 to 5.9 s after launch, " +
@@ -1279,7 +1279,7 @@ internal fun Rows(content: @Composable () -> Unit) {
  * is still being typed goes in the rocket it was typed for.
  */
 @Composable
-private fun SettingsPage(
+internal fun SettingsPage(
     board: DeviceSession?,
     rocketId: java.util.UUID?,
     scroll: androidx.compose.foundation.ScrollState,
@@ -1642,6 +1642,20 @@ internal fun SettingsTextField(
     modifier: Modifier = Modifier,
     onCommit: (String) -> Unit,
 ) = NumField(label, value, modifier, keyboard = KeyboardType.Text, onCommit = onCommit)
+
+/**
+ * A number that has no default: the field is empty while it is 0, not entered
+ * yet, and emptying it saves 0.  One below 0 is not taken.
+ */
+@Composable
+internal fun SettingsNumberField(label: String, value: Double, onCommit: (Double) -> Unit) =
+    NumField(label, if (value == 0.0) "" else fmtD(value)) { s ->
+        val entered = if (s.isBlank()) 0.0 else s.toDoubleOrNull()
+        entered?.takeIf { it.isFinite() && it >= 0 }?.let(onCommit)
+    }
+
+/** A number as its field shows it. */
+internal fun settingsNumber(d: Double): String = fmtD(d)
 
 @Composable
 internal fun SettingsTextPromptDialog(
@@ -2637,7 +2651,7 @@ internal fun ToggleRow(
  * lines, with the same number in each.
  */
 @Composable
-private fun FieldRow(modifier: Modifier = Modifier, content: @Composable () -> Unit) =
+internal fun FieldRow(modifier: Modifier = Modifier, content: @Composable () -> Unit) =
     Layout(content, modifier) { fields, constraints ->
         val between = 8.dp.roundToPx()
         val below = 10.dp.roundToPx()

@@ -2,9 +2,9 @@
 //  Rocket.swift
 //  TinkerRocketApp
 //
-//  A rocket: an airframe the user flies (name, notes, recovery), and the
-//  groups its settings come in (ConfigGroup). Android twin: Rocket.kt. Design:
-//  docs/plans/rockets-and-devices.md.
+//  A rocket: an airframe the user flies (name, notes, recovery, its CFD and
+//  bench numbers), and the groups its settings come in (ConfigGroup). Android
+//  twin: Rocket.kt. Design: docs/plans/rockets-and-devices.md.
 //
 //  A rocket has one set of settings, whichever board flies in it: the
 //  RocketProfile with its id. Which boards fly in it is each board's own
@@ -39,6 +39,11 @@ struct Rocket: Codable, Equatable, Identifiable {
     /// Expected apogee, ft AGL: where Drift Prediction starts the descent
     /// (the drogue opens there, or with no drogue the one chute).
     var apogeeAglFt: Double = 3000.0
+
+    // MARK: Airframe — app-only, never sent to a board
+    /// Its CFD, bench and motor numbers, which the steering gains are worked
+    /// out from (AirframeGains). nil: none entered.
+    var airframe: Airframe?
 
     /// The rate above the main deploy altitude, as the descent model takes
     /// it: the drogue's, or with no drogue the rocket's one rate.
@@ -80,6 +85,8 @@ struct Rocket: Codable, Equatable, Identifiable {
         mainRateFps = try c.decodeIfPresent(Double.self, forKey: .mainRateFps) ?? d.mainRateFps
         mainDeployAltAglFt = try c.decodeIfPresent(Double.self, forKey: .mainDeployAltAglFt) ?? d.mainDeployAltAglFt
         apogeeAglFt = try c.decodeIfPresent(Double.self, forKey: .apogeeAglFt) ?? d.apogeeAglFt
+        // One that is not readable costs its numbers, not the rocket.
+        airframe = try? c.decodeIfPresent(Airframe.self, forKey: .airframe)
     }
 }
 

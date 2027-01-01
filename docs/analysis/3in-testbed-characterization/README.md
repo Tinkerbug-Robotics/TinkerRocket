@@ -15,7 +15,8 @@
 3. **Wind is still the main limit, but there is more room.** At 15° the tabs hold the rocket 3.8° off the airflow, a side wind of about 5.3 m/s
    at 80 m/s. At 20° it is 4.7 to 6.4° (6.6 to 9 m/s), depending on how tight the hinge gap closes. In a 4 m/s wind the simulated rocket stays
    within about 5 m of the pad axis, and in the 8 m/s wind of Dec 6 within 9 m.
-4. **Servo lag up to 75 ms is acceptable** with the new gains, on both motors. 100 ms is thin on the J350.
+4. **One set of gains flies both motors**, now that the tilt hold falls with speed like the command gain. Servo lag up to 75 ms is acceptable
+   with it, on both motors. 100 ms is thin.
 5. **On the J350 the servo may not hold 20° at top speed.** 15° at 200 m/s takes about two thirds of its listed stall torque. The proposed law
    does not ask for that much there (see "Hinge torque on the J350").
 6. **The measurements to get next** are the tab force at 20° with the gap open (CFD), the servo's lag and play (bench), and the mass and balance point
@@ -35,8 +36,8 @@ Fine mesh, moments about the nose tip, straight case taken off. One tab moved:
 - **Not a straight line:** each 5° adds a little less, 3.3, 2.9 and 2.7 N. The model follows this curve.
 - **20° is a range, 11.1 to 14.7 N.** The drawn gap is only 0.12-0.14 mm there and the mesh pinched it shut. 11.1 N continues the open-gap trend. The
   model flies 11.1 N, which is the careful side for holding against wind. A 20° mesh with the gap open is being tried.
-- **If the printed gap closes between 15 and 20°,** the tab gets 1.8 times stronger over those last degrees. The proposed gains still keep a reserve of
-  x4 or more there at 75 ms of servo lag.
+- **If the printed gap closes between 15 and 20°,** the tab gets 1.8 times stronger over those last degrees. That is covered: the proposed gains keep a
+  reserve of x3.7 or more at 75 ms of servo lag with the tabs already taken 1.5 times stronger.
 
 The whole rocket:
 
@@ -53,6 +54,7 @@ The whole rocket:
 
 Each row changes one number to its low and its high value, flies the whole flight, and reads the largest distance from the pad axis
 while steering. Wind is 3.5 to 4.3 m/s above 10 m, except in the wind rows. One flight per value.
+The J350 column was flown with a tilt hold of 8; with the one set of gains for both motors its 5.1 m is 4.9 m.
 
 | What was changed | From / to | H242: offset, m (4.4 with today's numbers) | J350: offset, m (5.1 with today's numbers) |
 |---|---|---|---|
@@ -241,17 +243,51 @@ Do it in this order, so each step rests on something already known:
 
 ## Control law and gains
 
-The proposed law is the simulator's new law from the GTV Blue work, with one change: the command gain falls at high speed.
+The proposed law is the simulator's new law from the GTV Blue work, with one change: the command gain and the tilt hold fall at high speed.
+One set of numbers serves both motors, and would serve others in this airframe:
 
-| Part | What it does | H242 | J350 |
+| Part | What it does | Gain | App field |
 |---|---|---|---|
-| Command gain | tab per wanted sideways acceleration | 2.5° per m/s² | 2.5° per m/s² up to 80 m/s, then falling with speed squared (0.4 at 200 m/s) |
-| Rate damping | tab against the turn rate, falling with speed squared | 35° per rad/s at 35 m/s | the same |
-| Tilt hold, motor burning only | tab against the lean | 35° per rad (0.6° per degree) | 8° per rad (0.14° per degree) |
-| Tab limit | | 20° | 20°, or 16° (see "Hinge torque on the J350") |
+| Command gain | tab per wanted sideways acceleration | 2.5° per m/s² | Accel→Fin |
+| Speed where it starts to fall | above it, the command gain and the tilt hold fall with speed squared | 79 m/s (so the command gain is 0.4 at 200 m/s) | Gain Falls Above |
+| Rate damping | tab against the turn rate, falling with speed squared | 34° per rad/s at 35 m/s | Rate Damping |
+| Tilt hold, motor burning only | tab against the lean | 34° per rad (0.6° per degree) | Boost Tilt Hold |
+| Tab limit | | 20° on the H242, 15° on the J350 (see "Hinge torque on the J350") | Max Fin |
 
-These replace 4, 45 and 60 / 15, which were chosen before the CFD. What counts is gain times tab force, so stronger tabs need smaller gains. **If
-the flight changes the tab force by more than a quarter, choose them again.** They are in one place, `PROPOSED` in `testbed_3in.py`.
+What counts is gain times tab force, so stronger tabs need smaller gains. **If the flight changes the tab force by more than a quarter, work them
+out again.** They are in one place, `PROPOSED` in `testbed_3in.py`, and a test compares them with the calculation below.
+
+### Where the gains come from
+
+The numbers of the app's **Airframe** page (on each rocket's page), from CFD, the bench and the motor's data sheet. The app works out the gains
+and checks them. On the computer, the same calculation is `python3 scripts/airframe_gains.py --testbed-3in` (or any airframe file; `--template`
+prints an empty one). For this rocket:
+
+| Airframe page | Value | From |
+|---|---|---|
+| CFD speed | 80 m/s | CFD |
+| One tab: angle, side force, acts at | 5°, 3.304 N, 1311 mm | CFD `gap_A5_V80`, straight case taken off |
+| Whole rocket: tilt, side force, acts at | 5°, 34.2 N, 1143 mm | CFD `tilt5_A0_V80`, straight case taken off |
+| Body diameter, nose cone length | 80.6 mm, 212 mm | drawing |
+| Servo lag | 75 ms | estimate, **bench test** |
+| Hinge torque, at tab angle, stall torque | 0.88 kg cm, 20°, 4.6 kg cm | CFD trend, shop listing |
+| H242: mass, balance, inertia at launch / burnout | 2551 / 2434 g, 795 / 770 mm, 0.521 / 0.488 kg m² | OpenRocket, **to be weighed** |
+| H242: average thrust, top speed | 153 N, 80 m/s | motor data, simulator |
+| J350: mass, balance, inertia at launch / burnout | 2933 / 2572 g, 843 / 789 mm, 0.568 / 0.504 kg m² | OpenRocket, **to be weighed** |
+| J350: average thrust, top speed | 395 N, 208 m/s | motor data, simulator |
+
+The rules behind them, the same for every airframe (`control/airframe_gains.py`):
+
+- **Command gain 2.5**, falling above the speed where the tabs give 60 % of the sideways acceleration asked for.
+- **Rate damping** that slows a turn at 9.6 per second. **Tilt hold** worth 17 % of the rocket's own pull into the airflow.
+- **Check:** every speed of every motor, tabs 20 % weaker to 50 % stronger, and balance point and centre of pressure half a body diameter closer
+  or further apart. The reserve must be at least x2, and a swing must keep three quarters of the bare rocket's own damping ratio.
+- **If a motor fails,** all three gains come down together, to a quarter at the least. If that fails too, the app gives no gains.
+- **Max Fin** takes at most 80 % of the servo's stall torque at the top speed.
+
+**CFD runs a new airframe needs,** all at one speed: one tab at 5, 10 and 15° and at Max Fin, the rocket tilted 5 and 10°, and tilted 5° with a tab
+at 15°. The app takes the 5° runs and the hinge torque at Max Fin; the others show whether the forces stay in proportion. Above about 150 m/s, repeat
+one tab at 10° and at Max Fin and the 5° tilt at the top speed: forces grow faster than speed squared there. Speed squared covers the rest.
 
 ### How close is it to swinging, and how much servo lag is allowed?
 
@@ -264,13 +300,15 @@ rocket (tabs x0.8 to x1.5, balance point and centre of pressure moved):
 
 | Servo lag, total | H242, proposed | H242, today's law, gain 4 | J350, proposed | J350, gains from before the CFD | J350, today's law, gain 4 |
 |---|---|---|---|---|---|
-| 20 ms | 0.30, x8 or more | grows | 0.16, x8 or more | 0.14, x8 or more | grows |
-| 50 ms | 0.22, x8 or more | grows | 0.12, x6.8 | 0.09, x4.8 | grows |
-| **75 ms** (today's estimate) | **0.16, x7.2** | grows | **0.10, x3.4** | 0.04, x1.4 | grows |
-| 100 ms | 0.11, x2.8 | grows | 0.09, x1.8 | grows | grows |
-| 150 ms | 0.07, x1.9 | grows | 0.08, x1.3 | grows | grows |
+| 20 ms | 0.25, x8 or more | grows | 0.15, x8 or more | 0.14, x8 or more | grows |
+| 50 ms | 0.17, x8 or more | grows | 0.11, x7.2 | 0.09, x6.8 | grows |
+| **75 ms** (today's estimate) | **0.11, x3.7** | grows | **0.10, x5.1** | 0.04, x1.4 | grows |
+| 100 ms | 0.08, x2.5 | grows | 0.09, x4.0 | grows | grows |
+| 150 ms | 0.05, x1.7 | grows | 0.08, x2.4 | grows | grows |
 
-- **Acceptable lag:** 75 ms on both motors, measured under load. 100 ms is still fine on the H242 but thin on the J350. Aim for 50 ms.
+- **The H242's numbers are lower than in the first version of this plan** (0.16 and x7.2 at 75 ms). That one left out the last moment of the burn,
+  the hardest one: top speed, the lightest rocket, and the tilt hold still on.
+- **Acceptable lag:** 75 ms on both motors, measured under load. 100 ms is thin on both. Aim for 50 ms.
 - **"Grows" is the worst version, not always the one expected.** With the CFD's own tab force and a 75 ms servo, today's law still flies in the
   simulator, with tabs busy and turn rates two to three times higher (14°/s on average). On the J350 the calculation already says that the swing
   grows there, so that flight is luck, not margin.
@@ -282,6 +320,9 @@ rocket (tabs x0.8 to x1.5, balance point and centre of pressure moved):
 | H242, proposed | 5°/s | 12° | 352 m |
 | J350, today's law, gain 4 | 451°/s | 45° | 413 m |
 | J350, proposed | 8°/s | 9° | 1,379 m |
+
+(Flown with the tilt hold at 35 on the H242 and 8 on the J350. In 4 m/s of wind, with tabs x1.5 and a 75 ms servo, the one set gives 5°/s and 12° on
+the H242, 10°/s and 5° on the J350.)
 
 - **The fixed command gain is the problem, not servo lag by itself.** With the fixed gain a quicker servo can even make it worse.
 - **Falling from 35 m/s instead of 80 is too weak.** The H242 then drifts 14 m instead of 4, and the J350 47 m instead of 5.
@@ -312,8 +353,9 @@ So the servo may not reach or hold 20° there. With the proposed law the tabs ar
 The compressible runs at 200 m/s give the real number. Keep the largest torque under half the stall value (2.3 kg cm); if it is higher, let the tab
 limit fall with speed.
 
-**A fixed limit of 16° on the J350 is cheap insurance.** If something does drive the tabs to the limit at 200 m/s, 16° takes about 3.6 kg cm, 78 % of stall.
-It adds half a metre of drift in 4 m/s of wind, and 3 m (15 to 18 m) in the hardest case of the table. Decide after the 200 m/s runs.
+**A lower fixed limit on the J350 is cheap insurance.** If something does drive the tabs to the limit at 200 m/s, 16° takes about 3.6 kg cm, 78 % of stall.
+It adds half a metre of drift in 4 m/s of wind, and 3 m (15 to 18 m) in the hardest case of the table. The app's calculation gives 15°, for 208 m/s.
+Decide after the 200 m/s runs.
 
 ## What has to be true before each flight
 
@@ -322,7 +364,7 @@ It adds half a metre of drift in 4 m/s of wind, and 3 m (15 to 18 m) in the hard
 - [x] CFD at 80 m/s for 0, 5, 10 and 15° of tab and for 5° angle of attack, in `vehicle_estimate.json`.
 - [ ] The same for 20° of tab with the hinge gap open. Useful, but not needed for the gains.
 - [ ] Tab force between 0.53 and 0.99 N per degree for small movements. Outside that, choose the gains again.
-- [ ] The new law set in the flight computer with the gains above. **Not today's law at gain 4.**
+- [ ] The new law set in the flight computer with the gains above, worked out again in the app from the measured numbers. **Not today's law at gain 4.**
 - [ ] Mass, balance point and inertia measured in both states.
 - [ ] Servo lag 75 ms or less under load (100 ms at the most), play under 2°, all four zeros within 0.5°.
 - [ ] Built hinge gap the same as the one in the CFD, and no tab rubbing up to 20°.
@@ -340,7 +382,7 @@ It adds half a metre of drift in 4 m/s of wind, and 3 m (15 to 18 m) in the hard
 - [ ] Command gain that falls with speed in the flight computer, and already flown on the H242. **Do not fly the J350 on the fixed gain of 4.**
 - [ ] Margins with the fitted model: damping ratio at least 0.10 and reserve at least x2 at every speed.
 - [ ] Mass, balance point and inertia measured with the J350 dummy motor.
-- [ ] Wind 4 m/s or less for the first one. In the 8 m/s wind of Dec 6 the simulated rocket stays within 8 m but leans 21°.
+- [ ] Wind 4 m/s or less for the first one. In the 8 m/s wind of Dec 6 the simulated rocket stays within 8 m and leans 13°.
 
 ## What the flight computer needs
 
@@ -350,7 +392,7 @@ steering library (`TR_FlightStabilization`) did not change. What was needed:
 
 | Change in the flight computer | Needed for | Size |
 |---|---|---|
-| Command gain falls with speed squared above a set speed | J350 | one line where the gain is used |
+| Command gain and tilt hold fall with speed squared above a set speed | J350, and one set of gains for every motor | one line where each gain is used |
 | Rate damping | both, for the reserve | a few lines; turn rates and speed are already there |
 | Tilt hold while the motor burns | mostly the H242 | a few lines; attitude and the burnout flag are already there |
 | Four new settings: that speed, rate damping, tilt hold, and pulse size (0 = off) | all of it | the largest part: stored settings with range checks, the settings message through both computers, the app, and the log |
@@ -362,7 +404,7 @@ The simulator's `control/rate_tilt.py` is the reference for the signs. A test on
 outputs.
 
 **Settings that already exist and have to be right:** station-keeping law selected (the factory default is the other one), tab limit 20° (default 15), command gain (Accel→Fin) 2.5 (default 4), and
-tilt limits above the default 15 and 20°. The simulated rocket leans 10 to 12° in 4 m/s of wind, and up to 21° in 8 m/s. Steering switches off for
+tilt limits above the default 15 and 20°. The simulated rocket leans 6 to 12° in 4 m/s of wind, and up to 18° in 8 m/s. Steering switches off for
 the rest of the flight once the limit is passed. The simulations used 45°.
 
 ### With the new settings left at zero
@@ -371,11 +413,11 @@ Only the fixed command gain would change, in the app. Simulated in 4 m/s of wind
 
 | Flight | Drift | Reserve, 75 ms | Reserve, 20 ms |
 |---|---|---|---|
-| H242, proposed law | 4 m (9) | x7.2 | x8 or more |
+| H242, proposed law | 4 m (9) | x3.7 | x8 or more |
 | H242, today's law, gain 4 | 3 m | **grows** | **grows** |
 | H242, today's law, gain 1.5 | 10 m (17) | x2.1 | x1.5 |
 | H242, today's law, gain 1 | 16 m (28) | x3.2 | x2.3 |
-| J350, proposed law | 5 m (8) | x3.4 | x8 or more |
+| J350, proposed law | 5 m (8) | x5.1 | x8 or more |
 | J350, today's law, gain 1 | 6 m (8) | x2.0 | x1.2 |
 | J350, today's law, gain 0.5 | 11 m (22) | x3.9 | x2.3 |
 

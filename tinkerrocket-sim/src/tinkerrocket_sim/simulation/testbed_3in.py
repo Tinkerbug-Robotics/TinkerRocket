@@ -27,11 +27,12 @@ from . import gtv_blue_f67_20261206 as gtv
 SCENARIO_DIR = Path(__file__).resolve().parents[3] / "scenarios" / "testbed_3in"
 VEHICLE_PATH = SCENARIO_DIR / "vehicle_estimate.json"
 MOTORS = ("H242", "J350")
-# The plan's gains, chosen on 2026-12-31 for the CFD tab force at 80 m/s (docs/analysis/3in-testbed-characterization).
-# Command gain in deg per m/s2, falling with speed squared above map_v_ref (m/s); rate damping in deg per rad/s at
-# 35 m/s; tilt hold in deg per rad.  They scale with one over the tab force: choose again if it changes.
-PROPOSED = {motor: dict(accel_map=2.5, schedule_map=True, map_v_ref=80.0, rate_gain=35.0, tilt_gain=tilt)
-            for motor, tilt in (("H242", 35.0), ("J350", 8.0))}
+# The plan's gains, one set for both motors: what control/airframe_gains.py works out from this file's numbers
+# (scripts/airframe_gains.py; a test compares them).  Command gain in deg per m/s2 and tilt hold in deg per rad, both
+# falling with speed squared above map_v_ref (m/s); rate damping in deg per rad/s at 35 m/s.
+PROPOSED = dict(accel_map=2.5, schedule_map=True, map_v_ref=79.0, rate_gain=34.0, tilt_gain=34.0)
+# Top speeds of the 6-DOF, m/s.
+TOP_SPEED_MPS = {"H242": 80.0, "J350": 208.0}
 
 
 def load_vehicle(path: Path | None = None) -> dict:
@@ -121,6 +122,35 @@ def build_rocket(motor: str = "H242", *, vehicle: dict | None = None, tab: float
     return rd
 
 
+def airframe_numbers(vehicle: dict | None = None, motors=MOTORS) -> dict:
+    """What the app's airframe page asks for, from this file: the input of ``control/airframe_gains.py``."""
+    v = load_vehicle() if vehicle is None else vehicle
+    g, tab, aero, lag = v["geometry"], v["tab"], v["aero"], v["servo"]
+    speed, tilt = float(tab["V_ref_mps"]), 5.0
+    area, x_lift = body_planform(build_rocket(motors[0], vehicle=v))
+    q, a = 0.5 * 1.225 * speed ** 2, np.radians(tilt)
+    normal = aero["CNa_per_rad"]["value"] * q * np.pi / 4 * g["body_diameter_m"] ** 2 * a
+    lift = aero["body_lift_K"]["value"] * area * np.sin(a) ** 2 * q
+    rows = []
+    for name in motors:
+        m = v["motors"][name]
+        th = np.array(m["thrust"], dtype=float)
+        impulse = float(np.sum(0.5 * (th[1:, 1] + th[:-1, 1]) * np.diff(th[:, 0])))
+        rows.append(dict(name=name, massLaunchG=round(m["mass_launch_kg"] * 1e3, 1), massBurnoutG=round(m["mass_burnout_kg"] * 1e3, 1),
+                         balanceLaunchMm=round(m["cg_launch_m"] * 1e3, 1), balanceBurnoutMm=round(m["cg_burnout_m"] * 1e3, 1),
+                         inertiaLaunch=m["I_launch"], inertiaBurnout=m["I_burnout"],
+                         thrustN=float(round(impulse / (th[-1, 0] - th[0, 0]))), topSpeed=TOP_SPEED_MPS[name]))
+    curve = tab["curve_80mps"]
+    return dict(cfdSpeed=speed, bodyDiameterMm=round(g["body_diameter_m"] * 1e3, 1), noseLengthMm=round(g["nose_length_m"] * 1e3, 1),
+                tabAngleDeg=float(curve["tab_deg"][1]), tabForceN=float(curve["force_N"][1]),
+                tabStationMm=round(tab["station_from_nose_m"]["value"] * 1e3, 1),
+                tiltAngleDeg=tilt, tiltForceN=round(float(normal + lift), 1),
+                tiltStationMm=round(float((normal * aero["cp_from_nose_m"]["value"] + lift * x_lift) / (normal + lift)) * 1e3, 1),
+                servoLagMs=round((lag["tau_s"]["value"] + lag["delay_s"]["value"]) * 1e3, 1),
+                hingeAngleDeg=float(curve["tab_deg"][-1]), hingeTorqueKgcm=float(curve["hinge_torque_kgcm"][-1]),
+                servoStallKgcm=float(lag["stall_kgcm"]["value"]), motors=rows)
+
+
 def hinge_torque_kgcm(tab_deg, speed, rho: float = 1.21, vehicle: dict | None = None):
     """Torque the air puts on one tab's hinge: the CFD's curve at 80 m/s, grown with speed squared."""
     v = load_vehicle() if vehicle is None else vehicle
@@ -139,7 +169,7 @@ def make_config(*, vehicle: dict | None = None, wind_mult: float = 1.0, servo_ta
 
     The wind is ``wind_mult`` times the Dec 6 wind (7 to 8.5 m/s above 10 m).
     ``accel_map`` replaces the flown acceleration-to-tab gain of 4 deg per m/s2, and
-    ``schedule_map`` lets it fall with speed squared above ``map_v_ref``.
+    ``schedule_map`` lets it and the tilt hold fall with speed squared above ``map_v_ref``.
     """
     v = load_vehicle() if vehicle is None else vehicle
 
@@ -156,6 +186,7 @@ def make_config(*, vehicle: dict | None = None, wind_mult: float = 1.0, servo_ta
     cfg.pn_accel_to_fin_qbar = bool(schedule_map)
     cfg.pn_accel_to_fin_max_scale = 1.0        # only ever reduce the flown gain
     cfg.pn_accel_to_fin_v_ref = float(map_v_ref)
+    cfg.pn_boost_tilt_fall_speed = float(map_v_ref) if schedule_map else 0.0    # one setting in the flight computer
     if accel_map is not None:
         cfg.pn_accel_to_fin_deg = float(accel_map)
     if rate_gain is not None:
@@ -187,18 +218,16 @@ def linear_plant(rd, speed: float, t: float, rho: float = 1.21):
 
 def feedback(speed: float, burning: bool, *, rate_gain: float = 10.0, tilt_gain: float = 60.0,
              accel_map: float = 4.0, schedule_map: bool = False, map_v_ref: float = 35.0,
-             tilt_fade_mps: float | None = None,
              kp: float = 0.8, kd: float = 1.5) -> np.ndarray:
     """Tab degrees per unit of each state: the flown command, rate damping, and the tilt hold in the boost.
 
-    ``schedule_map``: the command's gain falls with speed squared above ``map_v_ref``.  ``tilt_fade_mps``: so does
-    the tilt hold, above that speed (not in the closed-loop simulator, where the tilt gain is constant).
+    ``schedule_map``: the command's gain and the tilt hold fall with speed squared above ``map_v_ref``.
     """
     g = RateTiltGains()
     scale = (g.v_ref_mps / max(speed, g.v_min_mps)) ** 2
-    k_map = accel_map * (min(1.0, (map_v_ref / speed) ** 2) if schedule_map else 1.0)
-    k_tilt = tilt_gain * (1.0 if tilt_fade_mps is None else min(1.0, (tilt_fade_mps / speed) ** 2))
-    return np.array([k_map * kp, k_map * kd, k_tilt if burning else 0.0, rate_gain * min(g.max_scale, scale)])
+    fall = min(1.0, (map_v_ref / speed) ** 2) if schedule_map else 1.0
+    k_map, k_tilt = accel_map * fall, tilt_gain * fall if burning else 0.0
+    return np.array([k_map * kp, k_map * kd, k_tilt, rate_gain * min(g.max_scale, scale)])
 
 
 def closed_loop(A, B, k, tau: float, delay: float, gain: float = 1.0) -> np.ndarray:

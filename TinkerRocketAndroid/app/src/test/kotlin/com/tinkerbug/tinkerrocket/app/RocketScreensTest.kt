@@ -52,6 +52,7 @@ import org.robolectric.annotation.GraphicsMode
 class RocketScreensTest : BoardTestBench() {
 
     private var settingsOpened = 0
+    private var airframeOpened = 0
     private var checklistOpened: ChecklistId? = null
 
     /** As the fleet has them. */
@@ -66,7 +67,8 @@ class RocketScreensTest : BoardTestBench() {
     private fun showPage(rocket: UUID, vararg connected: Board) = show {
         RocketDetailScreen(
             rocket, store, syncer, preflight, known, links(connected), scope,
-            onOpenSettings = { settingsOpened++ }, onOpenChecklist = { checklistOpened = it }, onBack = {},
+            onOpenSettings = { settingsOpened++ }, onOpenAirframe = { airframeOpened++ },
+            onOpenChecklist = { checklistOpened = it }, onBack = {},
         )
     }
 
@@ -194,6 +196,25 @@ class RocketScreensTest : BoardTestBench() {
         assertEquals(1, count("What a board in this rocket is sent. Not set yet: ", substring = true))
         tap("Rocket Settings")
         assertEquals(1, settingsOpened)
+    }
+
+    /** Where its settings have fins to steer with: the gains that come of it are in them. */
+    @Test
+    fun aRocketsPage_opensItsAirframe() {
+        val caption = "Its CFD, weight and servo numbers. The app works out the steering gains from them."
+        val atlas = rocket("Atlas")
+        showPage(atlas)
+        if (currentEdition == AppEdition.STORE) {
+            assertEquals(listOf(0, 0), listOf(count("Airframe"), count(caption)))
+            return
+        }
+        assertEquals(1, count(caption))
+        tap("Airframe")
+        assertEquals(1, airframeOpened)
+
+        knows("BOARD1", "Bench 2", fcBoard = "M2")
+        store.moveBoard("BOARD1", atlas)
+        assertEquals("a Beetle has no fins", 0, count("Airframe"))
     }
 
     /** The opened one's, while another rocket's board is connected. */

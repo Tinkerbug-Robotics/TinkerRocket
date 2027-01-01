@@ -1438,7 +1438,7 @@ struct RocketSettingsPage: View {
                     .focused($focusedField, equals: .guidBoostTilt)
                 Text("\u{00B0} per rad").foregroundColor(.secondary)
             }
-            Text("Each is off at 0. Above the first speed, Accel\u{2192}Fin falls with speed squared. Rate Damping moves the fins against the turn rate (set for 35 m/s). Boost Tilt Hold moves them against the lean while the motor burns.")
+            Text("Each is off at 0. Above the first speed, Accel\u{2192}Fin and Boost Tilt Hold fall with speed squared. Rate Damping moves the fins against the turn rate (set for 35 m/s). Boost Tilt Hold moves them against the lean while the motor burns.")
                 .font(.caption).foregroundColor(.secondary)
             HStack {
                 Text("Fin Pulses")
