@@ -51,6 +51,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.tinkerbug.tinkerrocket.app.theme.LocalUnitSystem
 import com.tinkerbug.tinkerrocket.app.theme.TrTheme
+import com.tinkerbug.tinkerrocket.protocol.AppFeatures
 import com.tinkerbug.tinkerrocket.protocol.BoardFamily
 import com.tinkerbug.tinkerrocket.protocol.PyroTriggerRule
 import com.tinkerbug.tinkerrocket.session.ActiveRocketSyncer
@@ -81,9 +82,10 @@ import java.util.UUID
 /**
  * Rockets (docs/plans/rockets-and-devices.md, "Screens"): the list of rockets,
  * one rocket's screen (name, notes, settings, recovery, pre-flight checklist,
- * the boards that fly in it), and its settings: the settings screen opened for
- * the rocket, whatever is connected.  None of them puts a board in a rocket:
- * that is done on the board's page in My Devices, and in the picker here.
+ * the boards that fly in it), its airframe ([AirframeScreen]), and its
+ * settings: the settings screen opened for the rocket, whatever is connected.
+ * None of them puts a board in a rocket: that is done on the board's page in
+ * My Devices, and in the picker here.
  *
  * Reached from the front page (no device) and from the connected
  * dashboard's rocket button, where [session] is the flight computer connected
@@ -103,6 +105,7 @@ fun RocketsNavigator(
 ) {
     var rocketId by remember { mutableStateOf(initialRocketId) }
     var settingsFor by remember { mutableStateOf<UUID?>(null) }
+    var airframeFor by remember { mutableStateOf<UUID?>(null) }
     var openChecklist by remember { mutableStateOf<ChecklistId?>(null) }
     var reverseCastFor by remember { mutableStateOf<UUID?>(null) }
     // With a board connected: the list (rename, delete, rocket pages) is
@@ -132,6 +135,10 @@ fun RocketsNavigator(
         )
         return
     }
+    airframeFor?.let { id ->
+        AirframeScreen(id, store, container.fleetScope, onBack = { airframeFor = null })
+        return
+    }
     openChecklist?.let { list ->
         // Live against the list's board while a link speaks for it; the
         // screen itself checks that, and shows the list unlinked otherwise.
@@ -158,6 +165,7 @@ fun RocketsNavigator(
             links = links,
             fleetScope = container.fleetScope,
             onOpenSettings = { settingsFor = id },
+            onOpenAirframe = { airframeFor = id },
             onOpenChecklist = { openChecklist = it },
             // Opened straight onto this rocket (My Devices): back goes back there.
             onBack = { if (initialRocketId != null) onBack() else rocketId = null },
@@ -507,7 +515,7 @@ private fun DeleteRocketDialog(rocket: Rocket, onDismiss: () -> Unit, onConfirm:
 
 // ── One rocket ──────────────────────────────────────────────────────────
 
-/** Its name, notes, settings, recovery numbers and checklists, and the boards that fly in it, which it does not assign. */
+/** Its name, notes, settings, airframe, recovery numbers and checklists, and the boards that fly in it, which it does not assign. */
 @Composable
 internal fun RocketDetailScreen(
     rocketId: UUID,
@@ -519,6 +527,7 @@ internal fun RocketDetailScreen(
     links: Map<String, DeviceSession>,
     fleetScope: CoroutineScope,
     onOpenSettings: () -> Unit,
+    onOpenAirframe: () -> Unit,
     onOpenChecklist: (ChecklistId) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -554,15 +563,20 @@ internal fun RocketDetailScreen(
 
         val here = boardsIn(rocket.id, boards)
         val settings = profiles.firstOrNull { it.id == rocket.id }
+        val families = here.keys.map { boardFamily(it, known) }
         SettingsNavCard(
             "Rocket Settings",
             BoardText.settingsCaption(
                 owned = settings?.ownedGroups.orEmpty(),
                 edition = currentEdition,
-                families = here.keys.map { boardFamily(it, known) },
+                families = families,
             ),
             onOpenSettings,
         )
+        // Where its settings have the gains that come of it (AppFeatures.finControl).
+        if (AppFeatures.ofRocket(currentEdition, families).finControl) {
+            SettingsNavCard(AirframeCopy.TITLE, AirframeCopy.CAPTION, onOpenAirframe)
+        }
 
         // What each channel does in flight, to read back before a flight; they
         // are changed under Rocket Settings (#2157).

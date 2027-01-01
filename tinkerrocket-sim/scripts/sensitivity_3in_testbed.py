@@ -34,7 +34,7 @@ from tinkerrocket_sim.simulation.closed_loop_sim import run_closed_loop  # noqa:
 
 BASE_ROCKET = dict(thrust_offset_mm=(1.4, 1.4))
 BASE_CONFIG = dict(wind_mult=0.5)
-MOTOR_CONFIG = {"H242": dict(duration=9.5, **tb.PROPOSED["H242"]), "J350": dict(duration=14.0, **tb.PROPOSED["J350"])}
+MOTOR_CONFIG = {"H242": dict(duration=9.5, **tb.PROPOSED), "J350": dict(duration=14.0, **tb.PROPOSED)}
 
 
 def _range(block, key):

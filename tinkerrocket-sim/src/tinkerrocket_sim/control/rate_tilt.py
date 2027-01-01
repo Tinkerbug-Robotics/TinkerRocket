@@ -15,7 +15,8 @@ rate.  This law keeps that command and adds two terms per axis:
 * **Tilt hold** acts only while the motor burns, when a few degrees of tilt
   into the wind turn thrust into sideways velocity.  In the coast it is off: a
   stable vehicle has to lean into the wind to fly straight up, and holding it
-  to vertical would make it drift.
+  to vertical would make it drift.  Above ``tilt_fall_speed_mps`` its gain
+  falls with dynamic pressure, as the direct map's does when scheduled.
 
 Signs, body FRD.  Tilt and tilt rate are positive when the nose leans or turns
 toward +z (pitch axis) or +y (yaw axis), which is where a positive pitch or yaw
@@ -37,6 +38,7 @@ class RateTiltGains:
     v_ref_mps: float = 35.0
     v_min_mps: float = 15.0
     max_scale: float = 4.0
+    tilt_fall_speed_mps: float = 0.0      # the tilt hold falls with 1/q above this speed; 0 = fixed
 
 
 class BurnoutLatch:
@@ -81,6 +83,9 @@ def rate_tilt_fins(pitch_fin_deg: float, yaw_fin_deg: float, quat_ned, omega_frd
         speed_mps, air_density_kg_m3, gains.v_ref_mps,
         v_min_mps=gains.v_min_mps, max_scale=gains.max_scale)
     k_tilt = gains.boost_tilt_deg_per_rad if thrusting else 0.0
+    if gains.tilt_fall_speed_mps > 0.0:
+        k_tilt *= qbar_accel_to_fin_scale(speed_mps, air_density_kg_m3,
+                                          gains.tilt_fall_speed_mps, max_scale=1.0)
     tilt_z, tilt_y = body_tilt_rad(quat_ned)
     pitch_rate, yaw_rate = -float(omega_frd[1]), float(omega_frd[2])
     return (pitch_fin_deg - k_rate * pitch_rate - k_tilt * tilt_z,

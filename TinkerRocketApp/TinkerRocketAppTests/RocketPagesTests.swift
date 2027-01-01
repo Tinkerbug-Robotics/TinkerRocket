@@ -219,7 +219,8 @@ final class RocketPagesTests: XCTestCase {
             BoardText.settingsCaption(owned: [.camera, .imuRate], families: [.beetle, .mantis]),
             "A board's rocket is picked on its page in My Devices, or from the dashboard while it is connected.",
         ]), "\(root.labels)")
-        XCTAssertEqual(root.buttons.sorted(), [RecoveryFields.drogueLabel, "Preflight Checklist, Backup, 0 steps",
+        XCTAssertEqual(root.buttons.sorted(), ["Airframe", RecoveryFields.drogueLabel,
+                                               "Preflight Checklist, Backup, 0 steps",
                                                "Preflight Checklist, Bench 2, 0 steps", "Rocket Settings"])
 
         connect(bench, "Bench 2")
@@ -300,6 +301,79 @@ final class RocketPagesTests: XCTestCase {
                                                   "CH4, Disabled"]), "\(root.labels)")
         XCTAssertFalse(root.labels.contains(BoardText.pyroNotSet), "\(root.labels)")
         XCTAssertFalse(root.buttons.contains { $0.hasPrefix("CH") }, "\(root.buttons)")
+    }
+
+    // MARK: - Its airframe
+
+    /// A Beetle has no fins to steer: its rocket has no gains to work out.
+    func testTheAirframeIsThereForARocketThatSteers() async throws {
+        for (rocket, steers) in [(atlas!, false), (borealis!, true)] {
+            let root = await host(RocketDetailView(rocketId: rocket))
+            XCTAssertEqual(root.buttons.contains("Airframe"), steers, "\(root.buttons)")
+            XCTAssertEqual(root.labels.contains(AirframeView.caption), steers, "\(root.labels)")
+        }
+    }
+
+    /// The gains follow the numbers and the rocket's settings, and go in the
+    /// settings with the button, which is there while they are not in them.
+    func testAnAirframesGainsGoInTheRocketsSettings() async throws {
+        let one = try AirframeCases.named("a new rocket's settings")
+        let lines = try XCTUnwrap(one.expect.motorLines)
+        let use = "Use These Gains", used = "These are in the rocket's settings."
+        let root = await host(NavigationLink("Open") { RocketDetailView(rocketId: self.borealis) })
+        try await root.tap("Open")
+        await settle()
+        try await root.tap("Airframe")
+        await show(AirframeGains.Message.missing.text, on: root)
+        XCTAssertFalse(root.labels.contains(use), "\(root.labels)")
+
+        rockets.updateRocket(borealis) { $0.airframe = one.airframe }
+        await show(use, on: root)
+        XCTAssertTrue(root.labels.isSuperset(of: lines + [
+            "Accel→Fin, 2.5", "Gain Falls Above, 79 m/s", "Rate Damping, 34", "Boost Tilt Hold, 34", "Max Fin, 15°",
+        ]), "\(root.labels)")
+        XCTAssertEqual(rockets.owed(to: backup), [])
+
+        try await root.tap(use)
+        await show(used, on: root)
+        XCTAssertFalse(root.labels.contains(use), "\(root.labels)")
+        XCTAssertEqual(rockets.settings(of: borealis)?.pnRateDamp, 34)
+        XCTAssertEqual(rockets.owed(to: backup), [.flightStabilization])
+
+        // A stronger tab takes less.
+        try await root.type("6.5", over: RecoveryNumberField.format(3.304))
+        XCTAssertEqual(rockets.rocket(borealis)?.airframe?.tabForceN, 6.5)
+        await show(use, on: root)
+        XCTAssertFalse(root.labels.contains(used), "\(root.labels)")
+        XCTAssertEqual(rockets.settings(of: borealis)?.pnRateDamp, 34)
+
+        // A servo this slow can't steer it: no gains, and the reason.
+        rockets.updateRocket(borealis) { $0.airframe?.servoLagMs = 400 }
+        await show(AirframeGains.Message.nonePass.text, on: root)
+        XCTAssertFalse(root.labels.contains { $0 == use || $0.hasPrefix("Accel→Fin") }, "\(root.labels)")
+    }
+
+    /// A number that is typed in a motor that is removed goes with it.
+    func testRemovingAMotorLeavesTheOthersAlone() async throws {
+        let airframe = try AirframeCases.named("3 in testbed").airframe
+        rockets.updateRocket(borealis) { $0.airframe = airframe }
+        let root = await host(AirframeView(rocketId: borealis))
+        XCTAssertTrue(root.fields.contains("J350"), "\(root.fields)")
+        let mass = RecoveryNumberField.format(airframe.motors[1].massLaunchG)
+        try await root.type("9", over: mass, leave: false)
+        try await root.tap("Remove Motor", last: true)
+        XCTAssertEqual(rockets.rocket(borealis)?.airframe?.motors, [airframe.motors[0]])
+        XCTAssertFalse(root.fields.contains("J350"), "\(root.fields)")
+
+        try await root.tap("Add Motor")
+        XCTAssertEqual(rockets.rocket(borealis)?.airframe?.motors, [airframe.motors[0], Airframe.Motor()])
+        await show(AirframeGains.Message.motorMissing.text, on: root)
+    }
+
+    /// The gains are worked out beside the screen: waits for what comes of them.
+    private func show(_ text: String, on root: UIViewController, line: UInt = #line) async {
+        for _ in 0..<150 where !root.labels.contains(text) { await settle(0.1) }
+        XCTAssertTrue(root.labels.contains(text), "no \(text) in \(root.labels)", line: line)
     }
 
     // MARK: - Rocket Settings

@@ -5407,7 +5407,7 @@ static_assert(sizeof(FlightStabilizationTiltLimitData) == 8, "FlightStabilizatio
 // one for anything else.
 typedef struct __attribute__((packed))
 {
-    float   gain_fall_speed_mps;    // accel_to_fin_deg falls with 1/q above this speed (m/s); 0 = fixed gain
+    float   gain_fall_speed_mps;    // accel_to_fin_deg and the tilt hold fall with 1/q above this speed (m/s); 0 = fixed gains
     float   rate_damp_deg_per_rps;  // fin deg per rad/s of pitch/yaw rate at 35 m/s, scaled 1/q; 0 = off
     float   boost_tilt_deg_per_rad; // fin deg per rad of lean from vertical, motor burning only; 0 = off
     float   fin_pulse_deg;          // size of the measuring pulses in the coast (deg); 0 = none

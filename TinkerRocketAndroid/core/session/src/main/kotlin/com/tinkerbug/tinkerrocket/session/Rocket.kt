@@ -22,6 +22,9 @@ import java.util.UUID
  * [mainRateFps] holds all the way down, and [drogueRateFps] and
  * [mainDeployAltAglFt] are kept but not used ("No drogue").
  *
+ * [airframe] is never sent either: the steering gains worked out from it go in
+ * the settings when a person says so ([AirframeGains]).
+ *
  * Stored one file per rocket under `filesDir/rockets/<UUID>.json`, in the
  * iOS Codable shape: Apple reference-date seconds, uppercase UUIDs.
  */
@@ -39,6 +42,8 @@ public data class Rocket(
     val apogeeAglFt: Double = 3000.0,
     /** Whether the rocket comes down at two rates: under a drogue (or no chute), then the main. */
     val hasDrogue: Boolean = true,
+    /** Its CFD, bench and motor numbers; null until one is entered. */
+    val airframe: Airframe? = null,
 ) {
     /**
      * The rate above the main deploy altitude, as the descent model takes it:
@@ -66,6 +71,7 @@ public object RocketCodec {
         put("mainDeployAltAglFt", JsonPrimitive(r.mainDeployAltAglFt))
         put("apogeeAglFt", JsonPrimitive(r.apogeeAglFt))
         put("hasDrogue", JsonPrimitive(r.hasDrogue))
+        r.airframe?.let { put("airframe", jsonOf(it)) }
     }.toString()
 
     /**
@@ -90,6 +96,7 @@ public object RocketCodec {
             mainDeployAltAglFt = o.dbl("mainDeployAltAglFt") ?: d.mainDeployAltAglFt,
             apogeeAglFt = o.dbl("apogeeAglFt") ?: d.apogeeAglFt,
             hasDrogue = o.bool("hasDrogue") ?: d.hasDrogue,
+            airframe = o.airframe("airframe"),
         )
     }
 }

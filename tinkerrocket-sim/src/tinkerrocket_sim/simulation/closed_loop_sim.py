@@ -306,6 +306,7 @@ class SimConfig:
     pn_inner_mode: str = 'direct'
     pn_rate_damp_deg_per_rps: float = 10.0       # 'rate_tilt': fin deg per rad/s at pn_rate_damp_v_ref
     pn_boost_tilt_deg_per_rad: float = 60.0      # 'rate_tilt': fin deg per rad of tilt, motor burning
+    pn_boost_tilt_fall_speed: float = 0.0        # 'rate_tilt': the tilt hold falls with 1/q above this speed; 0 = fixed
     pn_rate_damp_v_ref: float = 35.0             # damping gain scales with q_ref/q about this speed
     pn_rate_damp_v_min: float = 15.0
     pn_rate_damp_max_scale: float = 4.0
@@ -537,7 +538,8 @@ def run_closed_loop(rocket_def, config: SimConfig = None) -> SimResult:
         boost_tilt_deg_per_rad=config.pn_boost_tilt_deg_per_rad,
         v_ref_mps=config.pn_rate_damp_v_ref,
         v_min_mps=config.pn_rate_damp_v_min,
-        max_scale=config.pn_rate_damp_max_scale)
+        max_scale=config.pn_rate_damp_max_scale,
+        tilt_fall_speed_mps=config.pn_boost_tilt_fall_speed)
     burnout_latch = BurnoutLatch()
     baro_dt = 1.0 / config.baro_rate
     mag_dt = 1.0 / config.mag_rate

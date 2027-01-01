@@ -79,6 +79,12 @@ def test_gains_schedule_and_boost_only_hold():
     assert rate_tilt_fins(3.0, -4.0, leaning, still, SPEED, RHO, False, g) == pytest.approx((3.0, -4.0))
     held = rate_tilt_fins(3.0, -4.0, leaning, still, SPEED, RHO, True, g)
     assert held[1] == pytest.approx(-4.0 - 60.0 * body_tilt_rad(leaning)[1])
+    # Above its set speed the hold falls with 1/q, and below it is as set.
+    falling = RateTiltGains(rate_deg_per_rps=0.0, tilt_fall_speed_mps=80.0)
+    lean = body_tilt_rad(leaning)[1]
+    for v, share in ((40.0, 1.0), (80.0, 1.0), (160.0, 0.25)):
+        got = rate_tilt_fins(0.0, 0.0, leaning, still, v, 1.225, True, falling)[1]
+        assert got == pytest.approx(-60.0 * share * lean)
     # Zero gains are the flown law.
     off = RateTiltGains(rate_deg_per_rps=0.0, boost_tilt_deg_per_rad=0.0)
     assert rate_tilt_fins(3.0, -4.0, leaning, yaw_rate, SPEED, RHO, True, off) == pytest.approx((3.0, -4.0))

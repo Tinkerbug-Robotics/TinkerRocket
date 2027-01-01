@@ -1,0 +1,1243 @@
+{
+ "about": "Airframe numbers in, steering gains and swing check out. Written by tinkerrocket-sim/scripts/airframe_gains.py --write-cases; read by both apps' tests.",
+ "texts": {
+  "missing": "Fill in every number above, and the gains show here.",
+  "no_motor": "Add a motor, and the gains show here.",
+  "motor_missing": "Fill in every number of each motor, and the gains show here.",
+  "mass_order": "A motor's mass at burnout is more than its mass at launch.",
+  "unstable": "The balance point is behind the centre of pressure. This rocket is not stable.",
+  "tab_forward": "The tabs push in front of the centre of pressure, so they would steer the wrong way.",
+  "none_pass": "No gains pass the check, so there are none to use. The servo is too slow for how fast this rocket swings, or the rocket is barely stable.",
+  "reduced": "Lower than usual, because more would make this rocket swing with this servo lag."
+ },
+ "cases": [
+  {
+   "name": "3 in testbed, both motors",
+   "airframe": {
+    "cfdSpeed": 80.0,
+    "bodyDiameterMm": 80.6,
+    "noseLengthMm": 212.0,
+    "tabAngleDeg": 5.0,
+    "tabForceN": 3.304,
+    "tabStationMm": 1311.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 34.2,
+    "tiltStationMm": 1143.3,
+    "servoLagMs": 75.0,
+    "hingeAngleDeg": 20.0,
+    "hingeTorqueKgcm": 0.88,
+    "servoStallKgcm": 4.6,
+    "motors": [
+     {
+      "name": "H242",
+      "massLaunchG": 2551.0,
+      "massBurnoutG": 2434.0,
+      "balanceLaunchMm": 795.0,
+      "balanceBurnoutMm": 770.0,
+      "inertiaLaunch": 0.521,
+      "inertiaBurnout": 0.488,
+      "thrustN": 153.0,
+      "topSpeed": 80.0
+     },
+     {
+      "name": "J350",
+      "massLaunchG": 2933.0,
+      "massBurnoutG": 2572.0,
+      "balanceLaunchMm": 843.0,
+      "balanceBurnoutMm": 789.0,
+      "inertiaLaunch": 0.568,
+      "inertiaBurnout": 0.504,
+      "thrustN": 395.0,
+      "topSpeed": 208.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "gains": {
+     "accelToFin": 2.5,
+     "gainFallSpeed": 79,
+     "rateDamp": 34,
+     "boostTilt": 34
+    },
+    "factor": 1.0,
+    "maxFin": 15.0,
+    "motors": [
+     {
+      "name": "H242",
+      "ok": true,
+      "damping": 0.1297,
+      "damping_speed": 80.0,
+      "reserve": 3.6991,
+      "reserve_speed": 80.0
+     },
+     {
+      "name": "J350",
+      "ok": true,
+      "damping": 0.1064,
+      "damping_speed": 208.0,
+      "reserve": 4.4009,
+      "reserve_speed": 18.6748
+     }
+    ],
+    "ok": true,
+    "calibers": 3.7258,
+    "motorLines": [
+     "H242: passes. Damping 0.13, reserve 3.7×.",
+     "J350: passes. Damping 0.11, reserve 4.4×."
+    ]
+   }
+  },
+  {
+   "name": "slow servo: all three gains come down",
+   "airframe": {
+    "cfdSpeed": 80.0,
+    "bodyDiameterMm": 80.6,
+    "noseLengthMm": 212.0,
+    "tabAngleDeg": 5.0,
+    "tabForceN": 3.304,
+    "tabStationMm": 1311.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 34.2,
+    "tiltStationMm": 1143.3,
+    "servoLagMs": 150.0,
+    "hingeAngleDeg": 20.0,
+    "hingeTorqueKgcm": 0.88,
+    "servoStallKgcm": 4.6,
+    "motors": [
+     {
+      "name": "H242",
+      "massLaunchG": 2551.0,
+      "massBurnoutG": 2434.0,
+      "balanceLaunchMm": 795.0,
+      "balanceBurnoutMm": 770.0,
+      "inertiaLaunch": 0.521,
+      "inertiaBurnout": 0.488,
+      "thrustN": 153.0,
+      "topSpeed": 80.0
+     },
+     {
+      "name": "J350",
+      "massLaunchG": 2933.0,
+      "massBurnoutG": 2572.0,
+      "balanceLaunchMm": 843.0,
+      "balanceBurnoutMm": 789.0,
+      "inertiaLaunch": 0.568,
+      "inertiaBurnout": 0.504,
+      "thrustN": 395.0,
+      "topSpeed": 208.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "gains": {
+     "accelToFin": 0.9,
+     "gainFallSpeed": 79,
+     "rateDamp": 12,
+     "boostTilt": 12
+    },
+    "factor": 0.35,
+    "maxFin": 15.0,
+    "motors": [
+     {
+      "name": "H242",
+      "ok": true,
+      "damping": 0.1184,
+      "damping_speed": 80.0,
+      "reserve": 5.4832,
+      "reserve_speed": 65.902
+     },
+     {
+      "name": "J350",
+      "ok": true,
+      "damping": 0.1134,
+      "damping_speed": 107.788,
+      "reserve": 6.285,
+      "reserve_speed": 18.6748
+     }
+    ],
+    "ok": true,
+    "calibers": 3.7258,
+    "motorLines": [
+     "H242: passes. Damping 0.12, reserve 5.5×.",
+     "J350: passes. Damping 0.11, reserve 6.3×."
+    ]
+   }
+  },
+  {
+   "name": "servo far too slow: nothing passes",
+   "airframe": {
+    "cfdSpeed": 80.0,
+    "bodyDiameterMm": 80.6,
+    "noseLengthMm": 212.0,
+    "tabAngleDeg": 5.0,
+    "tabForceN": 3.304,
+    "tabStationMm": 1311.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 34.2,
+    "tiltStationMm": 1143.3,
+    "servoLagMs": 400.0,
+    "hingeAngleDeg": 20.0,
+    "hingeTorqueKgcm": 0.88,
+    "servoStallKgcm": 4.6,
+    "motors": [
+     {
+      "name": "H242",
+      "massLaunchG": 2551.0,
+      "massBurnoutG": 2434.0,
+      "balanceLaunchMm": 795.0,
+      "balanceBurnoutMm": 770.0,
+      "inertiaLaunch": 0.521,
+      "inertiaBurnout": 0.488,
+      "thrustN": 153.0,
+      "topSpeed": 80.0
+     },
+     {
+      "name": "J350",
+      "massLaunchG": 2933.0,
+      "massBurnoutG": 2572.0,
+      "balanceLaunchMm": 843.0,
+      "balanceBurnoutMm": 789.0,
+      "inertiaLaunch": 0.568,
+      "inertiaBurnout": 0.504,
+      "thrustN": 395.0,
+      "topSpeed": 208.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "gains": {
+     "accelToFin": 0.6,
+     "gainFallSpeed": 79,
+     "rateDamp": 8.6,
+     "boostTilt": 8.6
+    },
+    "factor": 0.25,
+    "maxFin": 15.0,
+    "motors": [
+     {
+      "name": "H242",
+      "ok": false,
+      "damping": 0.0854,
+      "damping_speed": 34.641,
+      "reserve": 2.82,
+      "reserve_speed": 22.7951
+     },
+     {
+      "name": "J350",
+      "ok": false,
+      "damping": 0.0853,
+      "damping_speed": 36.037,
+      "reserve": 2.9709,
+      "reserve_speed": 23.2498
+     }
+    ],
+    "ok": false,
+    "calibers": 3.7258,
+    "motorLines": [
+     "H242: fails. Damping 0.09, reserve 2.8×.",
+     "J350: fails. Damping 0.09, reserve 3.0×."
+    ]
+   }
+  },
+  {
+   "name": "67 mm rocket, no torque numbers",
+   "airframe": {
+    "cfdSpeed": 35.0,
+    "bodyDiameterMm": 66.8,
+    "noseLengthMm": 250.0,
+    "tabAngleDeg": 10.0,
+    "tabForceN": 1.33,
+    "tabStationMm": 1066.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 4.13,
+    "tiltStationMm": 948.0,
+    "servoLagMs": 52.0,
+    "hingeAngleDeg": 0.0,
+    "hingeTorqueKgcm": 0.0,
+    "servoStallKgcm": 0.0,
+    "motors": [
+     {
+      "name": "F67",
+      "massLaunchG": 1095.0,
+      "massBurnoutG": 1065.0,
+      "balanceLaunchMm": 714.0,
+      "balanceBurnoutMm": 706.0,
+      "inertiaLaunch": 0.115,
+      "inertiaBurnout": 0.11,
+      "thrustN": 60.0,
+      "topSpeed": 57.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "gains": {
+     "accelToFin": 2.5,
+     "gainFallSpeed": 49,
+     "rateDamp": 11,
+     "boostTilt": 20
+    },
+    "factor": 1.0,
+    "maxFin": null,
+    "motors": [
+     {
+      "name": "F67",
+      "ok": true,
+      "damping": 0.2073,
+      "damping_speed": 57.0,
+      "reserve": 6.0504,
+      "reserve_speed": 18.7379
+     }
+    ],
+    "ok": true,
+    "calibers": 3.503,
+    "motorLines": [
+     "F67: passes. Damping 0.21, reserve 6.1×."
+    ]
+   }
+  },
+  {
+   "name": "big rocket",
+   "airframe": {
+    "cfdSpeed": 100.0,
+    "bodyDiameterMm": 157.0,
+    "noseLengthMm": 600.0,
+    "tabAngleDeg": 10.0,
+    "tabForceN": 38.0,
+    "tabStationMm": 2900.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 160.0,
+    "tiltStationMm": 2350.0,
+    "servoLagMs": 60.0,
+    "hingeAngleDeg": 15.0,
+    "hingeTorqueKgcm": 9.0,
+    "servoStallKgcm": 35.0,
+    "motors": [
+     {
+      "name": "L1000",
+      "massLaunchG": 19000.0,
+      "massBurnoutG": 16800.0,
+      "balanceLaunchMm": 1950.0,
+      "balanceBurnoutMm": 1780.0,
+      "inertiaLaunch": 9.5,
+      "inertiaBurnout": 8.1,
+      "thrustN": 1000.0,
+      "topSpeed": 230.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "gains": {
+     "accelToFin": 2.5,
+     "gainFallSpeed": 74,
+     "rateDamp": 75,
+     "boostTilt": 21
+    },
+    "factor": 1.0,
+    "maxFin": 11.0,
+    "motors": [
+     {
+      "name": "L1000",
+      "ok": true,
+      "damping": 0.1402,
+      "damping_speed": 230.0,
+      "reserve": 4.9756,
+      "reserve_speed": 18.8319
+     }
+    ],
+    "ok": true,
+    "calibers": 2.5478,
+    "motorLines": [
+     "L1000: passes. Damping 0.14, reserve 5.0×."
+    ]
+   }
+  },
+  {
+   "name": "strong tabs: the gain would fall below 20 m/s",
+   "airframe": {
+    "cfdSpeed": 35.0,
+    "bodyDiameterMm": 66.8,
+    "noseLengthMm": 250.0,
+    "tabAngleDeg": 10.0,
+    "tabForceN": 12.0,
+    "tabStationMm": 1066.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 4.13,
+    "tiltStationMm": 948.0,
+    "servoLagMs": 25.0,
+    "hingeAngleDeg": 0.0,
+    "hingeTorqueKgcm": 0.0,
+    "servoStallKgcm": 0.0,
+    "motors": [
+     {
+      "name": "F67",
+      "massLaunchG": 1095.0,
+      "massBurnoutG": 1065.0,
+      "balanceLaunchMm": 714.0,
+      "balanceBurnoutMm": 706.0,
+      "inertiaLaunch": 0.115,
+      "inertiaBurnout": 0.11,
+      "thrustN": 60.0,
+      "topSpeed": 57.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "gains": {
+     "accelToFin": 0.6,
+     "gainFallSpeed": 20,
+     "rateDamp": 0.4,
+     "boostTilt": 0.8
+    },
+    "factor": 0.35,
+    "maxFin": null,
+    "motors": [
+     {
+      "name": "F67",
+      "ok": true,
+      "damping": 0.1877,
+      "damping_speed": 57.0,
+      "reserve": 2.3554,
+      "reserve_speed": 25.0
+     }
+    ],
+    "ok": true,
+    "calibers": 3.503,
+    "motorLines": [
+     "F67: passes. Damping 0.19, reserve 2.4×."
+    ]
+   }
+  },
+  {
+   "name": "tabs just behind the centre of pressure: the gain never falls",
+   "airframe": {
+    "cfdSpeed": 80.0,
+    "bodyDiameterMm": 80.6,
+    "noseLengthMm": 212.0,
+    "tabAngleDeg": 5.0,
+    "tabForceN": 3.304,
+    "tabStationMm": 1150.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 34.2,
+    "tiltStationMm": 1143.3,
+    "servoLagMs": 75.0,
+    "hingeAngleDeg": 20.0,
+    "hingeTorqueKgcm": 0.88,
+    "servoStallKgcm": 4.6,
+    "motors": [
+     {
+      "name": "H242",
+      "massLaunchG": 2551.0,
+      "massBurnoutG": 2434.0,
+      "balanceLaunchMm": 795.0,
+      "balanceBurnoutMm": 770.0,
+      "inertiaLaunch": 0.521,
+      "inertiaBurnout": 0.488,
+      "thrustN": 153.0,
+      "topSpeed": 80.0
+     },
+     {
+      "name": "J350",
+      "massLaunchG": 2933.0,
+      "massBurnoutG": 2572.0,
+      "balanceLaunchMm": 843.0,
+      "balanceBurnoutMm": 789.0,
+      "inertiaLaunch": 0.568,
+      "inertiaBurnout": 0.504,
+      "thrustN": 395.0,
+      "topSpeed": 208.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "gains": {
+     "accelToFin": 1.3,
+     "gainFallSpeed": 397,
+     "rateDamp": 24,
+     "boostTilt": 25
+    },
+    "factor": 0.5,
+    "maxFin": 15.0,
+    "motors": [
+     {
+      "name": "H242",
+      "ok": true,
+      "damping": 0.144,
+      "damping_speed": 80.0,
+      "reserve": 7.513,
+      "reserve_speed": 80.0
+     },
+     {
+      "name": "J350",
+      "ok": true,
+      "damping": 0.1179,
+      "damping_speed": 129.462,
+      "reserve": 4.2356,
+      "reserve_speed": 151.6291
+     }
+    ],
+    "ok": true,
+    "calibers": 3.7258,
+    "motorLines": [
+     "H242: passes. Damping 0.14, reserve 7.5×.",
+     "J350: passes. Damping 0.12, reserve 4.2×."
+    ]
+   }
+  },
+  {
+   "name": "a motor without a name",
+   "airframe": {
+    "cfdSpeed": 35.0,
+    "bodyDiameterMm": 66.8,
+    "noseLengthMm": 250.0,
+    "tabAngleDeg": 10.0,
+    "tabForceN": 1.33,
+    "tabStationMm": 1066.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 4.13,
+    "tiltStationMm": 948.0,
+    "servoLagMs": 52.0,
+    "hingeAngleDeg": 0.0,
+    "hingeTorqueKgcm": 0.0,
+    "servoStallKgcm": 0.0,
+    "motors": [
+     {
+      "name": "",
+      "massLaunchG": 1095.0,
+      "massBurnoutG": 1065.0,
+      "balanceLaunchMm": 714.0,
+      "balanceBurnoutMm": 706.0,
+      "inertiaLaunch": 0.115,
+      "inertiaBurnout": 0.11,
+      "thrustN": 60.0,
+      "topSpeed": 57.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "gains": {
+     "accelToFin": 2.5,
+     "gainFallSpeed": 49,
+     "rateDamp": 11,
+     "boostTilt": 20
+    },
+    "factor": 1.0,
+    "maxFin": null,
+    "motors": [
+     {
+      "name": "",
+      "ok": true,
+      "damping": 0.2073,
+      "damping_speed": 57.0,
+      "reserve": 6.0504,
+      "reserve_speed": 18.7379
+     }
+    ],
+    "ok": true,
+    "calibers": 3.503,
+    "motorLines": [
+     "Motor 1: passes. Damping 0.21, reserve 6.1×."
+    ]
+   }
+  },
+  {
+   "name": "other steering settings",
+   "airframe": {
+    "cfdSpeed": 80.0,
+    "bodyDiameterMm": 80.6,
+    "noseLengthMm": 212.0,
+    "tabAngleDeg": 5.0,
+    "tabForceN": 3.304,
+    "tabStationMm": 1311.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 34.2,
+    "tiltStationMm": 1143.3,
+    "servoLagMs": 75.0,
+    "hingeAngleDeg": 20.0,
+    "hingeTorqueKgcm": 0.88,
+    "servoStallKgcm": 4.6,
+    "motors": [
+     {
+      "name": "H242",
+      "massLaunchG": 2551.0,
+      "massBurnoutG": 2434.0,
+      "balanceLaunchMm": 795.0,
+      "balanceBurnoutMm": 770.0,
+      "inertiaLaunch": 0.521,
+      "inertiaBurnout": 0.488,
+      "thrustN": 153.0,
+      "topSpeed": 80.0
+     },
+     {
+      "name": "J350",
+      "massLaunchG": 2933.0,
+      "massBurnoutG": 2572.0,
+      "balanceLaunchMm": 843.0,
+      "balanceBurnoutMm": 789.0,
+      "inertiaLaunch": 0.568,
+      "inertiaBurnout": 0.504,
+      "thrustN": 395.0,
+      "topSpeed": 208.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.4,
+    "velGain": 1.0,
+    "startDelay": 0.5,
+    "startSpeed": 40.0,
+    "minSpeed": 30.0
+   },
+   "expect": {
+    "gains": {
+     "accelToFin": 2.5,
+     "gainFallSpeed": 79,
+     "rateDamp": 34,
+     "boostTilt": 34
+    },
+    "factor": 1.0,
+    "maxFin": 15.0,
+    "motors": [
+     {
+      "name": "H242",
+      "ok": true,
+      "damping": 0.1249,
+      "damping_speed": 80.0,
+      "reserve": 3.3904,
+      "reserve_speed": 80.0
+     },
+     {
+      "name": "J350",
+      "ok": true,
+      "damping": 0.1021,
+      "damping_speed": 208.0,
+      "reserve": 4.3284,
+      "reserve_speed": 125.9768
+     }
+    ],
+    "ok": true,
+    "calibers": 3.7258,
+    "motorLines": [
+     "H242: passes. Damping 0.12, reserve 3.4×.",
+     "J350: passes. Damping 0.10, reserve 4.3×."
+    ]
+   }
+  },
+  {
+   "name": "a new rocket's settings: no activation delay or speed",
+   "airframe": {
+    "cfdSpeed": 80.0,
+    "bodyDiameterMm": 80.6,
+    "noseLengthMm": 212.0,
+    "tabAngleDeg": 5.0,
+    "tabForceN": 3.304,
+    "tabStationMm": 1311.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 34.2,
+    "tiltStationMm": 1143.3,
+    "servoLagMs": 75.0,
+    "hingeAngleDeg": 20.0,
+    "hingeTorqueKgcm": 0.88,
+    "servoStallKgcm": 4.6,
+    "motors": [
+     {
+      "name": "H242",
+      "massLaunchG": 2551.0,
+      "massBurnoutG": 2434.0,
+      "balanceLaunchMm": 795.0,
+      "balanceBurnoutMm": 770.0,
+      "inertiaLaunch": 0.521,
+      "inertiaBurnout": 0.488,
+      "thrustN": 153.0,
+      "topSpeed": 80.0
+     },
+     {
+      "name": "J350",
+      "massLaunchG": 2933.0,
+      "massBurnoutG": 2572.0,
+      "balanceLaunchMm": 843.0,
+      "balanceBurnoutMm": 789.0,
+      "inertiaLaunch": 0.568,
+      "inertiaBurnout": 0.504,
+      "thrustN": 395.0,
+      "topSpeed": 208.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.0,
+    "startSpeed": 0.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "gains": {
+     "accelToFin": 2.5,
+     "gainFallSpeed": 79,
+     "rateDamp": 34,
+     "boostTilt": 34
+    },
+    "factor": 1.0,
+    "maxFin": 15.0,
+    "motors": [
+     {
+      "name": "H242",
+      "ok": true,
+      "damping": 0.1297,
+      "damping_speed": 80.0,
+      "reserve": 3.6991,
+      "reserve_speed": 80.0
+     },
+     {
+      "name": "J350",
+      "ok": true,
+      "damping": 0.1064,
+      "damping_speed": 208.0,
+      "reserve": 4.4009,
+      "reserve_speed": 18.6748
+     }
+    ],
+    "ok": true,
+    "calibers": 3.7258,
+    "motorLines": [
+     "H242: passes. Damping 0.13, reserve 3.7×.",
+     "J350: passes. Damping 0.11, reserve 4.4×."
+    ]
+   }
+  },
+  {
+   "name": "no speed limits at all",
+   "airframe": {
+    "cfdSpeed": 35.0,
+    "bodyDiameterMm": 66.8,
+    "noseLengthMm": 250.0,
+    "tabAngleDeg": 10.0,
+    "tabForceN": 1.33,
+    "tabStationMm": 1066.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 4.13,
+    "tiltStationMm": 948.0,
+    "servoLagMs": 52.0,
+    "hingeAngleDeg": 0.0,
+    "hingeTorqueKgcm": 0.0,
+    "servoStallKgcm": 0.0,
+    "motors": [
+     {
+      "name": "F67",
+      "massLaunchG": 1095.0,
+      "massBurnoutG": 1065.0,
+      "balanceLaunchMm": 714.0,
+      "balanceBurnoutMm": 706.0,
+      "inertiaLaunch": 0.115,
+      "inertiaBurnout": 0.11,
+      "thrustN": 60.0,
+      "topSpeed": 57.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.0,
+    "startSpeed": 0.0,
+    "minSpeed": 0.0
+   },
+   "expect": {
+    "gains": {
+     "accelToFin": 2.5,
+     "gainFallSpeed": 49,
+     "rateDamp": 11,
+     "boostTilt": 20
+    },
+    "factor": 1.0,
+    "maxFin": null,
+    "motors": [
+     {
+      "name": "F67",
+      "ok": true,
+      "damping": 0.2073,
+      "damping_speed": 57.0,
+      "reserve": 6.1093,
+      "reserve_speed": 20.6775
+     }
+    ],
+    "ok": true,
+    "calibers": 3.503,
+    "motorLines": [
+     "F67: passes. Damping 0.21, reserve 6.1×."
+    ]
+   }
+  },
+  {
+   "name": "one motor slower than the activation speed",
+   "airframe": {
+    "cfdSpeed": 35.0,
+    "bodyDiameterMm": 66.8,
+    "noseLengthMm": 250.0,
+    "tabAngleDeg": 10.0,
+    "tabForceN": 1.33,
+    "tabStationMm": 1066.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 4.13,
+    "tiltStationMm": 948.0,
+    "servoLagMs": 52.0,
+    "hingeAngleDeg": 0.0,
+    "hingeTorqueKgcm": 0.0,
+    "servoStallKgcm": 0.0,
+    "motors": [
+     {
+      "name": "F67",
+      "massLaunchG": 1095.0,
+      "massBurnoutG": 1065.0,
+      "balanceLaunchMm": 714.0,
+      "balanceBurnoutMm": 706.0,
+      "inertiaLaunch": 0.115,
+      "inertiaBurnout": 0.11,
+      "thrustN": 60.0,
+      "topSpeed": 22.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "gains": {
+     "accelToFin": 2.5,
+     "gainFallSpeed": 49,
+     "rateDamp": 11,
+     "boostTilt": 20
+    },
+    "factor": 1.0,
+    "maxFin": null,
+    "motors": [
+     {
+      "name": "F67",
+      "ok": true,
+      "damping": 0.4981,
+      "damping_speed": 22.0,
+      "reserve": 6.0087,
+      "reserve_speed": 22.0
+     }
+    ],
+    "ok": true,
+    "calibers": 3.503,
+    "motorLines": [
+     "F67: passes. Damping 0.50, reserve 6.0×."
+    ]
+   }
+  },
+  {
+   "name": "torque at a wide angle: Max Fin stays within the settings",
+   "airframe": {
+    "cfdSpeed": 35.0,
+    "bodyDiameterMm": 66.8,
+    "noseLengthMm": 250.0,
+    "tabAngleDeg": 10.0,
+    "tabForceN": 1.33,
+    "tabStationMm": 1066.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 4.13,
+    "tiltStationMm": 948.0,
+    "servoLagMs": 52.0,
+    "hingeAngleDeg": 80.0,
+    "hingeTorqueKgcm": 0.5,
+    "servoStallKgcm": 20.0,
+    "motors": [
+     {
+      "name": "F67",
+      "massLaunchG": 1095.0,
+      "massBurnoutG": 1065.0,
+      "balanceLaunchMm": 714.0,
+      "balanceBurnoutMm": 706.0,
+      "inertiaLaunch": 0.115,
+      "inertiaBurnout": 0.11,
+      "thrustN": 60.0,
+      "topSpeed": 57.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "gains": {
+     "accelToFin": 2.5,
+     "gainFallSpeed": 49,
+     "rateDamp": 11,
+     "boostTilt": 20
+    },
+    "factor": 1.0,
+    "maxFin": 60.0,
+    "motors": [
+     {
+      "name": "F67",
+      "ok": true,
+      "damping": 0.2073,
+      "damping_speed": 57.0,
+      "reserve": 6.0504,
+      "reserve_speed": 18.7379
+     }
+    ],
+    "ok": true,
+    "calibers": 3.503,
+    "motorLines": [
+     "F67: passes. Damping 0.21, reserve 6.1×."
+    ]
+   }
+  },
+  {
+   "name": "a number missing",
+   "airframe": {
+    "cfdSpeed": 80.0,
+    "bodyDiameterMm": 80.6,
+    "noseLengthMm": 212.0,
+    "tabAngleDeg": 5.0,
+    "tabForceN": 0.0,
+    "tabStationMm": 1311.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 34.2,
+    "tiltStationMm": 1143.3,
+    "servoLagMs": 75.0,
+    "hingeAngleDeg": 20.0,
+    "hingeTorqueKgcm": 0.88,
+    "servoStallKgcm": 4.6,
+    "motors": [
+     {
+      "name": "H242",
+      "massLaunchG": 2551.0,
+      "massBurnoutG": 2434.0,
+      "balanceLaunchMm": 795.0,
+      "balanceBurnoutMm": 770.0,
+      "inertiaLaunch": 0.521,
+      "inertiaBurnout": 0.488,
+      "thrustN": 153.0,
+      "topSpeed": 80.0
+     },
+     {
+      "name": "J350",
+      "massLaunchG": 2933.0,
+      "massBurnoutG": 2572.0,
+      "balanceLaunchMm": 843.0,
+      "balanceBurnoutMm": 789.0,
+      "inertiaLaunch": 0.568,
+      "inertiaBurnout": 0.504,
+      "thrustN": 395.0,
+      "topSpeed": 208.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "problem": "missing"
+   }
+  },
+  {
+   "name": "no motor",
+   "airframe": {
+    "cfdSpeed": 80.0,
+    "bodyDiameterMm": 80.6,
+    "noseLengthMm": 212.0,
+    "tabAngleDeg": 5.0,
+    "tabForceN": 3.304,
+    "tabStationMm": 1311.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 34.2,
+    "tiltStationMm": 1143.3,
+    "servoLagMs": 75.0,
+    "hingeAngleDeg": 20.0,
+    "hingeTorqueKgcm": 0.88,
+    "servoStallKgcm": 4.6,
+    "motors": []
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "problem": "no_motor"
+   }
+  },
+  {
+   "name": "a motor's number missing",
+   "airframe": {
+    "cfdSpeed": 80.0,
+    "bodyDiameterMm": 80.6,
+    "noseLengthMm": 212.0,
+    "tabAngleDeg": 5.0,
+    "tabForceN": 3.304,
+    "tabStationMm": 1311.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 34.2,
+    "tiltStationMm": 1143.3,
+    "servoLagMs": 75.0,
+    "hingeAngleDeg": 20.0,
+    "hingeTorqueKgcm": 0.88,
+    "servoStallKgcm": 4.6,
+    "motors": [
+     {
+      "name": "H242",
+      "massLaunchG": 2551.0,
+      "massBurnoutG": 2434.0,
+      "balanceLaunchMm": 795.0,
+      "balanceBurnoutMm": 770.0,
+      "inertiaLaunch": 0.521,
+      "inertiaBurnout": 0.488,
+      "thrustN": 0.0,
+      "topSpeed": 80.0
+     },
+     {
+      "name": "J350",
+      "massLaunchG": 2933.0,
+      "massBurnoutG": 2572.0,
+      "balanceLaunchMm": 843.0,
+      "balanceBurnoutMm": 789.0,
+      "inertiaLaunch": 0.568,
+      "inertiaBurnout": 0.504,
+      "thrustN": 395.0,
+      "topSpeed": 208.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "problem": "motor_missing"
+   }
+  },
+  {
+   "name": "masses the wrong way round",
+   "airframe": {
+    "cfdSpeed": 80.0,
+    "bodyDiameterMm": 80.6,
+    "noseLengthMm": 212.0,
+    "tabAngleDeg": 5.0,
+    "tabForceN": 3.304,
+    "tabStationMm": 1311.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 34.2,
+    "tiltStationMm": 1143.3,
+    "servoLagMs": 75.0,
+    "hingeAngleDeg": 20.0,
+    "hingeTorqueKgcm": 0.88,
+    "servoStallKgcm": 4.6,
+    "motors": [
+     {
+      "name": "H242",
+      "massLaunchG": 2551.0,
+      "massBurnoutG": 2600.0,
+      "balanceLaunchMm": 795.0,
+      "balanceBurnoutMm": 770.0,
+      "inertiaLaunch": 0.521,
+      "inertiaBurnout": 0.488,
+      "thrustN": 153.0,
+      "topSpeed": 80.0
+     },
+     {
+      "name": "J350",
+      "massLaunchG": 2933.0,
+      "massBurnoutG": 2572.0,
+      "balanceLaunchMm": 843.0,
+      "balanceBurnoutMm": 789.0,
+      "inertiaLaunch": 0.568,
+      "inertiaBurnout": 0.504,
+      "thrustN": 395.0,
+      "topSpeed": 208.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "problem": "mass_order"
+   }
+  },
+  {
+   "name": "not stable",
+   "airframe": {
+    "cfdSpeed": 80.0,
+    "bodyDiameterMm": 80.6,
+    "noseLengthMm": 212.0,
+    "tabAngleDeg": 5.0,
+    "tabForceN": 3.304,
+    "tabStationMm": 1311.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 34.2,
+    "tiltStationMm": 1143.3,
+    "servoLagMs": 75.0,
+    "hingeAngleDeg": 20.0,
+    "hingeTorqueKgcm": 0.88,
+    "servoStallKgcm": 4.6,
+    "motors": [
+     {
+      "name": "H242",
+      "massLaunchG": 2551.0,
+      "massBurnoutG": 2434.0,
+      "balanceLaunchMm": 1150.0,
+      "balanceBurnoutMm": 770.0,
+      "inertiaLaunch": 0.521,
+      "inertiaBurnout": 0.488,
+      "thrustN": 153.0,
+      "topSpeed": 80.0
+     },
+     {
+      "name": "J350",
+      "massLaunchG": 2933.0,
+      "massBurnoutG": 2572.0,
+      "balanceLaunchMm": 843.0,
+      "balanceBurnoutMm": 789.0,
+      "inertiaLaunch": 0.568,
+      "inertiaBurnout": 0.504,
+      "thrustN": 395.0,
+      "topSpeed": 208.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "problem": "unstable"
+   }
+  },
+  {
+   "name": "tabs in front of the centre of pressure",
+   "airframe": {
+    "cfdSpeed": 80.0,
+    "bodyDiameterMm": 80.6,
+    "noseLengthMm": 212.0,
+    "tabAngleDeg": 5.0,
+    "tabForceN": 3.304,
+    "tabStationMm": 1100.0,
+    "tiltAngleDeg": 5.0,
+    "tiltForceN": 34.2,
+    "tiltStationMm": 1143.3,
+    "servoLagMs": 75.0,
+    "hingeAngleDeg": 20.0,
+    "hingeTorqueKgcm": 0.88,
+    "servoStallKgcm": 4.6,
+    "motors": [
+     {
+      "name": "H242",
+      "massLaunchG": 2551.0,
+      "massBurnoutG": 2434.0,
+      "balanceLaunchMm": 795.0,
+      "balanceBurnoutMm": 770.0,
+      "inertiaLaunch": 0.521,
+      "inertiaBurnout": 0.488,
+      "thrustN": 153.0,
+      "topSpeed": 80.0
+     },
+     {
+      "name": "J350",
+      "massLaunchG": 2933.0,
+      "massBurnoutG": 2572.0,
+      "balanceLaunchMm": 843.0,
+      "balanceBurnoutMm": 789.0,
+      "inertiaLaunch": 0.568,
+      "inertiaBurnout": 0.504,
+      "thrustN": 395.0,
+      "topSpeed": 208.0
+     }
+    ]
+   },
+   "flight": {
+    "posGain": 0.8,
+    "velGain": 1.5,
+    "startDelay": 0.25,
+    "startSpeed": 25.0,
+    "minSpeed": 15.0
+   },
+   "expect": {
+    "problem": "tab_forward"
+   }
+  }
+ ]
+}

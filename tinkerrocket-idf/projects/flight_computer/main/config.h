@@ -1588,7 +1588,7 @@ struct config : board_pins
     // tab_pulse_policy.h), all OFF from the factory: the app sets them per
     // rocket (cmd 65's FlightStabilizationRateTiltData tail, NVS
     // "gfs"/"grd"/"gbt"/"gpl").
-    static constexpr float PN_GAIN_FALL_SPEED_MPS    = 0.0f;  // accel-to-fin falls with 1/q above this, m/s
+    static constexpr float PN_GAIN_FALL_SPEED_MPS    = 0.0f;  // accel-to-fin and the tilt hold fall with 1/q above this, m/s
     static constexpr float PN_RATE_DAMP_DEG_PER_RPS  = 0.0f;  // fin deg per rad/s at 35 m/s
     static constexpr float PN_BOOST_TILT_DEG_PER_RAD = 0.0f;  // fin deg per rad of lean, motor burning
     static constexpr float PN_FIN_PULSE_DEG          = 0.0f;  // measuring pulses in the coast, deg

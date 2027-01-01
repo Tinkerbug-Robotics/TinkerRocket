@@ -157,7 +157,7 @@ struct RocketProfile: Codable, Equatable, Identifiable {
     // The additions to the guided fin command (cmd 65 tail, offset 53), each
     // off at 0.  Defaults MUST equal config.h; reported back in config_tilt by
     // firmware that has them.
-    var pnGainFallSpeed: Float = 0      // config::PN_GAIN_FALL_SPEED_MPS, m/s: Accel→Fin falls with speed² above it
+    var pnGainFallSpeed: Float = 0      // config::PN_GAIN_FALL_SPEED_MPS, m/s: Accel→Fin and Boost Tilt Hold fall with speed² above it
     var pnRateDamp: Float = 0           // config::PN_RATE_DAMP_DEG_PER_RPS, fin deg per rad/s at 35 m/s
     var pnBoostTilt: Float = 0          // config::PN_BOOST_TILT_DEG_PER_RAD, fin deg per rad of lean, motor burning
     var pnFinPulseDeg: Float = 0        // config::PN_FIN_PULSE_DEG, measuring pulses in the coast
@@ -736,5 +736,33 @@ nonisolated struct AntennaOffset: Equatable {
     /// How the settings screen says it, e.g. "X 312, Y -25, Z 4 mm".
     var label: String {
         known ? "X \(xMm), Y \(yMm), Z \(zMm) mm" : "Unknown"
+    }
+}
+
+// MARK: - The airframe's gains
+
+extension RocketProfile {
+    /// What working out an airframe's gains needs of these settings.
+    var airframeFlight: AirframeGains.Flight {
+        AirframeGains.Flight(posGain: Double(pnKpPos), velGain: Double(pnKdVel),
+                             startDelay: Double(rollDelayMs) / 1000, startSpeed: Double(rollMinSpeedMps),
+                             minSpeed: Double(pnMinSpeed))
+    }
+
+    /// Put an airframe's gains in, and Max Fin when it has one. Nothing else
+    /// changes: flight stabilization stays on or off, as it is.
+    mutating func take(_ result: AirframeGains.Result) {
+        pnAccelToFin = Float(result.gains.accelToFin)
+        pnGainFallSpeed = Float(result.gains.gainFallSpeed)
+        pnRateDamp = Float(result.gains.rateDamp)
+        pnBoostTilt = Float(result.gains.boostTilt)
+        if let maxFin = result.maxFin { pnMaxFinDeg = Float(maxFin) }
+    }
+
+    /// Whether they are what `take` would put in.
+    func holds(_ result: AirframeGains.Result) -> Bool {
+        var with = self
+        with.take(result)
+        return ConfigGroup.flightStabilization.same(self, with)
     }
 }

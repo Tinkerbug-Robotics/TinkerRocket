@@ -67,6 +67,7 @@ Kept from 2026-11-27:
 | `drogueRateFps`, `mainRateFps`, `mainDeployAltAglFt` | Float | Recovery. App-only, never sent to a board. (`ballisticDragK` was dropped 2026-11-27; see Drift Prediction.) |
 | `apogeeAglFt` | Double, default 3000 | Expected apogee, ft AGL. Drift Prediction input (see below). App-only. |
 | `hasDrogue` | Bool, default true | Off for a rocket with one descent rate (see "No drogue" below). App-only. |
+| `airframe` | object, missing until entered | The airframe's CFD, weight, servo and motor numbers (see *Airframe numbers* below). App-only. |
 
 Unchanged, one file per rocket: iOS `Application Support/Rockets/<UUID>.json`; Android `filesDir/rockets/<UUID>.json`.
 Uppercase UUIDs.
@@ -809,7 +810,7 @@ that can't take settings in every text below that says when they are sent, and i
   in a rocket."
 - **Rocket page:** name and notes; **Rocket Settings**, one row that opens them (caption: "What a board in this rocket
   is sent." plus "Not set yet: <groups>." when there are any; when it owns nothing: "Not set yet. They are read from
-  the next board that connects in this rocket."); Recovery; the pre-flight checklists, a row for each board in it; **Boards**: the boards flying in
+  the next board that connects in this rocket."); **Airframe**, where the edition and its boards have fin control (*Airframe numbers*); Recovery; the pre-flight checklists, a row for each board in it; **Boards**: the boards flying in
   this rocket now, each with the board icon, its name and label, "Connected" when it is, and "Waiting to send:
   <groups>" (with the reasons, as on the board's page) when it is owed something in `A`, and with that, when it is
   connected and not the synced one, the text of `otherBoard`. The rows open nothing. Footer: "A board's rocket is
@@ -1660,6 +1661,31 @@ comes off with no link, nothing else is written then, a flown list keeps it, and
 settings. A rocket whose pyro settings are not known: the pyro steps wait and drop no record, and say what to do once
 the board has said that it has none. A duplicated rocket has a checklist and no ticks. The "Current Rocket" line of
 a board heard through a base station goes while its Board ID looks shared and two boards of this phone are on it.
+
+## Airframe numbers (user, 2026-12-31)
+
+A new rocket flies on the same firmware and the same app: what differs is entered. The steering gains depend on how
+hard the tabs push, how heavy the rocket is and how fast its servos are, so the rocket's page has an **Airframe** page
+for those numbers, and the app works the gains out from them. The flight computer still gets only settings: it holds no
+mass, balance point or fin force.
+
+- **Entered:** the CFD speed; one tab's angle, side force and where it acts; the tilted rocket's angle, side force and
+  where it acts; body diameter and nose cone length; servo lag; hinge torque at a tab angle and the servo's stall torque
+  (optional); and for each motor its name, mass, balance point and inertia at launch and at burnout, average thrust and
+  top speed. Stored as the rocket's `airframe`: an object of numbers with a `motors` list, 0 for what is not entered yet.
+  App-only, like the recovery numbers: editing it changes no config group and owes a board nothing.
+- **Worked out:** Accel→Fin, Gain Falls Above, Rate Damping, Boost Tilt Hold, and Max Fin when the torques are entered. **One set for
+  every motor** in the list, since each gain follows the tab force over speed. The rules are written down with the code.
+- **Checked:** every speed of every motor, with the tabs 20 % weaker to 50 % stronger than entered and the balance point half a
+  body diameter off. Where a motor fails, all three gains come down together. When nothing passes, the page says so and
+  offers no gains.
+- **Used** only when a person presses **Use These Gains**, which is an edit of the rocket's settings like any other: the rocket
+  owns Flight Stabilization from then on, and its boards are sent it. It does not switch flight stabilization on.
+
+The calculation is `tinkerrocket-sim/src/tinkerrocket_sim/control/airframe_gains.py`, with a copy in each app
+(`AirframeGains.swift`, `AirframeGains.kt`). `tests_cpp/fixtures/app_behavior/airframe_gains.json` has the cases and texts all three are tested
+with; `tinkerrocket-sim/scripts/airframe_gains.py --write-cases` writes it, and the same script works the gains out on a computer. It
+is for the Station-Keep law, takes forces to grow with speed squared, and has not been compared with a flight.
 
 ## Drift Prediction (user, 2026-11-27)
 

@@ -21,19 +21,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from tinkerrocket_sim.simulation import testbed_3in as tb  # noqa: E402
 
 LAGS_MS = (10, 20, 35, 50, 75, 100, 150)
-# speed, time after ignition, motor burning: along each flight
-POINTS = {"H242": ((30, 0.45, True), (50, 0.75, True), (70, 1.1, True), (78, 1.7, False), (60, 3.0, False), (40, 5.0, False), (25, 6.8, False)),
-          "J350": ((50, 0.25, True), (100, 0.5, True), (150, 0.85, True), (190, 1.2, True), (203, 1.7, False), (150, 3.5, False), (100, 6.0, False), (50, 10.0, False))}
+# speed, time after ignition, motor burning: along each flight, the last moment of the burn included (the tilt hold
+# still works there, at top speed and with the lightest rocket: the worst point of the H242)
+POINTS = {"H242": ((30, 0.45, True), (50, 0.75, True), (70, 1.1, True), (81, 1.45, True), (78, 1.7, False), (60, 3.0, False), (40, 5.0, False), (25, 6.8, False)),
+          "J350": ((50, 0.25, True), (100, 0.5, True), (150, 0.85, True), (190, 1.2, True), (208, 1.55, True), (203, 1.7, False), (150, 3.5, False), (100, 6.0, False), (50, 10.0, False))}
 # Plants the margins have to survive.  Factors on the estimate.
 PLANTS = {"estimate": {}, "tabs x1.5": dict(tab=1.5), "tabs x0.8": dict(tab=0.8), "tabs x1.5, damping x2.3": dict(tab=1.5, damping=2.3),
           "tabs x1.5, CG 20 mm aft, CP 25 mm forward": dict(tab=1.5, cg_shift_m=0.02, cp_shift_m=-0.025),
           "tabs x0.8, CG 20 mm forward, CP 25 mm aft": dict(tab=0.8, cg_shift_m=-0.02, cp_shift_m=0.025)}
 LAWS = {"flown law": dict(rate_gain=0.0, tilt_gain=0.0), "flown law, scheduled": dict(rate_gain=0.0, tilt_gain=0.0, schedule_map=True),
-        "new law as is": {}, "new law, command gain scheduled": dict(schedule_map=True),
-        "new law, command gain and tilt hold scheduled": dict(schedule_map=True, tilt_fade_mps=80.0),
-        "the same, 3 x rate gain": dict(schedule_map=True, tilt_fade_mps=80.0, rate_gain=30.0),
+        "new law as is": {}, "new law, scheduled": dict(schedule_map=True, map_v_ref=80.0),
         # The plan's choice: docs/analysis/3in-testbed-characterization.
-        **{f"proposed for the {motor}": law for motor, law in tb.PROPOSED.items()},
+        "proposed": tb.PROPOSED,
         # Chosen before the CFD showed the tabs to be 1.8 times stronger.
         "proposed before the CFD, H242": dict(schedule_map=True, map_v_ref=80.0, rate_gain=45.0, tilt_gain=60.0),
         "proposed before the CFD, J350": dict(schedule_map=True, map_v_ref=80.0, rate_gain=45.0, tilt_gain=15.0),

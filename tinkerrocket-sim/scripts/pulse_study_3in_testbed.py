@@ -173,7 +173,7 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=1)
     args = ap.parse_args()
     rd, nom = nominal("H242")
-    law = tb.PROPOSED["H242"]
+    law = tb.PROPOSED
     k = args.flights
     rng = np.random.default_rng(args.seed)
     truth = np.zeros((k, len(NAMES)))

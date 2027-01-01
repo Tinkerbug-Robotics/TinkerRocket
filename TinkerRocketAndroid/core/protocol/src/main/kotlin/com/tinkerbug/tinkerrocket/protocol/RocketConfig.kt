@@ -78,9 +78,9 @@ public data class FlightStabilizationTilt(
 
 /**
  * The additions to the guided fin command the rocket reports, each off at 0:
- * the speed (m/s) above which accel-to-fin falls with speed squared, rate
- * damping (fin deg per rad/s, at 35 m/s), the boost tilt hold (fin deg per rad
- * of lean) and the measuring pulses in the coast (deg).
+ * the speed (m/s) above which accel-to-fin and the boost tilt hold fall with
+ * speed squared, rate damping (fin deg per rad/s, at 35 m/s), the boost tilt
+ * hold (fin deg per rad of lean) and the measuring pulses in the coast (deg).
  */
 public data class FlightStabilizationRateTilt(
     val gainFallSpeed: Float,
