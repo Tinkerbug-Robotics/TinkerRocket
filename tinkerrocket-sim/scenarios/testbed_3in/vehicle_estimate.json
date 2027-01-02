@@ -1,6 +1,6 @@
 {
  "name": "3 in Blue Tube Guidance Testbed",
- "status": "ESTIMATE, 2026-12-31. The CFD at 80 m/s is in for one tab at 0, 5, 10 and 15 deg (fine mesh, hinge gap of that tab open) and for the whole rocket at 5 deg angle of attack. At 20 deg of tab the mesh closed the hinge line, so that force is a range. Tab and tilt together and everything at 200 m/s are still estimates, and nothing is weighed. Each value has a low and a high, its basis, and the CFD case or test that replaces it.",
+ "status": "ESTIMATE, 2027-01-02. The CFD is in, apart from the 25 deg cases and the end of tilt10_A20_V80: one tab at 0 to 20 deg at 80 and 200 m/s, the whole rocket tilted, and both together, with the hinge gap of that tab open. Nothing is weighed, measured on the bench or flown. Each value has a low and a high, its basis, and the test that replaces it.",
  "geometry": {
   "source": "CFD shape bt_0.stl (user's Fusion export), measured 2026-12-31",
   "length_m": 1.4107,
@@ -25,23 +25,27 @@
  },
  "mass_uncertainty": {"mass_rel": 0.05, "cg_m": 0.02, "inertia_rel": 0.12, "replace_with": "scale, balance and swing test"},
  "aero": {
-  "CNa_per_rad": {"value": 18.6, "low": 17.5, "high": 19.6, "basis": "CFD tilt5_A0_V80: 34.2 N at 5 deg, 19.6 per rad with body lift in it, body lift taken out", "replace_with": "tilt10_A0_V80 for the split, then the H242 flight"},
-  "cp_from_nose_m": {"value": 1.165, "low": 1.15, "high": 1.182, "basis": "CFD tilt5_A0_V80: 1.143 m for the total, body lift (at 0.732 m) taken out", "replace_with": "tilt10_A0_V80 for the split, then the H242 flight"},
-  "body_lift_K": {"value": 0.54, "low": 0.3, "high": 0.9, "basis": "CFD tilt5_A0_V80: 1.30 N per metre along the middle of the tube, away from nose and fins", "replace_with": "tilt10_A0_V80 against tilt5_A0_V80"},
+  "CNa_per_rad": {"value": 18.6, "low": 17.5, "high": 19.6, "basis": "CFD tilt5_A0_V80: 34.2 N at 5 deg, 19.6 per rad with body lift in it, body lift taken out. At 10 deg (tilt10_A0_V80) this gives 71.7 N, the CFD 69.2 N. At 200 m/s (ctilt5_A0_V200) the force is 5 % higher than speed squared gives", "replace_with": "H242 flight"},
+  "cp_from_nose_m": {"value": 1.165, "low": 1.15, "high": 1.182, "basis": "CFD tilt5_A0_V80: 1.143 m for the total, body lift (at 0.732 m) taken out. At 10 deg this gives 1.124 m for the total, the CFD 1.128 m; at 200 m/s the CFD has it 10 mm further aft", "replace_with": "H242 flight"},
+  "body_lift_K": {"value": 0.54, "low": 0.1, "high": 0.9, "basis": "CFD tilt5_A0_V80: 1.30 N per metre along the middle of the tube, away from nose and fins. Low: the whole force only doubles from 5 to 10 deg (tilt10_A0_V80), which leaves 0.13 for anything that grows with the square", "replace_with": "H242 flight"},
   "damping_scale": {"value": 1.0, "low": 1.0, "high": 2.3, "basis": "1 = Barrowman; the CFD force along the length at 5 deg gives 0.9-1.0 of it; the Dec 6 fit gave 2.3", "replace_with": "H242 flight, ring-down after tab pulses"},
   "CA_80mps": {"value": 0.40, "low": 0.27, "high": 0.47, "basis": "CFD gap_A0_V80 gives 0.452 (9.04 N); taken lower because the GTV Blue flew at 0.58 of its CFD drag", "replace_with": "H242 coast"},
-  "tab_drag_per_deg2": {"value": 0.00027, "low": 0.0001, "high": 0.0005, "basis": "CFD gap_A10_V80 and gap_A15_V80 against gap_A0_V80: 0.54 N and 1.15 N for one tab; the GTV Blue flight gave 0.00029", "replace_with": "H242 coast"}
+  "tab_drag_per_deg2": {"value": 0.00027, "low": 0.0001, "high": 0.0005, "basis": "CFD gap_A10, gap_A15 and open_A20_V80 against gap_A0_V80: 0.54, 1.15 and 2.16 N for one tab; the GTV Blue flight gave 0.00029", "replace_with": "H242 coast"}
  },
  "tab": {
   "V_ref_mps": 80.0,
   "max_deg": 20.0,
   "force_N_per_deg": {"value": 0.661, "low": 0.53, "high": 0.99, "basis": "For small movements: CFD gap_A5_V80, 3.30 N at 5 deg, straight case taken off. Larger angles follow curve_80mps. Low: 0.8 of it. High: 1.5 of it; the Dec 6 flight suggested about 1.4 times the open-gap CFD", "replace_with": "H242 flight"},
-  "curve_80mps": {"basis": "CFD gap_A5, A10 and A15_V80 against gap_A0_V80, hinge gap open. 20 deg is not computed: its mesh closed the hinge line and gave 14.68 N and 0.70 kg cm. The values here continue the open-gap trend.",
-   "tab_deg": [0, 5, 10, 15, 20], "force_N": [0, 3.304, 6.161, 8.842, 11.1], "hinge_torque_kgcm": [0, 0.083, 0.231, 0.498, 0.88]},
-  "force_N_at_20deg": {"value": 11.1, "low": 11.1, "high": 14.7, "basis": "Low: open-gap trend from 5, 10 and 15 deg. High: CFD gap_A20_V80, hinge line closed by the mesh. The drawn gap there is only 0.12-0.14 mm, so the printed part can be anywhere between", "replace_with": "a 20 deg mesh with the gap open, then the H242 flight"},
-  "station_from_nose_m": {"value": 1.311, "low": 1.30, "high": 1.33, "basis": "CFD gap_A5 to A20_V80: 1.315 to 1.309 m", "replace_with": "H242 flight"},
+  "curve_80mps": {"basis": "CFD gap_A5, A10, A15 and open_A20_V80 against gap_A0_V80, hinge gap open. 15 deg again with finer cells in the gap (open_A15_V80): 9.05 N, 0.475 kg cm. Gap sealed at 15 deg: 11.36 N, 0.360 kg cm; closed at 20 deg: 14.68 N, 0.70 kg cm.",
+   "tab_deg": [0, 5, 10, 15, 20], "force_N": [0, 3.304, 6.161, 8.842, 14.33], "hinge_torque_kgcm": [0, 0.083, 0.231, 0.498, 0.731]},
+  "curve_200mps": {"basis": "CFD comp_A5 to A20_V200 against comp_A0_V200, straight rocket, as computed at 200 m/s. From 10 deg up the air breaks away from the tab and the force is 53 to 71 % of curve_80mps times 6.25. The same solver at 80 m/s (comp_A10_V80) and a time-accurate run (cta3_A10_V200) agree, so the loss is in the CFD at that speed; another turbulence model was not tried. Hinge torque stays within about 15 % of curve_80mps times 6.25.",
+   "speed_mps": 200.0, "tab_deg": [0, 5, 10, 15, 20], "force_N": [0, 19.88, 20.36, 35.38, 63.78], "hinge_torque_kgcm": [0, 0.57, 1.36, 2.66, 4.65]},
+  "speed_loss": {"basis": "How much of the way from curve_80mps (times speed squared) to curve_200mps the force is. 140 m/s: comp_A10_V140 between comp_A10_V80 and V200, 5.85 / 5.41 / 3.45 N brought to 80 m/s. Known at 10 deg, assumed at the other angles", "speed_mps": [80, 140, 200], "share": [0.0, 0.18, 1.0]},
+  "speed_loss_factor": {"value": 1.0, "low": 0.45, "high": 1.5, "basis": "1 = the straight rocket in the CFD. Low: with the rocket tilted 5 deg against the tab (ctilt5_A10_V200) a tab at 10 deg keeps 79 % of the force instead of 53 %. High: assumed, for the turbulence model", "replace_with": "J350 flight"},
+  "force_N_at_20deg": {"value": 14.33, "low": 11.8, "high": 14.7, "basis": "CFD open_A20_V80, hinge gap open. Low: the rocket tilted 10 deg (tilt10_A20_V80, 690 of 900 steps). High: gap_A20_V80, hinge line closed", "replace_with": "H242 flight"},
+  "station_from_nose_m": {"value": 1.311, "low": 1.30, "high": 1.34, "basis": "CFD gap_A5 to open_A20_V80: 1.315 to 1.310 m; 1.32 to 1.34 m at 200 m/s", "replace_with": "H242 flight"},
   "roll_radius_m": {"value": 0.060, "low": 0.050, "high": 0.075, "basis": "CFD gap_A5 to A20_V80: 59 to 61 mm, 0.369 N m for one tab at 10 deg", "replace_with": "H242 flight"},
-  "hinge_torque_kgcm_15deg_80mps": {"value": 0.498, "low": 0.40, "high": 0.60, "basis": "CFD gap_A15_V80: 49 N mm. Other angles: curve_80mps. It grows faster than the angle", "replace_with": "comp_A*_V200"}
+  "hinge_torque_kgcm_15deg_80mps": {"value": 0.498, "low": 0.40, "high": 0.60, "basis": "CFD gap_A15_V80: 49 N mm. Other angles: curve_80mps. It grows faster than the angle, and with speed squared (2.66 kg cm at 200 m/s, comp_A15_V200)", "replace_with": "bench load test"}
  },
  "roll": {
   "I_roll_kg_m2": {"value": 0.0045, "low": 0.0035, "high": 0.006, "basis": "tubes, fins and motor as rings and rods", "replace_with": "swing test"},

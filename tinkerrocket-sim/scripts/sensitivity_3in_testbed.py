@@ -34,7 +34,8 @@ from tinkerrocket_sim.simulation.closed_loop_sim import run_closed_loop  # noqa:
 
 BASE_ROCKET = dict(thrust_offset_mm=(1.4, 1.4))
 BASE_CONFIG = dict(wind_mult=0.5)
-MOTOR_CONFIG = {"H242": dict(duration=9.5, **tb.PROPOSED), "J350": dict(duration=14.0, **tb.PROPOSED)}
+# 20 deg of tab is more than the servo can hold at the J350's top speed.
+MOTOR_CONFIG = {"H242": dict(duration=9.5, **tb.PROPOSED), "J350": dict(duration=14.0, max_fin_deg=15.0, **tb.PROPOSED)}
 
 
 def _range(block, key):
@@ -48,7 +49,7 @@ def _pct(f):
 
 
 _tab, _cna, _drag = _range("tab", "force_N_per_deg"), _range("aero", "CNa_per_rad"), _range("aero", "CA_80mps")
-_tab20 = tb.load_vehicle()["tab"]["force_N_at_20deg"]["high"]
+_tab20, _loss = (tb.load_vehicle()["tab"][k] for k in ("force_N_at_20deg", "speed_loss_factor"))
 _cp, _lift, _damp = (tb.load_vehicle()["aero"][k] for k in ("cp_from_nose_m", "body_lift_K", "damping_scale"))
 _cp_fwd, _cp_aft = _cp["low"] - _cp["value"], _cp["high"] - _cp["value"]
 
@@ -56,7 +57,9 @@ CASES = {   # name: (rocket changes, configuration changes)
     "Estimate": ({}, {}),
     f"Tab force x{_tab[0]:.1f}": (dict(tab=_tab[0]), {}),
     f"Tab force x{_tab[1]:.1f}": (dict(tab=_tab[1]), {}),
-    f"Tab force at 20 deg {_tab20:g} N": (dict(tab_20deg_N=_tab20), {}),
+    **{f"Tab force at 20 deg {_tab20[k]:g} N": (dict(tab_20deg_N=_tab20[k]), {}) for k in ("low", "high")},
+    "No tab force lost at speed": (dict(tab_speed_loss=0.0), {}),
+    **{f"Tab force lost at speed x{_loss[k]:g}": (dict(tab_speed_loss=_loss[k]), {}) for k in ("low", "high")},
     f"Fin force {_pct(_cna[0])}": (dict(cna=_cna[0]), {}),
     f"Fin force {_pct(_cna[1])}": (dict(cna=_cna[1]), {}),
     f"Centre of pressure {-1e3 * _cp_fwd:.0f} mm forward": (dict(cp_shift_m=_cp_fwd), {}),
@@ -83,6 +86,8 @@ CASES = {   # name: (rocket changes, configuration changes)
     "Wind half as strong": ({}, dict(wind_mult=0.25)),
     "Wind twice as strong (Dec 6)": ({}, dict(wind_mult=1.0)),
     "Tab limit 15 deg": ({}, dict(max_fin_deg=15.0)),
+    "Tab limit 20 deg": ({}, dict(max_fin_deg=20.0)),
+    "Hardest: wind twice, tabs x0.8, thrust off centre 3.5 mm": (dict(tab=0.8, thrust_offset_mm=(2.5, 2.5)), dict(wind_mult=1.0)),
     "Command gain not scheduled": ({}, dict(schedule_map=False)),
     **{f"Flown law, gain {g:g}": ({}, dict(schedule_map=False, law="flown", accel_map=g)) for g in (4.0, 1.5, 1.0, 0.5)},
     "Command gain falls from 35 m/s": ({}, dict(map_v_ref=35.0)),

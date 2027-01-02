@@ -24,8 +24,8 @@
     "tiltForceN": 34.2,
     "tiltStationMm": 1143.3,
     "servoLagMs": 75.0,
-    "hingeAngleDeg": 20.0,
-    "hingeTorqueKgcm": 0.88,
+    "hingeAngleDeg": 15.0,
+    "hingeTorqueKgcm": 0.498,
     "servoStallKgcm": 4.6,
     "motors": [
      {
@@ -107,8 +107,8 @@
     "tiltForceN": 34.2,
     "tiltStationMm": 1143.3,
     "servoLagMs": 150.0,
-    "hingeAngleDeg": 20.0,
-    "hingeTorqueKgcm": 0.88,
+    "hingeAngleDeg": 15.0,
+    "hingeTorqueKgcm": 0.498,
     "servoStallKgcm": 4.6,
     "motors": [
      {
@@ -190,8 +190,8 @@
     "tiltForceN": 34.2,
     "tiltStationMm": 1143.3,
     "servoLagMs": 400.0,
-    "hingeAngleDeg": 20.0,
-    "hingeTorqueKgcm": 0.88,
+    "hingeAngleDeg": 15.0,
+    "hingeTorqueKgcm": 0.498,
     "servoStallKgcm": 4.6,
     "motors": [
      {
@@ -462,8 +462,8 @@
     "tiltForceN": 34.2,
     "tiltStationMm": 1143.3,
     "servoLagMs": 75.0,
-    "hingeAngleDeg": 20.0,
-    "hingeTorqueKgcm": 0.88,
+    "hingeAngleDeg": 15.0,
+    "hingeTorqueKgcm": 0.498,
     "servoStallKgcm": 4.6,
     "motors": [
      {
@@ -608,8 +608,8 @@
     "tiltForceN": 34.2,
     "tiltStationMm": 1143.3,
     "servoLagMs": 75.0,
-    "hingeAngleDeg": 20.0,
-    "hingeTorqueKgcm": 0.88,
+    "hingeAngleDeg": 15.0,
+    "hingeTorqueKgcm": 0.498,
     "servoStallKgcm": 4.6,
     "motors": [
      {
@@ -691,8 +691,8 @@
     "tiltForceN": 34.2,
     "tiltStationMm": 1143.3,
     "servoLagMs": 75.0,
-    "hingeAngleDeg": 20.0,
-    "hingeTorqueKgcm": 0.88,
+    "hingeAngleDeg": 15.0,
+    "hingeTorqueKgcm": 0.498,
     "servoStallKgcm": 4.6,
     "motors": [
      {
@@ -963,8 +963,8 @@
     "tiltForceN": 34.2,
     "tiltStationMm": 1143.3,
     "servoLagMs": 75.0,
-    "hingeAngleDeg": 20.0,
-    "hingeTorqueKgcm": 0.88,
+    "hingeAngleDeg": 15.0,
+    "hingeTorqueKgcm": 0.498,
     "servoStallKgcm": 4.6,
     "motors": [
      {
@@ -1015,8 +1015,8 @@
     "tiltForceN": 34.2,
     "tiltStationMm": 1143.3,
     "servoLagMs": 75.0,
-    "hingeAngleDeg": 20.0,
-    "hingeTorqueKgcm": 0.88,
+    "hingeAngleDeg": 15.0,
+    "hingeTorqueKgcm": 0.498,
     "servoStallKgcm": 4.6,
     "motors": []
    },
@@ -1044,8 +1044,8 @@
     "tiltForceN": 34.2,
     "tiltStationMm": 1143.3,
     "servoLagMs": 75.0,
-    "hingeAngleDeg": 20.0,
-    "hingeTorqueKgcm": 0.88,
+    "hingeAngleDeg": 15.0,
+    "hingeTorqueKgcm": 0.498,
     "servoStallKgcm": 4.6,
     "motors": [
      {
@@ -1096,8 +1096,8 @@
     "tiltForceN": 34.2,
     "tiltStationMm": 1143.3,
     "servoLagMs": 75.0,
-    "hingeAngleDeg": 20.0,
-    "hingeTorqueKgcm": 0.88,
+    "hingeAngleDeg": 15.0,
+    "hingeTorqueKgcm": 0.498,
     "servoStallKgcm": 4.6,
     "motors": [
      {
@@ -1148,8 +1148,8 @@
     "tiltForceN": 34.2,
     "tiltStationMm": 1143.3,
     "servoLagMs": 75.0,
-    "hingeAngleDeg": 20.0,
-    "hingeTorqueKgcm": 0.88,
+    "hingeAngleDeg": 15.0,
+    "hingeTorqueKgcm": 0.498,
     "servoStallKgcm": 4.6,
     "motors": [
      {
@@ -1200,8 +1200,8 @@
     "tiltForceN": 34.2,
     "tiltStationMm": 1143.3,
     "servoLagMs": 75.0,
-    "hingeAngleDeg": 20.0,
-    "hingeTorqueKgcm": 0.88,
+    "hingeAngleDeg": 15.0,
+    "hingeTorqueKgcm": 0.498,
     "servoStallKgcm": 4.6,
     "motors": [
      {
