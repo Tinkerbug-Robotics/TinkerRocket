@@ -33,6 +33,8 @@ MOTORS = ("H242", "J350")
 PROPOSED = dict(accel_map=2.5, schedule_map=True, map_v_ref=79.0, rate_gain=34.0, tilt_gain=34.0)
 # Top speeds of the 6-DOF, m/s.
 TOP_SPEED_MPS = {"H242": 80.0, "J350": 208.0}
+# The tab angle whose hinge torque goes on the app's Airframe page: the Max Fin of the faster motor.
+PAGE_HINGE_DEG = 15.0
 
 
 def load_vehicle(path: Path | None = None) -> dict:
@@ -56,13 +58,15 @@ def build_rocket(motor: str = "H242", *, vehicle: dict | None = None, tab: float
                  cp_shift_m: float = 0.0, cg_shift_m: float = 0.0, damping: float | None = None,
                  inertia: float = 1.0, mass: float = 1.0, body_lift_K: float | None = None, drag: float = 1.0,
                  thrust_offset_mm: tuple = (0.0, 0.0), roll_misalign_deg: float = 0.0,
-                 tab_20deg_N: float | None = None) -> TestbedRocket:
+                 tab_20deg_N: float | None = None, tab_speed_loss: float | None = None) -> TestbedRocket:
     """The rocket on ``motor``.
 
     ``tab``, ``cna``, ``inertia``, ``mass`` and ``drag`` are factors, the shifts
     are in metres (+ = aft), ``damping`` and ``body_lift_K`` replace the file's
     values, ``thrust_offset_mm`` is in the simulator's left / up body axes.
     ``tab_20deg_N`` replaces the force of one tab at 20 deg and 80 m/s.
+    ``tab_speed_loss`` is how much of the force lost at 200 m/s in the CFD is
+    lost: 0 = the force grows with speed squared, 1 = as computed.
     """
     v = load_vehicle() if vehicle is None else vehicle
 
@@ -75,7 +79,7 @@ def build_rocket(motor: str = "H242", *, vehicle: dict | None = None, tab: float
     cg = 0.5 * (cg0 + cg1)
     v_ref = float(v["tab"]["V_ref_mps"])
     # For the differential command d1 - d3 the moment is Kt * 2 delta: Kf is one tab's force per degree,
-    # for small angles.  tab_force_curve bends it.
+    # for small angles.  tab_force_curve bends it, and more so at high speed.
     kf = val("tab", "force_N_per_deg") * tab
     kt = kf * (val("tab", "station_from_nose_m") - cg)
     kr = kf * val("tab", "roll_radius_m")
@@ -114,12 +118,22 @@ def build_rocket(motor: str = "H242", *, vehicle: dict | None = None, tab: float
     rd.Cd_scale = val("aero", "CA_80mps") * drag / compute_Cd(rd, 80.0, 0.0)
     rd.induced_drag_scale = 0.0
     rd.tab_drag_per_deg2 = val("aero", "tab_drag_per_deg2")
-    force = np.array(v["tab"]["curve_80mps"]["force_N"], dtype=float)
-    if tab_20deg_N is not None:
-        force[-1] = tab_20deg_N
-    rd.tab_force_curve = (np.array(v["tab"]["curve_80mps"]["tab_deg"], dtype=float), force / val("tab", "force_N_per_deg"))
+    rd.tab_force_curve = tab_force_curve(v, tab_20deg_N, tab_speed_loss)
     rd.thrust_offset_m = (thrust_offset_mm[0] * 1e-3, thrust_offset_mm[1] * 1e-3)
     return rd
+
+
+def tab_force_curve(vehicle: dict, tab_20deg_N: float | None = None, speed_loss: float | None = None):
+    """(tab angles, equivalent angles per speed, speeds) for the 6-DOF: the CFD at 80 and 200 m/s, and between them."""
+    t = vehicle["tab"]
+    slow, fast = (np.array(t[c]["force_N"], dtype=float) for c in ("curve_80mps", "curve_200mps"))
+    fast = fast * (t["V_ref_mps"] / t["curve_200mps"]["speed_mps"]) ** 2
+    if tab_20deg_N is not None:
+        slow[-1], fast[-1] = tab_20deg_N, fast[-1] * tab_20deg_N / slow[-1]
+    factor = float(t["speed_loss_factor"]["value"] if speed_loss is None else speed_loss)
+    share = factor * np.array(t["speed_loss"]["share"], dtype=float)[:, None]
+    rows = (slow + share * (fast - slow)) / float(t["force_N_per_deg"]["value"])
+    return np.array(t["curve_80mps"]["tab_deg"], dtype=float), rows, np.array(t["speed_loss"]["speed_mps"], dtype=float)
 
 
 def airframe_numbers(vehicle: dict | None = None, motors=MOTORS) -> dict:
@@ -147,12 +161,15 @@ def airframe_numbers(vehicle: dict | None = None, motors=MOTORS) -> dict:
                 tiltAngleDeg=tilt, tiltForceN=round(float(normal + lift), 1),
                 tiltStationMm=round(float((normal * aero["cp_from_nose_m"]["value"] + lift * x_lift) / (normal + lift)) * 1e3, 1),
                 servoLagMs=round((lag["tau_s"]["value"] + lag["delay_s"]["value"]) * 1e3, 1),
-                hingeAngleDeg=float(curve["tab_deg"][-1]), hingeTorqueKgcm=float(curve["hinge_torque_kgcm"][-1]),
+                hingeAngleDeg=PAGE_HINGE_DEG, hingeTorqueKgcm=float(np.interp(PAGE_HINGE_DEG, curve["tab_deg"], curve["hinge_torque_kgcm"])),
                 servoStallKgcm=float(lag["stall_kgcm"]["value"]), motors=rows)
 
 
 def hinge_torque_kgcm(tab_deg, speed, rho: float = 1.21, vehicle: dict | None = None):
-    """Torque the air puts on one tab's hinge: the CFD's curve at 80 m/s, grown with speed squared."""
+    """Torque the air puts on one tab's hinge: the CFD's curve at 80 m/s, grown with speed squared.
+
+    The CFD at 200 m/s (``curve_200mps``) is 10 % above this at 5 deg and within 2 % at 20 deg, lower between them.
+    """
     v = load_vehicle() if vehicle is None else vehicle
     c = v["tab"]["curve_80mps"]
     q = rho / 1.225 * (np.asarray(speed, dtype=float) / v["tab"]["V_ref_mps"]) ** 2

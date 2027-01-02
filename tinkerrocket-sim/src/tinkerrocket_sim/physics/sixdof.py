@@ -224,6 +224,21 @@ def quat_derivative(q: np.ndarray, omega: np.ndarray) -> np.ndarray:
     return q_dot
 
 
+def tab_curve_at(curve, speed: float):
+    """(tab angles, equivalent angles) of a tab force curve at an air speed.
+
+    ``curve`` is that pair, or (tab angles, one row of equivalent angles per
+    speed, speeds): then the rows are blended, and held beyond the first and
+    last speed.
+    """
+    if len(curve) == 2:
+        return curve
+    angles, rows, speeds = curve
+    i = int(np.clip(np.searchsorted(speeds, speed) - 1, 0, len(speeds) - 2))
+    x = min(1.0, max(0.0, (speed - speeds[i]) / (speeds[i + 1] - speeds[i])))
+    return angles, (1.0 - x) * rows[i] + x * rows[i + 1]
+
+
 # --- Physics engine ---
 
 class SixDOF:
@@ -512,10 +527,11 @@ class SixDOF:
                 # Optional: tab force that is not proportional to the angle.
                 # (tab angle, angle at which the straight line of Kf / Kt gives
                 # the same force), both from 0 up; the same for negative angles.
+                # With a third item, the speeds, the curve changes with speed.
                 curve = getattr(self.rocket, 'tab_force_curve', None)
                 if curve is not None:
                     d = np.asarray(fin_deflections, dtype=float)
-                    d0, d1, d2, d3 = np.sign(d) * np.interp(np.abs(d), *curve)
+                    d0, d1, d2, d3 = np.sign(d) * np.interp(np.abs(d), *tab_curve_at(curve, v_air_mag))
 
                 # Roll: common-mode deflection (all fins same direction)
                 roll_common = (d0 + d1 + d2 + d3) * 0.25

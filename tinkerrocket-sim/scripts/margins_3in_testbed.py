@@ -40,6 +40,19 @@ LAWS = {"flown law": dict(rate_gain=0.0, tilt_gain=0.0), "flown law, scheduled":
         **{f"flown law, gain {g:g}": dict(rate_gain=0.0, tilt_gain=0.0, accel_map=g) for g in (1.5, 1.0, 0.5)}}
 
 
+def slopes() -> dict:
+    """Tab force per degree between neighbouring angles of the CFD's curves, as a factor on that of small movements.
+
+    The plants above take the same factor at every angle.  A rocket that holds its tabs at 15 to 20 deg against the
+    wind feels the slope there.
+    """
+    angles, rows, speeds = tb.build_rocket("J350").tab_force_curve
+    steps = zip(angles[:-1], angles[1:])
+    at = {f"{a:.0f} to {b:.0f} deg at {v:.0f} m/s": float((row[i + 1] - row[i]) / (b - a))
+          for i, (a, b) in enumerate(steps) for v, row in ((speeds[0], rows[0]), (speeds[-1], rows[-1]))}
+    return {**dict(sorted(at.items(), key=lambda kv: kv[1])), "twice the slope of small movements": 2.0}
+
+
 def split(lag_s):
     return 0.75 * lag_s, 0.25 * lag_s
 
@@ -64,9 +77,9 @@ def point(rd, v, t, burning, lag_s, law):
     return dict(airframe_hz=w / 2 / np.pi, airframe_zeta=z0, zeta=z, growth=grow, gain_margin=gain)
 
 
-def worst(motor, lag_s, law):
+def worst(motor, lag_s, law, plants=PLANTS):
     out = dict(zeta=9.0, gain_margin=9.0, share=9.0)
-    for name, kw in PLANTS.items():
+    for name, kw in plants.items():
         rd = tb.build_rocket(motor, **kw)
         for v, t, burning in POINTS[motor]:
             p = point(rd, v, t, burning, lag_s, law)
@@ -97,6 +110,14 @@ def main() -> int:
             r = [worst(motor, x / 1e3, law) for x in LAGS_MS]
             res[f"{motor} / {name}"] = dict(zip(map(str, LAGS_MS), r))
             print(f"| {name} | " + " | ".join(f"{q['zeta']:.2f} / x{q['gain_margin']:.1f}" for q in r) + " |")
+    print("\n### The proposed law on each stretch of the CFD's tab force curves: damping ratio / extra gain until the swing grows\n")
+    print("| Stretch | Slope | " + " | ".join(f"{motor}, {x} ms" for motor in tb.MOTORS for x in (75, 100)) + " |")
+    print("|" + "---|" * (2 + 2 * len(tb.MOTORS)))
+    for name, f in slopes().items():
+        plants = {name: dict(tab=f), **{f"{name}, CG and CP {s:+d}": dict(tab=f, cg_shift_m=0.02 * s, cp_shift_m=-0.025 * s) for s in (1, -1)}}
+        r = [worst(motor, x / 1e3, tb.PROPOSED, plants) for motor in tb.MOTORS for x in (75, 100)]
+        res[f"slope / {name}"] = dict(slope=f, H242=r[0], J350=r[2])
+        print(f"| {name} | x{f:.2f} | " + " | ".join(f"{q['zeta']:.2f} / x{q['gain_margin']:.1f}" for q in r) + " |")
     if args.out:
         args.out.write_text(json.dumps(res, indent=1) + "\n")
     return 0
